@@ -9,7 +9,10 @@
 #
 # Scorecard's restrictions bind the job that runs its action. The second
 # job, `report` (#1887), is outside them: it holds no signing grant, and
-# pins the canon action alone, never a reusable workflow.
+# pins two canon actions, `canon` and `standing-issue`, on one released
+# SHA, never a reusable workflow (lint:template-pins). It holds pins and
+# no command line, so Renovate moving the pins is all a canon change
+# needs of this copy (#2224).
 #
 # The publish job may hold `id-token: write` under the org's narrowed rule:
 # it is a standalone scheduled workflow that runs no caller-supplied code —
@@ -60,11 +63,12 @@ jobs:
         with:
           sarif_file: results.sarif
 
-  # Every scheduled workflow ends here (#1887): while a run on the
-  # default branch has a red job, one issue titled "<workflow> is red"
-  # and labelled red-check holds each red job and its log tail; the next
-  # green run closes it. mise/standing_issue.py has the outcomes. Only
-  # `needs:` names the jobs above, so it grows with them.
+  # Every scheduled workflow ends here (#1887), with one issue per red
+  # job (#1966): for each red job of a run on the default branch, one
+  # issue titled "red: <job> (<workflow>)" and labelled red-check holds
+  # its findings and each red leg's log tail; the next run with every
+  # leg green or skipped closes it. belt/standing_issue.py has the
+  # outcomes. Only `needs:` names the jobs above, so it grows with them.
   report:
     name: Report red jobs
     needs:
@@ -74,7 +78,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read # the checkout
-      issues: write # the workflow's one red-check issue
+      issues: write # each red job's red-check issue
       actions: read # the run's job list and each red job's log
     steps:
       - name: Check out repository
@@ -84,23 +88,16 @@ jobs:
 
       # The belt's Python as ORG_PYTHON and the canon tree at
       # .org-canon (#1543). Pinned, not `$/`: in a copied stub `$/` is
-      # this repository. The one canon pin this file may carry, moved
-      # with every other stub pin (lint:template-pins).
+      # this repository. One of the two canon pins this file may carry,
+      # both on one SHA, moved with every other stub pin
+      # (lint:template-pins).
       - name: Resolve the canon tree and the belt's Python
-        uses: monumental-archive/.github/.github/actions/canon@52e5777bf158c5a2668711719cab12dc2db81c7e # v1.79.1
+        uses: monumental-archive/.github/.github/actions/canon@ba6c174f959ca1413a1dcc55f59f5d55d8a7e324 # v1.80.0
 
       # A cancelled run changes nothing: the job still runs (always()),
-      # this step does not.
+      # this step does not. The canon action writes the issues (#2224),
+      # pinned at the SHA of the canon pin above.
       - name: Keep the red-check issue
         if: ${{ !cancelled() }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WORKFLOW: ${{ github.workflow }}
-          RUN_ID: ${{ github.run_id }}
-          REF: ${{ github.ref }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          "${ORG_PYTHON}" .org-canon/mise/standing_issue.py --workflow "${WORKFLOW}" \
-            --run-id "${RUN_ID}" --ref "${REF}" \
-            --default-branch "${DEFAULT_BRANCH}"
+        uses: monumental-archive/.github/.github/actions/standing-issue@ba6c174f959ca1413a1dcc55f59f5d55d8a7e324 # v1.80.0
 ...

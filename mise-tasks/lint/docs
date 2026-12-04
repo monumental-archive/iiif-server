@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Carl Allen
+# SPDX-License-Identifier: AGPL-3.0-only
+set -euo pipefail
+cargo doc --workspace --all-features --locked --no-deps
+cargo test --workspace --all-features --locked --doc

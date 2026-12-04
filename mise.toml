@@ -10,15 +10,6 @@
 [settings]
 lockfile = true
 
-# Tasks below are bash, and mise's default task shell is sh — dash on the
-# Ubuntu runners, which chokes on `[[ ]]` and `<<<`. `-euo pipefail`
-# rather than a bare `bash -c`, because without it a task whose failure
-# signal is a tool's exit status passes as long as anything follows it:
-# the check goes green having not checked. Same block, same reason, as
-# the belt's own (.github#700).
-[task_config]
-shell = "bash -euo pipefail -c"
-
 [env]
 # Which nightly audit:fuzz runs the sanitized targets under
 # (.github#445). AddressSanitizer is cargo-fuzz's default and needs
@@ -56,9 +47,15 @@ rust = [
 # backend, sanitizer-none on the stable pin.
 "cargo:cargo-fuzz" = "0.13.2"
 
+# Tasks are files (.github#2189): each task's shell is an executable in
+# mise-tasks/, mise's own task directory, named for the task, starting
+# `#!/usr/bin/env bash` then `set -euo pipefail`. No run string here;
+# lint:task-shell reds one. A stanza below holds a task's description
+# and env, and names its file.
+
 [tasks.test]
 description = "The workspace test suite, all features, against the reviewed lockfile"
-run = '"${ORG_BELT_DIR}/measured" cargo test --workspace --all-features --locked'
+file = "mise-tasks/test"
 
 [tasks."lint:docs"]
 description = "rustdoc builds clean and the doc tests pass (warnings are errors)"
@@ -68,10 +65,7 @@ description = "rustdoc builds clean and the doc tests pass (warnings are errors)
 # which is how a published API reference rots while the tests stay
 # green.
 env = { RUSTDOCFLAGS = "-D warnings" }
-run = '''
-cargo doc --workspace --all-features --locked --no-deps
-cargo test --workspace --all-features --locked --doc
-'''
+file = "mise-tasks/lint/docs"
 
 [tasks."audit:iiif-validate"]
 description = "The official IIIF validators (v3 level 2 + v2.1) against a built image — network, never the gate"
@@ -100,7 +94,4 @@ description = "The official IIIF validators (v3 level 2 + v2.1) against a built 
 #
 # Override for a local build: IMAGE=iiif-server:local mise run
 # audit:iiif-validate.
-run = '''
-mise trust tools/fixtures/mise.toml
-scripts/validate_image.sh "${IMAGE:-ghcr.io/monumental-archive/iiif-server@sha256:e751d510a2b45806ab03ce41794b44cee5b5eb8fd078452530dc23a65a77edd5}"
-'''
+file = "mise-tasks/audit/iiif-validate"
