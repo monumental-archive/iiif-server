@@ -1,6 +1,6 @@
 # Release phase 2. This stub is a versioned repository's entire phase-2
 # obligation: build, prove, sign, attach and publish, all via the shared
-# orchestrator.
+# orchestrator, then start `level.yml` to re-judge the levels.
 #
 # THE FILENAME IS CANON. Both crates.io and npm pin the *caller's* entry
 # workflow filename, taken from the OIDC `workflow_ref` claim rather than
@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   publish:
-    uses: monumental-archive/.github/.github/workflows/publish.yml@52e5777bf158c5a2668711719cab12dc2db81c7e # v1.79.1
+    uses: monumental-archive/.github/.github/workflows/publish.yml@ba6c174f959ca1413a1dcc55f59f5d55d8a7e324 # v1.80.0
     with:
       # One class. The published artifact is the container image and
       # nothing else: the crates are workspace-internal (`publish =
@@ -60,15 +60,38 @@ jobs:
       # published.
       mint-doi: true
     permissions:
-      # The union every nested job needs. A reusable workflow can only
-      # reduce what the caller grants, so a missing scope here kills the
-      # run as startup_failure with no jobs and no log.
-      contents: read # build and publish check out this repository
-      id-token: write # the signer mints the Sigstore identity
-      attestations: write # the signer persists the provenance
-      artifact-metadata: write # the signer creates the storage record
-      packages: write # oci-image pushes to GHCR; harmless if unused
+      # The union every nested job needs, whatever `classes:` names:
+      # GitHub checks the whole of it at startup, before any class is
+      # skipped. A reusable workflow can only reduce what the caller
+      # grants, so a missing scope here kills the run as startup_failure
+      # with no jobs and no log.
+      contents: read # this repository's contents, read-only
+      id-token: write # an OIDC token for this run
+      attestations: write # this repository's attestations, read and write
+      artifact-metadata: write # this repository's artifact storage records, read and write
+      packages: write # this repository's packages, read and write
     secrets:
       app-private-key: ${{ secrets.TAG_MINT_APP_PRIVATE_KEY }}
       zenodo-token: ${{ secrets.ZENODO_TOKEN }}
+
+  # The last job: the evidence is attached, so the levels are re-judged
+  # now (#2368). `needs:` with no `if:` runs it only when the publish
+  # succeeded; a failed publish attached nothing worth re-judging. A
+  # `workflow_dispatch` is one of the two events `github.token` may
+  # raise, so the level run is its own run, with its own concurrency
+  # group and its own report job.
+  level:
+    name: Re-judge the levels
+    needs: publish
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: write # starts this repository's level workflow
+    steps:
+      - name: Re-judge the levels now the evidence is attached
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: >-
+          gh workflow run level.yml --repo "${GITHUB_REPOSITORY}"
+          --ref "${DEFAULT_BRANCH}"
 ...

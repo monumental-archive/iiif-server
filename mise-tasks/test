@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Carl Allen
+# SPDX-License-Identifier: AGPL-3.0-only
+set -euo pipefail
+"${ORG_PYTHON:?${ORG_PYTHON_UNSET}}" -I "${ORG_CANON_DIR:?}/belt" measured cargo test --workspace --all-features --locked

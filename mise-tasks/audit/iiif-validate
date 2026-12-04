@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Carl Allen
+# SPDX-License-Identifier: AGPL-3.0-only
+set -euo pipefail
+mise trust tools/fixtures/mise.toml
+scripts/validate_image.sh "${IMAGE:-ghcr.io/monumental-archive/iiif-server@sha256:e751d510a2b45806ab03ce41794b44cee5b5eb8fd078452530dc23a65a77edd5}"
