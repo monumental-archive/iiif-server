@@ -48,5 +48,5 @@ jobs:
       # clean without this, and the shield then reads "unknown" for
       # ever (.github#1161). The org secret is readable by every repo.
       codecov-token: ${{ secrets.CODECOV_TOKEN }}
-    uses: monumental-archive/.github/.github/workflows/ci.yml@ba6c174f959ca1413a1dcc55f59f5d55d8a7e324 # v1.80.0
+    uses: monumental-archive/.github/.github/workflows/ci.yml@9fdefe587cbc19098f24abe7d2f799e64ff9717a # v1.80.1
 ...
