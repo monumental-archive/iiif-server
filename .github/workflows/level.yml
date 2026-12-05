@@ -19,9 +19,11 @@
 name: slsa-levels
 
 "on":
-  # The publish workflow starts this one by dispatch as its last job,
-  # once the evidence is attached (#2368): a release is when build
-  # evidence materially changes, so the badge moves with it.
+  # The publish starts this one by dispatch, by its name, once its
+  # evidence is in place (#2368, #2397): the shared publish workflow
+  # when the release is attached, the shared continuous one when the
+  # stream's tag has moved. A publish is when build evidence
+  # materially changes, so the badge moves with it.
   schedule:
     # Mondays 05:00 UTC — before the canon's 05:30 sweep reads this
     # branch. A level degrades with no release at all (a ruleset
@@ -50,7 +52,7 @@ jobs:
       contents: write # this repository's contents, read and write
       issues: write # the callee's report job: its workflow's red-check issue (#1887)
       actions: read # the callee's report job: the run's job list and job logs (#1887)
-    uses: monumental-archive/.github/.github/workflows/level.yml@ba6c174f959ca1413a1dcc55f59f5d55d8a7e324 # v1.80.0
+    uses: monumental-archive/.github/.github/workflows/level.yml@9fdefe587cbc19098f24abe7d2f799e64ff9717a # v1.80.1
     with:
       tracks: build source dependency
 ...
