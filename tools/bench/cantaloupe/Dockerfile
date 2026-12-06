@@ -61,18 +61,17 @@ FROM eclipse-temurin:25-jre-noble@sha256:f3dd0838e69b881cc382237d5901e74ae3705b1
 # Current security patches for the base's OS packages (temurin images lag
 # Ubuntu's archive between rebuilds); versionless by necessity, upgrade-only.
 #
-# DL3008 EXCEPTION, at the site rather than in a config, and dated:
-# 2026-08-21, the import (.github#671). Ubuntu's archive rotates point
-# releases out, so a pinned apt version stops resolving and breaks a
-# rebuild of THIS image — which is the Cantaloupe comparison harness,
-# built locally for the benchmark and never published, never shipped and
-# never signed. The shipping image is `scratch` and installs nothing at
-# all. The org belt runs hadolint with no config, so an exception lives
-# here where a reader of the line meets it.
-# hadolint ignore=DL3008
+# libopenjp2-tools is pinned (DL3008): the org belt honours no
+# `# hadolint ignore=` (.github#2418). The pin is noble's current
+# security/updates build. Ubuntu's archive rotates superseded builds
+# out, so when a rebuild of this image fails to resolve it, move the pin
+# to the version noble then publishes. This image is the Cantaloupe
+# comparison harness, built locally for the benchmark and never
+# published, shipped or signed; the shipping image is `scratch` and
+# installs nothing.
 RUN apt-get update \
     && apt-get upgrade -y \
-    && apt-get install -y --no-install-recommends libopenjp2-tools \
+    && apt-get install -y --no-install-recommends libopenjp2-tools=2.5.0-2ubuntu0.5 \
     && rm -rf /var/lib/apt/lists/*
 
 # Fixed numeric ids, not just a name: the runtime resolves USER against the
