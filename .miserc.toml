@@ -1,0 +1,7 @@
+# mise reads this file before it looks for config (#2439): the ceiling
+# is this tree's parent, so mise loads no mise.toml or conf.d from
+# above the tree, however it is started. A worktree nested inside its
+# main checkout loads only its own tasks and tools. `config_root` is
+# the directory holding this file; the ceiling is its parent, since
+# with the tree itself as ceiling mise loads none of the tree's config.
+ceiling_paths = ["{{ config_root | dirname }}"]
