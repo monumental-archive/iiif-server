@@ -55,7 +55,12 @@ rust = [
 
 [tasks.test]
 description = "The workspace test suite, all features, against the reviewed lockfile"
-file = "mise-tasks/test"
+depends = ["test:doc"]
+file = "mise-tasks/test/_default"
+
+[tasks."test:doc"]
+description = "The workspace doc tests, all features, against the reviewed lockfile"
+file = "mise-tasks/test/doc"
 
 [tasks."lint:docs"]
 description = "rustdoc builds clean and the doc tests pass (warnings are errors)"

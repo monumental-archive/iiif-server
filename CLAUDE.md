@@ -53,9 +53,12 @@ below.
 
 - `mise run ci` — the whole gate: every org `lint:*`, this repo's
   `lint:*`, `test`, and the coverage ratchet
-- `mise run test` — the test suite (`cargo test --workspace
-  --all-features --locked`)
-- `cargo test -p iiif-core --test <name> <filter>` — one test file
+- `mise run test` — the test suite (`cargo nextest run --workspace
+  --all-features --locked`), after `test:doc`
+- `mise run test:doc` — the doc tests (`cargo test --doc`, same
+  arguments), which nextest does not run
+- `cargo nextest run -p iiif-core --test <name> <filter>` — one test
+  file
 - `mise run lint:docs` — rustdoc with warnings as errors, plus doc tests
 - `mise run fix` — every write-mode fixer (rustfmt, taplo, shfmt, rumdl)
 - `mise run coverage:check` — the committed `.coverage-floor` ratchet
