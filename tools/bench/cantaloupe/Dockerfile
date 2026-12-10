@@ -25,7 +25,7 @@ RUN wget -q -O /tmp/src.tar.gz \
     && mkdir /src \
     && tar xzf /tmp/src.tar.gz -C /src --strip-components=1
 
-FROM maven:3-eclipse-temurin-21@sha256:851ccd76d49d5646915645e5fb51e9b00ef53ad3dc68b0e9a2a9846b9c56bde3 AS build
+FROM maven:3-eclipse-temurin-21@sha256:cb4a3b073836d89b4d9d5589abac7d3d4bf1fc68fb748a8aae5c5b31ae877f9c AS build
 
 # Security backports upstream hasn't merged yet (see #962). bouncycastle is
 # shaded inside jruby-complete — unreachable by dependencyManagement — so its
