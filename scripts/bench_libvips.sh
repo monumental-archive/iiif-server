@@ -42,7 +42,7 @@ done
 platform=$(uname -sm) || platform=unknown
 cpu=$(sysctl -n machdep.cpu.brand_string 2> /dev/null) || cpu=""
 if [ -z "${cpu}" ] && [ -r /proc/cpuinfo ]; then
-  cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1) || cpu=""
+  cpu=$(sed -n '/^model name/{s/^model name[[:space:]]*: //p;q;}' /proc/cpuinfo) || cpu=""
 fi
 echo "hardware: ${platform}, ${cpu:-unknown CPU}"
 echo "reps per case: ${REPS}"
