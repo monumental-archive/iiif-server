@@ -12,6 +12,37 @@ over the surface named in [MAINTENANCE.md](MAINTENANCE.md) — the HTTP API, the
 CLI flags and the container contract. Internal Rust APIs are not covered:
 nothing in this workspace is published to a registry.
 
+## [0.3.2](https://github.com/monumental-archive/iiif-server/compare/v0.3.1...v0.3.2) - 2026-12-11
+
+### Fixed
+
+- lock file maintenance ([#267](https://github.com/monumental-archive/iiif-server/pull/267))
+- update serde_json to 1.0.157 [security] ([#280](https://github.com/monumental-archive/iiif-server/pull/280))
+- update image-webp to 0.2.5 ([#286](https://github.com/monumental-archive/iiif-server/pull/286))
+- update rustls to 0.23.47 ([#288](https://github.com/monumental-archive/iiif-server/pull/288))
+
+### Documentation
+
+- point CLAUDE.md at the org's code standard ([#276](https://github.com/monumental-archive/iiif-server/pull/276))
+
+### CI
+
+- run the tests under cargo-nextest, doctests as test:doc ([#284](https://github.com/monumental-archive/iiif-server/pull/284))
+
+### Dependencies
+
+- update ossf/scorecard-action to v2.6.0 ([#255](https://github.com/monumental-archive/iiif-server/pull/255))
+- update docker/dockerfile to 572cebb ([#258](https://github.com/monumental-archive/iiif-server/pull/258))
+- update github/codeql-action to v4.39.4 ([#259](https://github.com/monumental-archive/iiif-server/pull/259))
+- update eclipse-temurin to f3dd083 ([#260](https://github.com/monumental-archive/iiif-server/pull/260))
+- update github/codeql-action to v4.39.5 ([#269](https://github.com/monumental-archive/iiif-server/pull/269))
+- update cargo-auditable to v0.7.8 ([#270](https://github.com/monumental-archive/iiif-server/pull/270))
+- update conda:libvips to 8.18.8 ([#273](https://github.com/monumental-archive/iiif-server/pull/273))
+- update conda:libvips to 8.19.0 ([#282](https://github.com/monumental-archive/iiif-server/pull/282))
+- update maven to cb4a3b0 ([#287](https://github.com/monumental-archive/iiif-server/pull/287))
+- update eclipse-temurin to 22979b6 ([#291](https://github.com/monumental-archive/iiif-server/pull/291))
+- update alpine to v3.25 ([#292](https://github.com/monumental-archive/iiif-server/pull/292))
+
 ## [0.3.1](https://github.com/monumental-archive/iiif-server/compare/v0.3.0...v0.3.1) - 2026-11-23
 
 ### Changed
