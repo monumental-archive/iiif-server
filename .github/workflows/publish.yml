@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   publish:
-    uses: monumental-archive/.github/.github/workflows/publish.yml@8b04755217f5eb9ace667c6544d02fff52a39639 # v1.83.2
+    uses: monumental-archive/.github/.github/workflows/publish.yml@be19bbf9f65af46581acb09202b916a205df1a7f # v1.83.3
     with:
       # One class. The published artifact is the container image and
       # nothing else: the crates are workspace-internal (`publish =
