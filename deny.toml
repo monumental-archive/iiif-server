@@ -70,6 +70,7 @@ unused = "deny"
 # enumerated from the lockfile (cargo metadata, 2026-07-26). New entries
 # arrive via CI failure -> review -> addition here.
 allow-build-scripts = [
+  "cpufeatures",
   "crc32fast",
   "crossbeam-deque",
   "crossbeam-epoch",
