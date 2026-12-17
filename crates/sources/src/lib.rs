@@ -203,6 +203,12 @@ impl LocalRoot {
 pub fn init_tls() {
     // A second call returns Err(already installed) — fine.
     // A second install (another thread won the race) is fine — same provider.
+    #[expect(
+        deprecated,
+        reason = "ring is the recorded provider choice (docs/spikes/objstore-minio.md); \
+                  rustls 0.23.48 deprecates it for lacking post-quantum key exchange, \
+                  which reopens that decision rather than making it"
+    )]
     drop(ring::default_provider().install_default());
 }
 

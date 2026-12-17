@@ -81,11 +81,9 @@ async fn timed_ranges(
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    // Explicit provider choice (ring), not a silent default — the
-    // outbound-TLS crypto question is an M4 decision on the record.
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .expect("install crypto provider once");
+    // The crate's one explicit provider choice (ring), not a silent
+    // default — the outbound-TLS crypto question is on the record.
+    iiif_sources::init_tls();
     let endpoint = std::env::var("SPIKE_ENDPOINT").expect("SPIKE_ENDPOINT");
     let bucket = std::env::var("SPIKE_BUCKET").expect("SPIKE_BUCKET");
     let object_file = std::env::var("SPIKE_OBJECT").expect("SPIKE_OBJECT");
