@@ -12,11 +12,11 @@
 # leg leaves it only through a line `dropped: <leg> <why>`.
 #
 # band: 2
-# derived: coverage:adopt
+# derived: v0.3.2
 # legs: rust
 #
-# rust measured: 74.1
-rust 72.1
+# rust measured: 75.6
+rust 73.6
 #
 # rust-branches: measured off the gate and held by the Monday audit
 # (#1359), under the same band and the same law.
