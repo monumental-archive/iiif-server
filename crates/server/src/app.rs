@@ -673,7 +673,9 @@ impl ImageFailure {
             Self::Eval(err) => error(StatusCode::BAD_REQUEST, &err.to_string()),
             Self::Codec(err) => codec_error(&err),
             Self::Pipeline(PipelineError::Encode(EncodeError::DimensionsBeyondFormat {
-                ..
+                format: _,
+                width: _,
+                height: _,
             })) => error(StatusCode::BAD_REQUEST, "output too large for this format"),
             Self::Pipeline(err) => error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
         }
