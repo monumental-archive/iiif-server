@@ -518,6 +518,12 @@ where
               gives `error[E0004]: non-exhaustive patterns: `_` not \
               covered`. The lint asks for something the compiler refuses."
 )]
+#[expect(
+    clippy::float_arithmetic,
+    reason = "ITU-T T.871 (JFIF), the full-range BT.601 conversion of YCbCr to \
+              RGB: chroma is stored with 128 as its zero, and its weights \
+              are fractions."
+)]
 fn raster_from_decoded(
     result: DecodingResult,
     colortype: ColorType,
@@ -554,14 +560,11 @@ fn raster_from_decoded(
         // caught exactly this: treating these samples as RGB produced
         // a mean channel error of 89/255 against the libjpeg golden.
         for px in data.as_chunks_mut::<3>().0 {
-            let [luma, blue_chroma, red_chroma] = *px;
-            let y = f64::from(luma);
-            // Chroma is stored with 128 as its zero.
-            let [cb, cr] = [blue_chroma, red_chroma]
-                .map(|chroma| f64::from(i16::from(chroma).saturating_sub(128)));
-            let red = 1.402_f64.mul_add(cr, y);
-            let green = (-0.714_136_f64).mul_add(cr, (-0.344_136_f64).mul_add(cb, y));
-            let blue = 1.772_f64.mul_add(cb, y);
+            let [y, cb, cr] = px.map(f64::from);
+            let red = 1.402_f64.mul_add(cr - 128.0, y);
+            let green =
+                0.714_136_f64.mul_add(-(cr - 128.0), 0.344_136_f64.mul_add(-(cb - 128.0), y));
+            let blue = 1.772_f64.mul_add(cb - 128.0, y);
             *px = [red, green, blue]
                 .map(|value| value.round().clamp(0.0, 255.0).to_u8().unwrap_or(0));
         }
