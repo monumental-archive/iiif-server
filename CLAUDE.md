@@ -104,8 +104,8 @@ changed.
   `Cargo.lock` and `deny.toml`. The root `deny.toml` names
   `libfuzzer-sys` twice for it, its build script and its NCSA licence.
   `lint:fuzz-build` compiles the targets on stable in the gate;
-  `audit:fuzz` runs them under AddressSanitizer on the dated nightly, on
-  the Monday cron.
+  `audit:fuzz` runs them under AddressSanitizer on the dated nightly
+  toolchain, every night (`deep-tests.yml`).
   Each target's corpus is committed under `fuzz/corpus/<target>/`:
   `master_open` links to the image fixtures, and the grammar targets
   hold `seed-NN` files curated from the tests' own literals. A crash
