@@ -219,7 +219,7 @@
   "documentation_architecture_status": "Met",
   "documentation_basics_justification": "README.md (what ships, running it, building it), docs/deployment.md (container, verification, TLS and caching, access control, systemd), MAINTENANCE.md (support policy and versioning) and docs/roadmap.md. https://github.com/monumental-archive/iiif-server/tree/main/docs",
   "documentation_basics_status": "Met",
-  "documentation_current_justification": "Documentation changes in the same pull request as behaviour; lint:docs builds rustdoc with warnings as errors and runs the doc tests in the gate, lint:badges keeps the README badge block derived, and the Monday audit checks link liveness (audit:links, 134 of 134 OK on the last run). https://github.com/monumental-archive/iiif-server/blob/main/mise.toml",
+  "documentation_current_justification": "Documentation changes in the same pull request as behaviour; lint:docs builds rustdoc with warnings as errors and test:doc runs the doc tests, both in the gate, lint:badges keeps the README badge block derived, and the Monday audit checks link liveness (audit:links, 134 of 134 OK on the last run). https://github.com/monumental-archive/iiif-server/blob/main/mise.toml",
   "documentation_current_status": "Met",
   "documentation_interface_justification": "The external interface is the IIIF Image API (specified by iiif.io; the compliance table and endpoints are in README.md), the CLI (serve, check, healthcheck) and the container contract, all documented in README.md and docs/deployment.md; MAINTENANCE.md states which of them semver covers. https://github.com/monumental-archive/iiif-server/blob/main/docs/deployment.md",
   "documentation_interface_status": "Met",

@@ -60,7 +60,7 @@ Set up a clone with the once-per-clone lines in the
   arguments), which nextest does not run
 - `cargo nextest run -p iiif-core --test <name> <filter>` — one test
   file
-- `mise run lint:docs` — rustdoc with warnings as errors, plus doc tests
+- `mise run lint:docs` — rustdoc with warnings as errors
 - `mise run fix` — every write-mode fixer (rustfmt, taplo, shfmt, rumdl)
 - `mise run coverage:check` — the committed `.coverage-floor` ratchet
 - `mise run audit:fuzz` — the sanitized fuzz run (cron; needs the dated
