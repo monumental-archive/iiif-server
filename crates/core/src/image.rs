@@ -483,19 +483,15 @@ impl Raster {
     #[inline]
     pub fn rotate_arbitrary(self, degrees: f64) -> Result<Self, RasterError> {
         match self.layout {
-            Layout::Gray8 => self.turned_by(degrees, Layout::GrayA8, |[gray]| [gray, 255]),
-            Layout::GrayA8 => self.turned_by(degrees, Layout::GrayA8, |[gray, _]| [gray, 255]),
-            Layout::Rgb8 => self.turned_by(degrees, Layout::Rgba8, |[red, green, blue]| {
-                [red, green, blue, 255]
-            }),
-            Layout::Rgba8 => self.turned_by(degrees, Layout::Rgba8, |[red, green, blue, _]| {
-                [red, green, blue, 255]
-            }),
+            Layout::Gray8 => self.turned_by::<1, 2>(degrees, Layout::GrayA8),
+            Layout::GrayA8 => self.turned_by::<2, 2>(degrees, Layout::GrayA8),
+            Layout::Rgb8 => self.turned_by::<3, 4>(degrees, Layout::Rgba8),
+            Layout::Rgba8 => self.turned_by::<4, 4>(degrees, Layout::Rgba8),
         }
     }
 
-    /// [`Self::rotate_arbitrary`] for pixels of `FROM` samples. `opaque`
-    /// makes a sampled pixel one of `layout`, which has `TO` samples.
+    /// [`Self::rotate_arbitrary`] from pixels of `FROM` samples to a canvas
+    /// of `layout`, whose pixels have `TO` samples, the last one alpha.
     ///
     /// # Errors
     ///
@@ -516,15 +512,11 @@ impl Raster {
                   number from 0 to 360, so the canvas and the source position \
                   of each of its pixels are trigonometry."
     )]
-    fn turned_by<const FROM: usize, const TO: usize, F>(
+    fn turned_by<const FROM: usize, const TO: usize>(
         &self,
         degrees: f64,
         layout: Layout,
-        opaque: F,
-    ) -> Result<Self, RasterError>
-    where
-        F: Fn([u8; FROM]) -> [u8; TO],
-    {
+    ) -> Result<Self, RasterError> {
         let (sin, cos) = degrees.to_radians().sin_cos();
         let src_w = f64::from(self.width);
         let src_h = f64::from(self.height);
@@ -567,12 +559,19 @@ impl Raster {
                         "raster holds fewer pixels than it declares".to_owned(),
                     ));
                 };
-                let mut sampled = *top_left;
-                let neighbours = top_right.iter().zip(bottom_left).zip(bottom_right);
-                for (sample, ((&right, &below), &diagonal)) in sampled.iter_mut().zip(neighbours) {
-                    *sample = bilinear([*sample, right, below, diagonal], fx, fy);
+                // The canvas pixel's alpha is set, not sampled, and a source
+                // alpha is left unread: the colours end before it.
+                if let Some((alpha, colours)) = turned.split_last_mut() {
+                    let corners = top_left
+                        .iter()
+                        .zip(top_right)
+                        .zip(bottom_left)
+                        .zip(bottom_right);
+                    for (colour, (((&tl, &tr), &bl), &br)) in colours.iter_mut().zip(corners) {
+                        *colour = bilinear([tl, tr, bl, br], fx, fy);
+                    }
+                    *alpha = 255;
                 }
-                *turned = opaque(sampled);
             }
         }
         Ok(canvas)
