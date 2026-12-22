@@ -16,8 +16,6 @@
     clippy::integer_division_remainder_used,
     clippy::min_ident_chars,
     clippy::missing_panics_doc,
-    clippy::panic,
-    clippy::pattern_type_mismatch,
     clippy::shadow_unrelated,
     clippy::std_instead_of_core,
     reason = "test and example code. A panic IS the failure signal here, so \
@@ -38,7 +36,7 @@ use iiif_core::{
     codec::{Master as _, TiffPyramid},
     eval::evaluate,
     grammar::ImageRequest,
-    image::Raster,
+    image::Layout,
     info::{Info, Limits},
     pipeline,
 };
@@ -113,9 +111,8 @@ fn full_region_decode_matches_pattern() {
     let mut tiff = fixture();
     let raster = tiff.decode_region(0, 0, 0, 1024, 768).unwrap();
     assert_eq!((raster.width(), raster.height()), (1024, 768));
-    let Raster::Rgb8 { data, .. } = &raster else {
-        panic!("fixture is RGB")
-    };
+    assert_eq!(raster.layout(), Layout::Rgb8, "fixture is RGB");
+    let data = raster.data();
     // Spot-check pixels across tile boundaries.
     for (x, y) in [
         (0, 0),
@@ -140,9 +137,8 @@ fn sub_tile_region_decode_is_exact() {
     // A region straddling four tiles: (200..520, 200..460).
     let raster = tiff.decode_region(0, 200, 200, 320, 260).unwrap();
     assert_eq!((raster.width(), raster.height()), (320, 260));
-    let Raster::Rgb8 { data, .. } = &raster else {
-        panic!("fixture is RGB")
-    };
+    assert_eq!(raster.layout(), Layout::Rgb8, "fixture is RGB");
+    let data = raster.data();
     for (rx, ry) in [(0, 0), (319, 259), (56, 56), (57, 57), (200, 100)] {
         let off = ((ry * 320 + rx) * 3) as usize;
         assert_eq!(

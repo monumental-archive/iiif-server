@@ -21,10 +21,16 @@
           code backwards."
 )]
 
+extern crate alloc;
+
+use alloc::borrow::Cow;
 use core::{error::Error, fmt};
 use std::io;
 
-use crate::{grammar::Format, image::Raster};
+use crate::{
+    grammar::Format,
+    image::{Layout, Raster},
+};
 
 /// Encoder failure. Client-caused cases (dimensions beyond a format's
 /// limits) are 400s; the rest are internal.
@@ -112,6 +118,16 @@ pub fn encode(raster: &Raster, format: Format) -> Result<Vec<u8>, EncodeError> {
     }
 }
 
+/// The raster with any alpha composited over white, for the formats that
+/// are opaque. One that is already opaque is lent, not copied.
+fn opaque(raster: &Raster) -> Cow<'_, Raster> {
+    if raster.layout().has_alpha() {
+        Cow::Owned(raster.clone().flatten_over_white())
+    } else {
+        Cow::Borrowed(raster)
+    }
+}
+
 /// Encode as an uncompressed TIFF.
 ///
 /// Alpha is flattened over white first: this writer emits opaque colour
@@ -125,32 +141,22 @@ pub fn encode(raster: &Raster, format: Format) -> Result<Vec<u8>, EncodeError> {
 fn encode_tiff(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
     use tiff::encoder::{TiffEncoder, colortype};
     // Keep TIFF output opaque: alpha flattens over white.
-    let flattened = raster.clone().flatten_over_white();
+    let flattened = opaque(raster);
     let mut cursor = io::Cursor::new(Vec::new());
     {
         let mut encoder =
             TiffEncoder::new(&mut cursor).map_err(|err| EncodeError::Internal(err.to_string()))?;
-        match &flattened {
-            Raster::Gray8 {
-                width,
-                height,
-                data,
-            } => encoder
-                .write_image::<colortype::Gray8>(*width, *height, data)
-                .map_err(|err| EncodeError::Internal(err.to_string()))?,
-            Raster::Rgb8 {
-                width,
-                height,
-                data,
-            } => encoder
-                .write_image::<colortype::RGB8>(*width, *height, data)
-                .map_err(|err| EncodeError::Internal(err.to_string()))?,
-            Raster::GrayA8 { .. } | Raster::Rgba8 { .. } => {
+        let (width, height, data) = (flattened.width(), flattened.height(), flattened.data());
+        match flattened.layout() {
+            Layout::Gray8 => encoder.write_image::<colortype::Gray8>(width, height, data),
+            Layout::Rgb8 => encoder.write_image::<colortype::RGB8>(width, height, data),
+            Layout::GrayA8 | Layout::Rgba8 => {
                 return Err(EncodeError::Internal(
                     "alpha survived flattening".to_owned(),
                 ));
             }
         }
+        .map_err(|err| EncodeError::Internal(err.to_string()))?;
     }
     Ok(cursor.into_inner())
 }
@@ -168,7 +174,7 @@ fn encode_tiff(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
 fn encode_gif(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
     // GIF is palettized and opaque here: flatten, then let the encoder
     // quantize (it switches to NeuQuant beyond 256 distinct colors).
-    let flattened = raster.clone().flatten_over_white();
+    let flattened = opaque(raster);
     let narrowed_width = u16::try_from(flattened.width());
     let narrowed_height = u16::try_from(flattened.height());
     let (Ok(width), Ok(height)) = (narrowed_width, narrowed_height) else {
@@ -179,16 +185,17 @@ fn encode_gif(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
         });
     };
     let rgb;
-    let pixels = match &flattened {
-        Raster::Rgb8 { data, .. } => data,
-        Raster::Gray8 { data, .. } => {
-            rgb = data
+    let pixels = match flattened.layout() {
+        Layout::Rgb8 => flattened.data(),
+        Layout::Gray8 => {
+            rgb = flattened
+                .data()
                 .iter()
                 .flat_map(|&px| [px, px, px])
                 .collect::<Vec<u8>>();
-            &rgb
+            rgb.as_slice()
         }
-        Raster::GrayA8 { .. } | Raster::Rgba8 { .. } => {
+        Layout::GrayA8 | Layout::Rgba8 => {
             return Err(EncodeError::Internal(
                 "alpha survived flattening".to_owned(),
             ));
@@ -220,11 +227,11 @@ fn encode_webp(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
     // table (lossy webp would require C libwebp).
     let mut out = Vec::new();
     let encoder = image_webp::WebPEncoder::new(io::Cursor::new(&mut out));
-    let color = match raster {
-        Raster::Gray8 { .. } => image_webp::ColorType::L8,
-        Raster::GrayA8 { .. } => image_webp::ColorType::La8,
-        Raster::Rgb8 { .. } => image_webp::ColorType::Rgb8,
-        Raster::Rgba8 { .. } => image_webp::ColorType::Rgba8,
+    let color = match raster.layout() {
+        Layout::Gray8 => image_webp::ColorType::L8,
+        Layout::GrayA8 => image_webp::ColorType::La8,
+        Layout::Rgb8 => image_webp::ColorType::Rgb8,
+        Layout::Rgba8 => image_webp::ColorType::Rgba8,
     };
     encoder
         .encode(raster.data(), raster.width(), raster.height(), color)
@@ -243,18 +250,18 @@ fn encode_webp(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
 /// codestream writer fails.
 fn encode_jp2(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
     // Reversible 5/3 lossless codestream, wrapped as a JP2 file.
-    let flattened = raster.clone().flatten_over_white();
-    let (components, data) = match &flattened {
-        Raster::Gray8 { data, .. } => (1_u16, data),
-        Raster::Rgb8 { data, .. } => (3_u16, data),
-        Raster::GrayA8 { .. } | Raster::Rgba8 { .. } => {
+    let flattened = opaque(raster);
+    let components = match flattened.layout() {
+        Layout::Gray8 => 1_u16,
+        Layout::Rgb8 => 3_u16,
+        Layout::GrayA8 | Layout::Rgba8 => {
             return Err(EncodeError::Internal(
                 "alpha survived flattening".to_owned(),
             ));
         }
     };
     let samples = j2k::J2kLosslessSamples {
-        data,
+        data: flattened.data(),
         width: flattened.width(),
         height: flattened.height(),
         components,
@@ -287,12 +294,12 @@ fn encode_jp2(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
 /// Whatever [`encode_jpeg`] returns, since the embedded image is produced
 /// by it.
 fn encode_pdf(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
-    let flattened = raster.clone().flatten_over_white();
+    let flattened = opaque(raster);
     let jpeg = encode_jpeg(&flattened)?;
     let (width, height) = (flattened.width(), flattened.height());
-    let colorspace = match &flattened {
-        Raster::Gray8 { .. } => "/DeviceGray",
-        Raster::Rgb8 { .. } | Raster::GrayA8 { .. } | Raster::Rgba8 { .. } => "/DeviceRGB",
+    let colorspace = match flattened.layout() {
+        Layout::Gray8 => "/DeviceGray",
+        Layout::Rgb8 | Layout::GrayA8 | Layout::Rgba8 => "/DeviceRGB",
     };
     let content = format!(
         "q
@@ -407,37 +414,30 @@ startxref
 /// [`EncodeError::Internal`] if the encoder rejects the raster.
 fn encode_jpeg(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
     // JPEG is opaque: flatten any alpha over white first.
-    let owned;
-    let opaque_raster = match raster {
-        Raster::GrayA8 { .. } | Raster::Rgba8 { .. } => {
-            owned = raster.clone().flatten_over_white();
-            &owned
-        }
-        opaque @ (Raster::Gray8 { .. } | Raster::Rgb8 { .. }) => opaque,
-    };
-    let narrowed_width = u16::try_from(opaque_raster.width());
-    let narrowed_height = u16::try_from(opaque_raster.height());
+    let flattened = opaque(raster);
+    let narrowed_width = u16::try_from(flattened.width());
+    let narrowed_height = u16::try_from(flattened.height());
     let (Ok(width), Ok(height)) = (narrowed_width, narrowed_height) else {
         return Err(EncodeError::DimensionsBeyondFormat {
             format: Format::Jpg,
-            width: opaque_raster.width(),
-            height: opaque_raster.height(),
+            width: flattened.width(),
+            height: flattened.height(),
         });
     };
     let mut out = Vec::new();
     let encoder = jpeg_encoder::Encoder::new(&mut out, JPEG_QUALITY);
-    let color = match opaque_raster {
-        Raster::Gray8 { .. } => jpeg_encoder::ColorType::Luma,
-        Raster::Rgb8 { .. } => jpeg_encoder::ColorType::Rgb,
+    let color = match flattened.layout() {
+        Layout::Gray8 => jpeg_encoder::ColorType::Luma,
+        Layout::Rgb8 => jpeg_encoder::ColorType::Rgb,
         // Unreachable after flattening; keep the match total.
-        Raster::GrayA8 { .. } | Raster::Rgba8 { .. } => {
+        Layout::GrayA8 | Layout::Rgba8 => {
             return Err(EncodeError::Internal(
                 "alpha survived flattening".to_owned(),
             ));
         }
     };
     encoder
-        .encode(opaque_raster.data(), width, height, color)
+        .encode(flattened.data(), width, height, color)
         .map_err(|err| EncodeError::Internal(err.to_string()))?;
     Ok(out)
 }
@@ -455,11 +455,11 @@ fn encode_png(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
     let mut out = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut out, raster.width(), raster.height());
-        encoder.set_color(match raster {
-            Raster::Gray8 { .. } => png::ColorType::Grayscale,
-            Raster::Rgb8 { .. } => png::ColorType::Rgb,
-            Raster::GrayA8 { .. } => png::ColorType::GrayscaleAlpha,
-            Raster::Rgba8 { .. } => png::ColorType::Rgba,
+        encoder.set_color(match raster.layout() {
+            Layout::Gray8 => png::ColorType::Grayscale,
+            Layout::Rgb8 => png::ColorType::Rgb,
+            Layout::GrayA8 => png::ColorType::GrayscaleAlpha,
+            Layout::Rgba8 => png::ColorType::Rgba,
         });
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder

@@ -189,3 +189,47 @@ fn declared_dimension_bomb_is_rejected_before_allocating() {
     assert!(message.contains("ceiling"), "got: {message}");
     assert!(message.contains("pyramidal"), "advice missing: {message}");
 }
+
+/// A one-tile RGB TIFF, 16×16, with its samples stored as separate
+/// planes: three tiles of one channel each.
+fn planar_rgb_tiff() -> Vec<u8> {
+    use tiff::{encoder::TiffEncoder, tags::Tag};
+    let mut file = Cursor::new(Vec::new());
+    let mut encoder = TiffEncoder::new(&mut file).unwrap();
+    let mut directory = encoder.image_directory().unwrap();
+    let planes = [10_u8, 20, 30].map(|value| {
+        let offset = directory.write_data(&[value; 256][..]).unwrap();
+        u32::try_from(offset).unwrap()
+    });
+    for (tag, value) in [
+        (Tag::ImageWidth, 16_u16),
+        (Tag::ImageLength, 16),
+        (Tag::Compression, 1),
+        (Tag::PhotometricInterpretation, 2),
+        (Tag::SamplesPerPixel, 3),
+        (Tag::PlanarConfiguration, 2),
+        (Tag::TileWidth, 16),
+        (Tag::TileLength, 16),
+    ] {
+        directory.write_tag(tag, value).unwrap();
+    }
+    directory
+        .write_tag(Tag::BitsPerSample, &[8_u16; 3][..])
+        .unwrap();
+    directory.write_tag(Tag::TileOffsets, &planes[..]).unwrap();
+    directory
+        .write_tag(Tag::TileByteCounts, &[256_u32; 3][..])
+        .unwrap();
+    directory.finish().unwrap();
+    file.into_inner()
+}
+
+#[test]
+fn a_tile_shorter_than_its_layout_is_refused() {
+    // One plane is a third of the samples an RGB tile needs.
+    let mut master = open_master(Cursor::new(planar_rgb_tiff())).expect("opens");
+    let request = ImageRequest::parse("full/max/0/default.png").unwrap();
+    let plan = evaluate(&request, 16, 16, LIMITS).unwrap();
+    let refusal = pipeline::execute(master.as_mut(), &plan).unwrap_err();
+    assert_eq!(refusal.to_string(), "corrupt master: short tile data");
+}

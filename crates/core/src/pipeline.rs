@@ -28,7 +28,7 @@ use crate::{
     encode::{EncodeError, encode},
     eval::Plan,
     grammar::Quality,
-    image::{Raster, RasterError},
+    image::{Layout, Raster, RasterError},
 };
 
 /// Pipeline failure, split by who caused it.
@@ -150,43 +150,21 @@ pub fn execute(source: &mut dyn Master, plan: &Plan) -> Result<Vec<u8>, Pipeline
 ///
 /// # Errors
 ///
-/// [`PipelineError::Internal`] if the resampler rejects the buffer or
+/// [`PipelineError::Resize`] if the resampler rejects the buffer or
 /// the target dimensions.
 fn resize(raster: Raster, out_w: u32, out_h: u32) -> Result<Raster, PipelineError> {
     if raster.width() == out_w && raster.height() == out_h {
         return Ok(raster);
     }
-    let pixel_type = match &raster {
-        Raster::Gray8 { .. } => fir::PixelType::U8,
-        Raster::GrayA8 { .. } => fir::PixelType::U8x2,
-        Raster::Rgb8 { .. } => fir::PixelType::U8x3,
-        Raster::Rgba8 { .. } => fir::PixelType::U8x4,
+    let pixel_type = match raster.layout() {
+        Layout::Gray8 => fir::PixelType::U8,
+        Layout::GrayA8 => fir::PixelType::U8x2,
+        Layout::Rgb8 => fir::PixelType::U8x3,
+        Layout::Rgba8 => fir::PixelType::U8x4,
     };
-    let channels = raster.channels();
-    let (width, height, data) = match raster {
-        Raster::Gray8 {
-            width,
-            height,
-            data,
-        }
-        | Raster::Rgb8 {
-            width,
-            height,
-            data,
-        }
-        | Raster::GrayA8 {
-            width,
-            height,
-            data,
-        }
-        | Raster::Rgba8 {
-            width,
-            height,
-            data,
-        } => (width, height, data),
-    };
-    let src = fir::images::Image::from_vec_u8(width, height, data, pixel_type)
-        .map_err(|err| PipelineError::Resize(err.to_string()))?;
+    let src =
+        fir::images::ImageRef::new(raster.width(), raster.height(), raster.data(), pixel_type)
+            .map_err(|err| PipelineError::Resize(err.to_string()))?;
     let mut dst = fir::images::Image::new(out_w, out_h, pixel_type);
     let mut resizer = fir::Resizer::new();
     let options = fir::ResizeOptions::new()
@@ -194,27 +172,5 @@ fn resize(raster: Raster, out_w: u32, out_h: u32) -> Result<Raster, PipelineErro
     resizer
         .resize(&src, &mut dst, &options)
         .map_err(|err| PipelineError::Resize(err.to_string()))?;
-    let resampled = dst.into_vec();
-    Ok(match channels {
-        1 => Raster::Gray8 {
-            width: out_w,
-            height: out_h,
-            data: resampled,
-        },
-        2 => Raster::GrayA8 {
-            width: out_w,
-            height: out_h,
-            data: resampled,
-        },
-        3 => Raster::Rgb8 {
-            width: out_w,
-            height: out_h,
-            data: resampled,
-        },
-        _ => Raster::Rgba8 {
-            width: out_w,
-            height: out_h,
-            data: resampled,
-        },
-    })
+    Ok(Raster::new(out_w, out_h, raster.layout(), dst.into_vec()))
 }
