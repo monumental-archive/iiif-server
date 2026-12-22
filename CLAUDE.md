@@ -100,7 +100,7 @@ changed.
   wildcard bans, reasoned skips for duplicate versions. `deny.toml` is
   repo content — its skips describe this tree.
 - The fuzz harness (`fuzz/`) is a member of the workspace: it inherits
-  the edition, the minimum Rust and the lints, and shares the one
+  the edition and the lints, and shares the one
   `Cargo.lock` and `deny.toml`. The root `deny.toml` names
   `libfuzzer-sys` twice for it, its build script and its NCSA licence.
   `lint:fuzz-build` compiles the targets on stable in the gate;

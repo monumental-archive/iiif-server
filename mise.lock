@@ -233,7 +233,3 @@ backend = "core:rust"
 
 [tools.rust.options]
 components = "llvm-tools,rust-src"
-
-[[tools.rust]]
-version = "1.97.0"
-backend = "core:rust"

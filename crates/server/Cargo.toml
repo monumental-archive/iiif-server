@@ -3,7 +3,6 @@ name = "iiif-server"
 description = "The server binary: hyper 1.x directly on tokio, no web framework."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 

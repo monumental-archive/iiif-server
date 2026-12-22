@@ -107,8 +107,9 @@ methodology and including where the incumbent wins — is in
 
 ## Building and developing
 
-Toolchain is pinned with [mise](https://mise.jdx.dev); the minimum Rust
-version is the `rust-version` in [Cargo.toml](Cargo.toml).
+Toolchain is pinned with [mise](https://mise.jdx.dev): build with the
+stable Rust [mise.toml](mise.toml) names. No crate here is published, so
+none promises to build on an older one.
 CI, linters and release machinery are the organisation's, consumed from
 [monumental-archive/.github](https://github.com/monumental-archive/.github)
 — this repository carries a six-line gate caller and nothing else.
