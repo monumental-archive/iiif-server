@@ -3,7 +3,6 @@ name = "iiif-core"
 description = "Pure library: IIIF URL grammar, image pipeline, info.json, codec traits. No I/O in the grammar layer."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
@@ -16,8 +15,7 @@ tiff = "0.11"
 zune-jpeg = "0.5"
 png = "0.18"
 # 0.15.0 floor: the release our region decodes are measured on, about
-# three times as fast as 0.8.1 at native size (issue #306). It also
-# sets the workspace's rust-version.
+# three times as fast as 0.8.1 at native size (issue #306).
 j2k = "0.15.0"
 # Pin-forever class (pure compute, no hostile bytes)
 num-traits = "0.2"

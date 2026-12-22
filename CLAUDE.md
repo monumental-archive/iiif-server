@@ -67,8 +67,12 @@ Set up a clone with the once-per-clone lines in the
 - `mise run coverage:check` — the committed `.coverage-floor` ratchet
 - `mise run audit:fuzz` — the sanitized fuzz run (cron; needs the dated
   nightly pinned in `mise.toml`)
-- `mise run audit:iiif-validate` — the official IIIF validators against a
-  built image
+- `cargo nextest run -p iiif-server --test conformance` — the official
+  IIIF validators against the built server, as the gate runs them; they
+  need the mise tools (`uv`, `conda:libmagic`)
+- `mise run audit:iiif-validate` — the same validators against the
+  published image of the current release (cron), or against
+  `IMAGE=<ref>`
 - `mise run audit:deny` / `audit:links` — advisory feed, link liveness
 
 Nothing is fingerprinted any more: the gate is cheap enough to run whole,
@@ -96,12 +100,12 @@ changed.
   wildcard bans, reasoned skips for duplicate versions. `deny.toml` is
   repo content — its skips describe this tree.
 - The fuzz harness (`fuzz/`) is a member of the workspace: it inherits
-  the edition, the minimum Rust and the lints, and shares the one
+  the edition and the lints, and shares the one
   `Cargo.lock` and `deny.toml`. The root `deny.toml` names
   `libfuzzer-sys` twice for it, its build script and its NCSA licence.
   `lint:fuzz-build` compiles the targets on stable in the gate;
-  `audit:fuzz` runs them under AddressSanitizer on the dated nightly, on
-  the Monday cron.
+  `audit:fuzz` runs them under AddressSanitizer on the dated nightly
+  toolchain, every night (`deep-tests.yml`).
   Each target's corpus is committed under `fuzz/corpus/<target>/`:
   `master_open` links to the image fixtures, and the grammar targets
   hold `seed-NN` files curated from the tests' own literals. A crash
@@ -113,7 +117,9 @@ changed.
   than from here: the tags are what `reuse` parses, so a document that
   spells them out becomes a file making its own licence declaration.
   Every other file type is covered by the blanket entry in `REUSE.toml`
-  and needs nothing; `lint:reuse` proves it.
+  and needs nothing; `lint:reuse` proves it. A fixture that is another
+  project's work has its own entry there and its source in
+  `tests/fixtures/PROVENANCE.md`.
 - **The Dockerfile does not compile anything.** The binary is built by
   the oci-image class from the `binary-crate: crates/server`
   declaration in the publish stub, in the mise-pinned toolchain, and
@@ -155,8 +161,16 @@ Three product crates:
   Retry-After backpressure, `/healthz` and Prometheus `/metrics`, and the
   CLI (`serve`, `check`, `healthcheck`).
 
+A fourth, `crates/harness` (iiif-harness), is test tooling and never
+shipped: it runs the official IIIF validators, from the locked project in
+`tools/iiif-validator/`, against a running server or a container image.
+Validator tests that are broken in the validator itself are expected to
+fail, by name, and the match is exact: one that starts to pass is red
+until its entry is deleted.
+
 Correctness is enforced three ways and new work should slot into them:
-the official IIIF validators against the built image, golden/differential
+the official IIIF validators against the built server in the gate and the
+published image on the cron, golden/differential
 tests pinning pixels against libvips/libjpeg/OpenJPEG (masters are
 generated, gitignored, digest-verified — `scripts/gen_fixtures.sh`), and
 property tests over the grammar. Correctness fixes want a failing test

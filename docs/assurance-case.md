@@ -85,10 +85,13 @@ manager and nothing to pivot into.
 
 **Publish boundary.** What CI builds versus what a consumer pulls. The
 publish workflow proves these identical before anything signs them: the
-image is pushed, pulled back by digest, smoke-tested, and run against the
-official IIIF validators, and only then signed and attested. Attestation
-happens last and only on proof, because Sigstore is append-only and a
-wrong attestation is permanent.
+image is pushed, pulled back by digest and smoke-tested, and only then
+signed and attested. Attestation happens last and only on proof, because
+Sigstore is append-only and a wrong attestation is permanent. The
+official IIIF validators run on both sides of this boundary and not in
+it: the gate runs them against the server built from every pull request,
+and the Monday audit runs them against the published image of the current
+release.
 
 ## Secure design principles
 
@@ -135,9 +138,9 @@ fails audit destroys the credibility of the claims that are true.
 | Weakness class | Countermeasure | Evidence |
 | --- | --- | --- |
 | Memory corruption (CWE-119 family) | `unsafe_code = "forbid"` workspace-wide; every decoder is pure Rust including JPEG 2000/HTJ2K | `Cargo.toml`; the dependency doctrine in design-spec.md |
-| Crash, hang or panic on hostile input | Four `cargo-fuzz` targets — `url_grammar`, `v2_grammar`, `identifier`, `master_open` — compile in the gate on every commit (`lint:fuzz-build`, `--locked`) and run for 300 s each under AddressSanitizer on the Monday deep-tests run (`audit:fuzz`) | `fuzz/fuzz_targets/`, `mise.toml`, `ci.yml`, `deep-tests.yml` |
+| Crash, hang or panic on hostile input | Four `cargo-fuzz` targets — `url_grammar`, `v2_grammar`, `identifier`, `master_open` — compile in the gate on every commit (`lint:fuzz-build`, `--locked`) and run under AddressSanitizer on the nightly deep-tests run (`audit:fuzz`) | `fuzz/fuzz_targets/`, `mise.toml`, `ci.yml`, `deep-tests.yml` |
 | Parser differentials between the two API versions | One grammar, one typed request; v2.1 translates rather than re-parses; property tests over round-trip and canonicalization | `grammar.rs`, `v2.rs` |
-| Spec-conformance drift presenting as a security bug | Official IIIF validators (3.0 and 2.1, level 2) run against the published image, by digest, on the Monday own-audits run (`audit:iiif-validate`, collected with the repository's other `audit:*` tasks) and on demand; they do not run on pull requests or in the publish path | `mise.toml`, `scripts/validate_image.sh`, `own-audits.yml` |
+| Spec-conformance drift presenting as a security bug | Official IIIF validators (3.0 and 2.1, every level), from a hash-locked project, run in the gate against the server built from every pull request, and on the Monday own-audits run against the published image of the current release (`audit:iiif-validate`); a run passes only when the tests that fail are exactly those listed as broken in the validator itself; they do not run in the publish path | `crates/server/tests/conformance.rs`, `crates/harness/src/validator.rs`, `tools/iiif-validator/uv.lock`, `mise.toml`, `own-audits.yml` |
 | Path traversal / identifier confusion | Dedicated resolution layer with its own fuzz target | `ident.rs`, `fuzz/fuzz_targets/identifier.rs` |
 | Decompression bombs and unbounded work | Published `maxWidth`/`maxHeight`/`maxArea`, bomb guards, bounded decode pool with 503 + `Retry-After` | `info.rs`, `app.rs` |
 | Known-vulnerable dependencies | cargo-deny against the RustSec advisory feed weekly on the Monday dependencies run (`audit:deny`); dependency review on every PR; Renovate for updates; Trivy scans the published image for vulnerabilities, report-only, in the publish path | `deny.toml`, `dependencies.yml`, `dependency-review.yml`, `publish.yml` |
