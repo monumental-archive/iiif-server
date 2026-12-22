@@ -134,7 +134,7 @@ copied into this repository.
 
 ## Architecture
 
-Three workspace crates:
+Three product crates:
 
 - **`crates/core` (iiif-core)** — everything spec-shaped and
   pixel-shaped: URL grammar parsing/printing
