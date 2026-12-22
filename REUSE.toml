@@ -7,8 +7,8 @@
 # binary fixtures) or would be made worse by one.
 #
 # Not Covered Files, and so deliberately absent: LICENSES/, the root LICENSE,
-# .git/, anything gitignored (the generated fixture masters under
-# tests/fixtures/generated/ among them), and this file.
+# .git/, anything gitignored (the benchmark and validator scripts'
+# downloads and masters under tests/fixtures/generated/ among them), and this file.
 #
 # The licence text lives in LICENSES/AGPL-3.0-only.txt, which is a byte-exact
 # copy of the root LICENSE. Both are kept: LICENSES/ is what REUSE tooling

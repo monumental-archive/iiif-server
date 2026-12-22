@@ -34,7 +34,7 @@ ojph() {
   mise --cd "${root_dir}/tools/fixtures" exec 'conda:openjph@0.30.1' -- ojph_compress "$@"
 }
 
-# Smooth photographic-ish pattern (same family as the spike fixtures):
+# Smooth photographic-ish pattern (same family as the jp2_* fixtures):
 # JPEG/wavelet-friendly entropy, position-identifiable content.
 pattern() { # pattern WIDTH HEIGHT OUT.ppm
   uv run --quiet --with numpy python - "$1" "$2" "$3" << 'EOF'

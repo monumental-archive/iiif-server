@@ -157,10 +157,11 @@ Three product crates:
 
 Correctness is enforced three ways and new work should slot into them:
 the official IIIF validators against the built image, golden/differential
-tests pinning pixels against libvips/libjpeg/OpenJPEG (masters are
-generated, gitignored, digest-verified — `scripts/gen_fixtures.sh`), and
-property tests over the grammar. Correctness fixes want a failing test
-first.
+tests pinning pixels against libvips/libjpeg/OpenJPEG (masters
+and goldens are committed under `tests/fixtures/`, and
+[PROVENANCE.md](tests/fixtures/PROVENANCE.md) records how each was
+made), and property tests over the grammar. Correctness fixes want a
+failing test first.
 
 Performance-sensitive decode paths (notably JPEG 2000 via the `j2k`
 crate) have benchmark harnesses under `tools/bench/` and

@@ -1,18 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Generated masters and the golden decodes they are compared with.
+//! Committed masters and the golden decodes they are compared with.
 
 use core::{error::Error, str};
 use std::{fs, path::PathBuf};
 
 use num_traits::cast::ToPrimitive as _;
 
-/// The path of a file the `scripts/gen_spike*.sh` scripts write.
+/// The path of a file of `tests/fixtures`.
 #[must_use]
-pub(crate) fn generated(name: &str) -> PathBuf {
+pub(crate) fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/generated")
+        .join("../../tests/fixtures")
         .join(name)
 }
 
@@ -23,7 +23,7 @@ pub(crate) fn generated(name: &str) -> PathBuf {
 ///
 /// The file cannot be read, or ends inside its header.
 pub(crate) fn read_ppm(name: &str) -> Result<([String; 4], Vec<u8>), Box<dyn Error>> {
-    let data = fs::read(generated(name))?;
+    let data = fs::read(fixture_path(name))?;
     let (header, samples) = split_header(&data).ok_or("a PPM header has four fields")?;
     Ok((header.map(str::to_owned), samples.to_vec()))
 }

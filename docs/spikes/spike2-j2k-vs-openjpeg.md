@@ -9,6 +9,8 @@ unexercised.**
 
 ## Method
 
+The method below last existed in the tree at commit `b845e6c`.
+
 `scripts/gen_spike2.sh` builds an 8192×8192 smooth deterministic master
 (numpy), encodes with `opj_compress` (1024px tiles, 6 resolution levels)
 as reversible 5/3 lossless and irreversible 9/7 at 20:1, plus a 4096²
