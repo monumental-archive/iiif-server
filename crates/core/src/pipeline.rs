@@ -109,6 +109,11 @@ impl From<RasterError> for PipelineError {
     reason = "selects the quarter-turn fast path; degrees are `0..=360` \
               by the grammar, so the operand cannot be negative."
 )]
+#[expect(
+    clippy::float_arithmetic,
+    reason = "Image API 3.0 §4.2, Size, and §4.3, Rotation: the scale from region \
+              to output is a ratio, and degrees are a floating point number."
+)]
 pub fn execute(source: &mut dyn Master, plan: &Plan) -> Result<Vec<u8>, PipelineError> {
     // 1. Decode the crop with enough detail for the output scale; the codec picks
     //    its own cheapest path (pyramid level, reduced- resolution wavelet decode,
@@ -135,7 +140,7 @@ pub fn execute(source: &mut dyn Master, plan: &Plan) -> Result<Vec<u8>, Pipeline
     } else if plan.degrees % 90.0_f64 == 0.0_f64 {
         recoloured.rotate_quarters((plan.degrees / 90.0_f64).to_u8().unwrap_or(0))
     } else {
-        recoloured.rotate_arbitrary(plan.degrees)
+        recoloured.rotate_arbitrary(plan.degrees)?
     };
 
     // 5. Encode.

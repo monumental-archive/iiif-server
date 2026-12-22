@@ -26,6 +26,7 @@ use num_traits::cast::ToPrimitive as _;
 
 use crate::{
     grammar::{Format, ImageRequest, Quality, Region, Rotation, Size, SizeKind},
+    image::pixel_count,
     info::Limits,
 };
 
@@ -40,6 +41,24 @@ fn round_u32(value: f64) -> u32 {
 /// Floor variant of [`round_u32`].
 fn floor_u32(value: f64) -> u32 {
     value.floor().to_u32().unwrap_or(u32::MAX)
+}
+
+/// `percent` of `length` pixels, to the nearest pixel.
+#[expect(
+    clippy::float_arithmetic,
+    reason = "Image API 3.0 §4.1, Region, and §4.2, Size: the values of `pct:` \
+              are percentages, written as floating point numbers."
+)]
+fn percent_of(percent: f64, length: u32) -> u32 {
+    round_u32(percent / 100.0_f64 * f64::from(length))
+}
+
+/// `length` pixels from `start`, cut at the image's edge, or `None` when
+/// `start` is already past it.
+fn clipped(start: u32, length: u32, full: u32) -> Option<u32> {
+    full.checked_sub(start)
+        .filter(|&room| room > 0)
+        .map(|room| length.min(room))
 }
 
 /// The extracted region in full-resolution pixel coordinates, already
@@ -167,6 +186,11 @@ impl Error for EvalError {}
               grammar, so `% 360.0` folds the single wrap-around value \
               and cannot see a negative operand."
 )]
+#[expect(
+    clippy::float_arithmetic,
+    reason = "Image API 3.0 §4.3, Rotation: degrees are a floating point \
+              number, and 360 is the same turn as 0."
+)]
 pub fn evaluate(
     request: &ImageRequest,
     full_w: u32,
@@ -178,10 +202,7 @@ pub fn evaluate(
     if out_w == 0 || out_h == 0 {
         return Err(EvalError::BelowOnePixel);
     }
-    if out_w > limits.width
-        || out_h > limits.height
-        || u64::from(out_w) * u64::from(out_h) > limits.area
-    {
+    if out_w > limits.width || out_h > limits.height || pixel_count(out_w, out_h) > limits.area {
         return Err(EvalError::ExceedsLimits);
     }
     Ok(Plan {
@@ -214,6 +235,17 @@ pub fn evaluate(
               picks and stays consistent."
 )]
 fn resolve_region(region: Region, full_w: u32, full_h: u32) -> Result<CropRect, EvalError> {
+    let clip_region = |x: u32, y: u32, width: u32, height: u32| {
+        clipped(x, width, full_w)
+            .zip(clipped(y, height, full_h))
+            .map(|(clipped_w, clipped_h)| CropRect {
+                x,
+                y,
+                width: clipped_w,
+                height: clipped_h,
+            })
+            .ok_or(EvalError::RegionOutOfBounds)
+    };
     match region {
         Region::Full => Ok(CropRect {
             x: 0,
@@ -224,8 +256,8 @@ fn resolve_region(region: Region, full_w: u32, full_h: u32) -> Result<CropRect, 
         Region::Square => {
             let side = full_w.min(full_h);
             Ok(CropRect {
-                x: (full_w - side) / 2,
-                y: (full_h - side) / 2,
+                x: full_w.saturating_sub(side) / 2,
+                y: full_h.saturating_sub(side) / 2,
                 width: side,
                 height: side,
             })
@@ -235,39 +267,19 @@ fn resolve_region(region: Region, full_w: u32, full_h: u32) -> Result<CropRect, 
             y,
             width,
             height,
-        } => {
-            if x >= full_w || y >= full_h {
-                return Err(EvalError::RegionOutOfBounds);
-            }
-            Ok(CropRect {
-                x,
-                y,
-                width: width.min(full_w - x),
-                height: height.min(full_h - y),
-            })
-        }
+        } => clip_region(x, y, width, height),
         Region::Percent {
             x,
             y,
             width,
             height,
         } => {
-            let px = round_u32(x / 100.0 * f64::from(full_w));
-            let py = round_u32(y / 100.0 * f64::from(full_h));
-            if px >= full_w || py >= full_h {
-                return Err(EvalError::RegionOutOfBounds);
-            }
-            let pw = round_u32(width / 100.0 * f64::from(full_w));
-            let ph = round_u32(height / 100.0 * f64::from(full_h));
+            let pw = percent_of(width, full_w);
+            let ph = percent_of(height, full_h);
             if pw == 0 || ph == 0 {
                 return Err(EvalError::RegionOutOfBounds);
             }
-            Ok(CropRect {
-                x: px,
-                y: py,
-                width: pw.min(full_w - px),
-                height: ph.min(full_h - py),
-            })
+            clip_region(percent_of(x, full_w), percent_of(y, full_h), pw, ph)
         }
     }
 }
@@ -279,9 +291,14 @@ fn resolve_region(region: Region, full_w: u32, full_h: u32) -> Result<CropRect, 
 ///
 /// # Errors
 ///
-/// [`EvalError::UpscalingNotAllowed`] when the request would enlarge
-/// without the `^` flag, and [`EvalError::SizeOutOfRange`] when the
-/// result would be below one pixel or beyond the published limits.
+/// [`EvalError::UpscaleWithoutFlag`] when the request would enlarge
+/// without the `^` flag. A result below one pixel or beyond the published
+/// limits is [`evaluate`]'s to refuse.
+#[expect(
+    clippy::float_arithmetic,
+    reason = "Image API 3.0 §4.2, Size: every form that keeps the aspect ratio \
+              scales both sides by one ratio, which is rarely whole."
+)]
 fn resolve_size(
     size: Size,
     region_w: u32,
@@ -314,10 +331,7 @@ fn resolve_size(
             let scale = f64::from(height) / rh;
             (round_u32(rw * scale), height)
         }
-        SizeKind::Percent(pct) => {
-            let scale = pct / 100.0_f64;
-            (round_u32(rw * scale), round_u32(rh * scale))
-        }
+        SizeKind::Percent(pct) => (percent_of(pct, region_w), percent_of(pct, region_h)),
         SizeKind::WidthHeight(width, height) => {
             if !size.upscale && (width > region_w || height > region_h) {
                 return Err(EvalError::UpscaleWithoutFlag);
@@ -347,6 +361,12 @@ fn resolve_size(
 }
 
 /// The largest scale of `rw`×`rh` that stays inside every limit.
+#[expect(
+    clippy::float_arithmetic,
+    reason = "Image API 3.0 §4.2, Size: `max` is the largest size inside \
+              `maxWidth`, `maxHeight` and `maxArea`, and the area limit \
+              bounds the scale by a square root."
+)]
 fn limit_fit_scale(rw: f64, rh: f64, limits: Limits) -> f64 {
     let by_width = f64::from(limits.width) / rw;
     let by_height = f64::from(limits.height) / rh;
@@ -505,6 +525,14 @@ mod tests {
             eval("pct:99.999,0,0.001,1/max/0/default.jpg", 60, 40),
             Ok(Err(EvalError::RegionOutOfBounds))
         );
+    }
+
+    #[test]
+    fn clipped_refuses_a_start_at_or_past_the_edge() {
+        assert_eq!(clipped(4, 9, 10), Some(6));
+        assert_eq!(clipped(4, 5, 10), Some(5));
+        assert_eq!(clipped(10, 1, 10), None, "at the edge");
+        assert_eq!(clipped(11, 1, 10), None, "past the edge");
     }
 
     #[test]

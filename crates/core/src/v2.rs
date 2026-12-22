@@ -11,12 +11,14 @@
 //! v2 requests parse into the same [`ImageRequest`] the engine evaluates;
 //! only the size grammar and the document/canonical spellings differ.
 
+use serde_json::json;
+
 use crate::{
     eval::Plan,
     grammar::{
         Component, Format, ImageRequest, ParseError, Quality, Region, Rotation, Size, SizeKind,
     },
-    info::{ImageDescription, Limits},
+    info::{ImageDescription, Limits, PROTOCOL},
 };
 
 /// A parsed v2.1 request plus what the v2 canonical form needs to
@@ -74,10 +76,9 @@ pub fn parse_image_request(path: &str) -> Result<Request, ParseError> {
     })
 }
 
-/// Returns `(size, aspect_preserved, was_full)`.
 /// Parse a v2.1 size parameter into its v3 equivalent.
 ///
-/// Returns `(size, was_full, was_percent)` — the two flags record which
+/// Returns `(size, aspect_preserved, was_full)` — the two flags record which
 /// v2 spelling arrived, because canonical v2 output has to reproduce it.
 ///
 /// # Errors
@@ -192,48 +193,32 @@ pub const QUALITIES: &[&str] = &["default", "color", "gray", "bitonal"];
 #[must_use]
 #[inline]
 pub fn info_json(id: &str, image: &ImageDescription, limits: Limits) -> String {
-    let sizes: Vec<serde_json::Value> = image
-        .sizes
-        .iter()
-        .map(|entry| serde_json::json!({"width": entry.width, "height": entry.height}))
-        .collect();
-    let tiles: Vec<serde_json::Value> = image
-        .tiles
-        .iter()
-        .map(|tile| {
-            let mut object = serde_json::json!({
-                "width": tile.width,
-                "scaleFactors": tile.scale_factors,
-            });
-            if let Some(height) = tile.height {
-                object["height"] = height.into();
-            }
-            object
-        })
-        .collect();
-    let mut document = serde_json::json!({
-        "@context": CONTEXT,
-        "@id": id,
-        "protocol": "http://iiif.io/api/image",
-        "width": image.width,
-        "height": image.height,
-        "profile": [
-            LEVEL2,
-            {
-                "formats": FORMATS,
-                "qualities": QUALITIES,
-                "supports": SUPPORTS_BEYOND_LEVEL2,
-                "maxWidth": limits.width,
-                "maxHeight": limits.height,
-                "maxArea": limits.area,
-            }
-        ],
-    });
-    if !sizes.is_empty() {
-        document["sizes"] = sizes.into();
+    let mut document = serde_json::Map::from_iter([
+        ("@context".to_owned(), json!(CONTEXT)),
+        ("@id".to_owned(), json!(id)),
+        ("protocol".to_owned(), json!(PROTOCOL)),
+        ("width".to_owned(), json!(image.width)),
+        ("height".to_owned(), json!(image.height)),
+        (
+            "profile".to_owned(),
+            json!([
+                LEVEL2,
+                {
+                    "formats": FORMATS,
+                    "qualities": QUALITIES,
+                    "supports": SUPPORTS_BEYOND_LEVEL2,
+                    "maxWidth": limits.width,
+                    "maxHeight": limits.height,
+                    "maxArea": limits.area,
+                }
+            ]),
+        ),
+    ]);
+    if !image.sizes.is_empty() {
+        document.insert("sizes".to_owned(), json!(image.sizes));
     }
-    if !tiles.is_empty() {
-        document["tiles"] = tiles.into();
+    if !image.tiles.is_empty() {
+        document.insert("tiles".to_owned(), json!(image.tiles));
     }
     #[expect(
         clippy::expect_used,
@@ -357,17 +342,17 @@ mod tests {
         let json: Value =
             serde_json::from_str(&info_json("https://x/iiif/2/a", &description, LIMITS))
                 .expect("info.json is JSON");
-        assert_eq!(json["@context"], CONTEXT);
-        assert_eq!(json["@id"], "https://x/iiif/2/a");
-        assert_eq!(json["profile"][0], LEVEL2);
-        assert_eq!(json["profile"][1]["qualities"][2], "gray");
+        assert_eq!(json.get("@context"), Some(&json!(CONTEXT)));
+        assert_eq!(json.get("@id"), Some(&json!("https://x/iiif/2/a")));
+        assert_eq!(json.pointer("/profile/0"), Some(&json!(LEVEL2)));
+        assert_eq!(json.pointer("/profile/1/qualities/2"), Some(&json!("gray")));
         assert!(
-            json["profile"][1]["supports"]
-                .as_array()
+            json.pointer("/profile/1/supports")
+                .and_then(Value::as_array)
                 .expect("supports is an array")
                 .iter()
                 .any(|feature| feature == "sizeAboveFull")
         );
-        assert_eq!(json["tiles"][0]["width"], 256_i32);
+        assert_eq!(json.pointer("/tiles/0/width"), Some(&json!(256_i32)));
     }
 }

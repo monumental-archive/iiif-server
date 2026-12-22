@@ -28,8 +28,8 @@
 pub mod jp2;
 pub mod simple;
 
-use core::{error::Error, fmt};
-use std::io::{self, Read, Seek, SeekFrom};
+use core::{error::Error, fmt, num::NonZeroU32, ops::Range};
+use std::io::{Read, Seek, SeekFrom};
 
 use num_traits::cast::ToPrimitive as _;
 use tiff::{
@@ -40,7 +40,7 @@ use tiff::{
 
 use crate::{
     eval::CropRect,
-    image::{CopyRect, Layout, Raster, RasterError},
+    image::{CopyRect, Layout, Raster, RasterError, pixel_count},
     info::{ImageDescription, SizeEntry, TileSet},
 };
 
@@ -71,8 +71,7 @@ pub const MAX_RESIDENT_PIXELS: u64 = 268_435_456;
 /// [`CodecError::LimitExceeded`] with the conversion advice.
 #[inline]
 pub fn guard_resident_pixels(width: u32, height: u32) -> Result<(), CodecError> {
-    let pixels = u64::from(width) * u64::from(height);
-    if pixels > MAX_RESIDENT_PIXELS {
+    if pixel_count(width, height) > MAX_RESIDENT_PIXELS {
         return Err(CodecError::LimitExceeded(format!(
             "{width}×{height} exceeds the whole-decode ceiling of {MAX_RESIDENT_PIXELS} \
             pixels; masters this large must be pyramidal: vips tiffsave in out.tif \
@@ -138,13 +137,13 @@ pub fn open_master<R>(mut reader: R) -> Result<Box<dyn Master>, CodecError>
 where
     R: Read + Seek + Send + 'static,
 {
-    let mut header = [0_u8; 12];
-    let got = read_up_to(&mut reader, &mut header)
+    let mut magic = Vec::with_capacity(12);
+    Read::take(&mut reader, 12)
+        .read_to_end(&mut magic)
         .map_err(|err| CodecError::Corrupt(format!("cannot read file header: {err}")))?;
     reader
         .seek(SeekFrom::Start(0))
         .map_err(|err| CodecError::Corrupt(format!("cannot rewind: {err}")))?;
-    let magic = &header[..got];
     if magic.starts_with(b"II*\0") || magic.starts_with(b"MM\0*") {
         return Ok(Box::new(TiffPyramid::open(reader)?));
     }
@@ -152,7 +151,7 @@ where
     reader
         .read_to_end(&mut bytes)
         .map_err(|err| CodecError::Corrupt(format!("cannot read master: {err}")))?;
-    if (magic.len() >= 12 && &magic[4..12] == b"jP  \r\n\x87\n")
+    if magic.get(4..12) == Some(b"jP  \r\n\x87\n".as_slice())
         || magic.starts_with(b"\xFF\x4F\xFF\x51")
     {
         return Ok(Box::new(jp2::Jp2Master::new(bytes)?));
@@ -168,29 +167,27 @@ where
     ))
 }
 
-/// Read as many of `buf` as the reader will give without erroring on EOF.
-/// Fill `buf` from `reader`, returning how many bytes arrived.
+/// The blocks of `unit` pixels, counted from zero, that a run of `length`
+/// pixels from `start` touches.
 ///
-/// Short reads are normal and are retried; `Interrupted` is retried too.
-/// A return below `buf.len()` means end of input, not failure.
-///
-/// # Errors
-///
-/// Any [`io::Error`] the reader produces other than `Interrupted`.
-fn read_up_to<R>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize>
-where
-    R: Read,
-{
-    let mut filled = 0;
-    while filled < buf.len() {
-        match reader.read(&mut buf[filled..]) {
-            Ok(0) => break,
-            Ok(n) => filled += n,
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-            Err(err) => return Err(err),
-        }
-    }
-    Ok(filled)
+/// A tile is such a block, and so is one pixel of a level reduced by
+/// `unit`: the origin rounds down and the far edge up, so the blocks cover
+/// the run and never clip it.
+#[expect(
+    clippy::integer_division,
+    reason = "`start / unit` IS which block the pixel falls in, and the \
+              truncation is the answer."
+)]
+fn covering(start: u32, length: u32, unit: NonZeroU32) -> Range<u32> {
+    start / unit..start.saturating_add(length).div_ceil(unit.get())
+}
+
+/// The far edge of a run of `length` pixels from `start`, or `None` when
+/// the run is empty or passes `limit`.
+fn edge_within(start: u32, length: u32, limit: u32) -> Option<u32> {
+    start
+        .checked_add(length)
+        .filter(|&edge| edge > start && edge <= limit)
 }
 
 /// One resolution level of a pyramid, in its own pixel coordinates.
@@ -290,6 +287,9 @@ impl From<tiff::TiffError> for CodecError {
 pub struct TiffPyramid<R: Read + Seek> {
     /// The open TIFF reader, positioned at `current_ifd`.
     decoder: Decoder<R>,
+    /// The full-resolution level, the first of `levels`: a pyramid without
+    /// one cannot be built.
+    base: LevelInfo,
     /// One entry per pyramid level, largest first, as the IFD chain
     /// presents them.
     levels: Vec<LevelInfo>,
@@ -318,54 +318,30 @@ impl<R: Read + Seek> TiffPyramid<R> {
     #[inline]
     pub fn open(reader: R) -> Result<Self, CodecError> {
         let mut decoder = Decoder::new(reader)?;
-        let mut levels = Vec::new();
-        let mut ifd = 0_usize;
-        let (full_w, full_h) = decoder.dimensions()?;
-        loop {
-            let (width, height) = decoder.dimensions()?;
-            if decoder.get_chunk_type() != ChunkType::Tile {
-                return Err(CodecError::Unsupported(format!(
-                    "IFD {ifd} is not tiled; this master will serve slowly — \
-                    convert with: vips tiffsave in.tif out.tif --tile --pyramid"
-                )));
-            }
-            let (tile_width, tile_height) = decoder.chunk_dimensions();
-            let scale_factor = (f64::from(full_w) / f64::from(width))
-                .round()
-                .to_u32()
-                .unwrap_or(1);
-            levels.push(LevelInfo {
-                ifd,
-                width,
-                height,
-                tile_width,
-                tile_height,
-                scale_factor: scale_factor.max(1),
-            });
-            if !decoder.more_images() {
-                break;
-            }
+        let (full_w, _) = decoder.dimensions()?;
+        let base = survey_level(&mut decoder, 0, full_w)?;
+        let mut levels = vec![base];
+        let mut current_ifd = 0;
+        while decoder.more_images() {
             decoder.next_image()?;
-            ifd += 1;
+            current_ifd = levels.len();
+            levels.push(survey_level(&mut decoder, current_ifd, full_w)?);
         }
         // The pyramid contract: strictly descending levels. A same-size or
         // growing "level" means this is a multi-page document, not a
         // pyramid.
-        for pair in levels.windows(2) {
-            if pair[1].width >= pair[0].width || pair[1].height >= pair[0].height {
+        for [larger, smaller] in levels.array_windows() {
+            if smaller.width >= larger.width || smaller.height >= larger.height {
                 return Err(CodecError::Unsupported(
                     "multiple full-size images (multi-page TIFF?), not a pyramid".to_owned(),
                 ));
             }
         }
-        // full_h is read only by the pyramid-shape checks above; binding
-        // it here keeps the `full_w`/`full_h` pair symmetrical at the call
-        // site rather than passing one and computing the other.
-        let _: u32 = full_h;
         Ok(Self {
             decoder,
+            base,
             levels,
-            current_ifd: ifd,
+            current_ifd,
         })
     }
 
@@ -385,7 +361,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
             .iter()
             .filter(|level| f64::from(level.scale_factor) <= needed.max(1.0))
             .max_by_key(|level| level.scale_factor)
-            .unwrap_or(&self.levels[0])
+            .unwrap_or(&self.base)
     }
 
     /// Decode the axis-aligned region `(x, y, w, h)` — in *this level's*
@@ -397,14 +373,6 @@ impl<R: Read + Seek> TiffPyramid<R> {
     /// [`CodecError::Corrupt`] (they indicate a caller bug, not a client
     /// error — the evaluation layer already clipped).
     #[inline]
-    #[expect(
-        clippy::integer_division,
-        clippy::integer_division_remainder_used,
-        reason = "tile-grid arithmetic: `x / tile_width` IS which column \
-                  the pixel falls in, and the truncation is the answer. A \
-                  checked or exact division here would be asking a \
-                  question the tile grid does not have."
-    )]
     pub fn decode_region(
         &mut self,
         level_ifd: usize,
@@ -418,63 +386,64 @@ impl<R: Read + Seek> TiffPyramid<R> {
             .iter()
             .find(|level| level.ifd == level_ifd)
             .ok_or_else(|| CodecError::Corrupt(format!("no level with IFD {level_ifd}")))?;
-        if x.checked_add(width).is_none_or(|edge| edge > level.width)
-            || y.checked_add(height).is_none_or(|edge| edge > level.height)
-            || width == 0
-            || height == 0
-        {
+        let (Some(right), Some(bottom)) = (
+            edge_within(x, width, level.width),
+            edge_within(y, height, level.height),
+        ) else {
             return Err(CodecError::Corrupt(
                 "region outside level bounds".to_owned(),
             ));
-        }
+        };
+        let (Some(tile_width), Some(tile_height)) = (
+            NonZeroU32::new(level.tile_width),
+            NonZeroU32::new(level.tile_height),
+        ) else {
+            return Err(CodecError::Corrupt("level has empty tiles".to_owned()));
+        };
         if self.current_ifd != level.ifd {
             self.decoder.seek_to_image(level.ifd)?;
             self.current_ifd = level.ifd;
         }
-        let tiles_across = level.width.div_ceil(level.tile_width);
-        let first_col = x / level.tile_width;
-        let last_col = (x + width - 1) / level.tile_width;
-        let first_row = y / level.tile_height;
-        let last_row = (y + height - 1) / level.tile_height;
+        let tiles_across = level.width.div_ceil(tile_width.get());
 
         let mut out: Option<Raster> = None;
-        for tile_row in first_row..=last_row {
-            for tile_col in first_col..=last_col {
-                let index = tile_row * tiles_across + tile_col;
+        for tile_row in covering(y, height, tile_height) {
+            for tile_col in covering(x, width, tile_width) {
+                let index = tile_row
+                    .saturating_mul(tiles_across)
+                    .saturating_add(tile_col);
                 let tile = self.decode_tile(level, index)?;
                 let out_buf = match &mut out {
                     Some(buf) => buf,
                     None => out.insert(tile.zeroed_like(width, height)?),
                 };
                 // Intersect this tile's footprint with the request.
-                let tile_left = tile_col * level.tile_width;
-                let tile_top = tile_row * level.tile_height;
+                let tile_left = tile_col.saturating_mul(tile_width.get());
+                let tile_top = tile_row.saturating_mul(tile_height.get());
                 let left = x.max(tile_left);
                 let top = y.max(tile_top);
-                let right = (x + width).min(tile_left + tile.width());
-                let bottom = (y + height).min(tile_top + tile.height());
-                if right <= left || bottom <= top {
-                    continue;
-                }
                 out_buf.blit(
                     &tile,
                     CopyRect {
-                        src_x: left - tile_left,
-                        src_y: top - tile_top,
-                        width: right - left,
-                        height: bottom - top,
+                        src_x: left.saturating_sub(tile_left),
+                        src_y: top.saturating_sub(tile_top),
+                        width: right
+                            .min(tile_left.saturating_add(tile.width()))
+                            .saturating_sub(left),
+                        height: bottom
+                            .min(tile_top.saturating_add(tile.height()))
+                            .saturating_sub(top),
                     },
-                    left - x,
-                    top - y,
+                    left.saturating_sub(x),
+                    top.saturating_sub(y),
                 )?;
             }
         }
         out.ok_or_else(|| CodecError::Corrupt("empty region decode".to_owned()))
     }
 
-    /// Decode one tile to a raster. The tiff crate hands back
-    /// edge-clipped dimensions for boundary tiles.
-    /// Decode one tile of one pyramid level into a raster.
+    /// Decode one tile of one pyramid level into a raster. The tiff crate
+    /// hands back edge-clipped dimensions for boundary tiles.
     ///
     /// # Errors
     ///
@@ -489,6 +458,49 @@ impl<R: Read + Seek> TiffPyramid<R> {
     }
 }
 
+/// Read the level the decoder points at, IFD number `ifd` of a pyramid
+/// `full_w` pixels wide.
+///
+/// # Errors
+///
+/// [`CodecError::Unsupported`] when the level is not tiled, and
+/// [`CodecError::Corrupt`] when its dimensions cannot be read.
+#[expect(
+    clippy::float_arithmetic,
+    reason = "Image API 3.0 §5.4, Tiles: `scaleFactors` are whole numbers, and a \
+              level's sides were rounded when it was made, so its factor is \
+              the nearest whole number to their ratio."
+)]
+fn survey_level<R>(
+    decoder: &mut Decoder<R>,
+    ifd: usize,
+    full_w: u32,
+) -> Result<LevelInfo, CodecError>
+where
+    R: Read + Seek,
+{
+    let (width, height) = decoder.dimensions()?;
+    if decoder.get_chunk_type() != ChunkType::Tile {
+        return Err(CodecError::Unsupported(format!(
+            "IFD {ifd} is not tiled; this master will serve slowly — \
+            convert with: vips tiffsave in.tif out.tif --tile --pyramid"
+        )));
+    }
+    let (tile_width, tile_height) = decoder.chunk_dimensions();
+    let scale_factor = (f64::from(full_w) / f64::from(width))
+        .round()
+        .to_u32()
+        .unwrap_or(1);
+    Ok(LevelInfo {
+        ifd,
+        width,
+        height,
+        tile_width,
+        tile_height,
+        scale_factor: scale_factor.max(1),
+    })
+}
+
 /// Turn one decoded TIFF chunk into a [`Raster`], converting `YCbCr`
 /// samples to RGB.
 ///
@@ -499,16 +511,6 @@ impl<R: Read + Seek> TiffPyramid<R> {
 /// [`CodecError::Unsupported`] for a bit depth or colour type outside
 /// the supported matrix, and [`CodecError::Corrupt`] when the decoded
 /// buffer is shorter than the declared dimensions require.
-#[expect(
-    clippy::as_conversions,
-    reason = "widening `u32`/`u8` to `usize` for buffer indexing, lossless on \
-              every target this ships to (musl x86_64 and aarch64). The \
-              alternative is measurably worse and was measured: \
-              `usize::try_from(w).unwrap()` trips `clippy::unwrap_used`, which \
-              this same lint set forbids, so it trades one enabled \
-              restriction for another and adds an error path that cannot \
-              be reached."
-)]
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "matches an upstream `#[non_exhaustive]` enum, so the wildcard \
@@ -539,7 +541,7 @@ fn raster_from_decoded(
             )));
         }
     };
-    let samples = width as usize * height as usize * layout.channels();
+    let samples = layout.buffer_len(width, height)?;
     if data.len() < samples {
         return Err(CodecError::Corrupt("short tile data".to_owned()));
     }
@@ -552,11 +554,14 @@ fn raster_from_decoded(
         // caught exactly this: treating these samples as RGB produced
         // a mean channel error of 89/255 against the libjpeg golden.
         for px in data.as_chunks_mut::<3>().0 {
-            let [y, cb, cr] = px.map(f64::from);
-            let red = 1.402_f64.mul_add(cr - 128.0, y);
-            let green =
-                0.714_136_f64.mul_add(-(cr - 128.0), 0.344_136_f64.mul_add(-(cb - 128.0), y));
-            let blue = 1.772_f64.mul_add(cb - 128.0, y);
+            let [luma, blue_chroma, red_chroma] = *px;
+            let y = f64::from(luma);
+            // Chroma is stored with 128 as its zero.
+            let [cb, cr] = [blue_chroma, red_chroma]
+                .map(|chroma| f64::from(i16::from(chroma).saturating_sub(128)));
+            let red = 1.402_f64.mul_add(cr, y);
+            let green = (-0.714_136_f64).mul_add(cr, (-0.344_136_f64).mul_add(cb, y));
+            let blue = 1.772_f64.mul_add(cb, y);
             *px = [red, green, blue]
                 .map(|value| value.round().clamp(0.0, 255.0).to_u8().unwrap_or(0));
         }
@@ -579,7 +584,7 @@ impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
 
     #[inline]
     fn dimensions(&self) -> (u32, u32) {
-        (self.levels[0].width, self.levels[0].height)
+        (self.base.width, self.base.height)
     }
 
     /// The info.json ingredients derived from the actual pyramid: tile
@@ -587,7 +592,7 @@ impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
     /// (ascending), so viewers request only natively-cheap tiles.
     #[inline]
     fn describe(&self) -> ImageDescription {
-        let base = &self.levels[0];
+        let base = self.base;
         let scale_factors: Vec<u32> = self.levels.iter().map(|level| level.scale_factor).collect();
         let tiles = vec![TileSet {
             width: base.tile_width,
@@ -620,27 +625,16 @@ impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
         // Pick the pyramid level with just enough detail, then map the
         // full-resolution crop into that level's coordinates.
         let level = *self.level_for_scale(needed);
-        let factor = f64::from(level.scale_factor);
-        let left = ((f64::from(crop.x) / factor).floor())
-            .to_u32()
-            .unwrap_or(u32::MAX)
-            .min(level.width.saturating_sub(1));
-        let top = ((f64::from(crop.y) / factor).floor())
-            .to_u32()
-            .unwrap_or(u32::MAX)
-            .min(level.height.saturating_sub(1));
-        let right = ((f64::from(crop.x) + f64::from(crop.width)) / factor)
-            .ceil()
-            .to_u32()
-            .unwrap_or(u32::MAX)
-            .min(level.width);
-        let bottom = ((f64::from(crop.y) + f64::from(crop.height)) / factor)
-            .ceil()
-            .to_u32()
-            .unwrap_or(u32::MAX)
-            .min(level.height);
-        let region_w = (right - left).max(1);
-        let region_h = (bottom - top).max(1);
+        let factor = NonZeroU32::new(level.scale_factor).unwrap_or(NonZeroU32::MIN);
+        let columns = covering(crop.x, crop.width, factor);
+        let rows = covering(crop.y, crop.height, factor);
+        let left = columns.start.min(level.width.saturating_sub(1));
+        let top = rows.start.min(level.height.saturating_sub(1));
+        let region_w = columns.end.min(level.width).saturating_sub(left).max(1);
+        let region_h = rows.end.min(level.height).saturating_sub(top).max(1);
         self.decode_region(level.ifd, left, top, region_w, region_h)
     }
 }
+
+#[cfg(test)]
+mod tests;
