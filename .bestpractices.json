@@ -283,7 +283,7 @@
   "maintenance_or_update_status": "Met",
   "no_leaked_credentials_justification": "No credential is committed. GitHub secret scanning with push protection is enforced by the organisation security configuration, trivy's secret rules run in the gate, and the design avoids long-lived credentials entirely: publishing is keyless via trusted publishing and OIDC.",
   "no_leaked_credentials_status": "Met",
-  "regression_tests_added50_justification": "Not measured, so not claimed. Some fixes did ship their regression case (the decompression bomb fixture; #39 with its HTTP test), but no one has classified every fix commit in the window.",
+  "regression_tests_added50_justification": "Of the 38 fix-typed commits in the six months to 2026-11-18, 21 fixed defects. One (#39, the resource-ceiling refusal) carries a regression test shown failing with the fix reverted: 1 of 21 (5%). The other 20 fixed CI and release plumbing: 8 in code since removed, 7 in workflow YAML, and 5 shown only by a live run (the Monday validator audit or the release itself). Classification, with the run that exercises each: https://github.com/monumental-archive/iiif-server/issues/212#issuecomment-6963964682",
   "regression_tests_added50_status": "Unmet",
   "release_notes_justification": "Every release carries notes: CHANGELOG.md is generated from conventional commits by the org release workflow and the same section is attached to the GitHub release. https://github.com/monumental-archive/iiif-server/blob/main/CHANGELOG.md",
   "release_notes_status": "Met",
