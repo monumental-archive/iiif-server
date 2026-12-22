@@ -25,5 +25,5 @@ jobs:
       contents: read # this repository's contents, read-only
       issues: write # the callee's report job: its workflow's red-check issue (#1887)
       actions: read # the callee's report job: the run's job list and job logs (#1887)
-    uses: monumental-archive/.github/.github/workflows/repo-own-audits.yml@bcaad236e9f1b0a0027e9f2a4218b7ad95c88743 # v1.84.1
+    uses: monumental-archive/.github/.github/workflows/repo-own-audits.yml@b559c5374f67790af178a83a4abb6009c094ae2e # v1.84.2
 ...
