@@ -279,9 +279,8 @@ fn resolve_region(region: Region, full_w: u32, full_h: u32) -> Result<CropRect, 
 ///
 /// # Errors
 ///
-/// [`EvalError::UpscalingNotAllowed`] when the request would enlarge
-/// without the `^` flag, and [`EvalError::SizeOutOfRange`] when the
-/// result would be below one pixel or beyond the published limits.
+/// [`EvalError::UpscaleWithoutFlag`] when `w,`, `,h` or `w,h` asks for
+/// more than the region without the `^` flag.
 fn resolve_size(
     size: Size,
     region_w: u32,
@@ -326,13 +325,12 @@ fn resolve_size(
         }
         SizeKind::Confined(width, height) => {
             let fit = (f64::from(width) / rw).min(f64::from(height) / rh);
-            // A confining box strictly larger than the region can only be
-            // satisfied "as large as possible" by upscaling; without the
-            // `^` flag the official validator requires a 400 here.
-            if !size.upscale && fit > 1.0_f64 {
-                return Err(EvalError::UpscaleWithoutFlag);
-            }
-            (round_u32(rw * fit), round_u32(rh * fit))
+            // Image API 3.0, section 4.2: without `^` the image is "as
+            // large as possible but not larger than the extracted region".
+            // The box is a bound, not a requested size, so one larger than
+            // the region yields the region at its own size.
+            let scale = if size.upscale { fit } else { fit.min(1.0) };
+            (round_u32(rw * scale), round_u32(rh * scale))
         }
     };
     let upscales = out_w > region_w || out_h > region_h;
@@ -580,17 +578,25 @@ mod tests {
             .expect("the request parses")
             .expect("the request evaluates");
         assert_eq!((plan.out_w, plan.out_h), (300, 200));
-        // A confining box larger than the region needs `^` (validator
-        // rule): without it, 400.
-        assert_eq!(
-            eval("full/!9000,9000/0/default.jpg", 6000, 4000),
-            Ok(Err(EvalError::UpscaleWithoutFlag))
-        );
+        // A box larger than the region on both axes: the region at its
+        // own size, not an upscale.
+        let whole = eval("full/!9000,9000/0/default.jpg", 6000, 4000)
+            .expect("the request parses")
+            .expect("the request evaluates");
+        assert_eq!((whole.out_w, whole.out_h), (6000, 4000));
+        assert!(!whole.upscales);
+        // Larger on one axis only: the other axis bounds the fit.
+        let wide = eval("full/!9000,100/0/default.jpg", 6000, 4000)
+            .expect("the request parses")
+            .expect("the request evaluates");
+        assert_eq!((wide.out_w, wide.out_h), (150, 100));
+        assert!(!wide.upscales);
         // With ^ it scales up to the box.
         let enlarged = eval("full/^!9000,9000/0/default.jpg", 6000, 4000)
             .expect("the request parses")
             .expect("the request evaluates");
         assert_eq!((enlarged.out_w, enlarged.out_h), (9000, 6000));
+        assert!(enlarged.upscales);
     }
 
     #[test]
