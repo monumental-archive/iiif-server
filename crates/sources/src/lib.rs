@@ -20,9 +20,7 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-use object_store::{
-    Error as ObjectError, ObjectStore, aws::AmazonS3Builder, path::Path as ObjectPath,
-};
+use object_store::{ObjectStore, aws::AmazonS3Builder, path::Path as ObjectPath};
 use rustls::crypto::ring;
 use tokio::task;
 
@@ -288,18 +286,9 @@ impl ObjectRoot {
         } else {
             ObjectPath::from(format!("{}/{}", self.prefix, id.as_path()))
         };
-        #[expect(
-            clippy::wildcard_enum_match_arm,
-            reason = "`object_store::Error` is an upstream \
-                      `#[non_exhaustive]` enum, so the wildcard is \
-                      required rather than chosen; only NotFound has a \
-                      distinct mapping here and everything else is an I/O \
-                      failure to the caller."
-        )]
-        let result = self.store.get(&path).await.map_err(|err| match err {
-            ObjectError::NotFound { .. } => SourceError::NotFound,
-            other => SourceError::Io(io::Error::other(other)),
-        })?;
+        // `object_store` converts its own error, keeping a missing object
+        // as `ErrorKind::NotFound`, which `SourceError` reads back.
+        let result = self.store.get(&path).await.map_err(io::Error::from)?;
         let meta = result.meta.clone();
         let bytes = result
             .bytes()

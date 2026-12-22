@@ -434,8 +434,8 @@ impl Raster {
                 // the canvas center.
                 let dx = f64::from(ox) + 0.5_f64 - canvas_center.0;
                 let dy = f64::from(oy) + 0.5_f64 - canvas_center.1;
-                let sx = dx * cos + dy * sin + source_center.0 - 0.5_f64;
-                let sy = -(dx * sin) + dy * cos + source_center.1 - 0.5_f64;
+                let sx = dy.mul_add(sin, dx * cos) + source_center.0 - 0.5_f64;
+                let sy = dy.mul_add(cos, -(dx * sin)) + source_center.1 - 0.5_f64;
                 if sx < -0.5_f64 || sy < -0.5_f64 || sx > src_w - 0.5_f64 || sy > src_h - 0.5_f64 {
                     continue; // stays transparent
                 }

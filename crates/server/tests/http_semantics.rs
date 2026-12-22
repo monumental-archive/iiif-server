@@ -208,6 +208,31 @@ async fn resident_pixel_ceiling_refusal_is_a_403_not_a_500() {
 }
 
 #[tokio::test]
+async fn an_output_past_the_format_ceiling_is_the_clients_error() {
+    // JPEG holds 65535 pixels a side. The published limits here allow
+    // more, so it is the encoder that refuses, not the evaluation.
+    use http_body_util::BodyExt as _;
+    let app = Arc::new(App {
+        limits: Limits::new(65_536, 8192, 67_108_864),
+        ..Arc::into_inner(app()).unwrap()
+    });
+    let response = get(
+        &app,
+        "/iiif/3/rgb_pyramid.tif/0,0,256,1/^65535,1/0/default.jpg",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = get(
+        &app,
+        "/iiif/3/rgb_pyramid.tif/0,0,256,1/^65536,1/0/default.jpg",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body, "output too large for this format\n");
+}
+
+#[tokio::test]
 async fn saturated_queue_returns_503_with_retry_after() {
     let app = Arc::new(App {
         root: fixture_root(),

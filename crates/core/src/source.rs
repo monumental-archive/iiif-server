@@ -108,9 +108,10 @@ impl fmt::Display for SourceError {
 impl Error for SourceError {
     #[inline]
     fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Io(err) => Some(err),
-            Self::NotFound | Self::OutOfRange { .. } => None,
+        if let Self::Io(err) = self {
+            Some(err)
+        } else {
+            None
         }
     }
 }
