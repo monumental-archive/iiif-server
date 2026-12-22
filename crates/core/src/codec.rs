@@ -28,7 +28,7 @@
 pub mod jp2;
 pub mod simple;
 
-use core::{error::Error, fmt, num::NonZeroU32, ops::Range};
+use core::{error::Error, fmt, iter, num::NonZeroU32, ops::Range};
 use std::io::{Read, Seek, SeekFrom};
 
 use num_traits::cast::ToPrimitive as _;
@@ -287,12 +287,10 @@ impl From<tiff::TiffError> for CodecError {
 pub struct TiffPyramid<R: Read + Seek> {
     /// The open TIFF reader, positioned at `current_ifd`.
     decoder: Decoder<R>,
-    /// The full-resolution level, the first of `levels`: a pyramid without
-    /// one cannot be built.
+    /// The full-resolution level, which every pyramid has.
     base: LevelInfo,
-    /// One entry per pyramid level, largest first, as the IFD chain
-    /// presents them.
-    levels: Vec<LevelInfo>,
+    /// The reduced levels, largest first, as the IFD chain presents them.
+    reduced: Vec<LevelInfo>,
     /// IFD index the decoder currently points at, to avoid useless seeks.
     current_ifd: usize,
 }
@@ -301,7 +299,8 @@ impl<R: Read + Seek> fmt::Debug for TiffPyramid<R> {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TiffPyramid")
-            .field("levels", &self.levels)
+            .field("base", &self.base)
+            .field("reduced", &self.reduced)
             .field("current_ifd", &self.current_ifd)
             .finish_non_exhaustive()
     }
@@ -320,17 +319,17 @@ impl<R: Read + Seek> TiffPyramid<R> {
         let mut decoder = Decoder::new(reader)?;
         let (full_w, _) = decoder.dimensions()?;
         let base = survey_level(&mut decoder, 0, full_w)?;
-        let mut levels = vec![base];
-        let mut current_ifd = 0;
+        let mut reduced = Vec::new();
+        let mut last = base;
         while decoder.more_images() {
             decoder.next_image()?;
-            current_ifd = levels.len();
-            levels.push(survey_level(&mut decoder, current_ifd, full_w)?);
+            last = survey_level(&mut decoder, last.ifd.saturating_add(1), full_w)?;
+            reduced.push(last);
         }
         // The pyramid contract: strictly descending levels. A same-size or
         // growing "level" means this is a multi-page document, not a
         // pyramid.
-        for [larger, smaller] in levels.array_windows() {
+        for (larger, smaller) in iter::once(&base).chain(&reduced).zip(&reduced) {
             if smaller.width >= larger.width || smaller.height >= larger.height {
                 return Err(CodecError::Unsupported(
                     "multiple full-size images (multi-page TIFF?), not a pyramid".to_owned(),
@@ -340,16 +339,21 @@ impl<R: Read + Seek> TiffPyramid<R> {
         Ok(Self {
             decoder,
             base,
-            levels,
-            current_ifd,
+            reduced,
+            current_ifd: last.ifd,
         })
     }
 
     /// Pyramid levels, largest first.
     #[must_use]
     #[inline]
-    pub fn levels(&self) -> &[LevelInfo] {
-        &self.levels
+    pub fn levels(&self) -> Vec<LevelInfo> {
+        self.every_level().copied().collect()
+    }
+
+    /// The full-resolution level, then the reduced ones, largest first.
+    fn every_level(&self) -> impl Iterator<Item = &LevelInfo> {
+        iter::once(&self.base).chain(&self.reduced)
     }
 
     /// Pick the smallest level that still has enough detail for a
@@ -357,7 +361,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
     #[must_use]
     #[inline]
     pub fn level_for_scale(&self, needed: f64) -> &LevelInfo {
-        self.levels
+        self.reduced
             .iter()
             .filter(|level| f64::from(level.scale_factor) <= needed.max(1.0))
             .max_by_key(|level| level.scale_factor)
@@ -382,8 +386,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
         height: u32,
     ) -> Result<Raster, CodecError> {
         let level = *self
-            .levels
-            .iter()
+            .every_level()
             .find(|level| level.ifd == level_ifd)
             .ok_or_else(|| CodecError::Corrupt(format!("no level with IFD {level_ifd}")))?;
         let (Some(right), Some(bottom)) = (
@@ -596,7 +599,7 @@ impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
     #[inline]
     fn describe(&self) -> ImageDescription {
         let base = self.base;
-        let scale_factors: Vec<u32> = self.levels.iter().map(|level| level.scale_factor).collect();
+        let scale_factors: Vec<u32> = self.every_level().map(|level| level.scale_factor).collect();
         let tiles = vec![TileSet {
             width: base.tile_width,
             height: if base.tile_height == base.tile_width {
@@ -607,8 +610,7 @@ impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
             scale_factors,
         }];
         let mut sizes: Vec<SizeEntry> = self
-            .levels
-            .iter()
+            .every_level()
             .map(|level| SizeEntry {
                 width: level.width,
                 height: level.height,

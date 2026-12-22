@@ -37,10 +37,8 @@ fn edge_within_refuses_empty_and_outside_runs() {
 fn a_level_with_empty_tiles_is_corrupt() {
     for (tile_width, tile_height) in [(0, 256), (256, 0)] {
         let mut tiff = TiffPyramid::open(Cursor::new(PYRAMID)).expect("the pyramid opens");
-        for level in &mut tiff.levels {
-            level.tile_width = tile_width;
-            level.tile_height = tile_height;
-        }
+        tiff.base.tile_width = tile_width;
+        tiff.base.tile_height = tile_height;
         assert_eq!(
             tiff.decode_region(0, 0, 0, 1, 1)
                 .map_err(|err| err.to_string()),
