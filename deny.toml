@@ -41,6 +41,12 @@ unused-allowed-license = "deny"
 unused-license-exception = "deny"
 private = { ignore = true }
 
+# The fuzzer runtime, linked only into the fuzz harness: libfuzzer-sys
+# vendors LLVM's libFuzzer, which is under the permissive NCSA licence.
+[[licenses.exceptions]]
+allow = ["NCSA"]
+crate = "libfuzzer-sys"
+
 [bans]
 multiple-versions = "deny"
 multiple-versions-include-dev = true
@@ -86,6 +92,9 @@ allow-build-scripts = [
   "jni",
   "jni-macros",
   "libc",
+  # The fuzzer runtime, linked only into the fuzz harness: its script
+  # compiles the vendored libFuzzer the targets run under.
+  "libfuzzer-sys",
   "libm",
   "libmimalloc-sys",
   "nix",
