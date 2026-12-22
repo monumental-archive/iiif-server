@@ -17,7 +17,6 @@
     clippy::min_ident_chars,
     clippy::missing_panics_doc,
     clippy::shadow_unrelated,
-    clippy::std_instead_of_core,
     reason = "test and example code. A panic IS the failure signal here, so \
               `# Panics` sections and assertion messages would describe the \
               mechanism the harness works by; fixtures are indexed and \
@@ -191,7 +190,7 @@ fn one_real_tile_decoded_resized_encoded() {
     let pixels = zune.decode().unwrap();
     let dims = zune.dimensions().unwrap();
     assert_eq!(dims, (128, 128));
-    assert!(!pixels.is_empty());
+    assert_eq!(pixels.len(), 128 * 128 * 3);
 }
 
 #[test]

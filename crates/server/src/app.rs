@@ -8,12 +8,6 @@
 //! Pure request→response logic; `main.rs` owns sockets and runtime.
 
 #![expect(
-    clippy::std_instead_of_core,
-    reason = "`core::io` is not stable on this toolchain — measured: the \
-              suggestion is marked machine-applicable and does not compile \
-              (E0658, `core_io`). Revisit when core::io stabilises."
-)]
-#![expect(
     clippy::pattern_type_mismatch,
     reason = "matches on a `&self` or `&err` receiver using default binding \
           modes, the edition-2021/2024 idiom. `match *self` does not \
@@ -349,8 +343,8 @@ impl App {
                       router for no gain."
         )]
         let family = match Route::of(req.uri().path()) {
-            Route::InfoJson { .. } => Family::Info,
-            Route::Image { .. } => Family::Image,
+            Route::InfoJson(_) => Family::Info,
+            Route::Image(_, _) => Family::Image,
             _ => Family::Other,
         };
         let response = self.handle_inner(req).await;
@@ -404,10 +398,10 @@ impl App {
                         .body(Full::new(Bytes::from(body))),
                 )
             }
-            Route::BaseRedirect {
+            Route::BaseRedirect(Target {
                 version,
                 identifier,
-            } => Identifier::decode(identifier).map_or_else(
+            }) => Identifier::decode(identifier).map_or_else(
                 |_| error(StatusCode::NOT_FOUND, "unknown identifier"),
                 |id| {
                     built(
@@ -421,15 +415,17 @@ impl App {
                     )
                 },
             ),
-            Route::InfoJson {
+            Route::InfoJson(Target {
                 version,
                 identifier,
-            } => self.info_json(version, identifier, &req).await,
-            Route::Image {
-                version,
-                identifier,
+            }) => self.info_json(version, identifier, &req).await,
+            Route::Image(
+                Target {
+                    version,
+                    identifier,
+                },
                 rest,
-            } => {
+            ) => {
                 let base = self.base_uri(&req);
                 let if_none_match = req
                     .headers()
@@ -684,6 +680,14 @@ impl ImageFailure {
     }
 }
 
+/// The image a `/iiif/3/` or `/iiif/2/` path names.
+struct Target<'path> {
+    /// Which API version the path was routed under.
+    version: Version,
+    /// The percent-encoded identifier, still unvalidated.
+    identifier: &'path str,
+}
+
 /// The resource shapes under `/iiif/3/` and `/iiif/2/`.
 enum Route<'path> {
     /// `GET /healthz`.
@@ -691,28 +695,12 @@ enum Route<'path> {
     /// `GET /metrics`.
     Metrics,
     /// A bare identifier, which the spec redirects to its info.json.
-    BaseRedirect {
-        /// Which API version the path was routed under.
-        version: Version,
-        /// The percent-encoded identifier, still unvalidated.
-        identifier: &'path str,
-    },
+    BaseRedirect(Target<'path>),
     /// An info.json request.
-    InfoJson {
-        /// Which API version the path was routed under.
-        version: Version,
-        /// The percent-encoded identifier, still unvalidated.
-        identifier: &'path str,
-    },
-    /// An image request; `rest` is the unparsed IIIF parameter path.
-    Image {
-        /// Which API version the path was routed under.
-        version: Version,
-        /// The percent-encoded identifier, still unvalidated.
-        identifier: &'path str,
-        /// The remaining `{region}/{size}/{rotation}/{quality}.{format}`.
-        rest: &'path str,
-    },
+    InfoJson(Target<'path>),
+    /// An image request, and its unparsed
+    /// `{region}/{size}/{rotation}/{quality}.{format}`.
+    Image(Target<'path>, &'path str),
     /// Nothing this server routes.
     None,
 }
@@ -739,14 +727,14 @@ impl<'path> Route<'path> {
         // to 404, as the spec requires for unescaped special characters.
         let segments: Vec<&str> = rest.split('/').collect();
         match segments.as_slice() {
-            [identifier] if !identifier.is_empty() => Self::BaseRedirect {
+            [identifier] if !identifier.is_empty() => Self::BaseRedirect(Target {
                 version,
                 identifier,
-            },
-            [identifier, "info.json"] => Self::InfoJson {
+            }),
+            [identifier, "info.json"] => Self::InfoJson(Target {
                 version,
                 identifier,
-            },
+            }),
             #[expect(
                 clippy::string_slice,
                 clippy::arithmetic_side_effects,
@@ -756,11 +744,13 @@ impl<'path> Route<'path> {
                           the addition cannot overflow a path that already \
                           fits in memory."
             )]
-            [identifier, _region, _size, _rotation, _file] => Self::Image {
-                version,
-                identifier,
-                rest: &rest[identifier.len() + 1..],
-            },
+            [identifier, _region, _size, _rotation, _file] => Self::Image(
+                Target {
+                    version,
+                    identifier,
+                },
+                &rest[identifier.len() + 1..],
+            ),
             _ => Self::None,
         }
     }

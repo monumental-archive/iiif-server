@@ -17,7 +17,6 @@
     clippy::integer_division,
     clippy::integer_division_remainder_used,
     clippy::missing_panics_doc,
-    clippy::std_instead_of_core,
     clippy::unwrap_used,
     reason = "test and example code. A panic IS the failure signal here, so \
               `# Panics` sections and assertion messages would describe the \

@@ -675,12 +675,6 @@ mod tests {
                   -> act -> assert body keeps each assertion next to the value \
                   it is about; distinct names would number them instead"
     )]
-    #![expect(
-        clippy::inline_modules,
-        reason = "a `#[cfg(test)] mod tests` beside its subject is how Rust \
-                  unit tests are written, and moving it to its own file would \
-                  put it outside the privacy boundary it exists to test"
-    )]
 
     use super::*;
 

@@ -16,7 +16,6 @@
     clippy::min_ident_chars,
     clippy::missing_panics_doc,
     clippy::panic,
-    clippy::std_instead_of_core,
     reason = "test and example code. A panic IS the failure signal here, so \
               `# Panics` sections and assertion messages would describe the \
               mechanism the harness works by; fixtures are indexed and \

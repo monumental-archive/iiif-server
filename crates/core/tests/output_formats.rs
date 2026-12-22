@@ -19,7 +19,6 @@
     clippy::missing_panics_doc,
     clippy::panic,
     clippy::shadow_unrelated,
-    clippy::std_instead_of_core,
     clippy::unwrap_used,
     reason = "integration-test code. A panic IS the failure signal, so \
               `# Panics` sections and assertion messages would describe the \

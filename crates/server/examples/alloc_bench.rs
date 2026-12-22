@@ -100,7 +100,7 @@ fn main() {
                     let request = request_for(thread * iters + i);
                     let plan = evaluate(&request, width, height, LIMITS).expect("evaluate");
                     let encoded = pipeline::execute(&mut tiff, &plan).expect("pipeline");
-                    assert!(!encoded.is_empty());
+                    assert_ne!(encoded, b"");
                 }
             });
         }
