@@ -14,8 +14,8 @@ Milestones M0 through M7 are built: the full IIIF Image API 3.0 and 2.1
 level-2 compliance tables plus the entire optional feature surface, the
 source-format matrix, object-store sources, HTTP caching semantics, the
 completionist output sweep, and hardening. The official validators gate
-every pull request and run again against the published container image at
-release time.
+every pull request and run again every week against the published
+container image.
 
 M8 — packaging and launch — is partly done. Signed, attested container
 images and static binaries publish from a tagged release. What remains of

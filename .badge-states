@@ -12,3 +12,7 @@ licence AGPL-3.0-only
 # 'static <path> <label>=<message>', where <path> is the tracked file
 # that enforces it. The release refuses an image over 25 MB unpacked.
 static scripts/check_image_size.sh image=<25 MB
+# The gate test runs the official IIIF validators, both API versions, on
+# every pull request. No count: it moves with the validator's pin.
+static crates/server/tests/conformance.rs IIIF 3.0=official validator, every PR
+static crates/server/tests/conformance.rs IIIF 2.1=official validator, every PR
