@@ -13,8 +13,9 @@ use crate::{output, repository, value};
 /// `tests/fixtures/PROVENANCE.md` says how it was made.
 const REFERENCE: &str = "iiif_validator_reference.tif";
 
-/// The compliance level both suites check.
-const LEVEL: &str = "2";
+/// The level both suites run at: the validator's highest, so every test
+/// it has for a version runs, the optional features' included.
+const LEVEL: &str = "3";
 
 /// One version of the Image API, and where the server serves it.
 struct Suite {
@@ -36,14 +37,53 @@ const SUITES: [Suite; 2] = [
     },
 ];
 
+/// A validator test that fails because the test itself is wrong.
+struct Broken {
+    /// The test, by the validator's own name.
+    test: &'static str,
+    /// The versions whose suite it fails in.
+    versions: &'static [&'static str],
+    /// What is wrong with it.
+    reason: &'static str,
+}
+
+/// Every validator test expected to fail.
+///
+/// The match is exact, so the validator commit that repairs one turns
+/// the run red until its entry is deleted. iiif-server#351 holds the
+/// list and how each entry leaves.
+const BROKEN: [Broken; 4] = [
+    Broken {
+        test: "format_jp2",
+        versions: &["3.0", "2.0"],
+        reason: "it uses `magic.Magic()` as a context manager, which python-magic does not provide",
+    },
+    Broken {
+        test: "format_pdf",
+        versions: &["3.0", "2.0"],
+        reason: "it uses `magic.Magic()` as a context manager, which python-magic does not provide",
+    },
+    Broken {
+        test: "format_webp",
+        versions: &["3.0", "2.0"],
+        reason: "it compares bytes with a string, which are never equal",
+    },
+    Broken {
+        test: "size_up",
+        versions: &["3.0"],
+        reason: "it expects `^max` at the image's own size, where the specification scales it to the server's limits",
+    },
+];
+
 /// What one suite found.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Report {
     /// The Image API version the suite checks, as the validator names it.
     pub version: &'static str,
-    /// The validator tests that failed, by the validator's own names.
-    pub failed: Vec<String>,
+    /// Each validator test that did not do what was expected of it, in
+    /// words that name it. Empty when the suite passes.
+    pub departures: Vec<String>,
     /// Everything the validator said.
     pub log: String,
 }
@@ -67,8 +107,8 @@ runpy.run_path(shutil.which('iiif-validate.py'), run_name='__main__')
 ///
 /// # Errors
 ///
-/// A suite does not run to its end. A test that fails is no error: it is
-/// in its suite's [`Report`].
+/// A suite does not run to its end. A test that fails is no error: its
+/// suite's [`Report`] says whether that was expected.
 #[inline]
 pub fn run(server: SocketAddr, seed: Option<u32>) -> Result<Vec<Report>, String> {
     let libmagic = value(Command::new("mise").args(["where", "conda:libmagic"]))?;
@@ -84,7 +124,7 @@ pub fn run(server: SocketAddr, seed: Option<u32>) -> Result<Vec<Report>, String>
             let log = String::from_utf8_lossy(&ran.stderr).into_owned();
             Ok(Report {
                 version: suite.version,
-                failed: failed_tests(&log)?,
+                departures: departures(suite.version, &failed_tests(&log)?),
                 log,
             })
         })
@@ -132,6 +172,29 @@ fn entry(seed: Option<u32>) -> Vec<String> {
         || vec!["tools/iiif-validator/.venv/bin/iiif-validate.py".to_owned()],
         |number| vec!["-c".to_owned(), SEEDED.to_owned(), number.to_string()],
     )
+}
+
+/// Compare the tests that failed in the suite of `version` with those
+/// [`BROKEN`] expects to: one line for each test in one set only.
+fn departures(version: &str, failed: &[String]) -> Vec<String> {
+    let expected = || {
+        BROKEN
+            .iter()
+            .filter(|broken| broken.versions.contains(&version))
+    };
+    let unexpected = failed
+        .iter()
+        .filter(|test| expected().all(|broken| broken.test != test.as_str()))
+        .map(|test| format!("{test} failed"));
+    let repaired = expected()
+        .filter(|broken| failed.iter().all(|test| test != broken.test))
+        .map(|broken| {
+            format!(
+                "{} did not fail: delete its entry from the expected failures (it was there because {})",
+                broken.test, broken.reason
+            )
+        });
+    unexpected.chain(repaired).collect()
 }
 
 /// Read which tests a suite's log says failed.
@@ -229,6 +292,67 @@ Done (2 tests, 1 failures)
             .expect_err("the log names no failed test");
     }
 
+    /// The result lines of the 3.0 suite's failures against this server,
+    /// recorded 2026-12-22, with its summary.
+    const EXPECTED: &str = "\
+[5] test format_jp2 FAIL
+[7] test format_pdf FAIL
+[10] test format_webp FAIL
+[43] test size_up FAIL
+Done (45 tests, 4 failures)
+";
+
+    /// The same suite against the published 0.3.3, which refused a
+    /// confining box larger than the region.
+    const ONE_MORE: &str = "\
+[5] test format_jp2 FAIL
+[7] test format_pdf FAIL
+[10] test format_webp FAIL
+[40] test size_noup FAIL
+[43] test size_up FAIL
+Done (45 tests, 5 failures)
+";
+
+    /// The 2.x suite's, where `size_up` passes.
+    const VERSION_2: &str = "\
+[5] test format_jp2 FAIL
+[7] test format_pdf FAIL
+[10] test format_webp FAIL
+Done (42 tests, 3 failures)
+";
+
+    /// What the suite of `version` departs in, by its `log`.
+    fn judged(version: &str, log: &str) -> Vec<String> {
+        departures(
+            version,
+            &failed_tests(log).expect("the log ends in its summary"),
+        )
+    }
+
+    #[test]
+    fn the_expected_failures_alone_are_a_pass() {
+        assert_eq!(judged("3.0", EXPECTED), Vec::<String>::new());
+        assert_eq!(judged("2.0", VERSION_2), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_failure_outside_the_expectation_is_named() {
+        assert_eq!(judged("3.0", ONE_MORE), ["size_noup failed"]);
+        assert_eq!(judged("2.0", EXPECTED), ["size_up failed"]);
+    }
+
+    #[test]
+    fn an_expected_failure_that_passed_is_an_entry_to_delete() {
+        assert_eq!(
+            judged("3.0", VERSION_2),
+            [
+                "size_up did not fail: delete its entry from the expected failures (it was there \
+                 because it expects `^max` at the image's own size, where the specification \
+                 scales it to the server's limits)"
+            ]
+        );
+    }
+
     #[test]
     fn a_seeded_run_hands_the_seed_to_the_seeding_statements() {
         assert_eq!(entry(Some(7)), ["-c", SEEDED, "7"]);
@@ -258,7 +382,7 @@ Done (2 tests, 1 failures)
                 "--version",
                 "3.0",
                 "--level",
-                "2",
+                "3",
                 "--verbose",
             ]
         );

@@ -31,7 +31,7 @@ fn free_address() -> io::Result<SocketAddr> {
 }
 
 #[test]
-fn the_official_validators_find_no_failure() {
+fn the_official_validators_find_only_the_expected_failures() {
     let address = free_address().expect("a free port");
     let mut server = Command::new(SERVER)
         .arg("serve")
@@ -46,18 +46,18 @@ fn the_official_validators_find_no_failure() {
     server.kill().expect("the server is stopped");
     server.wait().expect("the server has ended");
 
-    let failures: Vec<String> = validated
+    let departures: Vec<String> = validated
         .expect("both suites run to their end")
         .into_iter()
-        .filter(|report| !report.failed.is_empty())
+        .filter(|report| !report.departures.is_empty())
         .map(|report| {
             format!(
-                "IIIF Image API {}: failed validator tests: {}\n{}",
+                "IIIF Image API {}: {}\n{}",
                 report.version,
-                report.failed.join(", "),
+                report.departures.join("; "),
                 report.log
             )
         })
         .collect();
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(departures.is_empty(), "{}", departures.join("\n"));
 }

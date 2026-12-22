@@ -80,7 +80,7 @@ env = { RUSTDOCFLAGS = "-D warnings" }
 file = "mise-tasks/lint/docs"
 
 [tasks."audit:iiif-validate"]
-description = "The official IIIF validators (v3 level 2 + v2.1) against the published image — network, never the gate"
+description = "The official IIIF validators (v3 + v2.1, every level) against the published image — network, never the gate"
 # The gate runs the same validators, from the same locked project
 # (tools/iiif-validator) and against the same committed master, on the
 # server built from the tree: crates/server/tests/conformance.rs. This
@@ -90,6 +90,9 @@ description = "The official IIIF validators (v3 level 2 + v2.1) against the publ
 # The image is the current release's, by the version in this workspace's
 # own manifest, so a release moves it and there is no pin to bump. The
 # validator's random draws are left random here: the gate's are seeded.
+#
+# The validator's own broken tests are expected to fail, by name, here
+# and in the gate: the table is in crates/harness/src/validator.rs.
 #
 # The Monday own-audits run collects it. Override for a local build:
 # IMAGE=iiif-server:local mise run audit:iiif-validate.

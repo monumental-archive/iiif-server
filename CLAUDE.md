@@ -164,6 +164,9 @@ Three product crates:
 A fourth, `crates/harness` (iiif-harness), is test tooling and never
 shipped: it runs the official IIIF validators, from the locked project in
 `tools/iiif-validator/`, against a running server or a container image.
+Validator tests that are broken in the validator itself are expected to
+fail, by name, and the match is exact: one that starts to pass is red
+until its entry is deleted.
 
 Correctness is enforced three ways and new work should slot into them:
 the official IIIF validators against the built server in the gate and the

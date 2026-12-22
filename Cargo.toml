@@ -28,6 +28,15 @@ bytes = "1"
 serde_json = "1"
 tokio = "1"
 
+# The official IIIF validator abandons a request after 5 s, a literal in
+# its source, and the gate runs it against the dev build. At level 0 this
+# server takes 2.2 s to 18 s to upscale the reference image, at level 1
+# 0.1 s to 0.7 s (measured 2026-12-22). The resizer's code is generic and
+# is compiled into iiif-core, so optimising the dependencies alone does
+# not reach it.
+[profile.dev]
+opt-level = 1
+
 # Lint canon: renovate-config templates/rust-lints/Cargo-lints.toml —
 # drift-audited, identical across the Rust repos; decisions recorded there.
 # Manifest levels are warn; the clippy hook and CI escalate with -D warnings.

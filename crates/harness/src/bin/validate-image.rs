@@ -32,8 +32,11 @@ fn main() -> ExitCode {
     };
     for report in &reports {
         println!("IIIF Image API {}\n{}", report.version, report.log);
+        for departure in &report.departures {
+            println!("IIIF Image API {}: {departure}", report.version);
+        }
     }
-    if reports.iter().all(|report| report.failed.is_empty()) {
+    if reports.iter().all(|report| report.departures.is_empty()) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
