@@ -496,3 +496,6 @@ impl Raster {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
