@@ -39,6 +39,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 mimalloc = { version = "0.1", optional = true }
 
 [dev-dependencies]
+iiif-harness.workspace = true
 serde_json = { workspace = true }
 
 [features]

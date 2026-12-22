@@ -67,8 +67,12 @@ Set up a clone with the once-per-clone lines in the
 - `mise run coverage:check` — the committed `.coverage-floor` ratchet
 - `mise run audit:fuzz` — the sanitized fuzz run (cron; needs the dated
   nightly pinned in `mise.toml`)
-- `mise run audit:iiif-validate` — the official IIIF validators against a
-  built image
+- `cargo nextest run -p iiif-server --test conformance` — the official
+  IIIF validators against the built server, as the gate runs them; they
+  need the mise tools (`uv`, `conda:libmagic`)
+- `mise run audit:iiif-validate` — the same validators against the
+  published image of the current release (cron), or against
+  `IMAGE=<ref>`
 - `mise run audit:deny` / `audit:links` — advisory feed, link liveness
 
 Nothing is fingerprinted any more: the gate is cheap enough to run whole,
@@ -113,7 +117,9 @@ changed.
   than from here: the tags are what `reuse` parses, so a document that
   spells them out becomes a file making its own licence declaration.
   Every other file type is covered by the blanket entry in `REUSE.toml`
-  and needs nothing; `lint:reuse` proves it.
+  and needs nothing; `lint:reuse` proves it. A fixture that is another
+  project's work has its own entry there and its source in
+  `tests/fixtures/PROVENANCE.md`.
 - **The Dockerfile does not compile anything.** The binary is built by
   the oci-image class from the `binary-crate: crates/server`
   declaration in the publish stub, in the mise-pinned toolchain, and
@@ -155,8 +161,13 @@ Three product crates:
   Retry-After backpressure, `/healthz` and Prometheus `/metrics`, and the
   CLI (`serve`, `check`, `healthcheck`).
 
+A fourth, `crates/harness` (iiif-harness), is test tooling and never
+shipped: it runs the official IIIF validators, from the locked project in
+`tools/iiif-validator/`, against a running server or a container image.
+
 Correctness is enforced three ways and new work should slot into them:
-the official IIIF validators against the built image, golden/differential
+the official IIIF validators against the built server in the gate and the
+published image on the cron, golden/differential
 tests pinning pixels against libvips/libjpeg/OpenJPEG (masters are
 generated, gitignored, digest-verified — `scripts/gen_fixtures.sh`), and
 property tests over the grammar. Correctness fixes want a failing test

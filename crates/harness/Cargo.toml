@@ -1,0 +1,15 @@
+[package]
+name = "iiif-harness"
+description = "Runs the official IIIF validators against a server or a container image. Test tooling: never shipped."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "validate-image"
+path = "src/bin/validate-image.rs"
+
+[lints]
+workspace = true

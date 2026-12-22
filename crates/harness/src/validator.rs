@@ -1,0 +1,252 @@
+// SPDX-FileCopyrightText: 2026 Carl Allen
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The official IIIF validator, from the locked project in
+//! `tools/iiif-validator`.
+
+use core::net::SocketAddr;
+use std::process::Command;
+
+use crate::{output, repository, value};
+
+/// The master both suites ask for: the validator's own reference image.
+/// `tests/fixtures/PROVENANCE.md` says how it was made.
+const REFERENCE: &str = "iiif_validator_reference.tif";
+
+/// The compliance level both suites check.
+const LEVEL: &str = "2";
+
+/// One version of the Image API, and where the server serves it.
+struct Suite {
+    /// The version, as the validator names it: `2.0` is every 2.x.
+    version: &'static str,
+    /// The path the version's requests start with.
+    prefix: &'static str,
+}
+
+/// Every version the server claims.
+const SUITES: [Suite; 2] = [
+    Suite {
+        version: "3.0",
+        prefix: "iiif/3",
+    },
+    Suite {
+        version: "2.0",
+        prefix: "iiif/2",
+    },
+];
+
+/// What one suite found.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Report {
+    /// The Image API version the suite checks, as the validator names it.
+    pub version: &'static str,
+    /// The validator tests that failed, by the validator's own names.
+    pub failed: Vec<String>,
+    /// Everything the validator said.
+    pub log: String,
+}
+
+/// What the locked interpreter runs for a seeded run: seed the draws the
+/// validator makes, from the first argument, then become its entry
+/// script with the rest.
+const SEEDED: &str = "\
+import random, runpy, shutil, sys
+random.seed(int(sys.argv.pop(1)))
+runpy.run_path(shutil.which('iiif-validate.py'), run_name='__main__')
+";
+
+/// Run every suite against `server`. With a `seed` the validator draws
+/// the same sizes, regions and rotations on every run.
+///
+/// # Errors
+///
+/// A suite does not run to its end. A test that fails is no error: it is
+/// in its suite's [`Report`].
+#[inline]
+pub fn run(server: SocketAddr, seed: Option<u32>) -> Result<Vec<Report>, String> {
+    let libmagic = value(Command::new("mise").args(["where", "conda:libmagic"]))?;
+    SUITES
+        .into_iter()
+        .map(|suite| {
+            let arguments = arguments(&suite, server, seed, &libmagic);
+            let ran = output(
+                Command::new("uv")
+                    .args(arguments)
+                    .current_dir(repository("")),
+            )?;
+            let log = String::from_utf8_lossy(&ran.stderr).into_owned();
+            Ok(Report {
+                version: suite.version,
+                failed: failed_tests(&log)?,
+                log,
+            })
+        })
+        .collect()
+}
+
+/// The arguments that make `uv` run one suite, from the root of the
+/// repository.
+///
+/// The library path is set by `env`, inside `uv run`, and not on `uv`:
+/// macOS strips `DYLD_*` from the environment of a program signed with
+/// the hardened runtime, and `uv` is one.
+fn arguments(suite: &Suite, server: SocketAddr, seed: Option<u32>, libmagic: &str) -> Vec<String> {
+    let mut arguments = vec![
+        "run".to_owned(),
+        "--locked".to_owned(),
+        "--project".to_owned(),
+        "tools/iiif-validator".to_owned(),
+        "env".to_owned(),
+        format!("DYLD_LIBRARY_PATH={libmagic}/lib"),
+        format!("LD_LIBRARY_PATH={libmagic}/lib"),
+        "python".to_owned(),
+    ];
+    match seed {
+        Some(number) => {
+            arguments.extend(["-c".to_owned(), SEEDED.to_owned(), number.to_string()]);
+        }
+        None => arguments.push("tools/iiif-validator/.venv/bin/iiif-validate.py".to_owned()),
+    }
+    arguments.extend([
+        "--server".to_owned(),
+        server.to_string(),
+        "--prefix".to_owned(),
+        suite.prefix.to_owned(),
+        "--identifier".to_owned(),
+        REFERENCE.to_owned(),
+        "--version".to_owned(),
+        suite.version.to_owned(),
+        "--level".to_owned(),
+        LEVEL.to_owned(),
+        "--verbose".to_owned(),
+    ]);
+    arguments
+}
+
+/// Read which tests a suite's log says failed.
+///
+/// # Errors
+///
+/// The log does not end in a summary that agrees with it: the validator
+/// stopped early, ran nothing, or failed in a form this does not read.
+/// The message is the log.
+fn failed_tests(log: &str) -> Result<Vec<String>, String> {
+    let failed: Vec<String> = log.lines().filter_map(failed_test).collect();
+    match log.lines().rev().find_map(summary) {
+        Some((tests, failures)) if tests > 0 && failures == failed.len() => Ok(failed),
+        _ => Err(format!("the validator did not finish:\n{log}")),
+    }
+}
+
+/// The name in a line like `[2] test cors FAIL`.
+fn failed_test(line: &str) -> Option<String> {
+    let (_, test) = line.strip_prefix('[')?.split_once("] test ")?;
+    test.strip_suffix(" FAIL").map(str::to_owned)
+}
+
+/// The counts in a line like `Done (33 tests, 0 failures)`: the tests
+/// run, then those that failed.
+fn summary(line: &str) -> Option<(usize, usize)> {
+    let counts = line.strip_prefix("Done (")?.strip_suffix(" failures)")?;
+    let (tests, failures) = counts.split_once(" tests, ")?;
+    Some((tests.parse().ok()?, failures.parse().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::missing_panics_doc,
+        reason = "a test's panic is its failure signal"
+    )]
+
+    use core::net::{IpAddr, Ipv4Addr};
+
+    use super::*;
+
+    /// Lines of the 3.0 suite's log against a server that sends no CORS
+    /// header, recorded 2026-12-22. The summary counts these lines.
+    const ONE_FAILURE: &str = "\
+[1] test baseurl_redirect PASS
+  url: []
+  tests: ['redirect']
+
+[2] test cors FAIL
+  url: ['http://127.0.0.1:6473/iiif/3/iiif_validator_reference.tif/info.json']
+  got: \n  expected: *
+  type: CORS
+  message: Failed to get correct CORS header.
+  Is Warning?: False
+Done (2 tests, 1 failures)
+";
+
+    /// The address the argument tests ask for.
+    const SERVER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 6464);
+
+    #[test]
+    fn a_failed_test_is_named() {
+        let failed = failed_tests(ONE_FAILURE).expect("the log ends in its summary");
+        assert_eq!(failed, ["cors"]);
+    }
+
+    #[test]
+    fn a_clean_log_names_nothing() {
+        let failed = failed_tests("[1] test cors PASS\nDone (1 tests, 0 failures)\n")
+            .expect("the log ends in its summary");
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    #[test]
+    fn a_validator_that_stops_early_is_not_a_clean_run() {
+        let failure =
+            failed_tests("ImportError: failed to find libmagic.  Check your installation")
+                .expect_err("there is no summary");
+        assert_eq!(
+            failure,
+            "the validator did not finish:\n\
+             ImportError: failed to find libmagic.  Check your installation"
+        );
+    }
+
+    #[test]
+    fn a_run_of_no_tests_is_not_a_clean_run() {
+        failed_tests("Done (0 tests, 0 failures)\n").expect_err("nothing was tested");
+    }
+
+    #[test]
+    fn a_summary_that_disagrees_with_its_log_is_refused() {
+        failed_tests("[1] test cors PASS\nDone (1 tests, 1 failures)\n")
+            .expect_err("the log names no failed test");
+    }
+
+    #[test]
+    fn an_unseeded_run_starts_the_validators_own_script() {
+        let [suite, _] = SUITES;
+        assert_eq!(
+            arguments(&suite, SERVER, None, "/magic"),
+            [
+                "run",
+                "--locked",
+                "--project",
+                "tools/iiif-validator",
+                "env",
+                "DYLD_LIBRARY_PATH=/magic/lib",
+                "LD_LIBRARY_PATH=/magic/lib",
+                "python",
+                "tools/iiif-validator/.venv/bin/iiif-validate.py",
+                "--server",
+                "127.0.0.1:6464",
+                "--prefix",
+                "iiif/3",
+                "--identifier",
+                "iiif_validator_reference.tif",
+                "--version",
+                "3.0",
+                "--level",
+                "2",
+                "--verbose",
+            ]
+        );
+    }
+}

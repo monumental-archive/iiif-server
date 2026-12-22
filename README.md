@@ -85,9 +85,10 @@ Presentation API, per-image metadata — declined in advance, with
 rationale) live in [MAINTENANCE.md](MAINTENANCE.md).
 
 Correctness is enforced three ways: the **official IIIF validators**
-(`mise run audit:iiif-validate`, run against the published image, both
-API versions — **on the Monday audit cron**, since the org's audit
-workflow collects this repository's own `audit:*` tasks; the
+run against the built server on every pull request, both API versions
+(`crates/server/tests/conformance.rs`), and against the published image
+of the current release on the Monday audit cron
+(`mise run audit:iiif-validate`; the
 conformance figures above still wear no shield because no scheduled run
 has produced evidence yet, and a shield over an unrun check is a claim
 with no mechanism), **golden/differential tests** pin pixels against libvips,

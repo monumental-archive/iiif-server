@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/server", "crates/sources", "fuzz"]
+members = [
+  "crates/core",
+  "crates/harness",
+  "crates/server",
+  "crates/sources",
+  "fuzz",
+]
 
 [workspace.package]
 version = "0.3.3"
@@ -16,6 +22,7 @@ publish = false
 # path-only deps too, and it is right — versionless deps break the day a
 # crate is consumed outside the workspace.
 iiif-core = { path = "crates/core", version = "0.3.3" }
+iiif-harness = { path = "crates/harness", version = "0.3.3" }
 iiif-sources = { path = "crates/sources", version = "0.3.3" }
 bytes = "1"
 serde_json = "1"

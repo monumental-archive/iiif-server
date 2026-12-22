@@ -34,3 +34,13 @@ path = "**"
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Carl Allen"
 SPDX-License-Identifier = "AGPL-3.0-only"
+
+# The IIIF validator's reference image, converted: another project's
+# work under its own licence. That project states no copyright line; the
+# words are its own statement of authorship
+# (tests/fixtures/PROVENANCE.md).
+[[annotations]]
+path = "tests/fixtures/iiif_validator_reference.tif"
+precedence = "override"
+SPDX-FileCopyrightText = "IIIF Contributors"
+SPDX-License-Identifier = "Apache-2.0"
