@@ -58,6 +58,7 @@
               logic error that must fail loudly in a test, not a silently \
               handled None in a decode loop."
 )]
+#![doc(test(attr(deny(warnings))))]
 
 pub mod codec;
 pub mod encode;

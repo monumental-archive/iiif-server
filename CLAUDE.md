@@ -57,7 +57,7 @@ Set up a clone with the once-per-clone lines in the
 - `mise run test` — the test suite (`cargo nextest run --workspace
   --all-features --locked`), after `test:doc`
 - `mise run test:doc` — the doc tests (`cargo test --doc`, same
-  arguments), which nextest does not run
+  arguments), which nextest does not run; a warning in one is an error
 - `cargo nextest run -p iiif-core --test <name> <filter>` — one test
   file
 - `mise run lint:docs` — rustdoc with warnings as errors

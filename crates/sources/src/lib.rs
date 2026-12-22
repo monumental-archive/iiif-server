@@ -6,6 +6,8 @@
 //! M0 ships the local-filesystem backend; `object_store` backends arrive
 //! at M4 through the same seam.
 
+#![doc(test(attr(deny(warnings))))]
+
 extern crate alloc;
 
 use alloc::sync::Arc;
