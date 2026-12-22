@@ -7,9 +7,6 @@
 # repo-local copy is a second definition that can drift, which is what
 # the pre-import version of this file was.
 
-[settings]
-lockfile = true
-
 [env]
 # Which nightly audit:fuzz runs the sanitized targets under
 # (.github#445). AddressSanitizer is cargo-fuzz's default and needs
