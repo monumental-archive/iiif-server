@@ -12,26 +12,29 @@ lockfile = true
 
 [env]
 # Which nightly audit:fuzz runs the sanitized targets under
-# (.github#445). AddressSanitizer is cargo-fuzz's default and needs
-# -Zsanitizer, which stable refuses; the task selects this by name and
-# never guesses. Dated, never bare "nightly" — a moving channel is not
-# a pinned input, and this is the one pin in the org Renovate cannot
-# bump.
+# (.github#445) and audit:coverage-branches measures under.
+# AddressSanitizer is cargo-fuzz's default and needs -Zsanitizer, and
+# branch coverage needs -Zcoverage-options; stable refuses both. Each
+# task selects this by name and never guesses. Dated, never bare
+# "nightly" — a moving channel is not a pinned input, and this is the
+# one pin in the org Renovate cannot bump.
 FUZZ_TOOLCHAIN = "nightly-2026-07-20"
 
 [tools]
-# Two toolchains, both locked by mise. The stable pin builds and
-# releases everything; the dated nightly exists solely so audit:fuzz
-# can run libFuzzer under AddressSanitizer on the cron, which the gate
-# never touches. Components ride the pin so they install before any
-# task runs — never mid-run rustup: coverage:check asserts llvm-tools,
-# lint:rust asserts clippy and rustfmt.
+# Three toolchains, all locked by mise. The stable pin builds and
+# releases everything; the dated nightly exists for two tasks on the
+# cron, which the gate never touches: audit:fuzz runs libFuzzer under
+# AddressSanitizer, and audit:coverage-branches holds the
+# branch-coverage floor. Components ride the pin so they install before
+# any task runs — never mid-run rustup: coverage:check and
+# audit:coverage-branches assert llvm-tools, lint:rust asserts clippy
+# and rustfmt.
 rust = [
   { version = "1.97.1", components = "clippy,rustfmt,llvm-tools" },
   # rust-src is not optional on the nightly: audit:fuzz runs `--careful`,
   # which implies -Zbuild-std and rebuilds the standard library from
   # source.
-  { version = "nightly-2026-07-20", components = "rust-src" },
+  { version = "nightly-2026-07-20", components = "rust-src,llvm-tools" },
   # The MSRV toolchain: the minimum is the rust-version in Cargo.toml,
   # and lint:msrv compiles at exactly the version promised rather than
   # trusting the stable pin to stand in for it. Move this line and
