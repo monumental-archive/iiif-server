@@ -474,6 +474,11 @@ impl Rotation {
         reason = "the question IS whether the angle is a multiple of 90, \
                   and degrees are `0..=360` by construction."
     )]
+    #[expect(
+        clippy::float_arithmetic,
+        reason = "Image API 3.0 §4.3, Rotation: degrees are a floating point \
+                  number."
+    )]
     pub fn is_quarter_turn(&self) -> bool {
         self.degrees % 90.0 == 0.0
     }

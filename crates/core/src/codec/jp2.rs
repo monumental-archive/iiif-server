@@ -5,14 +5,14 @@
 //! `OpenJPEG`-based incumbent has, validated bit-exact against `OpenJPEG` by
 //! SPIKE 2.
 
-use core::fmt;
+use core::{fmt, num::NonZeroU32};
 
 use j2k::{CpuDecodeParallelism, J2kDecoder, J2kScratchPool, PixelFormat, Rect};
 
-use super::{CodecError, Master};
+use super::{CodecError, Master, covering};
 use crate::{
     eval::CropRect,
-    image::{Layout, Raster},
+    image::{Layout, Raster, pixel_count},
     info::{ImageDescription, SizeEntry, TileSet},
 };
 
@@ -121,7 +121,7 @@ impl Jp2Master {
     /// the whole ladder, so a 165 MP master rendered at 512 px decodes at
     /// 1/16–1/32 instead of decoding 1/8 and resampling.
     fn levels_for(&self, needed: f64) -> u8 {
-        let max_level = self.resolution_levels - 1;
+        let max_level = self.resolution_levels.saturating_sub(1);
         let mut choice = 0_u8;
         for level in 1..=max_level {
             if f64::from(1_u32 << u32::from(level).min(31)) <= needed {
@@ -129,32 +129,6 @@ impl Jp2Master {
             }
         }
         choice
-    }
-}
-
-/// The smallest `1/denom`-scaled rectangle covering `rect`.
-///
-/// Floor the origin, ceil the far edge. Mirrors the covering contract of
-/// `decode_region_scaled_pow2_into`, which sizes its output this way but
-/// only reports the rect after decoding — we need it first to size the
-/// buffer.
-#[expect(
-    clippy::integer_division,
-    clippy::integer_division_remainder_used,
-    reason = "power-of-two downscale: the origin truncates toward the \
-              containing sample and the far edge uses div_ceil, which is \
-              what makes the result COVER the request rather than clip it."
-)]
-const fn scaled_covering_pow2(rect: Rect, denom: u32) -> Rect {
-    let x0 = rect.x / denom;
-    let y0 = rect.y / denom;
-    let x1 = rect.x.saturating_add(rect.w).div_ceil(denom);
-    let y1 = rect.y.saturating_add(rect.h).div_ceil(denom);
-    Rect {
-        x: x0,
-        y: y0,
-        w: x1.saturating_sub(x0),
-        h: y1.saturating_sub(y0),
     }
 }
 
@@ -202,8 +176,7 @@ impl Master for Jp2Master {
     #[inline]
     fn advisories(&self) -> Vec<String> {
         let mut notes = Vec::new();
-        if self.resolution_levels <= 1 && u64::from(self.width) * u64::from(self.height) > 4_000_000
-        {
+        if self.resolution_levels <= 1 && pixel_count(self.width, self.height) > 4_000_000 {
             notes.push(
                 "large JP2 with a single resolution level: zoomed-out requests decode the \
                 full image. Re-encode with resolution levels, e.g.: opj_compress -n 6"
@@ -214,16 +187,6 @@ impl Master for Jp2Master {
     }
 
     #[inline]
-    #[expect(
-        clippy::as_conversions,
-        reason = "widening `u32`/`u8` to `usize` for buffer indexing, lossless on \
-              every target this ships to (musl x86_64 and aarch64). The \
-              alternative is measurably worse and was measured: \
-              `usize::try_from(w).unwrap()` trips `clippy::unwrap_used`, which \
-              this same lint set forbids, so it trades one enabled \
-              restriction for another and adds an error path that cannot \
-              be reached."
-    )]
     fn decode_crop(&mut self, crop: CropRect, needed: f64) -> Result<Raster, CodecError> {
         let mut decoder = J2kDecoder::new(&self.bytes)
             .map_err(|err| CodecError::Corrupt(format!("JP2 parse: {err}")))?;
@@ -237,6 +200,7 @@ impl Master for Jp2Master {
             CpuDecodeParallelism::Serial
         });
         let levels = self.levels_for(needed);
+        let factor = NonZeroU32::new(1_u32 << u32::from(levels).min(31)).unwrap_or(NonZeroU32::MIN);
         let (fmt, layout) = self.output();
         let roi = Rect {
             x: crop.x,
@@ -244,13 +208,20 @@ impl Master for Jp2Master {
             w: crop.width,
             h: crop.height,
         };
-        let scaled = scaled_covering_pow2(roi, 1_u32 << u32::from(levels).min(31));
+        // `decode_region_scaled_pow2_into` sizes its output this way, but
+        // only reports it after decoding: the buffer needs it first.
+        let columns = covering(crop.x, crop.width, factor);
+        let rows = covering(crop.y, crop.height, factor);
+        let mut out = Raster::zeroed(
+            columns.end.saturating_sub(columns.start),
+            rows.end.saturating_sub(rows.start),
+            layout,
+        )?;
+        let stride = layout.run_len(out.width());
         let mut pool = J2kScratchPool::new();
-        let stride = scaled.w as usize * layout.channels();
-        let mut out = vec![0_u8; stride * scaled.h as usize];
         decoder
-            .decode_region_scaled_pow2_into(&mut pool, &mut out, stride, fmt, roi, levels)
+            .decode_region_scaled_pow2_into(&mut pool, out.data_mut(), stride, fmt, roi, levels)
             .map_err(|err| CodecError::Corrupt(format!("JP2 decode: {err}")))?;
-        Ok(Raster::new(scaled.w, scaled.h, layout, out))
+        Ok(out)
     }
 }

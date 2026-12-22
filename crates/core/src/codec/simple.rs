@@ -14,7 +14,7 @@ use zune_jpeg::zune_core::bytestream::ZCursor;
 
 use crate::{
     eval::CropRect,
-    image::{CopyRect, Layout, Raster},
+    image::{CopyRect, Layout, Raster, pixel_count},
     info::{ImageDescription, SizeEntry},
 };
 
@@ -154,8 +154,7 @@ impl Master for SimpleMaster {
 
     #[inline]
     fn advisories(&self) -> Vec<String> {
-        let pixels = u64::from(self.raster.width()) * u64::from(self.raster.height());
-        if pixels > 4_000_000 {
+        if pixel_count(self.raster.width(), self.raster.height()) > 4_000_000 {
             vec![format!(
                 "untiled {}×{} master decodes whole on every request; convert to a \
                 pyramidal format for fast deep zoom: vips tiffsave in out.tif --tile \
