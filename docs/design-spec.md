@@ -263,10 +263,10 @@ message, never a wrong image.
 - **Spec-derived property tests** on URL grammar and canonicalization (including
   float-formatting rules); parse↔print round-trips.
 - **Golden-tile corpus** with perceptual hashing — codec/resample regressions
-  cannot land silently. Test masters are synthesized by dev-only tooling
-  (libvips/ImageMagick via mise) plus public-domain samples, fetched/verified by
-  digest — **dev-time fixture generation is exempt from the zero-C doctrine,
-  which governs the shipped product only.**
+  cannot land silently. Test masters, and the reference decoders' output for
+  them, are committed under `tests/fixtures/`; its `PROVENANCE.md` records the
+  tool and command behind each — **dev-time fixture generation is exempt from
+  the zero-C doctrine, which governs the shipped product only.**
 - **Differential JP2 testing — an advantage no incumbent has:** three
   independent implementations (`j2k`, `hayro-jpeg2000` as pure-Rust second
   opinion, OpenJPEG as golden reference) vote on the same corpus; disagreement

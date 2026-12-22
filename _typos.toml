@@ -1,8 +1,17 @@
-# Repo-local vocabulary, merged with the org's (the belt passes both).
-# Domain jargon only: anything that is a real English correction belongs
-# fixed, not excused.
+# Repo-local additions to the org's typos config; typos merges the two
+# (the belt passes both). Two things live here: file types that are not
+# text, and domain jargon. Anything that is a real English correction
+# belongs fixed, not excused.
+
+[files]
+# A PPM is binary pixel data behind a short text header. typos guesses
+# from the content whether a file is text, so by chance it reads some of
+# them and finds misspellings in the pixels. The committed ones are the
+# reference decoders' own output, so their bytes cannot be edited.
+extend-exclude = ["*.ppm"]
 
 [default.extend-words]
 # numpy's np.arange — the function's name, inside the embedded Python of
-# scripts/gen_eval_corpus.sh. typos reads it as "arrange".
+# scripts/gen_eval_corpus.sh and tests/fixtures/PROVENANCE.md. typos
+# reads it as "arrange".
 arange = "arange"

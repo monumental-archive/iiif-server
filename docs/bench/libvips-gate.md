@@ -3,8 +3,8 @@
 **Gate (design spec):** p50 ≤ 1.5× libvips, p99 ≤ 2×, on a stated corpus
 and stated hardware.
 
-Run: `scripts/bench_libvips.sh` (needs the spike fixtures:
-`scripts/gen_spike1.sh`, `scripts/gen_spike2.sh`).
+Run: `scripts/bench_libvips.sh` (its masters are committed under
+`tests/fixtures/`).
 
 ## Method, and one honesty note
 

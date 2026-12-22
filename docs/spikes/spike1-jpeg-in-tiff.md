@@ -8,6 +8,8 @@ YCbCr — and fast enough?
 
 ## Method
 
+The method below last existed in the tree at commit `b845e6c`.
+
 `scripts/gen_spike1.sh` synthesizes a smooth deterministic 2048×1536
 pattern and saves two tiled pyramids via libvips:
 

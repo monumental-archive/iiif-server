@@ -3,10 +3,9 @@
 **Question:** what does the S3 range-read pattern cost through
 `object_store`, and what should the M4 source-metadata cache amortize?
 
-Run: `scripts/spike_objstore.sh` (Docker MinIO). Pointing the same harness at
-Hetzner Object Storage is an env-var swap (`SPIKE_ENDPOINT`,
-`SPIKE_BUCKET`, credentials) — real-network numbers deferred to M4 by
-decision (2026-07-26).
+The method, `scripts/spike_objstore.sh` against MinIO in Docker, last
+existed in the tree at commit `b845e6c`. Real-network numbers were
+deferred to M4 by decision (2026-07-26).
 
 ## Results (localhost MinIO, 17 MB JP2 master, 2026-07-26)
 

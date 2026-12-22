@@ -12,16 +12,16 @@ set -eu
 
 cd "$(dirname "$0")/.."
 root_dir=$(pwd)
-gen=${root_dir}/tests/fixtures/generated
+gen=${root_dir}/tests/fixtures
 PORT=6969
 REPS=${BENCH_REPS:-60}
 
-if [ ! -f "${gen}/spike1_ycbcr420.tif" ]; then
-  echo "run scripts/gen_spike1.sh first" >&2
+if [ ! -f "${gen}/jpeg_tiff_ycbcr420.tif" ]; then
+  echo "missing the committed ${gen}/jpeg_tiff_ycbcr420.tif" >&2
   exit 2
 fi
-if [ ! -f "${gen}/spike2_lossless.jp2" ]; then
-  echo "run scripts/gen_spike2.sh first" >&2
+if [ ! -f "${gen}/jp2_lossless.jp2" ]; then
+  echo "missing the committed ${gen}/jp2_lossless.jp2" >&2
   exit 2
 fi
 
@@ -87,7 +87,7 @@ def time_vips(args):
 
 def vips(*args):
     return [
-        "mise", "--cd", f"{gen}/../../../tools/fixtures", "exec", "conda:libvips",
+        "mise", "--cd", f"{gen}/../../tools/fixtures", "exec", "conda:libvips",
         "--", "vips", *args,
     ]
 
@@ -104,19 +104,19 @@ print()
 CASES = [
     (
         "pyramidal TIFF, 512² tile @ native",
-        "/iiif/3/spike1_ycbcr420.tif/512,512,512,512/max/0/default.jpg",
-        vips("crop", f"{gen}/spike1_ycbcr420.tif", "/tmp/bench_out.jpg[Q=85]",
+        "/iiif/3/jpeg_tiff_ycbcr420.tif/512,512,512,512/max/0/default.jpg",
+        vips("crop", f"{gen}/jpeg_tiff_ycbcr420.tif", "/tmp/bench_out.jpg[Q=85]",
                 "512", "512", "512", "512"),
     ),
     (
         "pyramidal TIFF, full image → 512 wide",
-        "/iiif/3/spike1_ycbcr420.tif/full/512,/0/default.jpg",
-        vips("thumbnail", f"{gen}/spike1_ycbcr420.tif", "/tmp/bench_out.jpg[Q=85]", "512"),
+        "/iiif/3/jpeg_tiff_ycbcr420.tif/full/512,/0/default.jpg",
+        vips("thumbnail", f"{gen}/jpeg_tiff_ycbcr420.tif", "/tmp/bench_out.jpg[Q=85]", "512"),
     ),
     (
         "JP2 8192², 512² region @ native",
-        "/iiif/3/spike2_lossless.jp2/3072,2560,512,512/max/0/default.jpg",
-        vips("crop", f"{gen}/spike2_lossless.jp2", "/tmp/bench_out.jpg[Q=85]",
+        "/iiif/3/jp2_lossless.jp2/3072,2560,512,512/max/0/default.jpg",
+        vips("crop", f"{gen}/jp2_lossless.jp2", "/tmp/bench_out.jpg[Q=85]",
                 "3072", "2560", "512", "512"),
     ),
 ]

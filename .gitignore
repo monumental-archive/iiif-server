@@ -1,7 +1,8 @@
 target/
 .DS_Store
 settings.local.json
-# Generated test masters (large; rebuilt by scripts/gen_fixtures.sh, verified by digest)
+# The evaluation corpus scripts/gen_eval_corpus.sh writes; the test suite
+# reads only the committed files beside it.
 /tests/fixtures/generated/
 # Spike scratch output (numbers get recorded in docs/spikes/, not committed raw)
 /spikes/out/
