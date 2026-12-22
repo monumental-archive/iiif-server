@@ -557,7 +557,6 @@ async fn serve(config: Config) -> Result<(), String> {
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
-    clippy::expect_used,
     clippy::missing_panics_doc,
     clippy::inline_modules,
     reason = "test code: a panic here IS the failure signal, not a crash \

@@ -7,231 +7,201 @@
 //! values (the fixture pattern encodes each pixel's coordinates).
 
 #![expect(
-    clippy::arithmetic_side_effects,
-    clippy::as_conversions,
-    clippy::decimal_literal_representation,
-    clippy::default_numeric_fallback,
-    clippy::indexing_slicing,
-    clippy::integer_division,
-    clippy::integer_division_remainder_used,
-    clippy::min_ident_chars,
     clippy::missing_panics_doc,
-    clippy::shadow_unrelated,
-    clippy::std_instead_of_core,
-    reason = "test and example code. A panic IS the failure signal here, so \
-              `# Panics` sections and assertion messages would describe the \
-              mechanism the harness works by; fixtures are indexed and \
-              scaled with arithmetic over constants in the file above them. \
-              The crate under test is held to every one of these."
-)]
-#![expect(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "test/bench code: a panic here is the failure signal, not a crash path"
+    reason = "a test's panic is its failure signal"
 )]
 
-use std::{fs::File, io::Cursor, path::PathBuf};
+#[path = "support/pattern.rs"]
+pub mod pattern;
+#[path = "support/png_image.rs"]
+pub mod png_image;
+#[path = "support/serving.rs"]
+pub mod serving;
+
+use core::error::Error;
+use std::{fs::File, io};
 
 use iiif_core::{
     codec::{Master as _, TiffPyramid},
     eval::evaluate,
     grammar::ImageRequest,
     image::Layout,
-    info::{Info, Limits},
-    pipeline,
+    info::Info,
+};
+use png::ColorType;
+use serde_json::Value;
+use zune_jpeg::JpegDecoder;
+
+use crate::{
+    pattern::{assert_every_pixel, expected_pixel, pixel_at},
+    png_image::decode_png,
+    serving::{LIMITS, fixture, serve},
 };
 
-const LIMITS: Limits = Limits::new(8192, 8192, 67_108_864);
+const MASTER: &str = "rgb_pyramid.tif";
 
-fn fixture() -> TiffPyramid<File> {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/rgb_pyramid.tif");
-    TiffPyramid::open(File::open(path).expect("fixture present")).expect("valid pyramid")
-}
-
-/// The fixture pattern: r = x % 256, g = y % 256, b = block marker.
-fn expected_pixel(x: u32, y: u32) -> [u8; 3] {
-    let channel = |v: u32| u8::try_from(v % 256).expect("mod 256 fits u8");
-    [
-        channel(x),
-        channel(y),
-        channel((x / 256) * 64 + (y / 256) * 32),
-    ]
+/// # Errors
+///
+/// The fixture is missing, or is not a pyramid.
+fn pyramid() -> Result<TiffPyramid<File>, Box<dyn Error>> {
+    Ok(TiffPyramid::open(fixture(MASTER)?)?)
 }
 
 #[test]
 fn pyramid_structure_is_surveyed() {
-    let tiff = fixture();
+    let tiff = pyramid().expect("the pyramid opens");
     assert_eq!(tiff.dimensions(), (1024, 768));
-    let levels = tiff.levels();
-    assert_eq!(levels.len(), 3, "vips halves 1024\u{2192}512\u{2192}256");
-    assert_eq!(levels[0].scale_factor, 1);
-    assert_eq!(levels[1].scale_factor, 2);
-    assert_eq!(levels[2].scale_factor, 4);
-    assert_eq!((levels[0].tile_width, levels[0].tile_height), (256, 256));
+    let scale_factors: Vec<_> = tiff
+        .levels()
+        .iter()
+        .map(|level| level.scale_factor)
+        .collect();
+    assert_eq!(
+        scale_factors,
+        [1, 2, 4],
+        "vips halves 1024\u{2192}512\u{2192}256"
+    );
+    let tile = tiff
+        .levels()
+        .first()
+        .map(|level| (level.tile_width, level.tile_height));
+    assert_eq!(tile, Some((256, 256)));
 }
 
 #[test]
 fn info_json_derives_from_actual_pyramid() {
-    let tiff = fixture();
+    let tiff = pyramid().expect("the pyramid opens");
     let description = tiff.describe();
     let info = Info::new(
         "https://example.org/iiif/3/rgb_pyramid.tif".to_owned(),
         &description,
         LIMITS,
     );
-    let json: serde_json::Value = serde_json::from_str(&info.to_json()).unwrap();
-    assert_eq!(json["@context"], "http://iiif.io/api/image/3/context.json");
-    assert_eq!(json["type"], "ImageService3");
-    assert_eq!(json["protocol"], "http://iiif.io/api/image");
-    assert_eq!(json["profile"], "level2");
-    assert_eq!(json["width"], 1024);
-    assert_eq!(json["height"], 768);
-    assert_eq!(json["maxWidth"], 8192);
-    assert_eq!(json["maxArea"], 67_108_864);
-    // tiles derived from the real pyramid: 256px tiles at 1/2/4.
-    assert_eq!(json["tiles"][0]["width"], 256);
-    assert_eq!(
-        json["tiles"][0]["scaleFactors"],
-        serde_json::json!([1, 2, 4])
-    );
-    // sizes ascending, one per level.
-    assert_eq!(
-        json["sizes"],
-        serde_json::json!([
-            {"width": 256, "height": 192},
-            {"width": 512, "height": 384},
-            {"width": 1024, "height": 768},
-        ])
-    );
+    let document: Value = serde_json::from_str(&info.to_json()).expect("info.json is JSON");
+    // Sizes ascend, one per level; tiles are the real pyramid's 256px
+    // tiles at 1/2/4.
+    let expected: Value = serde_json::from_str(
+        r#"{
+            "@context": "http://iiif.io/api/image/3/context.json",
+            "id": "https://example.org/iiif/3/rgb_pyramid.tif",
+            "type": "ImageService3",
+            "protocol": "http://iiif.io/api/image",
+            "profile": "level2",
+            "width": 1024,
+            "height": 768,
+            "maxWidth": 8192,
+            "maxHeight": 8192,
+            "maxArea": 67108864,
+            "sizes": [
+                {"width": 256, "height": 192},
+                {"width": 512, "height": 384},
+                {"width": 1024, "height": 768}
+            ],
+            "tiles": [{"width": 256, "scaleFactors": [1, 2, 4]}],
+            "extraQualities": ["color", "gray", "bitonal"],
+            "extraFormats": ["gif", "jp2", "pdf", "tif", "webp"],
+            "extraFeatures": [
+                "mirroring",
+                "regionSquare",
+                "rotationArbitrary",
+                "sizeByConfinedWh",
+                "sizeByDistortedWh",
+                "sizeByWh",
+                "sizeUpscaling"
+            ]
+        }"#,
+    )
+    .expect("the expected document is JSON");
+    assert_eq!(document, expected);
 }
 
 #[test]
 fn full_region_decode_matches_pattern() {
-    let mut tiff = fixture();
-    let raster = tiff.decode_region(0, 0, 0, 1024, 768).unwrap();
+    let mut tiff = pyramid().expect("the pyramid opens");
+    let raster = tiff
+        .decode_region(0, 0, 0, 1024, 768)
+        .expect("the region decodes");
     assert_eq!((raster.width(), raster.height()), (1024, 768));
     assert_eq!(raster.layout(), Layout::Rgb8, "fixture is RGB");
-    let data = raster.data();
-    // Spot-check pixels across tile boundaries.
-    for (x, y) in [
-        (0, 0),
-        (255, 255),
-        (256, 256),
-        (511, 300),
-        (1023, 767),
-        (700, 10),
-    ] {
-        let off = ((y * 1024 + x) * 3) as usize;
-        assert_eq!(
-            [data[off], data[off + 1], data[off + 2]],
-            expected_pixel(x, y),
-            "pixel at ({x},{y})"
-        );
-    }
+    assert_every_pixel(raster.data(), (1024, 768), (0, 0));
 }
 
 #[test]
 fn sub_tile_region_decode_is_exact() {
-    let mut tiff = fixture();
+    let mut tiff = pyramid().expect("the pyramid opens");
     // A region straddling four tiles: (200..520, 200..460).
-    let raster = tiff.decode_region(0, 200, 200, 320, 260).unwrap();
+    let raster = tiff
+        .decode_region(0, 200, 200, 320, 260)
+        .expect("the region decodes");
     assert_eq!((raster.width(), raster.height()), (320, 260));
     assert_eq!(raster.layout(), Layout::Rgb8, "fixture is RGB");
-    let data = raster.data();
-    for (rx, ry) in [(0, 0), (319, 259), (56, 56), (57, 57), (200, 100)] {
-        let off = ((ry * 320 + rx) * 3) as usize;
-        assert_eq!(
-            [data[off], data[off + 1], data[off + 2]],
-            expected_pixel(200 + rx, 200 + ry),
-            "region pixel at ({rx},{ry})"
-        );
-    }
+    assert_every_pixel(raster.data(), (320, 260), (200, 200));
 }
 
 #[test]
 fn one_real_tile_decoded_resized_encoded() {
     // The M0 acceptance demo: a native 256px tile, downscaled, as JPEG
     // and PNG.
-    let mut tiff = fixture();
-    let request = ImageRequest::parse("256,256,256,256/128,/0/default.png").unwrap();
-    let plan = evaluate(&request, 1024, 768, LIMITS).unwrap();
+    let path = "256,256,256,256/128,/0/default.png";
+    let request = ImageRequest::parse(path).expect("the request parses");
+    let plan = evaluate(&request, 1024, 768, LIMITS).expect("the request evaluates");
     assert_eq!((plan.out_w, plan.out_h), (128, 128));
 
-    let bytes = pipeline::execute(&mut tiff, &plan).unwrap();
-    let mut reader = png::Decoder::new(Cursor::new(&bytes)).read_info().unwrap();
-    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
-    let info = reader.next_frame(&mut buf).unwrap();
+    let png = serve(MASTER, path).expect("the tile is served");
+    let (info, samples) = decode_png(io::Cursor::new(&png)).expect("the answer is a PNG");
     assert_eq!((info.width, info.height), (128, 128));
-    assert_eq!(info.color_type, png::ColorType::Rgb);
+    assert_eq!(info.color_type, ColorType::Rgb);
 
     // The pattern is linear in x (r channel) and y (g channel), so
     // Lanczos downscale-by-2 must land close to the source midpoint
     // value. Check the raster's own coordinate mapping: output (ox, oy)
     // ↔ source (256 + 2·ox, 256 + 2·oy).
-    for (ox, oy) in [(32, 32), (64, 64), (100, 20)] {
-        let off = ((oy * 128 + ox) * 3) as usize;
-        let expected = expected_pixel(256 + 2 * ox, 256 + 2 * oy);
-        let got = [buf[off], buf[off + 1], buf[off + 2]];
-        for channel in 0..2 {
-            let delta = i16::from(got[channel]) - i16::from(expected[channel]);
+    for ((x, y), (source_x, source_y)) in [
+        ((32, 32), (320, 320)),
+        ((64, 64), (384, 384)),
+        ((100, 20), (456, 296)),
+    ] {
+        let got: [u8; 3] = pixel_at(&samples, 128, x, y).expect("inside the image");
+        let expected = expected_pixel(source_x, source_y);
+        for (channel, (sample, wanted)) in got.iter().zip(expected).take(2).enumerate() {
             assert!(
-                delta.abs() <= 3,
-                "channel {channel} at ({ox},{oy}): got {got:?}, expected ≈{expected:?}"
+                sample.abs_diff(wanted) <= 3,
+                "channel {channel} at ({x},{y}): got {got:?}, expected ≈{expected:?}"
             );
         }
     }
 
     // Same request as JPEG: decodes and has the right dimensions.
-    let request = ImageRequest::parse("256,256,256,256/128,/0/default.jpg").unwrap();
-    let plan = evaluate(&request, 1024, 768, LIMITS).unwrap();
-    let bytes = pipeline::execute(&mut tiff, &plan).unwrap();
-    assert_eq!(&bytes[..2], &[0xFF, 0xD8], "JPEG SOI marker");
-    let mut zune = zune_jpeg::JpegDecoder::new(Cursor::new(&bytes));
-    let pixels = zune.decode().unwrap();
-    let dims = zune.dimensions().unwrap();
-    assert_eq!(dims, (128, 128));
+    let jpeg = serve(MASTER, "256,256,256,256/128,/0/default.jpg").expect("the tile is served");
+    assert!(jpeg.starts_with(&[0xFF, 0xD8]), "JPEG SOI marker");
+    let mut decoder = JpegDecoder::new(io::Cursor::new(&jpeg));
+    let pixels = decoder.decode().expect("the answer is a JPEG");
+    assert_eq!(decoder.dimensions(), Some((128, 128)));
     assert!(!pixels.is_empty());
 }
 
 #[test]
 fn quality_and_rotation_transforms() {
-    let mut tiff = fixture();
     // Gray quality produces single-channel PNG.
-    let request = ImageRequest::parse("0,0,256,256/64,/0/gray.png").unwrap();
-    let plan = evaluate(&request, 1024, 768, LIMITS).unwrap();
-    let bytes = pipeline::execute(&mut tiff, &plan).unwrap();
-    let mut reader = png::Decoder::new(Cursor::new(&bytes)).read_info().unwrap();
-    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
-    let info = reader.next_frame(&mut buf).unwrap();
-    assert_eq!(info.color_type, png::ColorType::Grayscale);
+    let gray = serve(MASTER, "0,0,256,256/64,/0/gray.png").expect("gray is served");
+    let (gray_info, _) = decode_png(io::Cursor::new(&gray)).expect("the answer is a PNG");
+    assert_eq!(gray_info.color_type, ColorType::Grayscale);
 
     // Bitonal: only 0 and 255 survive.
-    let request = ImageRequest::parse("0,0,256,256/64,/0/bitonal.png").unwrap();
-    let plan = evaluate(&request, 1024, 768, LIMITS).unwrap();
-    let bytes = pipeline::execute(&mut tiff, &plan).unwrap();
-    let mut reader = png::Decoder::new(Cursor::new(&bytes)).read_info().unwrap();
-    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
-    let info = reader.next_frame(&mut buf).unwrap();
-    assert!(
-        buf[..info.buffer_size()]
-            .iter()
-            .all(|&px| px == 0 || px == 255)
-    );
+    let bitonal = serve(MASTER, "0,0,256,256/64,/0/bitonal.png").expect("bitonal is served");
+    let (_, samples) = decode_png(io::Cursor::new(&bitonal)).expect("the answer is a PNG");
+    assert!(samples.iter().all(|sample| matches!(sample, 0 | 255)));
 
     // 90° rotation swaps dimensions.
-    let request = ImageRequest::parse("0,0,512,256/256,128/90/default.png").unwrap();
-    let plan = evaluate(&request, 1024, 768, LIMITS).unwrap();
-    let bytes = pipeline::execute(&mut tiff, &plan).unwrap();
-    let mut reader = png::Decoder::new(Cursor::new(&bytes)).read_info().unwrap();
-    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
-    let info = reader.next_frame(&mut buf).unwrap();
-    assert_eq!((info.width, info.height), (128, 256));
+    let turned =
+        serve(MASTER, "0,0,512,256/256,128/90/default.png").expect("the rotation is served");
+    let (turned_info, _) = decode_png(io::Cursor::new(&turned)).expect("the answer is a PNG");
+    assert_eq!((turned_info.width, turned_info.height), (128, 256));
 }
 
 #[test]
 fn level_selection_uses_pyramid() {
-    let tiff = fixture();
+    let tiff = pyramid().expect("the pyramid opens");
     // Full image at 256 wide → downscale factor 4 → deepest level.
     assert_eq!(tiff.level_for_scale(4.0).scale_factor, 4);
     // Factor 3 → level 2 (enough detail), not level 4.
@@ -243,15 +213,18 @@ fn level_selection_uses_pyramid() {
 
 #[test]
 fn mirroring_reverses_rows() {
-    let mut tiff = fixture();
-    let request = ImageRequest::parse("0,0,256,256/256,/!0/default.png").unwrap();
-    let plan = evaluate(&request, 1024, 768, LIMITS).unwrap();
-    let bytes = pipeline::execute(&mut tiff, &plan).unwrap();
-    let mut reader = png::Decoder::new(Cursor::new(&bytes)).read_info().unwrap();
-    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
-    reader.next_frame(&mut buf).unwrap();
+    let bytes =
+        serve(MASTER, "0,0,256,256/256,/!0/default.png").expect("the mirror image is served");
+    let (_, samples) = decode_png(io::Cursor::new(&bytes)).expect("the answer is a PNG");
     // Mirrored: output x → source x' = 255 - x, so r channel runs 255→0.
-    assert_eq!(buf[0], 255, "left edge r channel after mirror");
-    let last = (255 * 3) as usize;
-    assert_eq!(buf[last], 0, "right edge r channel after mirror");
+    assert_eq!(
+        pixel_at(&samples, 256, 0, 0),
+        Some(expected_pixel(255, 0)),
+        "left edge after mirror"
+    );
+    assert_eq!(
+        pixel_at(&samples, 256, 255, 0),
+        Some(expected_pixel(0, 0)),
+        "right edge after mirror"
+    );
 }
