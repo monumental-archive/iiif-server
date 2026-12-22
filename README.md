@@ -111,8 +111,19 @@ CI, linters and release machinery are the organisation's, consumed from
 [monumental-archive/.github](https://github.com/monumental-archive/.github)
 — this repository carries a six-line gate caller and nothing else.
 
+Once per clone, trust the configuration, install the git hooks and the
+toolchain:
+
 ```bash
-mise install && mise run hooks:install
+mise trust
+mise x lefthook -- lefthook install
+mise x lefthook -- lefthook run post-checkout
+mise install
+```
+
+Then run the checks:
+
+```bash
 mise run ci                  # exactly what CI runs, same tools, same order
 mise run audit:iiif-validate # official IIIF validators against an image
 ```

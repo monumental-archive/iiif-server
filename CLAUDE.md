@@ -49,7 +49,8 @@ below.
 
 ## Commands
 
-`mise install` once per clone, then `mise run hooks:install`.
+Set up a clone with the once-per-clone lines in the
+[README](README.md#building-and-developing).
 
 - `mise run ci` — the whole gate: every org `lint:*`, this repo's
   `lint:*`, `test`, and the coverage ratchet
