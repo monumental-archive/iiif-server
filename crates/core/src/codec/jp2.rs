@@ -121,17 +121,15 @@ impl Jp2Master {
     /// the whole ladder, so a 165 MP master rendered at 512 px decodes at
     /// 1/16–1/32 instead of decoding 1/8 and resampling.
     fn levels_for(&self, needed: f64) -> u8 {
-        (1..self.resolution_levels)
-            .take_while(|&level| f64::from(reduction(level).get()) <= needed)
-            .last()
-            .unwrap_or(0)
+        let max_level = self.resolution_levels.saturating_sub(1);
+        let mut choice = 0_u8;
+        for level in 1..=max_level {
+            if f64::from(1_u32 << u32::from(level).min(31)) <= needed {
+                choice = level;
+            }
+        }
+        choice
     }
-}
-
-/// What `level` halvings divide a side by.
-fn reduction(level: u8) -> NonZeroU32 {
-    const HALVING: NonZeroU32 = NonZeroU32::MIN.saturating_add(1);
-    HALVING.saturating_pow(u32::from(level).min(31))
 }
 
 impl Master for Jp2Master {
@@ -202,7 +200,7 @@ impl Master for Jp2Master {
             CpuDecodeParallelism::Serial
         });
         let levels = self.levels_for(needed);
-        let factor = reduction(levels);
+        let factor = NonZeroU32::new(1_u32 << u32::from(levels).min(31)).unwrap_or(NonZeroU32::MIN);
         let (fmt, layout) = self.output();
         let roi = Rect {
             x: crop.x,

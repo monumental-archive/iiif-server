@@ -166,6 +166,7 @@ fn composite_channel(value: u8, alpha: u8) -> u8 {
               pixel falls between those of the source, at a fractional \
               distance from each."
 )]
+#[inline]
 fn bilinear(corners: [u8; 4], fx: f64, fy: f64) -> u8 {
     let [top_left, top_right, bottom_left, bottom_right] = corners.map(f64::from);
     let value = (bottom_right * fx).mul_add(
@@ -178,13 +179,14 @@ fn bilinear(corners: [u8; 4], fx: f64, fy: f64) -> u8 {
     value.round().clamp(0.0, 255.0).to_u8().unwrap_or(255)
 }
 
-/// The rows of `samples`, `width` pixels each, turned a quarter turn
+/// The `height` rows of `samples`, `width` pixels each, turned a quarter turn
 /// clockwise: each column, read from the bottom, is a row.
-fn turned_clockwise<const CHANNELS: usize>(samples: &[u8], width: usize) -> Vec<u8> {
+fn turned_clockwise<const CHANNELS: usize>(samples: &[u8], width: usize, height: usize) -> Vec<u8> {
     let (pixels, _) = samples.as_chunks::<CHANNELS>();
     let mut turned = Vec::with_capacity(pixels.len());
     for column in 0..width {
-        turned.extend(pixels.iter().skip(column).step_by(width).rev());
+        let from_top = pixels.iter().skip(column).step_by(width).take(height);
+        turned.extend(from_top.rev());
     }
     turned.into_flattened()
 }
@@ -414,12 +416,12 @@ impl Raster {
               be reached."
     )]
     fn rotated_90(self) -> Self {
-        let width = self.width as usize;
+        let (width, height) = (self.width as usize, self.height as usize);
         let turned = match self.layout {
-            Layout::Gray8 => turned_clockwise::<1>(&self.data, width),
-            Layout::GrayA8 => turned_clockwise::<2>(&self.data, width),
-            Layout::Rgb8 => turned_clockwise::<3>(&self.data, width),
-            Layout::Rgba8 => turned_clockwise::<4>(&self.data, width),
+            Layout::Gray8 => turned_clockwise::<1>(&self.data, width, height),
+            Layout::GrayA8 => turned_clockwise::<2>(&self.data, width, height),
+            Layout::Rgb8 => turned_clockwise::<3>(&self.data, width, height),
+            Layout::Rgba8 => turned_clockwise::<4>(&self.data, width, height),
         };
         Self::new(self.height, self.width, self.layout, turned)
     }

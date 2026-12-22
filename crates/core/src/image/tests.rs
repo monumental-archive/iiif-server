@@ -101,6 +101,13 @@ fn quarter_turn_keeps_each_pixel_whole_in_every_layout() {
 }
 
 #[test]
+fn quarter_turn_ignores_samples_past_the_declared_rows() {
+    let source = Raster::new(2, 2, Layout::Gray8, vec![1, 2, 3, 4, 5]);
+    let turned = Raster::new(2, 2, Layout::Gray8, vec![3, 1, 4, 2]);
+    assert_eq!(source.rotate_quarters(1), turned);
+}
+
+#[test]
 fn bitonal_keeps_alpha() {
     let source = Raster::new(2, 1, Layout::GrayA8, vec![127, 9, 128, 200]);
     let bitonal = Raster::new(2, 1, Layout::GrayA8, vec![0, 9, 255, 200]);
