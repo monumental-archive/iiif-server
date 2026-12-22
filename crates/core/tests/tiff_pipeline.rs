@@ -177,7 +177,7 @@ fn one_real_tile_decoded_resized_encoded() {
     let mut decoder = JpegDecoder::new(io::Cursor::new(&jpeg));
     let pixels = decoder.decode().expect("the answer is a JPEG");
     assert_eq!(decoder.dimensions(), Some((128, 128)));
-    assert!(!pixels.is_empty());
+    assert_eq!(pixels.len(), 128 * 128 * 3);
 }
 
 #[test]

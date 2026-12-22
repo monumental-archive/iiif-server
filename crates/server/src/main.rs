@@ -184,11 +184,6 @@ async fn probe_health(addr: SocketAddr) -> Result<(), String> {
 /// receives no default signal disposition, so an unhandled SIGTERM is ignored
 /// outright and every `docker stop` becomes a ten-second wait ending in
 /// SIGKILL.
-#[expect(
-    clippy::integer_division_remainder_used,
-    reason = "`tokio::select!` expands to arithmetic over its branch \
-              index; none of it is this function's own."
-)]
 async fn shutdown_signal() {
     #[cfg(unix)]
     let terminate = async {
@@ -441,9 +436,7 @@ fn main() -> ExitCode {
 #[expect(
     clippy::arithmetic_side_effects,
     clippy::shadow_reuse,
-    clippy::integer_division_remainder_used,
-    reason = "`tokio::select!` expands to arithmetic over its branch index; \
-              `workers + queue_depth` is the admission bound, validated \
+    reason = "`workers + queue_depth` is the admission bound, validated \
               when the flags were parsed; the rebindings are per-connection \
               `Arc::clone`s that deliberately keep the name of what they \
               clone."
@@ -558,10 +551,8 @@ async fn serve(config: Config) -> Result<(), String> {
 #[expect(
     clippy::unwrap_used,
     clippy::missing_panics_doc,
-    clippy::inline_modules,
     reason = "test code: a panic here IS the failure signal, not a crash \
-              path, and a `#[cfg(test)] mod tests` beside its subject is \
-              how Rust unit tests are written"
+              path"
 )]
 mod tests {
     use super::*;

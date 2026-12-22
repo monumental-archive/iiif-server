@@ -255,6 +255,32 @@ async fn resident_pixel_ceiling_refusal_is_a_403_not_a_500() {
 }
 
 #[tokio::test]
+async fn an_output_past_the_format_ceiling_is_the_clients_error() {
+    // JPEG holds 65535 pixels a side. The published limits here allow
+    // more, so it is the encoder that refuses, not the evaluation.
+    let shared = app().expect("the fixture root opens");
+    let app = Arc::new(App {
+        limits: Limits::new(100_000, 8192, 8192 * 8192),
+        ..Arc::into_inner(shared).expect("a new app has one owner")
+    });
+    let widest = get(
+        &app,
+        "/iiif/3/rgb_pyramid.tif/0,0,256,1/^65535,1/0/default.jpg",
+    )
+    .await
+    .expect("a valid request");
+    assert_eq!(widest.status(), StatusCode::OK);
+    let refused = get(
+        &app,
+        "/iiif/3/rgb_pyramid.tif/0,0,256,1/^65536,1/0/default.jpg",
+    )
+    .await
+    .expect("a valid request");
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_of(refused).await, "output too large for this format\n");
+}
+
+#[tokio::test]
 async fn saturated_queue_returns_503_with_retry_after() {
     let app = Arc::new(App {
         root: fixture_root().expect("the fixture root opens"),
