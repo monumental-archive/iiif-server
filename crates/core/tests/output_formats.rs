@@ -32,7 +32,13 @@
 use std::{fs::File, io::Cursor, path::PathBuf};
 
 use iiif_core::{
-    codec::open_master, eval::evaluate, grammar::ImageRequest, info::Limits, pipeline,
+    codec::open_master,
+    encode::encode,
+    eval::evaluate,
+    grammar::{Format, ImageRequest},
+    image::{Layout, Raster},
+    info::Limits,
+    pipeline,
 };
 
 const LIMITS: Limits = Limits::new(8192, 8192, 67_108_864);
@@ -144,5 +150,44 @@ fn alpha_survives_webp_and_flattens_elsewhere() {
         decoder.colortype().unwrap(),
         tiff::ColorType::RGB(8),
         "tif flattens to opaque RGB"
+    );
+}
+
+/// Encode to TIFF, an opaque format, and decode every sample back.
+fn through_tiff(raster: &Raster) -> (tiff::ColorType, Vec<u8>) {
+    let bytes = encode(raster, Format::Tif).unwrap();
+    let mut decoder = tiff::decoder::Decoder::new(Cursor::new(&bytes)).unwrap();
+    let tiff::decoder::DecodingResult::U8(data) = decoder.read_image().unwrap() else {
+        panic!("expected 8-bit output");
+    };
+    (decoder.colortype().unwrap(), data)
+}
+
+#[test]
+fn an_opaque_raster_reaches_an_opaque_format_unchanged() {
+    let gray = Raster::new(2, 1, Layout::Gray8, vec![9, 200]);
+    assert_eq!(
+        through_tiff(&gray),
+        (tiff::ColorType::Gray(8), vec![9, 200])
+    );
+    let rgb = Raster::new(2, 1, Layout::Rgb8, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(
+        through_tiff(&rgb),
+        (tiff::ColorType::RGB(8), vec![1, 2, 3, 4, 5, 6])
+    );
+}
+
+#[test]
+fn an_alpha_raster_reaches_an_opaque_format_over_white() {
+    // Alpha 51 is a fifth: 100 becomes 20 + 204, 0 becomes 204.
+    let gray = Raster::new(2, 1, Layout::GrayA8, vec![100, 51, 9, 255]);
+    assert_eq!(
+        through_tiff(&gray),
+        (tiff::ColorType::Gray(8), vec![224, 9])
+    );
+    let rgb = Raster::new(2, 1, Layout::Rgba8, vec![0, 100, 255, 51, 7, 8, 9, 0]);
+    assert_eq!(
+        through_tiff(&rgb),
+        (tiff::ColorType::RGB(8), vec![204, 224, 255, 255, 255, 255])
     );
 }

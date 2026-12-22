@@ -387,8 +387,8 @@ impl Raster {
     pub fn into_bitonal(self) -> Self {
         let mut gray = self.into_gray();
         // Gray comes first in both gray layouts; an alpha after it is kept.
-        for luma in gray.data.iter_mut().step_by(gray.layout.channels()) {
-            *luma = if *luma >= 128 { 255 } else { 0 };
+        for px in gray.data.chunks_exact_mut(gray.layout.channels()) {
+            px[0] = if px[0] >= 128 { 255 } else { 0 };
         }
         gray
     }
