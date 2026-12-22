@@ -59,10 +59,10 @@ Set up a clone with the once-per-clone lines in the
 - `mise run test` — the test suite (`cargo nextest run --workspace
   --all-features --locked`), after `test:doc`
 - `mise run test:doc` — the doc tests (`cargo test --doc`, same
-  arguments), which nextest does not run
+  arguments), which nextest does not run; a warning in one is an error
 - `cargo nextest run -p iiif-core --test <name> <filter>` — one test
   file
-- `mise run lint:docs` — rustdoc with warnings as errors, plus doc tests
+- `mise run lint:docs` — rustdoc with warnings as errors
 - `mise run fix` — every write-mode fixer (rustfmt, taplo, shfmt, rumdl)
 - `mise run coverage:check` — the committed `.coverage-floor` ratchet
 - `mise run audit:fuzz` — the sanitized fuzz run (cron; needs the dated
