@@ -14,7 +14,7 @@ use zune_jpeg::zune_core::bytestream::ZCursor;
 
 use crate::{
     eval::CropRect,
-    image::{CopyRect, Raster},
+    image::{CopyRect, Layout, Raster},
     info::{ImageDescription, SizeEntry},
 };
 
@@ -70,11 +70,7 @@ impl SimpleMaster {
                 .map_err(|err| CodecError::Corrupt(format!("height overflow: {err}")))?,
         );
         Ok(Self {
-            raster: Raster::Rgb8 {
-                width,
-                height,
-                data: pixels,
-            },
+            raster: Raster::new(width, height, Layout::Rgb8, pixels),
         })
     }
 
@@ -85,13 +81,6 @@ impl SimpleMaster {
     ///
     /// [`CodecError::Corrupt`] / [`CodecError::Unsupported`] as above.
     #[inline]
-    #[expect(
-        clippy::integer_division,
-        clippy::integer_division_remainder_used,
-        reason = "alpha compositing over white: `(v*a + 255*(255-a) + 127) \
-                  / 255` is the standard rounded 8-bit divide — the +127 \
-                  is the rounding and the truncation completes it."
-    )]
     pub fn from_png(bytes: &[u8]) -> Result<Self, CodecError> {
         let decoder = png::Decoder::new(io::Cursor::new(bytes));
         let mut reader = decoder
@@ -113,44 +102,19 @@ impl SimpleMaster {
             .next_frame(&mut buf)
             .map_err(|err| CodecError::Corrupt(format!("PNG decode: {err}")))?;
         buf.truncate(info.buffer_size());
-        let (width, height) = (info.width, info.height);
-        let raster = match (info.color_type, info.bit_depth) {
-            (png::ColorType::Grayscale, png::BitDepth::Eight) => Raster::Gray8 {
-                width,
-                height,
-                data: buf,
-            },
-            (png::ColorType::Rgb, png::BitDepth::Eight) => Raster::Rgb8 {
-                width,
-                height,
-                data: buf,
-            },
-            (png::ColorType::Rgba, png::BitDepth::Eight) => {
-                // Composite over white: IIIF output formats are opaque
-                // (jpg) or would just carry the flattening anyway.
-                let data = buf
-                    .chunks_exact(4)
-                    .flat_map(|px| {
-                        let alpha = u16::from(px[3]);
-                        [0, 1, 2].map(|channel| {
-                            let value = u16::from(px[channel]);
-                            u8::try_from((value * alpha + 255 * (255 - alpha) + 127) / 255)
-                                .unwrap_or(255)
-                        })
-                    })
-                    .collect();
-                Raster::Rgb8 {
-                    width,
-                    height,
-                    data,
-                }
-            }
+        let layout = match (info.color_type, info.bit_depth) {
+            (png::ColorType::Grayscale, png::BitDepth::Eight) => Layout::Gray8,
+            (png::ColorType::Rgb, png::BitDepth::Eight) => Layout::Rgb8,
+            (png::ColorType::Rgba, png::BitDepth::Eight) => Layout::Rgba8,
             (color, depth) => {
                 return Err(CodecError::Unsupported(format!(
                     "PNG {color:?}/{depth:?} is not yet in the supported matrix"
                 )));
             }
         };
+        // Composite over white: IIIF output formats are opaque (jpg) or
+        // would just carry the flattening anyway.
+        let raster = Raster::new(info.width, info.height, layout, buf).flatten_over_white();
         Ok(Self { raster })
     }
 

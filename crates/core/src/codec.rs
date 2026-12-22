@@ -40,8 +40,7 @@ use tiff::{
 
 use crate::{
     eval::CropRect,
-    image::CopyRect,
-    image::{Raster, RasterError},
+    image::{CopyRect, Layout, Raster, RasterError},
     info::{ImageDescription, SizeEntry, TileSet},
 };
 
@@ -490,11 +489,10 @@ impl<R: Read + Seek> TiffPyramid<R> {
     }
 }
 
-/// Convert the tiff crate's decode output into our raster model.
+/// Turn one decoded TIFF chunk into a [`Raster`], converting `YCbCr`
+/// samples to RGB.
 ///
 /// M0 supports 8-bit gray and RGB; the M2 matrix widens this.
-/// Turn one decoded TIFF chunk into a [`Raster`], converting colour
-/// where the format allows it.
 ///
 /// # Errors
 ///
@@ -511,27 +509,12 @@ impl<R: Read + Seek> TiffPyramid<R> {
               restriction for another and adds an error path that cannot \
               be reached."
 )]
-///
-/// # Panics
-///
-/// Never in practice. The `assert!` inside the per-pixel loop restates
-/// `chunks_exact`'s own length guarantee so the optimiser can elide the
-/// repeated bounds checks — which is what `missing_asserts_for_indexing`
-/// asks for — and it cannot fire for a chunk that iterator produced.
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "matches an upstream `#[non_exhaustive]` enum, so the wildcard \
               is REQUIRED rather than chosen — measured: deleting it \
               gives `error[E0004]: non-exhaustive patterns: `_` not \
               covered`. The lint asks for something the compiler refuses."
-)]
-#[expect(
-    clippy::panic_in_result_fn,
-    reason = "the only panic is the `assert!` restating `chunks_exact_mut`'s \
-              own length guarantee, added so the optimiser can elide the \
-              per-pixel bounds checks (`missing_asserts_for_indexing`). It \
-              cannot fire, and routing it through the `Result` would put an \
-              unreachable branch on the decode path."
 )]
 fn raster_from_decoded(
     result: DecodingResult,
@@ -545,64 +528,40 @@ fn raster_from_decoded(
             "sample format {colortype:?} not yet in the supported matrix"
         )));
     };
-    let pixels = width as usize * height as usize;
-    match colortype {
-        ColorType::Gray(8) => {
-            data.truncate(pixels);
-            if data.len() < pixels {
-                return Err(CodecError::Corrupt("short tile data".to_owned()));
-            }
-            Ok(Raster::Gray8 {
-                width,
-                height,
-                data,
-            })
+    let layout = match colortype {
+        ColorType::Gray(8) => Layout::Gray8,
+        ColorType::RGB(8) | ColorType::YCbCr(8) => Layout::Rgb8,
+        other => {
+            return Err(CodecError::Unsupported(format!(
+                "color type {other:?} not yet in the supported matrix \
+                (level {}×{})",
+                level.width, level.height
+            )));
         }
-        ColorType::RGB(8) => {
-            data.truncate(pixels * 3);
-            if data.len() < pixels * 3 {
-                return Err(CodecError::Corrupt("short tile data".to_owned()));
-            }
-            Ok(Raster::Rgb8 {
-                width,
-                height,
-                data,
-            })
-        }
-        ColorType::YCbCr(8) => {
-            // For JPEG-compressed tiles the tiff crate keeps the JPEG
-            // decoder's *input* colorspace, so the buffer holds
-            // interleaved, already-upsampled Y′CbCr samples — the
-            // conversion to RGB is ours (JPEG full-range BT.601). SPIKE 1
-            // caught exactly this: treating these samples as RGB produced
-            // a mean channel error of 89/255 against the libjpeg golden.
-            data.truncate(pixels * 3);
-            if data.len() < pixels * 3 {
-                return Err(CodecError::Corrupt("short tile data".to_owned()));
-            }
-            for px in data.chunks_exact_mut(3) {
-                assert!(px.len() >= 3, "chunks_exact_mut(3) yields 3 bytes");
-                let [y, cb, cr] = [f64::from(px[0]), f64::from(px[1]), f64::from(px[2])];
-                let red = 1.402_f64.mul_add(cr - 128.0, y);
-                let green =
-                    0.714_136_f64.mul_add(-(cr - 128.0), 0.344_136_f64.mul_add(-(cb - 128.0), y));
-                let blue = 1.772_f64.mul_add(cb - 128.0, y);
-                px[0] = red.round().clamp(0.0, 255.0).to_u8().unwrap_or(0);
-                px[1] = green.round().clamp(0.0, 255.0).to_u8().unwrap_or(0);
-                px[2] = blue.round().clamp(0.0, 255.0).to_u8().unwrap_or(0);
-            }
-            Ok(Raster::Rgb8 {
-                width,
-                height,
-                data,
-            })
-        }
-        other => Err(CodecError::Unsupported(format!(
-            "color type {other:?} not yet in the supported matrix \
-            (level {}×{})",
-            level.width, level.height
-        ))),
+    };
+    let samples = width as usize * height as usize * layout.channels();
+    if data.len() < samples {
+        return Err(CodecError::Corrupt("short tile data".to_owned()));
     }
+    data.truncate(samples);
+    if colortype == ColorType::YCbCr(8) {
+        // For JPEG-compressed tiles the tiff crate keeps the JPEG
+        // decoder's *input* colorspace, so the buffer holds
+        // interleaved, already-upsampled Y′CbCr samples — the
+        // conversion to RGB is ours (JPEG full-range BT.601). SPIKE 1
+        // caught exactly this: treating these samples as RGB produced
+        // a mean channel error of 89/255 against the libjpeg golden.
+        for px in data.as_chunks_mut::<3>().0 {
+            let [y, cb, cr] = px.map(f64::from);
+            let red = 1.402_f64.mul_add(cr - 128.0, y);
+            let green =
+                0.714_136_f64.mul_add(-(cr - 128.0), 0.344_136_f64.mul_add(-(cb - 128.0), y));
+            let blue = 1.772_f64.mul_add(cb - 128.0, y);
+            *px = [red, green, blue]
+                .map(|value| value.round().clamp(0.0, 255.0).to_u8().unwrap_or(0));
+        }
+    }
+    Ok(Raster::new(width, height, layout, data))
 }
 
 impl<R: Read + Seek + Send> Master for TiffPyramid<R> {

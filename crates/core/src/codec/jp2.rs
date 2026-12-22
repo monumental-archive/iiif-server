@@ -12,32 +12,9 @@ use j2k::{CpuDecodeParallelism, J2kDecoder, J2kScratchPool, PixelFormat, Rect};
 use super::{CodecError, Master};
 use crate::{
     eval::CropRect,
-    image::Raster,
+    image::{Layout, Raster},
     info::{ImageDescription, SizeEntry, TileSet},
 };
-
-/// Wrap raw interleaved samples in the right raster variant.
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "matches an upstream `#[non_exhaustive]` enum, so the wildcard \
-              is REQUIRED rather than chosen — measured: deleting it \
-              gives `error[E0004]: non-exhaustive patterns: `_` not \
-              covered`. The lint asks for something the compiler refuses."
-)]
-const fn raster_of(fmt: PixelFormat, width: u32, height: u32, data: Vec<u8>) -> Raster {
-    match fmt {
-        PixelFormat::Gray8 => Raster::Gray8 {
-            width,
-            height,
-            data,
-        },
-        _ => Raster::Rgb8 {
-            width,
-            height,
-            data,
-        },
-    }
-}
 
 /// Default tile size advertised for untiled codestreams: reduced-
 /// resolution decode makes any aligned request natively cheap, so the
@@ -126,13 +103,14 @@ impl Jp2Master {
         })
     }
 
-    /// The decoder's output format for this master: gray for a
-    /// single-component codestream, RGB for anything else.
-    const fn pixel_format(&self) -> PixelFormat {
+    /// The decoder's output format for this master, and the raster layout
+    /// it fills: gray for a single-component codestream, RGB for anything
+    /// else.
+    const fn output(&self) -> (PixelFormat, Layout) {
         if self.components == 1 {
-            PixelFormat::Gray8
+            (PixelFormat::Gray8, Layout::Gray8)
         } else {
-            PixelFormat::Rgb8
+            (PixelFormat::Rgb8, Layout::Rgb8)
         }
     }
 
@@ -246,13 +224,6 @@ impl Master for Jp2Master {
               restriction for another and adds an error path that cannot \
               be reached."
     )]
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "matches an upstream `#[non_exhaustive]` enum, so the wildcard \
-              is REQUIRED rather than chosen — measured: deleting it \
-              gives `error[E0004]: non-exhaustive patterns: `_` not \
-              covered`. The lint asks for something the compiler refuses."
-    )]
     fn decode_crop(&mut self, crop: CropRect, needed: f64) -> Result<Raster, CodecError> {
         let mut decoder = J2kDecoder::new(&self.bytes)
             .map_err(|err| CodecError::Corrupt(format!("JP2 parse: {err}")))?;
@@ -266,11 +237,7 @@ impl Master for Jp2Master {
             CpuDecodeParallelism::Serial
         });
         let levels = self.levels_for(needed);
-        let fmt = self.pixel_format();
-        let bpp = match fmt {
-            PixelFormat::Gray8 => 1_usize,
-            _ => 3_usize,
-        };
+        let (fmt, layout) = self.output();
         let roi = Rect {
             x: crop.x,
             y: crop.y,
@@ -279,11 +246,11 @@ impl Master for Jp2Master {
         };
         let scaled = scaled_covering_pow2(roi, 1_u32 << u32::from(levels).min(31));
         let mut pool = J2kScratchPool::new();
-        let stride = scaled.w as usize * bpp;
+        let stride = scaled.w as usize * layout.channels();
         let mut out = vec![0_u8; stride * scaled.h as usize];
         decoder
             .decode_region_scaled_pow2_into(&mut pool, &mut out, stride, fmt, roi, levels)
             .map_err(|err| CodecError::Corrupt(format!("JP2 decode: {err}")))?;
-        Ok(raster_of(fmt, scaled.w, scaled.h, out))
+        Ok(Raster::new(scaled.w, scaled.h, layout, out))
     }
 }
