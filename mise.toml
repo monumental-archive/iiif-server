@@ -48,9 +48,10 @@ rust = [
 # Build input of lint:fuzz-build / audit:fuzz (.github#316); cargo
 # backend, sanitizer-none on the stable pin.
 "cargo:cargo-fuzz" = "0.13.2"
-# The library python-magic loads, for the official IIIF validator's
-# `format_jp2` and `format_pdf` tests. The gate's conformance test and
-# audit:iiif-validate both run it; nothing shipped links it.
+# The library python-magic loads. The official IIIF validator imports
+# `magic` at start, whichever tests it runs, and stops without it. The
+# gate's conformance test and audit:iiif-validate both run the
+# validator; nothing shipped links this.
 "conda:libmagic" = "5.48"
 
 # Tasks are files (.github#2189): each task's shell is an executable in
