@@ -10,7 +10,7 @@ suites compare every response with. It is another project's work.
 
 - **Source:** `html/67352ccc-d1b0-11e1-89ae-279075081939.png` in
   [IIIF/image-validator](https://github.com/IIIF/image-validator) at
-  commit `1740893f1fb22960142071a9f3d1c99122a190c7`, SHA-256
+  commit `f05e365a1cb28f8707cbd50466a86d8f611d1ab8`, SHA-256
   `c67abb4dc9650b4d69b46a4ef0453428ea860d63b02ac406d3e0d7425167d736`.
 
 - **Tool:** libvips 8.19.0 (`conda:libvips`), once, on 2026-12-22. A
