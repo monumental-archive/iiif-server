@@ -88,18 +88,27 @@ pub struct Report {
     pub log: String,
 }
 
-/// What the locked interpreter runs for a seeded run: seed the draws the
-/// validator makes, from the first argument, then become its entry
-/// script with the rest.
+/// The statements that become the validator's entry script, with the
+/// arguments left to it.
+///
+/// `python` runs them, and the script is not started by its name: uv
+/// writes it a `#!/bin/sh` first line when the environment's path is
+/// long, and macOS strips `DYLD_*` there (measured 2026-12-22).
+const ENTER: &str = "\
+import runpy, shutil
+runpy.run_path(shutil.which('iiif-validate.py'), run_name='__main__')
+";
+
+/// The statements a seeded run puts before [`ENTER`]: seed the draws the
+/// validator makes from the first argument, and take it away.
 ///
 /// The validator has no option for a seed. The statements are here and
 /// not in a Python file because a file would make Python a second
 /// language this repository ships, with a test suite, a coverage floor
-/// and a mutation run of its own, for three statements.
+/// and a mutation run of its own, for a few statements.
 const SEEDED: &str = "\
-import random, runpy, shutil, sys
+import random, sys
 random.seed(int(sys.argv.pop(1)))
-runpy.run_path(shutil.which('iiif-validate.py'), run_name='__main__')
 ";
 
 /// Run every suite against `server`. With a `seed` the validator draws
@@ -146,6 +155,8 @@ fn arguments(suite: &Suite, server: SocketAddr, seed: Option<u32>, libmagic: &st
         "env".to_owned(),
         format!("DYLD_LIBRARY_PATH={libmagic}/lib"),
         format!("LD_LIBRARY_PATH={libmagic}/lib"),
+        "python".to_owned(),
+        "-c".to_owned(),
     ];
     arguments.extend(entry(seed));
     arguments.extend([
@@ -164,20 +175,11 @@ fn arguments(suite: &Suite, server: SocketAddr, seed: Option<u32>, libmagic: &st
     arguments
 }
 
-/// The program that enters the validator, with its arguments: `python`
-/// at [`SEEDED`] with a seed, or the validator's own script without one.
-/// Both are found on the path `uv run` sets.
+/// What follows `python -c`: the statements, and the seed they take.
 fn entry(seed: Option<u32>) -> Vec<String> {
     seed.map_or_else(
-        || vec!["iiif-validate.py".to_owned()],
-        |number| {
-            vec![
-                "python".to_owned(),
-                "-c".to_owned(),
-                SEEDED.to_owned(),
-                number.to_string(),
-            ]
-        },
+        || vec![ENTER.to_owned()],
+        |number| vec![format!("{SEEDED}{ENTER}"), number.to_string()],
     )
 }
 
@@ -360,37 +362,59 @@ Done (42 tests, 3 failures)
         );
     }
 
+    /// What every run of the 3.0 suite starts with, up to the statements.
+    const START: [&str; 9] = [
+        "run",
+        "--locked",
+        "--project",
+        "tools/iiif-validator",
+        "env",
+        "DYLD_LIBRARY_PATH=/magic/lib",
+        "LD_LIBRARY_PATH=/magic/lib",
+        "python",
+        "-c",
+    ];
+
+    /// What every run of the 3.0 suite hands the validator.
+    const OPTIONS: [&str; 11] = [
+        "--server",
+        "127.0.0.1:6464",
+        "--prefix",
+        "iiif/3",
+        "--identifier",
+        "iiif_validator_reference.tif",
+        "--version",
+        "3.0",
+        "--level",
+        "3",
+        "--verbose",
+    ];
+
     #[test]
-    fn a_seeded_run_hands_the_seed_to_the_seeding_statements() {
-        assert_eq!(entry(Some(7)), ["python", "-c", SEEDED, "7"]);
+    fn a_seeded_run_seeds_and_then_enters_the_validator() {
+        let [suite, _] = SUITES;
+        let statements = "\
+import random, sys
+random.seed(int(sys.argv.pop(1)))
+import runpy, shutil
+runpy.run_path(shutil.which('iiif-validate.py'), run_name='__main__')
+";
+        assert_eq!(
+            arguments(&suite, SERVER, Some(7), "/magic"),
+            [&START[..], &[statements, "7"], &OPTIONS[..]].concat()
+        );
     }
 
     #[test]
-    fn an_unseeded_run_starts_the_validators_own_script() {
+    fn an_unseeded_run_enters_the_validator_alone() {
         let [suite, _] = SUITES;
+        let statements = "\
+import runpy, shutil
+runpy.run_path(shutil.which('iiif-validate.py'), run_name='__main__')
+";
         assert_eq!(
             arguments(&suite, SERVER, None, "/magic"),
-            [
-                "run",
-                "--locked",
-                "--project",
-                "tools/iiif-validator",
-                "env",
-                "DYLD_LIBRARY_PATH=/magic/lib",
-                "LD_LIBRARY_PATH=/magic/lib",
-                "iiif-validate.py",
-                "--server",
-                "127.0.0.1:6464",
-                "--prefix",
-                "iiif/3",
-                "--identifier",
-                "iiif_validator_reference.tif",
-                "--version",
-                "3.0",
-                "--level",
-                "3",
-                "--verbose",
-            ]
+            [&START[..], &[statements], &OPTIONS[..]].concat()
         );
     }
 }
