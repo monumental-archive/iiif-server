@@ -93,8 +93,8 @@ conformance. The only deployment-varying values are the numeric limits.
 
 ## Stack
 
-- **Rust stable**, MSRV stated in README and enforced in CI (floor set by `j2k`,
-  currently 1.96).
+- **Rust stable**, MSRV is the `rust-version` in `Cargo.toml`, enforced in CI
+  (floor set by `j2k`).
 - **HTTP: `hyper` 1.x directly + `tokio`. No web framework.** Rationale: our
   routing *is* the IIIF grammar parser we build anyway (two endpoint families);
   CORS/HEAD/conditional-request handling are a few honest lines each; hyper and
@@ -115,11 +115,11 @@ conformance. The only deployment-varying values are the numeric limits.
 - **JP2/HTJ2K: `j2k` — pure Rust, DECIDED as primary (source-verified
   2026-07-26).** The engine crate `j2k-native` is `#![forbid(unsafe_code)]`
   *including* its SIMD (via `fearless_simd`); MIT OR Apache-2.0; dep tree is
-  `rayon`, `libm`, `log` + internal crates. Its API is the IIIF access pattern
-  verbatim: tile decode, ROI decode, reduced-resolution decode, and
-  `decode_region_scaled_into` — region-at-scale in one call. Decodes HTJ2K (Part
-  15) as well as classic JP2.
-  - **Risk register (eyes open):** young (0.7.x, single org `frames-sg`, low
+  `bytemuck`, `rayon`, `libm`, `log` + internal crates. Its API is the IIIF
+  access pattern verbatim: tile decode, ROI decode, reduced-resolution decode,
+  and `decode_region_scaled_into` — region-at-scale in one call. Decodes HTJ2K
+  (Part 15) as well as classic JP2.
+  - **Risk register (eyes open):** young (0.x, single org `frames-sg`, low
     download count) · input model is `&[u8]` — mmap for local files;
     object-store JP2 means full-object fetch or a bounded source-chunk cache
     (recorded in Architecture) · internal rayon parallelism must be pinned to
