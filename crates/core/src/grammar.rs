@@ -663,75 +663,61 @@ impl fmt::Display for ImageRequest {
 #[cfg(test)]
 mod tests {
     #![expect(
-        clippy::unwrap_used,
         clippy::missing_panics_doc,
-        reason = "test code: a panic here IS the failure signal, not a crash \
-                  path, so documenting one under `# Panics` would describe the \
-                  mechanism a test works by"
-    )]
-    #![expect(
-        clippy::shadow_unrelated,
-        reason = "test code: rebinding `parsed`/`plan` down a short arrange \
-                  -> act -> assert body keeps each assertion next to the value \
-                  it is about; distinct names would number them instead"
+        reason = "a test's panic is its failure signal"
     )]
 
     use super::*;
 
-    #[track_caller]
-    fn region(input: &str) -> Region {
-        Region::parse(input).unwrap()
-    }
-
     #[test]
     fn region_valid() {
-        assert_eq!(region("full"), Region::Full);
-        assert_eq!(region("square"), Region::Square);
+        assert_eq!(Region::parse("full"), Ok(Region::Full));
+        assert_eq!(Region::parse("square"), Ok(Region::Square));
         assert_eq!(
-            region("0,0,1,1"),
-            Region::Pixels {
+            Region::parse("0,0,1,1"),
+            Ok(Region::Pixels {
                 x: 0,
                 y: 0,
                 width: 1,
                 height: 1
-            }
+            })
         );
         assert_eq!(
-            region("125,15,120,140"),
-            Region::Pixels {
+            Region::parse("125,15,120,140"),
+            Ok(Region::Pixels {
                 x: 125,
                 y: 15,
                 width: 120,
                 height: 140
-            }
+            })
         );
         // Leading zeros are accepted; canonical print normalizes.
         assert_eq!(
-            region("007,0,1,1"),
-            Region::Pixels {
+            Region::parse("007,0,1,1"),
+            Ok(Region::Pixels {
                 x: 7,
                 y: 0,
                 width: 1,
                 height: 1
-            }
+            })
         );
         assert_eq!(
-            region("pct:41.6,7.5,40,70"),
-            Region::Percent {
+            Region::parse("pct:41.6,7.5,40,70"),
+            Ok(Region::Percent {
                 x: 41.6_f64,
                 y: 7.5_f64,
                 width: 40.0_f64,
                 height: 70.0_f64
-            }
+            })
         );
         assert_eq!(
-            region("pct:0,0,100,100"),
-            Region::Percent {
+            Region::parse("pct:0,0,100,100"),
+            Ok(Region::Percent {
                 x: 0.0_f64,
                 y: 0.0_f64,
                 width: 100.0_f64,
                 height: 100.0_f64
-            }
+            })
         );
     }
 
@@ -772,89 +758,84 @@ mod tests {
         }
     }
 
-    #[track_caller]
-    fn size(input: &str) -> Size {
-        Size::parse(input).unwrap()
-    }
-
     #[test]
     fn size_valid() {
         assert_eq!(
-            size("max"),
-            Size {
+            Size::parse("max"),
+            Ok(Size {
                 upscale: false,
                 kind: SizeKind::Max
-            }
+            })
         );
         assert_eq!(
-            size("^max"),
-            Size {
+            Size::parse("^max"),
+            Ok(Size {
                 upscale: true,
                 kind: SizeKind::Max
-            }
+            })
         );
         assert_eq!(
-            size("150,"),
-            Size {
+            Size::parse("150,"),
+            Ok(Size {
                 upscale: false,
                 kind: SizeKind::Width(150)
-            }
+            })
         );
         assert_eq!(
-            size("^360,"),
-            Size {
+            Size::parse("^360,"),
+            Ok(Size {
                 upscale: true,
                 kind: SizeKind::Width(360)
-            }
+            })
         );
         assert_eq!(
-            size(",150"),
-            Size {
+            Size::parse(",150"),
+            Ok(Size {
                 upscale: false,
                 kind: SizeKind::Height(150)
-            }
+            })
         );
         assert_eq!(
-            size("pct:50"),
-            Size {
+            Size::parse("pct:50"),
+            Ok(Size {
                 upscale: false,
                 kind: SizeKind::Percent(50.0)
-            }
+            })
         );
         assert_eq!(
-            size("pct:100"),
-            Size {
+            Size::parse("pct:100"),
+            Ok(Size {
                 upscale: false,
                 kind: SizeKind::Percent(100.0)
-            }
+            })
         );
         assert_eq!(
-            size("^pct:120"),
-            Size {
+            Size::parse("^pct:120"),
+            Ok(Size {
                 upscale: true,
                 kind: SizeKind::Percent(120.0)
-            }
+            })
         );
         assert_eq!(
-            size("225,100"),
-            Size {
+            Size::parse("225,100"),
+            Ok(Size {
                 upscale: false,
                 kind: SizeKind::WidthHeight(225, 100)
-            }
+            })
         );
         assert_eq!(
-            size("!225,100"),
-            Size {
+            Size::parse("!225,100"),
+            Ok(Size {
                 upscale: false,
                 kind: SizeKind::Confined(225, 100)
-            }
+            })
         );
         assert_eq!(
-            size("^!360,360"),
-            Size {
+            Size::parse("^!360,360"),
+            Ok(Size {
                 upscale: true,
                 kind: SizeKind::Confined(360, 360)
-            }
+            })
         );
     }
 
@@ -897,46 +878,46 @@ mod tests {
     #[test]
     fn rotation_valid() {
         assert_eq!(
-            Rotation::parse("0").unwrap(),
-            Rotation {
+            Rotation::parse("0"),
+            Ok(Rotation {
                 mirror: false,
                 degrees: 0.0
-            }
+            })
         );
         assert_eq!(
-            Rotation::parse("90").unwrap(),
-            Rotation {
+            Rotation::parse("90"),
+            Ok(Rotation {
                 mirror: false,
                 degrees: 90.0
-            }
+            })
         );
         assert_eq!(
-            Rotation::parse("360").unwrap(),
-            Rotation {
+            Rotation::parse("360"),
+            Ok(Rotation {
                 mirror: false,
                 degrees: 360.0
-            }
+            })
         );
         assert_eq!(
-            Rotation::parse("22.5").unwrap(),
-            Rotation {
+            Rotation::parse("22.5"),
+            Ok(Rotation {
                 mirror: false,
                 degrees: 22.5
-            }
+            })
         );
         assert_eq!(
-            Rotation::parse("!0").unwrap(),
-            Rotation {
+            Rotation::parse("!0"),
+            Ok(Rotation {
                 mirror: true,
                 degrees: 0.0
-            }
+            })
         );
         assert_eq!(
-            Rotation::parse("!337.5").unwrap(),
-            Rotation {
+            Rotation::parse("!337.5"),
+            Ok(Rotation {
                 mirror: true,
                 degrees: 337.5
-            }
+            })
         );
     }
 
@@ -951,7 +932,7 @@ mod tests {
 
     #[test]
     fn quarter_turns() {
-        for (input, expect) in [
+        for (input, quarter) in [
             ("0", true),
             ("90", true),
             ("180", true),
@@ -961,8 +942,8 @@ mod tests {
             ("90.1", false),
         ] {
             assert_eq!(
-                Rotation::parse(input).unwrap().is_quarter_turn(),
-                expect,
+                Rotation::parse(input).map(|rotation| rotation.is_quarter_turn()),
+                Ok(quarter),
                 "{input}"
             );
         }
@@ -970,23 +951,38 @@ mod tests {
 
     #[test]
     fn quality_and_format() {
-        assert_eq!(Quality::parse("default").unwrap(), Quality::Default);
-        assert_eq!(Quality::parse("bitonal").unwrap(), Quality::Bitonal);
-        Quality::parse("native").unwrap_err(); // v2 name, not v3
-        Quality::parse("grey").unwrap_err();
-        assert_eq!(Format::parse("jpg").unwrap(), Format::Jpg);
-        assert_eq!(Format::parse("webp").unwrap(), Format::Webp);
-        Format::parse("jpeg").unwrap_err();
-        Format::parse("tiff").unwrap_err();
-        Format::parse("JPG").unwrap_err();
+        assert_eq!(Quality::parse("default"), Ok(Quality::Default));
+        assert_eq!(Quality::parse("bitonal"), Ok(Quality::Bitonal));
+        // "native" is the v2 name, not v3's.
+        for input in ["native", "grey"] {
+            let refusal = ParseError {
+                component: Component::Quality,
+                input: input.to_owned(),
+            };
+            assert_eq!(Quality::parse(input), Err(refusal));
+        }
+        assert_eq!(Format::parse("jpg"), Ok(Format::Jpg));
+        assert_eq!(Format::parse("webp"), Ok(Format::Webp));
+        for input in ["jpeg", "tiff", "JPG"] {
+            let refusal = ParseError {
+                component: Component::Format,
+                input: input.to_owned(),
+            };
+            assert_eq!(Format::parse(input), Err(refusal));
+        }
     }
 
     #[test]
     fn full_request() {
-        let req = ImageRequest::parse("full/max/0/default.jpg").unwrap();
-        assert_eq!(req.to_string(), "full/max/0/default.jpg");
-        let req = ImageRequest::parse("125,15,120,140/90,/!345.3/gray.png").unwrap();
-        assert_eq!(req.to_string(), "125,15,120,140/90,/!345.3/gray.png");
+        for input in [
+            "full/max/0/default.jpg",
+            "125,15,120,140/90,/!345.3/gray.png",
+        ] {
+            assert_eq!(
+                ImageRequest::parse(input).map(|request| request.to_string()),
+                Ok(input.to_owned())
+            );
+        }
         for input in [
             "full/max/0/default",
             "full/max/0.jpg",

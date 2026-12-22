@@ -245,18 +245,13 @@ pub fn info_json(id: &str, image: &ImageDescription, limits: Limits) -> String {
 #[cfg(test)]
 mod tests {
     #![expect(
-        clippy::unwrap_used,
         clippy::missing_panics_doc,
-        reason = "test code: a panic here IS the failure signal, not a crash \
-                  path, so documenting one under `# Panics` would describe the \
-                  mechanism a test works by"
+        reason = "a test's panic is its failure signal"
     )]
-    #![expect(
-        clippy::shadow_unrelated,
-        reason = "test code: rebinding `parsed`/`plan` down a short arrange \
-                  -> act -> assert body keeps each assertion next to the value \
-                  it is about; distinct names would number them instead"
-    )]
+
+    use core::error::Error;
+
+    use serde_json::Value;
 
     use super::*;
     use crate::{
@@ -270,55 +265,78 @@ mod tests {
         area: 16_000_000,
     };
 
+    /// Parse a request path and evaluate it against an image 1000 × 800.
+    ///
+    /// # Errors
+    ///
+    /// The path does not parse, or does not evaluate.
+    fn plan(path: &str) -> Result<(Request, Plan), Box<dyn Error>> {
+        let parsed = parse_image_request(path)?;
+        let plan = evaluate(&parsed.as_v3, 1000, 800, LIMITS)?;
+        Ok((parsed, plan))
+    }
+
     #[test]
     fn full_aliases_max() {
-        let parsed = parse_image_request("full/full/0/default.jpg").unwrap();
-        assert_eq!(parsed.as_v3.size.kind, SizeKind::Max);
-        let parsed = parse_image_request("full/max/0/default.jpg").unwrap();
-        assert_eq!(parsed.as_v3.size.kind, SizeKind::Max);
+        for path in ["full/full/0/default.jpg", "full/max/0/default.jpg"] {
+            assert_eq!(
+                parse_image_request(path).map(|parsed| parsed.as_v3.size.kind),
+                Ok(SizeKind::Max),
+                "{path}"
+            );
+        }
     }
 
     #[test]
     fn size_above_full_upscales_without_caret() {
-        let parsed = parse_image_request("full/1500,/0/default.jpg").unwrap();
-        let plan = evaluate(&parsed.as_v3, 1000, 800, LIMITS).unwrap();
-        assert_eq!((plan.out_w, plan.out_h), (1500, 1200));
-        // pct over 100 is legal in v2.
-        let parsed = parse_image_request("full/pct:150/0/default.jpg").unwrap();
-        let plan = evaluate(&parsed.as_v3, 1000, 800, LIMITS).unwrap();
-        assert_eq!((plan.out_w, plan.out_h), (1500, 1200));
+        for path in [
+            "full/1500,/0/default.jpg",
+            // pct over 100 is legal in v2.
+            "full/pct:150/0/default.jpg",
+        ] {
+            let (_, plan) = plan(path).expect("the request evaluates");
+            assert_eq!((plan.out_w, plan.out_h), (1500, 1200), "{path}");
+        }
     }
 
     #[test]
     fn caret_is_not_v2() {
-        parse_image_request("full/^max/0/default.jpg").unwrap_err();
-        parse_image_request("full/^150,/0/default.jpg").unwrap_err();
+        for (path, size) in [
+            ("full/^max/0/default.jpg", "^max"),
+            ("full/^150,/0/default.jpg", "^150,"),
+        ] {
+            let refusal = ParseError {
+                component: Component::Size,
+                input: size.to_owned(),
+            };
+            assert_eq!(parse_image_request(path), Err(refusal));
+        }
     }
 
     #[test]
     fn distorted_wh_is_the_only_non_aspect_form() {
-        let parsed = parse_image_request("full/300,300/0/default.jpg").unwrap();
-        assert!(!parsed.aspect_preserved);
-        let parsed = parse_image_request("full/!300,300/0/default.jpg").unwrap();
-        assert!(parsed.aspect_preserved);
+        for (path, preserved) in [
+            ("full/300,300/0/default.jpg", false),
+            ("full/!300,300/0/default.jpg", true),
+        ] {
+            assert_eq!(
+                parse_image_request(path).map(|parsed| parsed.aspect_preserved),
+                Ok(preserved),
+                "{path}"
+            );
+        }
     }
 
     #[test]
     fn canonical_uses_v2_spellings() {
-        let parsed = parse_image_request("full/400,/0/default.jpg").unwrap();
-        let plan = evaluate(&parsed.as_v3, 1000, 800, LIMITS).unwrap();
-        assert_eq!(canonical_path(&plan, &parsed), "full/400,/0/default.jpg");
-
-        let parsed = parse_image_request("100,100,300,300/300,300/90/gray.png").unwrap();
-        let plan = evaluate(&parsed.as_v3, 1000, 800, LIMITS).unwrap();
-        assert_eq!(
-            canonical_path(&plan, &parsed),
-            "100,100,300,300/300,300/90/gray.png"
-        );
-
-        let parsed = parse_image_request("full/full/0/default.jpg").unwrap();
-        let plan = evaluate(&parsed.as_v3, 1000, 800, LIMITS).unwrap();
-        assert_eq!(canonical_path(&plan, &parsed), "full/full/0/default.jpg");
+        for path in [
+            "full/400,/0/default.jpg",
+            "100,100,300,300/300,300/90/gray.png",
+            "full/full/0/default.jpg",
+        ] {
+            let (parsed, plan) = plan(path).expect("the request evaluates");
+            assert_eq!(canonical_path(&plan, &parsed), path);
+        }
     }
 
     #[test]
@@ -336,8 +354,9 @@ mod tests {
                 height: 768,
             }],
         };
-        let json: serde_json::Value =
-            serde_json::from_str(&info_json("https://x/iiif/2/a", &description, LIMITS)).unwrap();
+        let json: Value =
+            serde_json::from_str(&info_json("https://x/iiif/2/a", &description, LIMITS))
+                .expect("info.json is JSON");
         assert_eq!(json["@context"], CONTEXT);
         assert_eq!(json["@id"], "https://x/iiif/2/a");
         assert_eq!(json["profile"][0], LEVEL2);
@@ -345,7 +364,7 @@ mod tests {
         assert!(
             json["profile"][1]["supports"]
                 .as_array()
-                .unwrap()
+                .expect("supports is an array")
                 .iter()
                 .any(|feature| feature == "sizeAboveFull")
         );

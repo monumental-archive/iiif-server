@@ -399,22 +399,12 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     #![expect(
-        clippy::unwrap_used,
         clippy::missing_panics_doc,
-        clippy::missing_errors_doc,
-        reason = "test code: a panic here IS the failure signal, not a crash \
-                  path, so documenting one under `# Panics` would describe the \
-                  mechanism a test works by"
-    )]
-    #![expect(
-        clippy::shadow_unrelated,
-        reason = "test code: rebinding `parsed`/`plan` down a short arrange \
-                  -> act -> assert body keeps each assertion next to the value \
-                  it is about; distinct names would number them instead"
+        reason = "a test's panic is its failure signal"
     )]
 
     use super::*;
-    use crate::grammar::Format;
+    use crate::grammar::{Format, ParseError};
 
     const LIMITS: Limits = Limits {
         width: 10_000,
@@ -422,17 +412,21 @@ mod tests {
         area: 100_000_000,
     };
 
-    fn req(path: &str) -> ImageRequest {
-        ImageRequest::parse(path).unwrap()
-    }
-
-    fn eval(path: &str, width: u32, height: u32) -> Result<Plan, EvalError> {
-        evaluate(&req(path), width, height, LIMITS)
+    /// Evaluate a request path against an image `width` × `height`.
+    ///
+    /// # Errors
+    ///
+    /// The path does not parse. The evaluation's own refusal is the inner
+    /// result, which is what the tests are about.
+    fn eval(path: &str, width: u32, height: u32) -> Result<Result<Plan, EvalError>, ParseError> {
+        Ok(evaluate(&ImageRequest::parse(path)?, width, height, LIMITS))
     }
 
     #[test]
     fn full_max_is_identity_under_limits() {
-        let plan = eval("full/max/0/default.jpg", 6000, 4000).unwrap();
+        let plan = eval("full/max/0/default.jpg", 6000, 4000)
+            .expect("the request parses")
+            .expect("the request evaluates");
         assert_eq!(
             plan.crop,
             CropRect {
@@ -455,13 +449,16 @@ mod tests {
             height: 20_000,
             area: 100_000_000,
         };
-        let plan = evaluate(&req("full/max/0/default.jpg"), 20_000, 20_000, limits).unwrap();
+        let request = ImageRequest::parse("full/max/0/default.jpg").expect("the request parses");
+        let plan = evaluate(&request, 20_000, 20_000, limits).expect("the request evaluates");
         assert_eq!((plan.out_w, plan.out_h), (10_000, 10_000));
     }
 
     #[test]
     fn square_centers() {
-        let plan = eval("square/max/0/default.jpg", 6000, 4000).unwrap();
+        let plan = eval("square/max/0/default.jpg", 6000, 4000)
+            .expect("the request parses")
+            .expect("the request evaluates");
         assert_eq!(
             plan.crop,
             CropRect {
@@ -475,7 +472,9 @@ mod tests {
 
     #[test]
     fn region_clips_at_edges() {
-        let plan = eval("5000,3000,2000,2000/max/0/default.jpg", 6000, 4000).unwrap();
+        let plan = eval("5000,3000,2000,2000/max/0/default.jpg", 6000, 4000)
+            .expect("the request parses")
+            .expect("the request evaluates");
         assert_eq!(
             plan.crop,
             CropRect {
@@ -492,25 +491,27 @@ mod tests {
     #[test]
     fn region_outside_is_400() {
         assert_eq!(
-            eval("6000,0,10,10/max/0/default.jpg", 6000, 4000).unwrap_err(),
-            EvalError::RegionOutOfBounds
+            eval("6000,0,10,10/max/0/default.jpg", 6000, 4000),
+            Ok(Err(EvalError::RegionOutOfBounds))
         );
         assert_eq!(
-            eval("0,4000,10,10/max/0/default.jpg", 6000, 4000).unwrap_err(),
-            EvalError::RegionOutOfBounds
+            eval("0,4000,10,10/max/0/default.jpg", 6000, 4000),
+            Ok(Err(EvalError::RegionOutOfBounds))
         );
         // pct x/y at or past 100 is rejected at parse time (grammar), so
         // the closest evaluation-level case is a tiny region that rounds
         // to zero pixels:
         assert_eq!(
-            eval("pct:99.999,0,0.001,1/max/0/default.jpg", 60, 40).unwrap_err(),
-            EvalError::RegionOutOfBounds
+            eval("pct:99.999,0,0.001,1/max/0/default.jpg", 60, 40),
+            Ok(Err(EvalError::RegionOutOfBounds))
         );
     }
 
     #[test]
     fn percent_region_resolves() {
-        let plan = eval("pct:25,25,50,50/max/0/default.jpg", 6000, 4000).unwrap();
+        let plan = eval("pct:25,25,50,50/max/0/default.jpg", 6000, 4000)
+            .expect("the request parses")
+            .expect("the request evaluates");
         assert_eq!(
             plan.crop,
             CropRect {
@@ -524,7 +525,9 @@ mod tests {
 
     #[test]
     fn width_scales_aspect() {
-        let plan = eval("full/300,/0/default.jpg", 6000, 4000).unwrap();
+        let plan = eval("full/300,/0/default.jpg", 6000, 4000)
+            .expect("the request parses")
+            .expect("the request evaluates");
         assert_eq!((plan.out_w, plan.out_h), (300, 200));
         assert_eq!(plan.canonical_path(), "full/300,200/0/default.jpg");
     }
@@ -532,18 +535,20 @@ mod tests {
     #[test]
     fn upscale_without_flag_is_400() {
         assert_eq!(
-            eval("full/7000,/0/default.jpg", 6000, 4000).unwrap_err(),
-            EvalError::UpscaleWithoutFlag
+            eval("full/7000,/0/default.jpg", 6000, 4000),
+            Ok(Err(EvalError::UpscaleWithoutFlag))
         );
         assert_eq!(
-            eval("full/7000,5000/0/default.jpg", 6000, 4000).unwrap_err(),
-            EvalError::UpscaleWithoutFlag
+            eval("full/7000,5000/0/default.jpg", 6000, 4000),
+            Ok(Err(EvalError::UpscaleWithoutFlag))
         );
     }
 
     #[test]
     fn upscale_with_flag_works() {
-        let plan = eval("full/^7500,/0/default.jpg", 6000, 4000).unwrap();
+        let plan = eval("full/^7500,/0/default.jpg", 6000, 4000)
+            .expect("the request parses")
+            .expect("the request evaluates");
         assert_eq!((plan.out_w, plan.out_h), (7500, 5000));
         assert!(plan.upscales);
         assert_eq!(plan.canonical_path(), "full/^7500,5000/0/default.jpg");
@@ -552,14 +557,16 @@ mod tests {
     #[test]
     fn upscale_beyond_limits_is_400() {
         assert_eq!(
-            eval("full/^20000,/0/default.jpg", 6000, 4000).unwrap_err(),
-            EvalError::ExceedsLimits
+            eval("full/^20000,/0/default.jpg", 6000, 4000),
+            Ok(Err(EvalError::ExceedsLimits))
         );
     }
 
     #[test]
     fn caret_max_scales_to_limits() {
-        let plan = eval("full/^max/0/default.jpg", 500, 250).unwrap();
+        let plan = eval("full/^max/0/default.jpg", 500, 250)
+            .expect("the request parses")
+            .expect("the request evaluates");
         // Fit: width 10000/500=20, height 10000/250=40, area sqrt(1e8/125e3)≈28.28 →
         // 20.
         assert_eq!((plan.out_w, plan.out_h), (10_000, 5_000));
@@ -569,54 +576,70 @@ mod tests {
 
     #[test]
     fn confined_fits_inside_box() {
-        let plan = eval("full/!300,300/0/default.jpg", 6000, 4000).unwrap();
+        let plan = eval("full/!300,300/0/default.jpg", 6000, 4000)
+            .expect("the request parses")
+            .expect("the request evaluates");
         assert_eq!((plan.out_w, plan.out_h), (300, 200));
         // A confining box larger than the region needs `^` (validator
         // rule): without it, 400.
         assert_eq!(
-            eval("full/!9000,9000/0/default.jpg", 6000, 4000).unwrap_err(),
-            EvalError::UpscaleWithoutFlag
+            eval("full/!9000,9000/0/default.jpg", 6000, 4000),
+            Ok(Err(EvalError::UpscaleWithoutFlag))
         );
         // With ^ it scales up to the box.
-        let plan = eval("full/^!9000,9000/0/default.jpg", 6000, 4000).unwrap();
-        assert_eq!((plan.out_w, plan.out_h), (9000, 6000));
+        let enlarged = eval("full/^!9000,9000/0/default.jpg", 6000, 4000)
+            .expect("the request parses")
+            .expect("the request evaluates");
+        assert_eq!((enlarged.out_w, enlarged.out_h), (9000, 6000));
     }
 
     #[test]
     fn percent_size() {
-        let plan = eval("full/pct:50/0/default.jpg", 6000, 4000).unwrap();
+        let plan = eval("full/pct:50/0/default.jpg", 6000, 4000)
+            .expect("the request parses")
+            .expect("the request evaluates");
         assert_eq!((plan.out_w, plan.out_h), (3000, 2000));
-        let plan = eval("full/^pct:150/0/default.jpg", 6000, 4000).unwrap();
-        assert_eq!((plan.out_w, plan.out_h), (9000, 6000));
+        let enlarged = eval("full/^pct:150/0/default.jpg", 6000, 4000)
+            .expect("the request parses")
+            .expect("the request evaluates");
+        assert_eq!((enlarged.out_w, enlarged.out_h), (9000, 6000));
     }
 
     #[test]
     fn below_one_pixel_is_400() {
         assert_eq!(
-            eval("full/pct:0.001/0/default.jpg", 600, 400).unwrap_err(),
-            EvalError::BelowOnePixel
+            eval("full/pct:0.001/0/default.jpg", 600, 400),
+            Ok(Err(EvalError::BelowOnePixel))
         );
     }
 
     #[test]
     fn distorted_wh_allowed() {
-        let plan = eval("full/300,300/0/default.jpg", 6000, 4000).unwrap();
+        let plan = eval("full/300,300/0/default.jpg", 6000, 4000)
+            .expect("the request parses")
+            .expect("the request evaluates");
         assert_eq!((plan.out_w, plan.out_h), (300, 300));
     }
 
     #[test]
     fn rotation_normalized() {
-        let plan = eval("full/max/360/default.jpg", 600, 400).unwrap();
+        let plan = eval("full/max/360/default.jpg", 600, 400)
+            .expect("the request parses")
+            .expect("the request evaluates");
         assert_eq!(plan.degrees.to_bits(), 0.0_f64.to_bits());
         assert_eq!(plan.canonical_path(), "full/max/0/default.jpg");
-        let plan = eval("full/max/!90/default.jpg", 600, 400).unwrap();
-        assert!(plan.mirror);
-        assert_eq!(plan.canonical_path(), "full/max/!90/default.jpg");
+        let mirrored = eval("full/max/!90/default.jpg", 600, 400)
+            .expect("the request parses")
+            .expect("the request evaluates");
+        assert!(mirrored.mirror);
+        assert_eq!(mirrored.canonical_path(), "full/max/!90/default.jpg");
     }
 
     #[test]
     fn canonical_keeps_quality_and_format() {
-        let plan = eval("square/!100,100/270/bitonal.png", 6000, 4000).unwrap();
+        let plan = eval("square/!100,100/270/bitonal.png", 6000, 4000)
+            .expect("the request parses")
+            .expect("the request evaluates");
         assert_eq!(plan.format, Format::Png);
         assert_eq!(
             plan.canonical_path(),
