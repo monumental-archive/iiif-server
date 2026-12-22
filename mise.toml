@@ -35,10 +35,12 @@ rust = [
   # rust-version together, never one alone.
   { version = "1.97.0" },
 ]
-# Build input of the oci-image class's prepare script: the shipped
-# binary carries its dependency tree in the .dep-v0 linker section, so
-# a scanner reading the IMAGE sees the Rust surface of the artifact
-# inside it. Without it every SBOM this image carries would be empty.
+# Build input of the oci-image class, which builds the binary from the
+# `binary-crate` declaration in publish.yml, in the toolchain pinned
+# here: the shipped binary carries its dependency tree in the .dep-v0
+# linker section, so a scanner reading the IMAGE sees the Rust surface
+# of the artifact inside it. Without it every SBOM this image carries
+# would be empty.
 "github:rust-secure-code/cargo-auditable" = "v0.7.8"
 # Build input of lint:fuzz-build / audit:fuzz (.github#316); cargo
 # backend, sanitizer-none on the stable pin.
