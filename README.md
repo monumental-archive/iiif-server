@@ -15,6 +15,8 @@
 [![release](https://img.shields.io/github/v/release/monumental-archive/iiif-server)](https://github.com/monumental-archive/iiif-server/releases/latest)
 [![ghcr iiif-server](https://img.shields.io/badge/ghcr.io-monumental--archive%2Fiiif--server-blue)](https://github.com/orgs/monumental-archive/packages/container/package/iiif-server)
 [![image](https://img.shields.io/badge/image-%3C25%20MB-blue)](scripts/check_image_size.sh)
+[![IIIF 3.0](https://img.shields.io/badge/IIIF%203.0-official%20validator,%20every%20PR-blue)](crates/server/tests/conformance.rs)
+[![IIIF 2.1](https://img.shields.io/badge/IIIF%202.1-official%20validator,%20every%20PR-blue)](crates/server/tests/conformance.rs)
 [![fair-software](https://img.shields.io/badge/fair--software.eu-%E2%97%8F%20%E2%97%8F%20%E2%97%8F%20%E2%97%8F%20%E2%97%8F-green)](https://fair-software.eu)
 <!-- badges:end -->
 
@@ -56,8 +58,8 @@ for every image.
 
 | Surface | Status |
 | --- | --- |
-| Image API 3.0, level 2 + all optional features | official validator: 33/33 (run on demand, see below) |
-| Image API 2.1, all 18 named features | official validator: 30/30 (run on demand, see below) |
+| Image API 3.0, level 2 + all optional features | official validator's 3.0 suite at every level, on every pull request and weekly against the published image² |
+| Image API 2.1, all 18 named features | official validator's 2.x suite at every level, on every pull request and weekly against the published image² |
 | Regions: `full`, `square`, px, `pct:` | complete |
 | Sizes incl. every `^` upscaling form | complete |
 | Rotation: 90° steps, mirroring, arbitrary angles | complete (transparent corners on PNG/WebP) |
@@ -71,8 +73,13 @@ for every image.
 | `iiif-server check` — offline master inspection with copy-paste fixes | complete |
 
 ¹ Lossy webp requires C libwebp; valid `image/webp` is served losslessly
-instead, at larger byte sizes. That is the compliance table's single
-footnote.
+instead, at larger byte sizes.
+
+² Four of the validator's tests are themselves broken and are expected to
+fail, by name:
+[#351](https://github.com/monumental-archive/iiif-server/issues/351) lists
+them. The gate is green only when exactly those four fail, so one that
+starts to pass is red until its entry is deleted.
 
 ## Why it stays finished
 
@@ -88,16 +95,13 @@ Correctness is enforced three ways: the **official IIIF validators**
 run against the built server on every pull request, both API versions
 (`crates/server/tests/conformance.rs`), and against the published image
 of the current release on the Monday audit cron
-(`mise run audit:iiif-validate`; the
-conformance figures above still wear no shield because no scheduled run
-has produced evidence yet, and a shield over an unrun check is a claim
-with no mechanism), **golden/differential tests** pin pixels against libvips,
-libjpeg, and
-OpenJPEG — bit-exact where the math says bit-exact — and **property
-tests** cover the grammar (parse↔print round-trips, canonicalization,
-totality). The differential/fuzz rig has caught and contained three
-real defects before any user could hit them — two upstream decoder
-bugs and a 25 GB decompression bomb
+(`mise run audit:iiif-validate`), **golden/differential tests** pin
+pixels against libvips, libjpeg, and OpenJPEG — bit-exact where the math
+says bit-exact — and **property tests** cover the grammar
+(parse↔print round-trips, canonicalization, totality). The
+differential/fuzz rig has caught and contained three real defects
+before any user could hit them — two upstream decoder bugs and
+a 25 GB decompression bomb
 ([session report](docs/session-report-2026-07-26.md)).
 
 How this stacks up against the incumbent server — latency,
