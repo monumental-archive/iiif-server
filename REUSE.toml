@@ -7,8 +7,8 @@
 # binary fixtures) or would be made worse by one.
 #
 # Not Covered Files, and so deliberately absent: LICENSES/, the root LICENSE,
-# .git/, anything gitignored (the benchmark and validator scripts'
-# downloads and masters under tests/fixtures/generated/ among them), and this file.
+# .git/, anything gitignored (the evaluation corpus under
+# tests/fixtures/generated/ among them), and this file.
 #
 # The licence text lives in LICENSES/AGPL-3.0-only.txt, which is a byte-exact
 # copy of the root LICENSE. Both are kept: LICENSES/ is what REUSE tooling
@@ -34,3 +34,13 @@ path = "**"
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Carl Allen"
 SPDX-License-Identifier = "AGPL-3.0-only"
+
+# The IIIF validator's reference image, converted: another project's
+# work under its own licence. That project states no copyright line; the
+# words are its own statement of authorship
+# (tests/fixtures/PROVENANCE.md).
+[[annotations]]
+path = "tests/fixtures/iiif_validator_reference.tif"
+precedence = "override"
+SPDX-FileCopyrightText = "IIIF Contributors"
+SPDX-License-Identifier = "Apache-2.0"

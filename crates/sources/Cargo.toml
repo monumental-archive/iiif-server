@@ -3,7 +3,6 @@ name = "iiif-sources"
 description = "Source backends: local filesystem now, object_store later. Implements the byte-range source trait from iiif-core."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 

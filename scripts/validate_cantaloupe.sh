@@ -5,8 +5,9 @@
 # Run the official IIIF validator against the Cantaloupe eval image, for
 # the side-by-side compliance table in docs/bench/cantaloupe-eval.md.
 #
-# Same pinned validator and reference image as scripts/validate.sh (run
-# that at least once first — it builds the venv and validation.tif).
+# Same locked validator (tools/iiif-validator) and reference image as the
+# gate's crates/server/tests/conformance.rs. Install the validator first:
+# uv sync --locked --project tools/iiif-validator
 #
 # usage: scripts/validate_cantaloupe.sh [--version 3.0] [--level 2]
 set -eu
@@ -36,16 +37,16 @@ done
 
 cd "$(dirname "$0")/.."
 root_dir=$(pwd)
-gen=${root_dir}/tests/fixtures/generated
-venv="${gen}/validator-venv"
-if [ ! -x "${venv}/bin/python" ] || [ ! -f "${gen}/validation.tif" ]; then
-  echo "run scripts/validate.sh once first (builds validator venv + reference image)" >&2
+fixtures=${root_dir}/tests/fixtures
+venv="${root_dir}/tools/iiif-validator/.venv"
+if [ ! -x "${venv}/bin/python" ]; then
+  echo "run uv sync --locked --project tools/iiif-validator first" >&2
   exit 2
 fi
 
 docker rm -f validate-cant > /dev/null 2>&1 || true
 docker run -d --name validate-cant -m 4g -p "127.0.0.1:${PORT}:8182" \
-  -v "${gen}:/imageroot:ro" \
+  -v "${fixtures}:/imageroot:ro" \
   -v "${CONF}/eval-cache-off.properties:/opt/cantaloupe/cantaloupe.properties:ro" \
   "${IMAGE}" \
   java -Xmx2g -Dcantaloupe.config=/opt/cantaloupe/cantaloupe.properties \
@@ -68,7 +69,7 @@ run_suite() {
   DYLD_LIBRARY_PATH="${libmagic_dir}${DYLD_LIBRARY_PATH:+:${DYLD_LIBRARY_PATH}}" \
     LD_LIBRARY_PATH="${libmagic_dir}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" \
     "${venv}/bin/python" "${venv}/bin/iiif-validate.py" \
-    -s "127.0.0.1:${PORT}" -p "${suite_prefix}" -i "validation.tif" \
+    -s "127.0.0.1:${PORT}" -p "${suite_prefix}" -i "iiif_validator_reference.tif" \
     --version "${suite_version}" --level "${level}" -v || true
 }
 

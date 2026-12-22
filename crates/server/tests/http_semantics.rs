@@ -21,7 +21,10 @@ use hyper::{
     Request, Response, StatusCode,
     http::{Result as HttpResult, request::Builder},
 };
-use iiif_core::info::Limits;
+use iiif_core::{
+    codec::{Master as _, simple::SimpleMaster},
+    info::Limits,
+};
 use iiif_server::{
     app::{App, SourceRoot},
     metrics::Metrics,
@@ -164,6 +167,20 @@ async fn image_carries_canonical_link() {
         "unexpected link: {link}"
     );
     assert!(link.contains("rel=\"profile\""));
+}
+
+#[tokio::test]
+async fn a_box_larger_than_the_image_returns_it_at_its_own_size() {
+    let app = app().expect("the fixture root opens");
+    let response = get(
+        &app,
+        "/iiif/3/rgb_pyramid.tif/full/!2000,3000/0/default.jpg",
+    )
+    .await
+    .expect("a valid request");
+    assert_eq!(response.status(), StatusCode::OK);
+    let image = SimpleMaster::from_jpeg(&body_of(response).await).expect("the body is a JPEG");
+    assert_eq!(image.dimensions(), (1024, 768));
 }
 
 #[tokio::test]

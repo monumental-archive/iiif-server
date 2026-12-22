@@ -93,8 +93,8 @@ conformance. The only deployment-varying values are the numeric limits.
 
 ## Stack
 
-- **Rust stable**, MSRV is the `rust-version` in `Cargo.toml`, enforced in CI
-  (floor set by `j2k`).
+- **Rust stable**, at the version `mise.toml` pins. No crate is published, so
+  none declares a minimum.
 - **HTTP: `hyper` 1.x directly + `tokio`. No web framework.** Rationale: our
   routing *is* the IIIF grammar parser we build anyway (two endpoint families);
   CORS/HEAD/conditional-request handling are a few honest lines each; hyper and

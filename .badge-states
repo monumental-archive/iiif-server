@@ -5,6 +5,9 @@
 # reuse: 'pending' until FSFE registration confirms, then 'registered'.
 bestpractices 16735
 reuse registered
+# licence: the project's own. REUSE.toml also names Apache-2.0, for one
+# fixture that is another project's work.
+licence AGPL-3.0-only
 # static: a claim of this repository's own (.github#1161) —
 # 'static <path> <label>=<message>', where <path> is the tracked file
 # that enforces it. The release refuses an image over 25 MB unpacked.

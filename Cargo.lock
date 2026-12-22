@@ -840,6 +840,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "iiif-harness"
+version = "0.3.3"
+
+[[package]]
 name = "iiif-server"
 version = "0.3.3"
 dependencies = [
@@ -848,6 +852,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "iiif-core",
+ "iiif-harness",
  "iiif-sources",
  "mimalloc",
  "serde_json",

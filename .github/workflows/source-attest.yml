@@ -72,7 +72,7 @@ jobs:
     steps:
       - name: Read enforcement and derive the claims
         id: claims
-        uses: monumental-archive/.github/.github/actions/source-attest@eb6ae1043cec58154a4a564482df00d26b289be7 # v1.84.0
+        uses: monumental-archive/.github/.github/actions/source-attest@bcaad236e9f1b0a0027e9f2a4218b7ad95c88743 # v1.84.1
         env:
           # Fine-grained read-only PAT that can see org-level ruleset
           # details — the ambient GITHUB_TOKEN cannot (#240).
@@ -89,7 +89,7 @@ jobs:
       id-token: write # mint the Sigstore identity — see the boundary marker
     steps:
       - name: Emit provenance and VSA, append the chain link
-        uses: monumental-archive/.github/.github/actions/source-attest@eb6ae1043cec58154a4a564482df00d26b289be7 # v1.84.0
+        uses: monumental-archive/.github/.github/actions/source-attest@bcaad236e9f1b0a0027e9f2a4218b7ad95c88743 # v1.84.1
         with:
           stage: attest
           claims: ${{ needs.claims.outputs.claims }}
