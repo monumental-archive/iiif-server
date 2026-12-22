@@ -4,41 +4,50 @@
 //! `validate-image <image-ref>`: the official IIIF validators against a
 //! container image, with the validator's own random draws.
 
-#![expect(
-    clippy::print_stdout,
-    clippy::print_stderr,
-    reason = "a command-line tool: stdout is its report, stderr its diagnostics"
-)]
-
-use std::{env, process::ExitCode};
+use std::{
+    env,
+    io::{self, Write as _},
+    process::ExitCode,
+};
 
 use iiif_harness::{container, repository, validator};
 
-fn main() -> ExitCode {
+/// Validate the image the command line names, and report.
+///
+/// # Errors
+///
+/// The report cannot be written: whoever was reading it has gone.
+fn validate() -> io::Result<ExitCode> {
+    let mut stdout = io::stdout().lock();
+    let mut stderr = io::stderr().lock();
     let mut arguments = env::args().skip(1);
     let (Some(image), None) = (arguments.next(), arguments.next()) else {
-        eprintln!("usage: validate-image <image-ref>");
-        return ExitCode::FAILURE;
+        writeln!(stderr, "usage: validate-image <image-ref>")?;
+        return Ok(ExitCode::FAILURE);
     };
-    println!("validating {image}");
+    writeln!(stdout, "validating {image}")?;
     let reports = match container::serve(&image, &repository("tests/fixtures"), |server| {
         validator::run(server, None)
     }) {
         Ok(reports) => reports,
         Err(failure) => {
-            eprintln!("{image}: {failure}");
-            return ExitCode::FAILURE;
+            writeln!(stderr, "{image}: {failure}")?;
+            return Ok(ExitCode::FAILURE);
         }
     };
     for report in &reports {
-        println!("IIIF Image API {}\n{}", report.version, report.log);
+        writeln!(stdout, "IIIF Image API {}\n{}", report.version, report.log)?;
         for departure in &report.departures {
-            println!("IIIF Image API {}: {departure}", report.version);
+            writeln!(stdout, "IIIF Image API {}: {departure}", report.version)?;
         }
     }
     if reports.iter().all(|report| report.departures.is_empty()) {
-        ExitCode::SUCCESS
+        Ok(ExitCode::SUCCESS)
     } else {
-        ExitCode::FAILURE
+        Ok(ExitCode::FAILURE)
     }
+}
+
+fn main() -> ExitCode {
+    validate().unwrap_or(ExitCode::FAILURE)
 }

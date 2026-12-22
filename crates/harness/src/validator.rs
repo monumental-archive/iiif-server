@@ -146,7 +146,6 @@ fn arguments(suite: &Suite, server: SocketAddr, seed: Option<u32>, libmagic: &st
         "env".to_owned(),
         format!("DYLD_LIBRARY_PATH={libmagic}/lib"),
         format!("LD_LIBRARY_PATH={libmagic}/lib"),
-        "python".to_owned(),
     ];
     arguments.extend(entry(seed));
     arguments.extend([
@@ -165,12 +164,20 @@ fn arguments(suite: &Suite, server: SocketAddr, seed: Option<u32>, libmagic: &st
     arguments
 }
 
-/// How `python` enters the validator: through [`SEEDED`] with a seed, or
-/// at the validator's own script without one.
+/// The program that enters the validator, with its arguments: `python`
+/// at [`SEEDED`] with a seed, or the validator's own script without one.
+/// Both are found on the path `uv run` sets.
 fn entry(seed: Option<u32>) -> Vec<String> {
     seed.map_or_else(
-        || vec!["tools/iiif-validator/.venv/bin/iiif-validate.py".to_owned()],
-        |number| vec!["-c".to_owned(), SEEDED.to_owned(), number.to_string()],
+        || vec!["iiif-validate.py".to_owned()],
+        |number| {
+            vec![
+                "python".to_owned(),
+                "-c".to_owned(),
+                SEEDED.to_owned(),
+                number.to_string(),
+            ]
+        },
     )
 }
 
@@ -355,7 +362,7 @@ Done (42 tests, 3 failures)
 
     #[test]
     fn a_seeded_run_hands_the_seed_to_the_seeding_statements() {
-        assert_eq!(entry(Some(7)), ["-c", SEEDED, "7"]);
+        assert_eq!(entry(Some(7)), ["python", "-c", SEEDED, "7"]);
     }
 
     #[test]
@@ -371,8 +378,7 @@ Done (42 tests, 3 failures)
                 "env",
                 "DYLD_LIBRARY_PATH=/magic/lib",
                 "LD_LIBRARY_PATH=/magic/lib",
-                "python",
-                "tools/iiif-validator/.venv/bin/iiif-validate.py",
+                "iiif-validate.py",
                 "--server",
                 "127.0.0.1:6464",
                 "--prefix",
