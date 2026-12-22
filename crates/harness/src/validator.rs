@@ -51,6 +51,11 @@ pub struct Report {
 /// What the locked interpreter runs for a seeded run: seed the draws the
 /// validator makes, from the first argument, then become its entry
 /// script with the rest.
+///
+/// The validator has no option for a seed. The statements are here and
+/// not in a Python file because a file would make Python a second
+/// language this repository ships, with a test suite, a coverage floor
+/// and a mutation run of its own, for three statements.
 const SEEDED: &str = "\
 import random, runpy, shutil, sys
 random.seed(int(sys.argv.pop(1)))
@@ -103,12 +108,7 @@ fn arguments(suite: &Suite, server: SocketAddr, seed: Option<u32>, libmagic: &st
         format!("LD_LIBRARY_PATH={libmagic}/lib"),
         "python".to_owned(),
     ];
-    match seed {
-        Some(number) => {
-            arguments.extend(["-c".to_owned(), SEEDED.to_owned(), number.to_string()]);
-        }
-        None => arguments.push("tools/iiif-validator/.venv/bin/iiif-validate.py".to_owned()),
-    }
+    arguments.extend(entry(seed));
     arguments.extend([
         "--server".to_owned(),
         server.to_string(),
@@ -123,6 +123,15 @@ fn arguments(suite: &Suite, server: SocketAddr, seed: Option<u32>, libmagic: &st
         "--verbose".to_owned(),
     ]);
     arguments
+}
+
+/// How `python` enters the validator: through [`SEEDED`] with a seed, or
+/// at the validator's own script without one.
+fn entry(seed: Option<u32>) -> Vec<String> {
+    seed.map_or_else(
+        || vec!["tools/iiif-validator/.venv/bin/iiif-validate.py".to_owned()],
+        |number| vec!["-c".to_owned(), SEEDED.to_owned(), number.to_string()],
+    )
 }
 
 /// Read which tests a suite's log says failed.
@@ -218,6 +227,11 @@ Done (2 tests, 1 failures)
     fn a_summary_that_disagrees_with_its_log_is_refused() {
         failed_tests("[1] test cors PASS\nDone (1 tests, 1 failures)\n")
             .expect_err("the log names no failed test");
+    }
+
+    #[test]
+    fn a_seeded_run_hands_the_seed_to_the_seeding_statements() {
+        assert_eq!(entry(Some(7)), ["-c", SEEDED, "7"]);
     }
 
     #[test]
