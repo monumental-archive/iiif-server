@@ -29,7 +29,10 @@
           code backwards."
 )]
 
-use core::{error::Error, fmt};
+use core::{
+    error::Error,
+    fmt::{self, Write as _},
+};
 
 /// A decoded, traversal-checked identifier. The inner string is a relative
 /// path (`a/b/c.tif` style) guaranteed free of `.`/`..`/empty segments,
@@ -64,7 +67,7 @@ impl Identifier {
                     .next()
                     .and_then(hex_val)
                     .ok_or(IdentifierError::BadEscape)?;
-                bytes.push(hi * 16 + lo);
+                bytes.push((hi << 4_i32) | lo);
             } else {
                 bytes.push(byte);
             }
@@ -109,23 +112,22 @@ impl Identifier {
     #[must_use]
     #[inline]
     pub fn encoded(&self) -> String {
-        const HEX: &[u8; 16] = b"0123456789ABCDEF";
-        let mut out = String::with_capacity(self.0.len());
-        for byte in self.0.bytes() {
-            let escape = match byte {
-                b'/' | b'?' | b'#' | b'[' | b']' | b'@' | b'%' => true,
-                0x21..=0x7E => false,
-                _ => true,
-            };
-            if escape {
-                out.push('%');
-                out.push(char::from(HEX[usize::from(byte >> 4_i32)]));
-                out.push(char::from(HEX[usize::from(byte & 0xF)]));
-            } else {
-                out.push(char::from(byte));
+        fmt::from_fn(|out| {
+            for byte in self.0.bytes() {
+                let escape = match byte {
+                    b'/' | b'?' | b'#' | b'[' | b']' | b'@' | b'%' => true,
+                    0x21..=0x7E => false,
+                    _ => true,
+                };
+                if escape {
+                    write!(out, "%{byte:02X}")?;
+                } else {
+                    out.write_char(char::from(byte))?;
+                }
             }
-        }
-        out
+            Ok(())
+        })
+        .to_string()
     }
 }
 
@@ -137,13 +139,8 @@ impl fmt::Display for Identifier {
 }
 
 /// The numeric value of one ASCII hex digit, or `None` if it is not one.
-const fn hex_val(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
+fn hex_val(byte: u8) -> Option<u8> {
+    char::from(byte).to_digit(16)?.try_into().ok()
 }
 
 /// Why an identifier was rejected. All variants map to 404 at the HTTP

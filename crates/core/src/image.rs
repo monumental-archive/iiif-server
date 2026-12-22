@@ -53,6 +53,42 @@ impl Layout {
             Self::GrayA8 | Self::Rgba8 => true,
         }
     }
+
+    /// Bytes a run of `pixels` side by side takes.
+    #[must_use]
+    #[expect(
+        clippy::as_conversions,
+        reason = "widening `u32`/`u8` to `usize` for buffer indexing, lossless on \
+              every target this ships to (musl x86_64 and aarch64). The \
+              alternative is measurably worse and was measured: \
+              `usize::try_from(w).unwrap()` trips `clippy::unwrap_used`, which \
+              this same lint set forbids, so it trades one enabled \
+              restriction for another and adds an error path that cannot \
+              be reached."
+    )]
+    pub(crate) const fn run_len(self, pixels: u32) -> usize {
+        (pixels as usize).saturating_mul(self.channels())
+    }
+
+    /// Bytes a tightly packed `width` × `height` buffer takes.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the size overflows `usize` — the per-decode allocation
+    /// ceilings upstream make this unreachable in practice, but the
+    /// arithmetic stays checked.
+    pub(crate) fn buffer_len(self, width: u32, height: u32) -> Result<usize, RasterError> {
+        height
+            .to_usize()
+            .and_then(|rows| rows.checked_mul(self.run_len(width)))
+            .ok_or_else(|| RasterError("allocation size overflow".to_owned()))
+    }
+}
+
+/// Pixels in a `width` × `height` image. The product of two `u32` always
+/// fits a `u64`.
+pub(crate) fn pixel_count(width: u32, height: u32) -> u64 {
+    u64::from(width).saturating_mul(u64::from(height))
 }
 
 /// An owned 8-bit raster, tightly packed, row-major.
@@ -94,6 +130,11 @@ impl fmt::Display for RasterError {
 impl Error for RasterError {}
 
 /// BT.601 luma of one RGB pixel.
+#[expect(
+    clippy::float_arithmetic,
+    reason = "Image API 3.0 §4.4, Quality: `gray` is the image in greyscale, and \
+              luma is a weighted sum with fractional weights."
+)]
 fn luma_of(red: u8, green: u8, blue: u8) -> u8 {
     let luma = 0.114_f64.mul_add(
         f64::from(blue),
@@ -106,13 +147,48 @@ fn luma_of(red: u8, green: u8, blue: u8) -> u8 {
 #[expect(
     clippy::integer_division,
     clippy::integer_division_remainder_used,
-    reason = "the 8-bit composite divide, as above: rounding is carried \
+    reason = "the 8-bit composite divide: rounding is carried \
               in the numerator and the truncation completes it."
 )]
 fn composite_channel(value: u8, alpha: u8) -> u8 {
-    let alpha_wide = u16::from(alpha);
-    let numerator = u16::from(value) * alpha_wide + 255 * (255 - alpha_wide) + 127;
+    let covered = u16::from(value).saturating_mul(u16::from(alpha));
+    let white = 255_u16.saturating_mul(u16::from(u8::MAX.saturating_sub(alpha)));
+    let numerator = covered.saturating_add(white).saturating_add(127);
     u8::try_from(numerator / 255).unwrap_or(255)
+}
+
+/// One channel sampled between four neighbouring pixels: top left, top
+/// right, bottom left, bottom right. `fx` and `fy` are how far the sample
+/// lies towards the right and the bottom, `0.0..=1.0`.
+#[expect(
+    clippy::float_arithmetic,
+    reason = "Image API 3.0 §4.3, Rotation: turned by an arbitrary angle, a \
+              pixel falls between those of the source, at a fractional \
+              distance from each."
+)]
+#[inline]
+fn bilinear(corners: [u8; 4], fx: f64, fy: f64) -> u8 {
+    let [top_left, top_right, bottom_left, bottom_right] = corners.map(f64::from);
+    let value = (bottom_right * fx).mul_add(
+        fy,
+        (bottom_left * (1.0 - fx)).mul_add(
+            fy,
+            (top_right * fx).mul_add(1.0 - fy, top_left * (1.0 - fx) * (1.0 - fy)),
+        ),
+    );
+    value.round().clamp(0.0, 255.0).to_u8().unwrap_or(255)
+}
+
+/// The `height` rows of `samples`, `width` pixels each, turned a quarter turn
+/// clockwise: each column, read from the bottom, is a row.
+fn turned_clockwise<const CHANNELS: usize>(samples: &[u8], width: usize, height: usize) -> Vec<u8> {
+    let (pixels, _) = samples.as_chunks::<CHANNELS>();
+    let mut turned = Vec::with_capacity(pixels.len());
+    for column in 0..width {
+        let from_top = pixels.iter().skip(column).step_by(width).take(height);
+        turned.extend(from_top.rev());
+    }
+    turned.into_flattened()
 }
 
 /// Reverse the order of the pixels in `samples`, each pixel's own
@@ -184,30 +260,29 @@ impl Raster {
         &self.data
     }
 
+    /// The raw sample buffer, for a decoder to fill.
+    pub(crate) const fn data_mut(&mut self) -> &mut [u8] {
+        self.data.as_mut_slice()
+    }
+
+    /// Allocate a zeroed raster.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the buffer's size overflows `usize`.
+    pub(crate) fn zeroed(width: u32, height: u32, layout: Layout) -> Result<Self, RasterError> {
+        let samples = layout.buffer_len(width, height)?;
+        Ok(Self::new(width, height, layout, vec![0; samples]))
+    }
+
     /// Allocate a zeroed raster with the same pixel layout.
     ///
     /// # Errors
     ///
-    /// Fails when `width * height * channels` overflows `usize` — the
-    /// per-decode allocation ceilings upstream make this unreachable in
-    /// practice, but the arithmetic stays checked.
+    /// Fails when `width * height * channels` overflows `usize`.
     #[inline]
-    #[expect(
-        clippy::as_conversions,
-        reason = "widening `u32`/`u8` to `usize` for buffer indexing, lossless on \
-              every target this ships to (musl x86_64 and aarch64). The \
-              alternative is measurably worse and was measured: \
-              `usize::try_from(w).unwrap()` trips `clippy::unwrap_used`, which \
-              this same lint set forbids, so it trades one enabled \
-              restriction for another and adds an error path that cannot \
-              be reached."
-    )]
     pub fn zeroed_like(&self, width: u32, height: u32) -> Result<Self, RasterError> {
-        let pixels = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|n| n.checked_mul(self.layout.channels()))
-            .ok_or_else(|| RasterError("allocation size overflow".to_owned()))?;
-        Ok(Self::new(width, height, self.layout, vec![0; pixels]))
+        Self::zeroed(width, height, self.layout)
     }
 
     /// Copy `rect` of `src` into this raster at (`dst_x`, `dst_y`).
@@ -215,8 +290,8 @@ impl Raster {
     ///
     /// # Errors
     ///
-    /// Fails when the rectangles fall outside either raster or the pixel
-    /// layouts differ.
+    /// Fails when the rectangles fall outside either raster, the pixel
+    /// layouts differ, or a raster holds fewer rows than it declares.
     #[inline]
     #[expect(
         clippy::as_conversions,
@@ -259,34 +334,43 @@ impl Raster {
         {
             return Err(RasterError("blit rectangle out of bounds".to_owned()));
         }
-        let bpp = self.layout.channels();
-        let src_stride = src.width as usize * bpp;
-        let dst_stride = self.width as usize * bpp;
-        let row_bytes = width as usize * bpp;
-        for row in 0..height as usize {
-            let src_off = (src_y as usize + row) * src_stride + src_x as usize * bpp;
-            let dst_off = (dst_y as usize + row) * dst_stride + dst_x as usize * bpp;
-            self.data[dst_off..dst_off + row_bytes]
-                .copy_from_slice(&src.data[src_off..src_off + row_bytes]);
+        // Nothing to copy, and a raster without columns has no rows to walk.
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        let layout = self.layout;
+        let copied = layout.run_len(width);
+        let src_left = layout.run_len(src_x);
+        let dst_left = layout.run_len(dst_x);
+        let mut src_rows = src
+            .data
+            .chunks_exact(layout.run_len(src.width))
+            .skip(src_y as usize);
+        let mut dst_rows = self
+            .data
+            .chunks_exact_mut(layout.run_len(self.width))
+            .skip(dst_y as usize);
+        for _ in 0..height {
+            let from = src_rows
+                .next()
+                .and_then(|row| row.get(src_left..)?.get(..copied));
+            let to = dst_rows
+                .next()
+                .and_then(|row| row.get_mut(dst_left..)?.get_mut(..copied));
+            let (Some(from_run), Some(to_run)) = (from, to) else {
+                return Err(RasterError(
+                    "raster holds fewer rows than it declares".to_owned(),
+                ));
+            };
+            to_run.copy_from_slice(from_run);
         }
         Ok(())
     }
 
     /// Mirror on the vertical axis (left↔right), in place.
     #[inline]
-    #[expect(
-        clippy::as_conversions,
-        reason = "widening `u32`/`u8` to `usize` for buffer indexing, lossless on \
-              every target this ships to (musl x86_64 and aarch64). The \
-              alternative is measurably worse and was measured: \
-              `usize::try_from(w).unwrap()` trips `clippy::unwrap_used`, which \
-              this same lint set forbids, so it trades one enabled \
-              restriction for another and adds an error path that cannot \
-              be reached."
-    )]
     pub fn mirror(&mut self) {
-        let row_bytes = self.width as usize * self.layout.channels();
-        for row in self.data.chunks_exact_mut(row_bytes) {
+        for row in self.data.chunks_exact_mut(self.layout.run_len(self.width)) {
             reverse_pixels(row, self.layout);
         }
     }
@@ -332,19 +416,14 @@ impl Raster {
               be reached."
     )]
     fn rotated_90(self) -> Self {
-        let src_w = self.width as usize;
-        let src_h = self.height as usize;
-        let bpp = self.layout.channels();
-        let mut dst = vec![0_u8; self.data.len()];
-        // (x, y) → (dst_x, dst_y) = (src_h - 1 - y, x); dst is src_h wide.
-        for y in 0..src_h {
-            for x in 0..src_w {
-                let from = (y * src_w + x) * bpp;
-                let to = (x * src_h + (src_h - 1 - y)) * bpp;
-                dst[to..to + bpp].copy_from_slice(&self.data[from..from + bpp]);
-            }
-        }
-        Self::new(self.height, self.width, self.layout, dst)
+        let (width, height) = (self.width as usize, self.height as usize);
+        let turned = match self.layout {
+            Layout::Gray8 => turned_clockwise::<1>(&self.data, width, height),
+            Layout::GrayA8 => turned_clockwise::<2>(&self.data, width, height),
+            Layout::Rgb8 => turned_clockwise::<3>(&self.data, width, height),
+            Layout::Rgba8 => turned_clockwise::<4>(&self.data, width, height),
+        };
+        Self::new(self.height, self.width, self.layout, turned)
     }
 
     /// Turn this raster a half turn, in place.
@@ -387,8 +466,8 @@ impl Raster {
     pub fn into_bitonal(self) -> Self {
         let mut gray = self.into_gray();
         // Gray comes first in both gray layouts; an alpha after it is kept.
-        for px in gray.data.chunks_exact_mut(gray.layout.channels()) {
-            px[0] = if px[0] >= 128 { 255 } else { 0 };
+        for sample in gray.data.iter_mut().step_by(gray.layout.channels()) {
+            *sample = if *sample >= 128 { 255 } else { 0 };
         }
         gray
     }
@@ -396,8 +475,27 @@ impl Raster {
     /// Rotate clockwise by an arbitrary angle. The canvas grows to hold
     /// the rotated bounds; uncovered corners are transparent (the spec's
     /// recommendation) — hence the alpha output. Bilinear sampling.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// Fails when the canvas is too large to allocate, or this raster holds
+    /// fewer pixels than it declares.
     #[inline]
+    pub fn rotate_arbitrary(self, degrees: f64) -> Result<Self, RasterError> {
+        match self.layout {
+            Layout::Gray8 => self.turned_by::<1, 2>(degrees, Layout::GrayA8),
+            Layout::GrayA8 => self.turned_by::<2, 2>(degrees, Layout::GrayA8),
+            Layout::Rgb8 => self.turned_by::<3, 4>(degrees, Layout::Rgba8),
+            Layout::Rgba8 => self.turned_by::<4, 4>(degrees, Layout::Rgba8),
+        }
+    }
+
+    /// [`Self::rotate_arbitrary`] from pixels of `FROM` samples to a canvas
+    /// of `layout`, whose pixels have `TO` samples, the last one alpha.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::rotate_arbitrary`].
     #[expect(
         clippy::as_conversions,
         reason = "widening `u32`/`u8` to `usize` for buffer indexing, lossless on \
@@ -408,28 +506,35 @@ impl Raster {
               restriction for another and adds an error path that cannot \
               be reached."
     )]
-    pub fn rotate_arbitrary(self, degrees: f64) -> Self {
-        let theta = degrees.to_radians();
-        let (sin, cos) = theta.sin_cos();
+    #[expect(
+        clippy::float_arithmetic,
+        reason = "Image API 3.0 §4.3, Rotation: the angle is any floating point \
+                  number from 0 to 360, so the canvas and the source position \
+                  of each of its pixels are trigonometry."
+    )]
+    fn turned_by<const FROM: usize, const TO: usize>(
+        &self,
+        degrees: f64,
+        layout: Layout,
+    ) -> Result<Self, RasterError> {
+        let (sin, cos) = degrees.to_radians().sin_cos();
         let src_w = f64::from(self.width);
         let src_h = f64::from(self.height);
         let out_w = src_h.mul_add(sin.abs(), src_w * cos.abs()).ceil().max(1.0);
         let out_h = src_h.mul_add(cos.abs(), src_w * sin.abs()).ceil().max(1.0);
         let canvas_w = out_w.to_u32().unwrap_or(u32::MAX);
         let canvas_h = out_h.to_u32().unwrap_or(u32::MAX);
-        let out_layout = match self.layout {
-            Layout::Gray8 | Layout::GrayA8 => Layout::GrayA8,
-            Layout::Rgb8 | Layout::Rgba8 => Layout::Rgba8,
-        };
-        let src_channels = self.layout.channels();
-        let out_channels = out_layout.channels();
-        let mut out = vec![0_u8; canvas_w as usize * canvas_h as usize * out_channels];
+        let mut canvas = Self::zeroed(canvas_w, canvas_h, layout)?;
         let source_center = (src_w / 2.0_f64, src_h / 2.0_f64);
         let canvas_center = (out_w / 2.0_f64, out_h / 2.0_f64);
+        let (pixels, _) = self.data.as_chunks::<FROM>();
         let columns = self.width as usize;
-        let rows = self.height as usize;
-        for oy in 0..canvas_h {
-            for ox in 0..canvas_w {
+        let last_column = columns.saturating_sub(1);
+        let last_row = (self.height as usize).saturating_sub(1);
+        let pixel = |x: usize, y: usize| pixels.get(y.saturating_mul(columns).saturating_add(x));
+        let (canvas_pixels, _) = canvas.data.as_chunks_mut::<TO>();
+        for (oy, row) in (0..canvas_h).zip(canvas_pixels.chunks_exact_mut(canvas_w as usize)) {
+            for (ox, turned) in (0..canvas_w).zip(row) {
                 // Inverse map: rotate the output pixel back by -θ around
                 // the canvas center.
                 let dx = f64::from(ox) + 0.5_f64 - canvas_center.0;
@@ -443,29 +548,33 @@ impl Raster {
                 let y_floor = sy.floor().max(0.0);
                 let fx = (sx - x_floor).clamp(0.0, 1.0);
                 let fy = (sy - y_floor).clamp(0.0, 1.0);
-                let x0 = x_floor.to_usize().unwrap_or(0).min(columns - 1);
-                let y0 = y_floor.to_usize().unwrap_or(0).min(rows - 1);
-                let x1 = (x0 + 1).min(columns - 1);
-                let y1 = (y0 + 1).min(rows - 1);
-                let out_off = (oy as usize * canvas_w as usize + ox as usize) * out_channels;
-                for channel in 0..src_channels.min(out_channels - 1) {
-                    let sample = |x: usize, y: usize| {
-                        f64::from(self.data[(y * columns + x) * src_channels + channel])
-                    };
-                    let value = (sample(x1, y1) * fx).mul_add(
-                        fy,
-                        (sample(x0, y1) * (1.0 - fx)).mul_add(
-                            fy,
-                            (sample(x1, y0) * fx)
-                                .mul_add(1.0 - fy, sample(x0, y0) * (1.0 - fx) * (1.0 - fy)),
-                        ),
-                    );
-                    out[out_off + channel] = value.round().clamp(0.0, 255.0).to_u8().unwrap_or(255);
+                let x0 = x_floor.to_usize().unwrap_or(0).min(last_column);
+                let y0 = y_floor.to_usize().unwrap_or(0).min(last_row);
+                let x1 = x0.saturating_add(1).min(last_column);
+                let y1 = y0.saturating_add(1).min(last_row);
+                let (Some(top_left), Some(top_right), Some(bottom_left), Some(bottom_right)) =
+                    (pixel(x0, y0), pixel(x1, y0), pixel(x0, y1), pixel(x1, y1))
+                else {
+                    return Err(RasterError(
+                        "raster holds fewer pixels than it declares".to_owned(),
+                    ));
+                };
+                // The canvas pixel's alpha is set, not sampled, and a source
+                // alpha is left unread: the colours end before it.
+                if let Some((alpha, colours)) = turned.split_last_mut() {
+                    let corners = top_left
+                        .iter()
+                        .zip(top_right)
+                        .zip(bottom_left)
+                        .zip(bottom_right);
+                    for (colour, (((&tl, &tr), &bl), &br)) in colours.iter_mut().zip(corners) {
+                        *colour = bilinear([tl, tr, bl, br], fx, fy);
+                    }
+                    *alpha = 255;
                 }
-                out[out_off + out_channels - 1] = 255; // opaque interior
             }
         }
-        Self::new(canvas_w, canvas_h, out_layout, out)
+        Ok(canvas)
     }
 
     /// Flatten alpha over a white background, producing an opaque raster.

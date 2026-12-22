@@ -309,8 +309,7 @@ Q
 "
     );
 
-    let mut pdf: Vec<u8> = Vec::with_capacity(jpeg.len() + 1024);
-    let mut offsets = [0_usize; 6];
+    let mut pdf: Vec<u8> = Vec::with_capacity(jpeg.len().saturating_add(1024));
     pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
     let objects: [(usize, Vec<u8>); 5] = [
         (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
@@ -358,8 +357,9 @@ stream
             .into_bytes(),
         ),
     ];
+    let mut offsets = Vec::with_capacity(objects.len());
     for (number, body) in &objects {
-        offsets[*number] = pdf.len();
+        offsets.push(pdf.len());
         pdf.extend_from_slice(
             format!(
                 "{number} 0 obj
@@ -381,7 +381,7 @@ endobj
 0000000000 65535 f
 ",
     );
-    for offset in &offsets[1..] {
+    for offset in &offsets {
         pdf.extend_from_slice(
             format!(
                 "{offset:010} 00000 n
