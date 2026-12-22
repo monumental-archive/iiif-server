@@ -1,0 +1,40 @@
+// SPDX-FileCopyrightText: 2026 Carl Allen
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! A committed fixture served the way the server serves it.
+
+use core::error::Error;
+use std::{fs::File, io, path::Path};
+
+use iiif_core::{
+    codec::open_master, eval::evaluate, grammar::ImageRequest, info::Limits, pipeline,
+};
+
+/// The limits every test evaluates its request under.
+pub(crate) const LIMITS: Limits = Limits::new(8192, 8192, 8192 * 8192);
+
+/// Open a file of `tests/fixtures`.
+///
+/// # Errors
+///
+/// The file cannot be opened.
+pub(crate) fn fixture(name: &str) -> io::Result<File> {
+    File::open(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures")
+            .join(name),
+    )
+}
+
+/// The response body to the image request `path` on the fixture `name`.
+///
+/// # Errors
+///
+/// The fixture does not open, or the request does not parse, evaluate or
+/// execute against it.
+pub(crate) fn serve(name: &str, path: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut master = open_master(fixture(name)?)?;
+    let (width, height) = master.dimensions();
+    let plan = evaluate(&ImageRequest::parse(path)?, width, height, LIMITS)?;
+    Ok(pipeline::execute(master.as_mut(), &plan)?)
+}

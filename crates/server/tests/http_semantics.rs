@@ -5,122 +5,157 @@
 //! the committed fixture — no sockets, exact header assertions.
 
 #![expect(
-    clippy::absolute_paths,
-    clippy::decimal_literal_representation,
-    clippy::expect_used,
-    clippy::indexing_slicing,
     clippy::missing_panics_doc,
-    clippy::panic,
-    clippy::shadow_reuse,
-    clippy::shadow_unrelated,
-    clippy::single_char_lifetime_names,
-    clippy::std_instead_of_alloc,
-    clippy::unwrap_used,
-    reason = "test and example code. A panic IS the failure signal, so \
-              `# Panics` sections and assertion messages would describe \
-              the mechanism the harness works by; fixtures are indexed and \
-              scaled with arithmetic over constants in the file above them. \
-              The crate under test is held to every one of these."
+    reason = "a test's panic is its failure signal"
 )]
 
-use std::{path::Path, sync::Arc};
+extern crate alloc;
 
-use hyper::{Request, StatusCode};
+use alloc::sync::Arc;
+use core::str;
+use std::{io, path::Path};
+
+use bytes::Bytes;
+use http_body_util::{BodyExt as _, Full};
+use hyper::{
+    Request, Response, StatusCode,
+    http::{Result as HttpResult, request::Builder},
+};
 use iiif_core::info::Limits;
-use iiif_server::app::{App, SourceRoot};
+use iiif_server::{
+    app::{App, SourceRoot},
+    metrics::Metrics,
+};
 use iiif_sources::LocalRoot;
+use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
-fn fixture_root() -> SourceRoot {
+/// # Errors
+///
+/// The fixture directory is missing.
+fn fixture_root() -> io::Result<SourceRoot> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
-    SourceRoot::Local(LocalRoot::new(&root).expect("fixture dir exists"))
+    Ok(SourceRoot::Local(LocalRoot::new(&root)?))
 }
 
-fn app() -> Arc<App> {
-    Arc::new(App {
-        root: fixture_root(),
-        limits: Limits::new(8192, 8192, 67_108_864),
+/// # Errors
+///
+/// The fixture directory is missing.
+fn app() -> io::Result<Arc<App>> {
+    Ok(Arc::new(App {
+        root: fixture_root()?,
+        limits: Limits::new(8192, 8192, 8192 * 8192),
         public_base: Some("https://images.example.org".to_owned()),
         admission: Arc::new(Semaphore::new(8)),
         decode_permits: Arc::new(Semaphore::new(4)),
         workers: 4,
         queue_depth: 4,
-        metrics: Arc::new(iiif_server::metrics::Metrics::default()),
-    })
+        metrics: Arc::new(Metrics::default()),
+    }))
 }
 
-async fn get(app: &Arc<App>, path: &str) -> hyper::Response<http_body_util::Full<bytes::Bytes>> {
-    let req = Request::get(path).body(()).unwrap();
-    Arc::clone(app).handle(req).await
+/// Answer a request that has no body.
+///
+/// # Errors
+///
+/// The builder holds a malformed part.
+async fn send(app: &Arc<App>, request: Builder) -> HttpResult<Response<Full<Bytes>>> {
+    let bodiless = request.body(())?;
+    Ok(Arc::clone(app).handle(bodiless).await)
 }
 
-fn header<'r>(
-    response: &'r hyper::Response<http_body_util::Full<bytes::Bytes>>,
+/// Answer a `GET` of `path`.
+///
+/// # Errors
+///
+/// The path is not a URI.
+async fn get(app: &Arc<App>, path: &str) -> HttpResult<Response<Full<Bytes>>> {
+    send(app, Request::get(path)).await
+}
+
+/// A header's value, where the response has it as text.
+fn header<'response>(
+    response: &'response Response<Full<Bytes>>,
     name: &str,
-) -> &'r str {
-    response
-        .headers()
-        .get(name)
-        .unwrap_or_else(|| panic!("{name} header missing"))
-        .to_str()
-        .unwrap()
+) -> Option<&'response str> {
+    response.headers().get(name)?.to_str().ok()
+}
+
+async fn body_of(response: Response<Full<Bytes>>) -> Bytes {
+    let Ok(body) = response.into_body().collect().await;
+    body.to_bytes()
 }
 
 #[tokio::test]
 async fn base_uri_redirects_to_info() {
-    let app = app();
-    let response = get(&app, "/iiif/3/rgb_pyramid.tif").await;
+    let app = app().expect("the fixture root opens");
+    let response = get(&app, "/iiif/3/rgb_pyramid.tif")
+        .await
+        .expect("a valid request");
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         header(&response, "location"),
-        "/iiif/3/rgb_pyramid.tif/info.json"
+        Some("/iiif/3/rgb_pyramid.tif/info.json")
     );
-    assert_eq!(header(&response, "access-control-allow-origin"), "*");
+    assert_eq!(header(&response, "access-control-allow-origin"), Some("*"));
 }
 
 #[tokio::test]
 async fn info_json_semantics() {
-    let app = app();
-    let response = get(&app, "/iiif/3/rgb_pyramid.tif/info.json").await;
+    let app = app().expect("the fixture root opens");
+    let response = get(&app, "/iiif/3/rgb_pyramid.tif/info.json")
+        .await
+        .expect("a valid request");
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(header(&response, "content-type"), "application/json");
-    assert_eq!(header(&response, "vary"), "Accept");
-    assert!(header(&response, "link").contains("level2.json>;rel=\"profile\""));
+    assert_eq!(header(&response, "content-type"), Some("application/json"));
+    assert_eq!(header(&response, "vary"), Some("Accept"));
+    assert!(
+        header(&response, "link")
+            .expect("a link header")
+            .contains("level2.json>;rel=\"profile\"")
+    );
 
     // JSON-LD negotiation flips the media type.
-    let req = Request::get("/iiif/3/rgb_pyramid.tif/info.json")
-        .header("accept", "application/ld+json")
-        .body(())
-        .unwrap();
-    let response = Arc::clone(&app).handle(req).await;
-    assert!(header(&response, "content-type").starts_with("application/ld+json;profile="));
+    let negotiated = send(
+        &app,
+        Request::get("/iiif/3/rgb_pyramid.tif/info.json").header("accept", "application/ld+json"),
+    )
+    .await
+    .expect("a valid request");
+    assert!(
+        header(&negotiated, "content-type")
+            .expect("a content-type header")
+            .starts_with("application/ld+json;profile=")
+    );
 }
 
 #[tokio::test]
 async fn info_json_uses_public_base() {
-    use http_body_util::BodyExt as _;
-    let app = app();
-    let response = get(&app, "/iiif/3/rgb_pyramid.tif/info.json").await;
-    let body = response.into_body().collect().await.unwrap().to_bytes();
-    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let app = app().expect("the fixture root opens");
+    let response = get(&app, "/iiif/3/rgb_pyramid.tif/info.json")
+        .await
+        .expect("a valid request");
+    let body = body_of(response).await;
+    let document: Value = serde_json::from_slice(&body).expect("info.json is JSON");
     assert_eq!(
-        json["id"],
-        "https://images.example.org/iiif/3/rgb_pyramid.tif"
+        document.get("id"),
+        Some(&json!("https://images.example.org/iiif/3/rgb_pyramid.tif"))
     );
-    assert_eq!(json["profile"], "level2");
+    assert_eq!(document.get("profile"), Some(&json!("level2")));
 }
 
 #[tokio::test]
 async fn image_carries_canonical_link() {
-    let app = app();
+    let app = app().expect("the fixture root opens");
     let response = get(
         &app,
         "/iiif/3/rgb_pyramid.tif/0,0,512,512/256,/0/default.jpg",
     )
-    .await;
+    .await
+    .expect("a valid request");
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(header(&response, "content-type"), "image/jpeg");
-    let link = header(&response, "link");
+    assert_eq!(header(&response, "content-type"), Some("image/jpeg"));
+    let link = header(&response, "link").expect("a link header");
     assert!(
         link.contains(concat!(
             "<https://images.example.org/iiif/3/rgb_pyramid.tif",
@@ -133,55 +168,67 @@ async fn image_carries_canonical_link() {
 
 #[tokio::test]
 async fn head_returns_headers_without_body() {
-    use http_body_util::BodyExt as _;
-    let app = app();
-    let req = Request::head("/iiif/3/rgb_pyramid.tif/info.json")
-        .body(())
-        .unwrap();
-    let response = Arc::clone(&app).handle(req).await;
+    let app = app().expect("the fixture root opens");
+    let response = send(&app, Request::head("/iiif/3/rgb_pyramid.tif/info.json"))
+        .await
+        .expect("a valid request");
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(header(&response, "content-type"), "application/json");
-    let body = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(header(&response, "content-type"), Some("application/json"));
+    let body = body_of(response).await;
     assert!(body.is_empty());
 }
 
 #[tokio::test]
 async fn options_preflight() {
-    let app = app();
-    let req = Request::options("/iiif/3/x").body(()).unwrap();
-    let response = Arc::clone(&app).handle(req).await;
+    let app = app().expect("the fixture root opens");
+    let response = send(&app, Request::options("/iiif/3/x"))
+        .await
+        .expect("a valid request");
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    assert_eq!(header(&response, "access-control-allow-origin"), "*");
-    assert!(header(&response, "access-control-allow-methods").contains("GET"));
+    assert_eq!(header(&response, "access-control-allow-origin"), Some("*"));
+    assert!(
+        header(&response, "access-control-allow-methods")
+            .expect("a access-control-allow-methods header")
+            .contains("GET")
+    );
 }
 
 #[tokio::test]
 async fn error_semantics() {
-    let app = app();
-    // Unknown identifier → 404.
-    let response = get(&app, "/iiif/3/missing.tif/info.json").await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    // Raw slash in identifier → 404 (segment shape).
-    let response = get(&app, "/iiif/3/a/b/full/max/0/default.jpg").await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    // Malformed size → 400.
-    let response = get(&app, "/iiif/3/rgb_pyramid.tif/full/nope/0/default.jpg").await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    // Arbitrary rotation is implemented (canvas grows, corners filled).
-    let response = get(&app, "/iiif/3/rgb_pyramid.tif/full/max/45/default.jpg").await;
-    assert_eq!(response.status(), StatusCode::OK);
-    // The complete output table encodes — webp included (lossless).
-    let response = get(&app, "/iiif/3/rgb_pyramid.tif/full/max/0/default.webp").await;
-    assert_eq!(response.status(), StatusCode::OK);
-    // Traversal → 404.
-    let response = get(&app, "/iiif/3/..%2Fsecret/full/max/0/default.jpg").await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    // Wrong method → 405.
-    let req = Request::post("/iiif/3/rgb_pyramid.tif/info.json")
-        .body(())
-        .unwrap();
-    let response = Arc::clone(&app).handle(req).await;
-    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    let app = app().expect("the fixture root opens");
+    for (path, status) in [
+        // Unknown identifier.
+        ("/iiif/3/missing.tif/info.json", StatusCode::NOT_FOUND),
+        // Raw slash in identifier: the wrong number of segments.
+        ("/iiif/3/a/b/full/max/0/default.jpg", StatusCode::NOT_FOUND),
+        // Malformed size.
+        (
+            "/iiif/3/rgb_pyramid.tif/full/nope/0/default.jpg",
+            StatusCode::BAD_REQUEST,
+        ),
+        // Arbitrary rotation is implemented (canvas grows, corners filled).
+        (
+            "/iiif/3/rgb_pyramid.tif/full/max/45/default.jpg",
+            StatusCode::OK,
+        ),
+        // The complete output table encodes — webp included (lossless).
+        (
+            "/iiif/3/rgb_pyramid.tif/full/max/0/default.webp",
+            StatusCode::OK,
+        ),
+        // Traversal.
+        (
+            "/iiif/3/..%2Fsecret/full/max/0/default.jpg",
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let response = get(&app, path).await.expect("a valid request");
+        assert_eq!(response.status(), status, "{path}");
+    }
+    let posted = send(&app, Request::post("/iiif/3/rgb_pyramid.tif/info.json"))
+        .await
+        .expect("a valid request");
+    assert_eq!(posted.status(), StatusCode::METHOD_NOT_ALLOWED);
 }
 
 #[tokio::test]
@@ -191,19 +238,19 @@ async fn resident_pixel_ceiling_refusal_is_a_403_not_a_500() {
     // (403, the Image API's refused-operation status) rather than
     // "corrupt master" 500, and the body must carry the conversion
     // advice.
-    use http_body_util::BodyExt as _;
-    let app = app();
+    let app = app().expect("the fixture root opens");
     let response = get(
         &app,
         "/iiif/3/bomb_declared_512x16777335.png/full/max/0/default.jpg",
     )
-    .await;
+    .await
+    .expect("a valid request");
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let body = response.into_body().collect().await.unwrap().to_bytes();
-    let body = String::from_utf8(body.to_vec()).unwrap();
+    let body = body_of(response).await;
+    let text = str::from_utf8(&body).expect("the refusal is text");
     assert!(
-        body.contains("limit exceeded") && body.contains("pyramidal"),
-        "refusal body must name the limit and the fix: {body}"
+        text.contains("limit exceeded") && text.contains("pyramidal"),
+        "refusal body must name the limit and the fix: {text}"
     );
 }
 
@@ -211,154 +258,202 @@ async fn resident_pixel_ceiling_refusal_is_a_403_not_a_500() {
 async fn an_output_past_the_format_ceiling_is_the_clients_error() {
     // JPEG holds 65535 pixels a side. The published limits here allow
     // more, so it is the encoder that refuses, not the evaluation.
-    use http_body_util::BodyExt as _;
+    let shared = app().expect("the fixture root opens");
     let app = Arc::new(App {
-        limits: Limits::new(65_536, 8192, 67_108_864),
-        ..Arc::into_inner(app()).unwrap()
+        limits: Limits::new(100_000, 8192, 8192 * 8192),
+        ..Arc::into_inner(shared).expect("a new app has one owner")
     });
-    let response = get(
+    let widest = get(
         &app,
         "/iiif/3/rgb_pyramid.tif/0,0,256,1/^65535,1/0/default.jpg",
     )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let response = get(
+    .await
+    .expect("a valid request");
+    assert_eq!(widest.status(), StatusCode::OK);
+    let refused = get(
         &app,
         "/iiif/3/rgb_pyramid.tif/0,0,256,1/^65536,1/0/default.jpg",
     )
-    .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = response.into_body().collect().await.unwrap().to_bytes();
-    assert_eq!(body, "output too large for this format\n");
+    .await
+    .expect("a valid request");
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_of(refused).await, "output too large for this format\n");
 }
 
 #[tokio::test]
 async fn saturated_queue_returns_503_with_retry_after() {
     let app = Arc::new(App {
-        root: fixture_root(),
-        limits: Limits::new(8192, 8192, 67_108_864),
+        root: fixture_root().expect("the fixture root opens"),
+        limits: Limits::new(8192, 8192, 8192 * 8192),
         public_base: None,
         // Zero admission permits: every image request is over capacity.
         admission: Arc::new(Semaphore::new(0)),
         decode_permits: Arc::new(Semaphore::new(1)),
         workers: 1,
         queue_depth: 0,
-        metrics: Arc::new(iiif_server::metrics::Metrics::default()),
+        metrics: Arc::new(Metrics::default()),
     });
-    let response = get(&app, "/iiif/3/rgb_pyramid.tif/full/max/0/default.jpg").await;
+    let response = get(&app, "/iiif/3/rgb_pyramid.tif/full/max/0/default.jpg")
+        .await
+        .expect("a valid request");
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(header(&response, "retry-after"), "2");
+    assert_eq!(header(&response, "retry-after"), Some("2"));
 }
 
 #[tokio::test]
 async fn v2_endpoint_semantics() {
-    use http_body_util::BodyExt as _;
-    let app = app();
+    let app = app().expect("the fixture root opens");
     // v2 info.json: @id + profile array.
-    let response = get(&app, "/iiif/2/rgb_pyramid.tif/info.json").await;
+    let response = get(&app, "/iiif/2/rgb_pyramid.tif/info.json")
+        .await
+        .expect("a valid request");
     assert_eq!(response.status(), StatusCode::OK);
-    assert!(header(&response, "link").contains("image/2/level2.json"));
-    let body = response.into_body().collect().await.unwrap().to_bytes();
-    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(json["@context"], "http://iiif.io/api/image/2/context.json");
-    assert_eq!(
-        json["@id"],
-        "https://images.example.org/iiif/2/rgb_pyramid.tif"
+    assert!(
+        header(&response, "link")
+            .expect("a link header")
+            .contains("image/2/level2.json")
     );
-    assert_eq!(json["profile"][0], "http://iiif.io/api/image/2/level2.json");
+    let body = body_of(response).await;
+    let document: Value = serde_json::from_slice(&body).expect("info.json is JSON");
+    assert_eq!(
+        document.get("@context"),
+        Some(&json!("http://iiif.io/api/image/2/context.json"))
+    );
+    assert_eq!(
+        document.get("@id"),
+        Some(&json!("https://images.example.org/iiif/2/rgb_pyramid.tif"))
+    );
+    assert_eq!(
+        document.pointer("/profile/0"),
+        Some(&json!("http://iiif.io/api/image/2/level2.json"))
+    );
 
     // v2 base redirect stays inside /iiif/2/.
-    let response = get(&app, "/iiif/2/rgb_pyramid.tif").await;
+    let redirect = get(&app, "/iiif/2/rgb_pyramid.tif")
+        .await
+        .expect("a valid request");
     assert_eq!(
-        header(&response, "location"),
-        "/iiif/2/rgb_pyramid.tif/info.json"
+        header(&redirect, "location"),
+        Some("/iiif/2/rgb_pyramid.tif/info.json")
     );
 
     // sizeAboveFull: upscaling without ^ is legal in v2 …
-    let response = get(&app, "/iiif/2/rgb_pyramid.tif/full/1200,/0/default.jpg").await;
-    assert_eq!(response.status(), StatusCode::OK);
+    let enlarged = get(&app, "/iiif/2/rgb_pyramid.tif/full/1200,/0/default.jpg")
+        .await
+        .expect("a valid request");
+    assert_eq!(enlarged.status(), StatusCode::OK);
     // … and the canonical link uses the v2 `w,` spelling.
+    let link = header(&enlarged, "link").expect("a link header");
     assert!(
-        header(&response, "link").contains("/iiif/2/rgb_pyramid.tif/full/1200,/0/default.jpg>"),
-        "got {}",
-        header(&response, "link")
+        link.contains("/iiif/2/rgb_pyramid.tif/full/1200,/0/default.jpg>"),
+        "got {link}"
     );
 
-    // `full` size and `^` behave per version: full is v2-only, ^ is v3-only.
-    let response = get(&app, "/iiif/2/rgb_pyramid.tif/full/full/0/default.jpg").await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let response = get(&app, "/iiif/2/rgb_pyramid.tif/full/^max/0/default.jpg").await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let response = get(&app, "/iiif/3/rgb_pyramid.tif/full/full/0/default.jpg").await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let response = get(&app, "/iiif/3/rgb_pyramid.tif/full/1200,/0/default.jpg").await;
-    assert_eq!(
-        response.status(),
-        StatusCode::BAD_REQUEST,
-        "v3 upscale still needs ^"
-    );
+    // `full` size and `^` behave per version: full is v2-only, ^ is v3-only,
+    // and a v3 upscale still needs it.
+    for (path, status) in [
+        (
+            "/iiif/2/rgb_pyramid.tif/full/full/0/default.jpg",
+            StatusCode::OK,
+        ),
+        (
+            "/iiif/2/rgb_pyramid.tif/full/^max/0/default.jpg",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/iiif/3/rgb_pyramid.tif/full/full/0/default.jpg",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/iiif/3/rgb_pyramid.tif/full/1200,/0/default.jpg",
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let versioned = get(&app, path).await.expect("a valid request");
+        assert_eq!(versioned.status(), status, "{path}");
+    }
 }
 
 #[tokio::test]
 async fn etag_and_conditional_requests() {
-    use http_body_util::BodyExt as _;
-    let app = app();
+    let app = app().expect("the fixture root opens");
     // info.json carries a strong ETag + Cache-Control.
-    let response = get(&app, "/iiif/3/rgb_pyramid.tif/info.json").await;
-    let etag = header(&response, "etag").to_owned();
+    let response = get(&app, "/iiif/3/rgb_pyramid.tif/info.json")
+        .await
+        .expect("a valid request");
+    let etag = header(&response, "etag").expect("an etag header");
     assert!(etag.starts_with('"') && etag.ends_with('"'), "strong ETag");
-    assert_eq!(header(&response, "cache-control"), "public, max-age=3600");
+    assert_eq!(
+        header(&response, "cache-control"),
+        Some("public, max-age=3600")
+    );
 
     // Revalidation → 304 with the same tag and no body.
-    let req = Request::get("/iiif/3/rgb_pyramid.tif/info.json")
-        .header("if-none-match", &etag)
-        .body(())
-        .unwrap();
-    let response = Arc::clone(&app).handle(req).await;
-    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
-    assert_eq!(header(&response, "etag"), etag);
-    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let revalidated = send(
+        &app,
+        Request::get("/iiif/3/rgb_pyramid.tif/info.json").header("if-none-match", etag),
+    )
+    .await
+    .expect("a valid request");
+    assert_eq!(revalidated.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(header(&revalidated, "etag"), Some(etag));
+    let body = body_of(revalidated).await;
     assert!(body.is_empty());
 
     // Image ETags key on the CANONICAL request: two spellings of the same
     // pixels revalidate against one tag.
-    let response = get(&app, "/iiif/3/rgb_pyramid.tif/full/512,/0/default.jpg").await;
-    let image_etag = header(&response, "etag").to_owned();
-    let req = Request::get("/iiif/3/rgb_pyramid.tif/full/512,384/0/default.jpg")
-        .header("if-none-match", &image_etag)
-        .body(())
-        .unwrap();
-    let response = Arc::clone(&app).handle(req).await;
+    let image = get(&app, "/iiif/3/rgb_pyramid.tif/full/512,/0/default.jpg")
+        .await
+        .expect("a valid request");
+    let image_etag = header(&image, "etag").expect("an etag header");
+    let respelled = send(
+        &app,
+        Request::get("/iiif/3/rgb_pyramid.tif/full/512,384/0/default.jpg")
+            .header("if-none-match", image_etag),
+    )
+    .await
+    .expect("a valid request");
     assert_eq!(
-        response.status(),
+        respelled.status(),
         StatusCode::NOT_MODIFIED,
         "canonical-equivalent spelling must revalidate"
     );
 
     // A different request has a different tag.
-    let response = get(&app, "/iiif/3/rgb_pyramid.tif/full/256,/0/default.jpg").await;
-    assert_ne!(header(&response, "etag"), image_etag);
+    let other = get(&app, "/iiif/3/rgb_pyramid.tif/full/256,/0/default.jpg")
+        .await
+        .expect("a valid request");
+    assert_ne!(header(&other, "etag"), Some(image_etag));
 
     // Wildcard matches.
-    let req = Request::get("/iiif/3/rgb_pyramid.tif/full/512,/0/default.jpg")
-        .header("if-none-match", "*")
-        .body(())
-        .unwrap();
-    let response = Arc::clone(&app).handle(req).await;
-    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    let wildcard = send(
+        &app,
+        Request::get("/iiif/3/rgb_pyramid.tif/full/512,/0/default.jpg")
+            .header("if-none-match", "*"),
+    )
+    .await
+    .expect("a valid request");
+    assert_eq!(wildcard.status(), StatusCode::NOT_MODIFIED);
 }
 
 #[tokio::test]
 async fn metrics_render_the_frozen_set() {
-    use http_body_util::BodyExt as _;
-    let app = app();
+    let app = app().expect("the fixture root opens");
     // Generate one of each family.
-    drop(get(&app, "/iiif/3/rgb_pyramid.tif/info.json").await);
-    drop(get(&app, "/iiif/3/rgb_pyramid.tif/full/64,/0/default.jpg").await);
-    let response = get(&app, "/metrics").await;
+    drop(
+        get(&app, "/iiif/3/rgb_pyramid.tif/info.json")
+            .await
+            .expect("a valid request"),
+    );
+    drop(
+        get(&app, "/iiif/3/rgb_pyramid.tif/full/64,/0/default.jpg")
+            .await
+            .expect("a valid request"),
+    );
+    let response = get(&app, "/metrics").await.expect("a valid request");
     assert_eq!(response.status(), StatusCode::OK);
-    let body = response.into_body().collect().await.unwrap().to_bytes();
-    let text = core::str::from_utf8(&body).unwrap();
+    let body = body_of(response).await;
+    let text = str::from_utf8(&body).expect("metrics are text");
     assert!(
         text.contains("iiif_requests_total{family=\"info\"} 1"),
         "{text}"

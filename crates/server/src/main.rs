@@ -548,23 +548,25 @@ async fn serve(config: Config) -> Result<(), String> {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::missing_panics_doc,
-    reason = "test code: a panic here IS the failure signal, not a crash \
-              path"
-)]
 mod tests {
+    #![expect(
+        clippy::missing_panics_doc,
+        reason = "a test's panic is its failure signal"
+    )]
+
+    use std::io;
+
     use super::*;
 
     /// One-shot server that answers whatever status line it is given. Returns
     /// the address it bound, so the test never guesses a free port.
-    async fn canned_response(response: &'static str) -> SocketAddr {
-        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
-            .await
-            .expect("bind ephemeral port");
-        let addr = listener.local_addr().expect("local addr");
+    ///
+    /// # Errors
+    ///
+    /// No ephemeral port can be bound.
+    async fn canned_response(response: &'static str) -> io::Result<SocketAddr> {
+        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?;
+        let addr = listener.local_addr()?;
         tokio::spawn(async move {
             if let Ok((mut stream, _)) = listener.accept().await {
                 let mut scratch = [0_u8; 512];
@@ -572,13 +574,15 @@ mod tests {
                 drop(stream.write_all(response.as_bytes()).await);
             }
         });
-        addr
+        Ok(addr)
     }
 
     #[tokio::test]
     async fn probe_accepts_200() {
-        let addr = canned_response("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nok\n").await;
-        probe_health(addr).await.unwrap();
+        let addr = canned_response("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nok\n")
+            .await
+            .expect("bind ephemeral port");
+        assert_eq!(probe_health(addr).await, Ok(()));
     }
 
     /// A saturated server answers 503 on the image routes but /healthz stays
@@ -586,7 +590,9 @@ mod tests {
     /// rather than left serving errors.
     #[tokio::test]
     async fn probe_rejects_non_200() {
-        let addr = canned_response("HTTP/1.1 503 Service Unavailable\r\n\r\n").await;
+        let addr = canned_response("HTTP/1.1 503 Service Unavailable\r\n\r\n")
+            .await
+            .expect("bind ephemeral port");
         let error = probe_health(addr)
             .await
             .expect_err("503 must fail the probe");
@@ -595,7 +601,9 @@ mod tests {
 
     #[tokio::test]
     async fn probe_rejects_garbage() {
-        let addr = canned_response("this is not http\r\n\r\n").await;
+        let addr = canned_response("this is not http\r\n\r\n")
+            .await
+            .expect("bind ephemeral port");
         assert!(probe_health(addr).await.is_err());
     }
 
