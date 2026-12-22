@@ -7,9 +7,11 @@ with code in this repository.
 
 A complete, scope-frozen implementation of the IIIF Image API (3.0 + 2.1,
 level 2 plus all optional features) as one static Rust binary. Pure Rust
-everywhere untrusted input is parsed — zero C in the product (dev-time
-fixture generation is the only exemption). AGPL-3.0-only; contributions
-are signed off under the DCO, and there is no contributor agreement.
+including JPEG 2000/HTJ2K decode; zero C parses untrusted input anywhere
+in the product. The C it does ship is trusted compute, in two
+dependencies: the allocator (`mimalloc`) and the TLS crypto provider
+(`ring`). AGPL-3.0-only; contributions are signed off under the DCO, and
+there is no contributor agreement.
 
 The feature surface is deliberately finished:
 [docs/design-spec.md](docs/design-spec.md) lists pre-refusals (AVIF/JXL,
@@ -57,10 +59,10 @@ Set up a clone with the once-per-clone lines in the
 - `mise run test` — the test suite (`cargo nextest run --workspace
   --all-features --locked`), after `test:doc`
 - `mise run test:doc` — the doc tests (`cargo test --doc`, same
-  arguments), which nextest does not run
+  arguments), which nextest does not run; a warning in one is an error
 - `cargo nextest run -p iiif-core --test <name> <filter>` — one test
   file
-- `mise run lint:docs` — rustdoc with warnings as errors, plus doc tests
+- `mise run lint:docs` — rustdoc with warnings as errors
 - `mise run fix` — every write-mode fixer (rustfmt, taplo, shfmt, rumdl)
 - `mise run coverage:check` — the committed `.coverage-floor` ratchet
 - `mise run audit:fuzz` — the sanitized fuzz run (cron; needs the dated
@@ -77,8 +79,9 @@ changed.
 
 - **No lint exemptions, ever — and the exception mechanism is
   `#[expect(..., reason = "...")]` and nothing else.** The org runs
-  clippy at every group including `restriction`, minus nine named
-  mechanical contradictions, with `-D warnings`. A crate-level
+  clippy at every group including `restriction`, minus the canon's named
+  mechanical contradictions (counted and justified in the canon's
+  `docs/tooling-verdicts.md`), with `-D warnings`. A crate-level
   `#![allow(clippy::<group>)]` is a hard error in the gate: it would
   silence every level the task sets and still exit 0.
 - **Main is protected; all changes land by PR.** No direct pushes. The PR

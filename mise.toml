@@ -63,7 +63,7 @@ description = "The workspace doc tests, all features, against the reviewed lockf
 file = "mise-tasks/test/doc"
 
 [tasks."lint:docs"]
-description = "rustdoc builds clean and the doc tests pass (warnings are errors)"
+description = "rustdoc builds clean (warnings are errors)"
 # Deterministic and offline (--no-deps builds this workspace's docs
 # only), so it belongs in the gate rather than the cron. The belt's
 # clippy covers code; nothing else covers a broken intra-doc link,
