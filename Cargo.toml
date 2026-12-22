@@ -7,8 +7,9 @@ exclude = ["fuzz"]
 [workspace.package]
 version = "0.3.3"
 edition = "2024"
-# MSRV floor is set by j2k; stated in README, enforced in CI.
-rust-version = "1.96"
+# The minimum Rust, set by j2k and held by lint:msrv. Prose cites this
+# line and never repeats the number.
+rust-version = "1.97"
 license = "AGPL-3.0-only"
 publish = false
 
