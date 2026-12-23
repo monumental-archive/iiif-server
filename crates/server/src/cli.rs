@@ -114,8 +114,8 @@ impl Config {
     #[inline]
     #[expect(
         clippy::arithmetic_side_effects,
-        reason = "two counts the operator chose; a sum past `usize` is a \
-                  configuration no machine can hold."
+        reason = "two counts from the operator's own command line, not \
+                  from a request."
     )]
     pub const fn admitted(&self) -> usize {
         self.workers + self.queue_depth
@@ -216,7 +216,7 @@ pub fn version_line(revision: &str) -> String {
 }
 
 /// `iiif-server healthcheck [ADDR]`: exit 0 when the server at `addr`
-/// answers `/healthz` with 200 inside [`HEALTHCHECK_TIMEOUT`].
+/// answers `/healthz` with 200 within three seconds.
 #[expect(
     clippy::use_debug,
     reason = "`Duration` has no `Display`; `{:?}` is how a timeout is \
@@ -382,13 +382,12 @@ mod tests {
         process,
     };
 
+    use iiif_harness::repository;
+
     use super::*;
 
-    /// A master `check` accepts.
-    const MASTER: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/rgb_pyramid.tif"
-    );
+    /// A master `check` accepts, as a path in the repository.
+    const MASTER: &str = "tests/fixtures/rgb_pyramid.tif";
 
     /// [`parse_args`] of a literal command line.
     ///
@@ -736,7 +735,7 @@ mod tests {
     #[test]
     fn check_accepts_a_directory_with_a_readable_master() {
         let root = Scratch::new("master").expect("a scratch directory");
-        fs::copy(MASTER, root.0.join("master.tif")).expect("the fixture is copied");
+        fs::copy(repository(MASTER), root.0.join("master.tif")).expect("the fixture is copied");
         assert_eq!(run_check(&root.0), ExitCode::SUCCESS);
     }
 
@@ -760,7 +759,7 @@ mod tests {
         let nested = root.0.join("nested");
         fs::create_dir_all(&nested).expect("a subdirectory");
         for master in [root.0.join("a.tif"), nested.join("b.tif")] {
-            fs::copy(MASTER, master).expect("the fixture is copied");
+            fs::copy(repository(MASTER), master).expect("the fixture is copied");
         }
         for other in [root.0.join("notes.txt"), nested.join("notes.txt")] {
             fs::write(other, "not an image").expect("a text file");
