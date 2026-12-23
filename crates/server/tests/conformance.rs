@@ -12,7 +12,7 @@
 use core::net::{Ipv4Addr, SocketAddr};
 use std::{io, net::TcpListener, process::Command};
 
-use iiif_harness::{health, repository, validator};
+use iiif_harness::{health, output, repository, validator};
 
 /// The server binary built from this tree.
 const SERVER: &str = env!("CARGO_BIN_EXE_iiif-server");
@@ -41,8 +41,8 @@ fn the_official_validators_find_only_the_expected_failures() {
         .expect("the built server starts");
     let mut probe = Command::new(SERVER);
     probe.args(["healthcheck", &address.to_string()]);
-    let validated =
-        health::wait(&mut probe, health::LIMIT).and_then(|()| validator::run(address, Some(SEED)));
+    let validated = health::wait(&output, &mut probe, health::LIMIT)
+        .and_then(|()| validator::run(address, Some(SEED)));
     server.kill().expect("the server is stopped");
     server.wait().expect("the server has ended");
 

@@ -10,7 +10,7 @@ use std::{
     process::ExitCode,
 };
 
-use iiif_harness::{container, repository, validator};
+use iiif_harness::{container, output, repository, validator};
 
 /// Validate the image the command line names, and report.
 ///
@@ -26,9 +26,13 @@ fn validate() -> io::Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     };
     writeln!(stdout, "validating {image}")?;
-    let reports = match container::serve(&image, &repository("tests/fixtures"), |server| {
-        validator::run(server, None)
-    }) {
+    let reports = match container::serve(
+        &output,
+        &image,
+        &[],
+        &repository("tests/fixtures"),
+        |server| validator::run(server.address, None),
+    ) {
         Ok(reports) => reports,
         Err(failure) => {
             writeln!(stderr, "{image}: {failure}")?;

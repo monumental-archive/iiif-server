@@ -120,7 +120,10 @@ random.seed(int(sys.argv.pop(1)))
 /// suite's [`Report`] says whether that was expected.
 #[inline]
 pub fn run(server: SocketAddr, seed: Option<u32>) -> Result<Vec<Report>, String> {
-    let libmagic = value(Command::new("mise").args(["where", "conda:libmagic"]))?;
+    let libmagic = value(
+        &output,
+        Command::new("mise").args(["where", "conda:libmagic"]),
+    )?;
     SUITES
         .into_iter()
         .map(|suite| {

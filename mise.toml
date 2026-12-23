@@ -75,6 +75,12 @@ description = "rustdoc builds clean (warnings are errors)"
 env = { RUSTDOCFLAGS = "-D warnings" }
 file = "mise-tasks/lint/docs"
 
+[tasks."image:check"]
+description = "What the release asserts about a built image: it serves, stops cleanly and is under its size ceiling"
+# The oci-image class's smoke test, named in publish.yml, which runs the
+# file itself. Locally: mise run image:check iiif-server:local.
+file = "mise-tasks/image/check"
+
 [tasks."audit:iiif-validate"]
 description = "The official IIIF validators (v3 + v2.1, every level) against the published image — network, never the gate"
 # The gate runs the same validators, from the same locked project
