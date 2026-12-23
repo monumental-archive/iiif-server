@@ -27,6 +27,7 @@ hyper = "1"
 hyper-util = "0.1"
 s3s = "0.17"
 serde_json = "1"
+tempfile = "=3.27.0"
 tokio = "1"
 
 # The official IIIF validator abandons a request after 5 s, a literal in

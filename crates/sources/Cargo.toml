@@ -41,7 +41,7 @@ hyper-util = { workspace = true, features = ["http1", "server-auto", "tokio"] }
 # The S3 protocol, served inside the test process: what the client signs,
 # sends and reads back is checked against a real server.
 s3s.workspace = true
-tempfile = "=3.27.0"
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "net"] }
 
 [package.metadata.cargo-machete]

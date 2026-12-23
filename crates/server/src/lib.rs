@@ -7,6 +7,7 @@
 #![doc(test(attr(deny(warnings))))]
 
 pub mod app;
+pub mod cli;
 pub mod metrics;
 
 /// Release version, from the crate manifest — the single source. Reported by

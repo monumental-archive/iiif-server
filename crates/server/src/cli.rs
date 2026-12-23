@@ -1,0 +1,777 @@
+// SPDX-FileCopyrightText: 2026 Carl Allen
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The command line: what the arguments ask for, and the two commands
+//! that end by themselves, `check` and `healthcheck`.
+//!
+//! `main.rs` owns the process and the server.
+
+#![expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "a command's result is its stdout, and its diagnostics are stderr"
+)]
+
+use core::{
+    fmt::{self, Display},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    num::NonZero,
+    str::FromStr,
+    time::Duration,
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    thread,
+};
+
+use iiif_core::codec::open_master;
+use tokio::{
+    io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+    net::TcpStream,
+    runtime,
+    time::timeout,
+};
+
+/// The `--help` text, also printed beside a flag error.
+pub const USAGE: &str = "usage: iiif-server serve <root> [--bind ADDR] [--max-width N] \
+[--max-height N] [--max-area N] [--workers N] [--queue-depth N] [--public-base URL] \
+[--endpoint URL]
+    iiif-server check <file-or-directory>
+    iiif-server healthcheck [ADDR]
+    iiif-server --version | --help
+
+<root> is a local directory or s3://bucket/prefix (credentials from the
+environment; --endpoint for S3-compatible services). `check` inspects
+masters offline and prints serving advice. `healthcheck` probes a running
+server's /healthz (default 127.0.0.1:6363) and exits 0 when it answers 200 \u{2014}
+it exists so the container image, which holds nothing but this binary, can
+still declare a HEALTHCHECK.";
+
+/// Where `serve` listens and `healthcheck` asks, unless told otherwise.
+const DEFAULT_ADDRESS: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 6363));
+
+/// How long the self-probe waits for the whole exchange. Deliberately short:
+/// the orchestrator's own healthcheck timeout is the real budget, and a probe
+/// that outlives it is worse than one that fails.
+const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How much of an answer the self-probe reads looking for its status line.
+const STATUS_LINE_LIMIT: u64 = 128;
+
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the binary answers every command, and a new one it does not \
+              answer must fail to compile. `#[non_exhaustive]` would ask it \
+              for a wildcard arm that hides exactly that."
+)]
+pub enum Command {
+    /// `serve <root> [flags]`: run the server.
+    Serve(Config),
+    /// `check <file-or-directory>`: inspect masters offline.
+    Check(PathBuf),
+    /// `healthcheck [ADDR]`: probe a running server.
+    Healthcheck(SocketAddr),
+    /// `--version`: print the version.
+    Version,
+    /// `--help`: print [`USAGE`].
+    Help,
+}
+
+/// Deployment knobs, all optional but the root. Parsed by hand: a handful
+/// of flags does not justify a dependency.
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Config {
+    /// The image root: a local path, or an `s3://bucket/prefix` URL.
+    pub root: String,
+    /// Listen address.
+    pub bind: SocketAddr,
+    /// Published and enforced maximum output width.
+    pub max_width: u32,
+    /// Published and enforced maximum output height.
+    pub max_height: u32,
+    /// Published and enforced maximum output area.
+    pub max_area: u64,
+    /// Concurrent decode bound — the size of the decode pool.
+    pub workers: usize,
+    /// Admitted waiters beyond the workers; overflow answers 503.
+    pub queue_depth: usize,
+    /// Scheme+authority for `id`/`@id`, when the `Host` header is wrong
+    /// (behind a proxy that does not preserve it).
+    pub public_base: Option<String>,
+    /// S3-compatible endpoint URL, for non-AWS object stores.
+    pub endpoint: Option<String>,
+}
+
+impl Config {
+    /// How many image requests are admitted at once, decoding or waiting;
+    /// the next one answers 503.
+    #[must_use]
+    #[inline]
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "two counts from the operator's own command line, not \
+                  from a request."
+    )]
+    pub const fn admitted(&self) -> usize {
+        self.workers + self.queue_depth
+    }
+}
+
+/// Parse the arguments after the program name.
+///
+/// # Errors
+///
+/// A message ready to print: the offending argument, or [`USAGE`].
+#[inline]
+pub fn parse_args(args: &[String]) -> Result<Command, String> {
+    let mut rest = args.iter().map(String::as_str);
+    match rest.next() {
+        Some("--version" | "-V") => Ok(Command::Version),
+        Some("--help" | "-h") => Ok(Command::Help),
+        Some("healthcheck") => rest
+            .next()
+            .map_or(Ok(DEFAULT_ADDRESS), |raw| {
+                raw.parse()
+                    .map_err(|err| format!("healthcheck: {raw}: {err}"))
+            })
+            .map(Command::Healthcheck),
+        Some("check") => rest
+            .next()
+            .map(|target| Command::Check(PathBuf::from(target)))
+            .ok_or_else(|| "usage: iiif-server check <file-or-directory>".to_owned()),
+        Some("serve") => parse_serve(rest).map(Command::Serve),
+        _ => Err(USAGE.to_owned()),
+    }
+}
+
+/// Parse what follows `serve`: the root, then flags in any order.
+///
+/// # Errors
+///
+/// As [`parse_args`].
+fn parse_serve<'args>(mut rest: impl Iterator<Item = &'args str>) -> Result<Config, String> {
+    let mut config = Config {
+        root: rest.next().ok_or(USAGE)?.to_owned(),
+        bind: DEFAULT_ADDRESS,
+        max_width: 8192,
+        max_height: 8192,
+        #[expect(
+            clippy::decimal_literal_representation,
+            reason = "32 megapixels, and the comment says so. `0x0200_0000` \
+                      would hide the one property a reader checks."
+        )]
+        max_area: 33_554_432, // 32 megapixels
+        workers: thread::available_parallelism().map_or(4, NonZero::get),
+        queue_depth: 64,
+        public_base: None,
+        endpoint: None,
+    };
+    while let Some(flag) = rest.next() {
+        let value = rest.next().ok_or_else(|| format!("{flag} needs a value"))?;
+        match flag {
+            "--bind" => config.bind = parse_value(flag, value)?,
+            "--max-width" => config.max_width = parse_value(flag, value)?,
+            "--max-height" => config.max_height = parse_value(flag, value)?,
+            "--max-area" => config.max_area = parse_value(flag, value)?,
+            "--workers" => config.workers = parse_value(flag, value)?,
+            "--queue-depth" => config.queue_depth = parse_value(flag, value)?,
+            "--public-base" => config.public_base = Some(value.to_owned()),
+            "--endpoint" => config.endpoint = Some(value.to_owned()),
+            other => return Err(format!("unknown flag {other}\n{USAGE}")),
+        }
+    }
+    if config.workers == 0 {
+        return Err("--workers must be at least 1".to_owned());
+    }
+    Ok(config)
+}
+
+/// Parse the value of `flag`.
+///
+/// # Errors
+///
+/// The value is not a `T`; the message names the flag.
+fn parse_value<T>(flag: &str, value: &str) -> Result<T, String>
+where
+    T: FromStr<Err: Display>,
+{
+    value.parse().map_err(|err| format!("{flag}: {err}"))
+}
+
+/// `iiif-server --version`: the version, plus the build revision when the
+/// release pipeline injected one.
+#[must_use]
+#[inline]
+pub fn version_line(revision: &str) -> String {
+    if revision == "unknown" {
+        format!("iiif-server {}", crate::VERSION)
+    } else {
+        format!("iiif-server {} ({revision})", crate::VERSION)
+    }
+}
+
+/// `iiif-server healthcheck [ADDR]`: exit 0 when the server at `addr`
+/// answers `/healthz` with 200 within three seconds.
+#[expect(
+    clippy::use_debug,
+    reason = "`Duration` has no `Display`; `{:?}` is how a timeout is \
+              rendered for a human on stderr."
+)]
+#[inline]
+pub fn run_healthcheck(addr: SocketAddr) -> ExitCode {
+    // A current-thread runtime: one socket, one request, no pool.
+    let runtime = match runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            eprintln!("healthcheck: runtime startup failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // The timer has to be constructed inside the runtime, not handed to
+    // block_on ready-made — `Sleep::new` needs the reactor to exist.
+    let probe = async move { timeout(HEALTHCHECK_TIMEOUT, probe_health(addr)).await };
+    match runtime.block_on(probe) {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(message)) => {
+            eprintln!("healthcheck: {message}");
+            ExitCode::FAILURE
+        }
+        Err(_) => {
+            eprintln!("healthcheck: no answer from {addr} within {HEALTHCHECK_TIMEOUT:?}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// One HTTP/1.1 GET of `/healthz` over a raw socket, no client dependency.
+///
+/// The image is `FROM scratch` — there is no shell and no curl to call, so
+/// the binary probes itself.
+///
+/// # Errors
+///
+/// A message describing why the probe failed: no connection, a broken
+/// exchange, or a status line that is not 200.
+async fn probe_health(addr: SocketAddr) -> Result<(), String> {
+    let mut stream = TcpStream::connect(addr)
+        .await
+        .map_err(|err| format!("connect {addr}: {err}"))?;
+    let request = format!(
+        "GET /healthz HTTP/1.1\r\nHost: {addr}\r\nUser-Agent: iiif-server-healthcheck\r\n\
+        Connection: close\r\n\r\n"
+    );
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .map_err(|err| format!("write {addr}: {err}"))?;
+    // The status line is all that matters, and it arrives first; read until
+    // the end of it rather than draining a body we will not look at.
+    let mut status_line = Vec::new();
+    BufReader::new(stream.take(STATUS_LINE_LIMIT))
+        .read_until(b'\n', &mut status_line)
+        .await
+        .map_err(|err| format!("read {addr}: {err}"))?;
+    // "HTTP/1.1 200 OK" — the code is the second token.
+    match String::from_utf8_lossy(&status_line)
+        .split_whitespace()
+        .nth(1)
+    {
+        Some("200") => Ok(()),
+        Some(other) => Err(format!("/healthz answered {other}")),
+        None => Err("no status line in response".to_owned()),
+    }
+}
+
+/// `iiif-server check <path>`: offline master inspection — the operator
+/// tool that turns serving-time surprises into setup-time advice.
+#[inline]
+pub fn run_check(path: &Path) -> ExitCode {
+    let tally = inspect(path);
+    println!("{tally}");
+    if tally.failures == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// What `check` counted; its display is the command's last line.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Tally {
+    /// Files opened as masters.
+    checked: u32,
+    /// Files that are not servable masters, and unreadable directories.
+    failures: u32,
+}
+
+impl Display for Tally {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "checked {} file(s), {} rejected",
+            self.checked, self.failures
+        )
+    }
+}
+
+/// Inspect `path`, or every file under it, printing a verdict for each.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "counters over a directory listing."
+)]
+fn inspect(path: &Path) -> Tally {
+    let mut tally = Tally::default();
+    let mut walk = vec![path.to_path_buf()];
+    while let Some(entry) = walk.pop() {
+        if entry.is_dir() {
+            match fs::read_dir(&entry) {
+                Ok(children) => walk.extend(children.flatten().map(|child| child.path())),
+                Err(err) => {
+                    eprintln!("{}: unreadable directory: {err}", entry.display());
+                    tally.failures += 1;
+                }
+            }
+            continue;
+        }
+        tally.checked += 1;
+        let opened = fs::File::open(&entry)
+            .map_err(|err| format!("unreadable: {err}"))
+            .and_then(|file| open_master(file).map_err(|err| err.to_string()));
+        match opened {
+            Ok(master) => {
+                let (width, height) = master.dimensions();
+                let structure = master.describe().tiles.first().map_or_else(
+                    || "untiled".to_owned(),
+                    |base| {
+                        format!(
+                            "{}px tiles, scale factors {:?}",
+                            base.width, base.scale_factors
+                        )
+                    },
+                );
+                println!("{}: OK — {width}×{height}, {structure}", entry.display());
+                for advisory in master.advisories() {
+                    println!("  advice: {advisory}");
+                }
+            }
+            Err(message) => {
+                println!("{}: REJECTED — {message}", entry.display());
+                tally.failures += 1;
+            }
+        }
+    }
+    tally
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::missing_panics_doc,
+        reason = "a test's panic is its failure signal"
+    )]
+
+    use std::{
+        io::{self, Read as _, Write as _},
+        net::TcpListener,
+    };
+
+    use iiif_harness::repository;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// A master `check` accepts, as a path in the repository.
+    const MASTER: &str = "tests/fixtures/rgb_pyramid.tif";
+
+    /// [`parse_args`] of a literal command line.
+    ///
+    /// # Errors
+    ///
+    /// As [`parse_args`].
+    fn parse(args: &[&str]) -> Result<Command, String> {
+        let owned: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
+        parse_args(&owned)
+    }
+
+    /// What `serve root` means when no flag is given.
+    fn defaults(root: &str) -> Config {
+        Config {
+            root: root.to_owned(),
+            bind: SocketAddr::from(([127, 0, 0, 1], 6363)),
+            max_width: 8192,
+            max_height: 8192,
+            max_area: 32 * 1024 * 1024,
+            workers: thread::available_parallelism().map_or(4, NonZero::get),
+            queue_depth: 64,
+            public_base: None,
+            endpoint: None,
+        }
+    }
+
+    /// One-shot server that answers whatever status line it is given. Returns
+    /// the address it bound, so the test never guesses a free port.
+    ///
+    /// # Errors
+    ///
+    /// No ephemeral port can be bound.
+    fn canned_response(response: &'static str) -> io::Result<SocketAddr> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let addr = listener.local_addr()?;
+        thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut scratch = [0_u8; 512];
+                drop(stream.read(&mut scratch));
+                drop(stream.write_all(response.as_bytes()));
+            }
+        });
+        Ok(addr)
+    }
+
+    /// An address nothing listens on.
+    ///
+    /// # Errors
+    ///
+    /// No ephemeral port can be bound.
+    fn closed_port() -> io::Result<SocketAddr> {
+        TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()
+    }
+
+    #[test]
+    fn version_and_help_have_a_long_and_a_short_form() {
+        for flag in ["--version", "-V"] {
+            assert_eq!(parse(&[flag]), Ok(Command::Version), "{flag}");
+        }
+        for flag in ["--help", "-h"] {
+            assert_eq!(parse(&[flag]), Ok(Command::Help), "{flag}");
+        }
+    }
+
+    #[test]
+    fn healthcheck_takes_an_optional_address() {
+        assert_eq!(
+            parse(&["healthcheck"]),
+            Ok(Command::Healthcheck(SocketAddr::from((
+                [127, 0, 0, 1],
+                6363
+            ))))
+        );
+        assert_eq!(
+            parse(&["healthcheck", "10.0.0.7:80"]),
+            Ok(Command::Healthcheck(SocketAddr::from(([10, 0, 0, 7], 80))))
+        );
+        assert_eq!(
+            parse(&["healthcheck", "localhost"]),
+            Err("healthcheck: localhost: invalid socket address syntax".to_owned())
+        );
+    }
+
+    #[test]
+    fn check_needs_a_path() {
+        assert_eq!(
+            parse(&["check", "images"]),
+            Ok(Command::Check(PathBuf::from("images")))
+        );
+        assert_eq!(
+            parse(&["check"]),
+            Err("usage: iiif-server check <file-or-directory>".to_owned())
+        );
+    }
+
+    #[test]
+    fn serve_needs_only_a_root() {
+        assert_eq!(
+            parse(&["serve", "images"]),
+            Ok(Command::Serve(defaults("images")))
+        );
+        assert_eq!(parse(&["serve"]), Err(USAGE.to_owned()));
+    }
+
+    #[test]
+    fn no_command_and_an_unknown_one_are_answered_with_the_usage() {
+        assert_eq!(parse(&[]), Err(USAGE.to_owned()));
+        assert_eq!(parse(&["images"]), Err(USAGE.to_owned()));
+    }
+
+    #[test]
+    fn each_flag_sets_its_own_field() {
+        let rows = [
+            (
+                ["--bind", "0.0.0.0:80"],
+                Config {
+                    bind: SocketAddr::from(([0, 0, 0, 0], 80)),
+                    ..defaults("images")
+                },
+            ),
+            (
+                ["--max-width", "100"],
+                Config {
+                    max_width: 100,
+                    ..defaults("images")
+                },
+            ),
+            (
+                ["--max-height", "200"],
+                Config {
+                    max_height: 200,
+                    ..defaults("images")
+                },
+            ),
+            (
+                ["--max-area", "5000000000"],
+                Config {
+                    max_area: 5_000_000_000,
+                    ..defaults("images")
+                },
+            ),
+            (
+                ["--workers", "1"],
+                Config {
+                    workers: 1,
+                    ..defaults("images")
+                },
+            ),
+            (
+                ["--queue-depth", "0"],
+                Config {
+                    queue_depth: 0,
+                    ..defaults("images")
+                },
+            ),
+            (
+                ["--public-base", "https://iiif.example.org"],
+                Config {
+                    public_base: Some("https://iiif.example.org".to_owned()),
+                    ..defaults("images")
+                },
+            ),
+        ];
+        for ([flag, value], expected) in rows {
+            assert_eq!(
+                parse(&["serve", "images", flag, value]),
+                Ok(Command::Serve(expected)),
+                "{flag}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_object_root_takes_an_endpoint() {
+        assert_eq!(
+            parse(&[
+                "serve",
+                "s3://bucket/prefix",
+                "--endpoint",
+                "http://127.0.0.1:9000"
+            ]),
+            Ok(Command::Serve(Config {
+                endpoint: Some("http://127.0.0.1:9000".to_owned()),
+                ..defaults("s3://bucket/prefix")
+            }))
+        );
+    }
+
+    #[test]
+    fn flags_combine_and_the_last_of_a_repeated_one_holds() {
+        assert_eq!(
+            parse(&[
+                "serve",
+                "images",
+                "--workers",
+                "2",
+                "--max-width",
+                "100",
+                "--workers",
+                "3",
+            ]),
+            Ok(Command::Serve(Config {
+                max_width: 100,
+                workers: 3,
+                ..defaults("images")
+            }))
+        );
+    }
+
+    #[test]
+    fn a_value_that_does_not_parse_is_refused_by_its_flag() {
+        let number = "invalid digit found in string";
+        for (flag, reason) in [
+            ("--bind", "invalid socket address syntax"),
+            ("--max-width", number),
+            ("--max-height", number),
+            ("--max-area", number),
+            ("--workers", number),
+            ("--queue-depth", number),
+        ] {
+            assert_eq!(
+                parse(&["serve", "images", flag, "x"]),
+                Err(format!("{flag}: {reason}"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_flag_without_its_value_is_refused() {
+        assert_eq!(
+            parse(&["serve", "images", "--bind"]),
+            Err("--bind needs a value".to_owned())
+        );
+    }
+
+    #[test]
+    fn unknown_flag_is_refused() {
+        assert_eq!(
+            parse(&["serve", "images", "--colour", "red"]),
+            Err(format!("unknown flag --colour\n{USAGE}"))
+        );
+    }
+
+    #[test]
+    fn a_pool_of_no_workers_is_refused() {
+        assert_eq!(
+            parse(&["serve", "images", "--workers", "0"]),
+            Err("--workers must be at least 1".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_queue_is_admitted_beyond_the_workers() {
+        let config = Config {
+            workers: 3,
+            queue_depth: 5,
+            ..defaults("images")
+        };
+        assert_eq!(config.admitted(), 8);
+    }
+
+    #[test]
+    fn the_version_line_names_a_known_revision() {
+        assert_eq!(
+            version_line("unknown"),
+            format!("iiif-server {}", crate::VERSION)
+        );
+        assert_eq!(
+            version_line("0123abc"),
+            format!("iiif-server {} (0123abc)", crate::VERSION)
+        );
+    }
+
+    #[test]
+    fn healthcheck_succeeds_on_200() {
+        let addr = canned_response("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nok\n")
+            .expect("bind ephemeral port");
+        assert_eq!(run_healthcheck(addr), ExitCode::SUCCESS);
+    }
+
+    /// Nothing listening is the ordinary "still starting up" case, and it must
+    /// fail rather than hang.
+    #[test]
+    fn healthcheck_fails_on_a_closed_port() {
+        let addr = closed_port().expect("bind ephemeral port");
+        assert_eq!(run_healthcheck(addr), ExitCode::FAILURE);
+    }
+
+    /// A server that accepts and never answers is as unhealthy as none.
+    #[test]
+    fn healthcheck_fails_when_no_answer_comes() {
+        let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind ephemeral port");
+        let addr = silent.local_addr().expect("local addr");
+        assert_eq!(run_healthcheck(addr), ExitCode::FAILURE);
+    }
+
+    /// A saturated server answers 503 on the image routes but /healthz stays
+    /// 200; anything else means unhealthy, and the container must be restarted
+    /// rather than left serving errors.
+    #[tokio::test]
+    async fn the_probe_names_a_status_that_is_not_200() {
+        let addr = canned_response("HTTP/1.1 503 Service Unavailable\r\n\r\n")
+            .expect("bind ephemeral port");
+        assert_eq!(
+            probe_health(addr).await,
+            Err("/healthz answered 503".to_owned())
+        );
+    }
+
+    /// The status line is judged alone: a code on a later line is not one.
+    #[tokio::test]
+    async fn the_probe_refuses_an_answer_without_a_status_line() {
+        for response in ["", "garbage\r\n200 200\r\n"] {
+            let addr = canned_response(response).expect("bind ephemeral port");
+            assert_eq!(
+                probe_health(addr).await,
+                Err("no status line in response".to_owned()),
+                "{response:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_accepts_a_directory_with_a_readable_master() {
+        let root = TempDir::new().expect("a scratch directory");
+        fs::copy(repository(MASTER), root.path().join("master.tif"))
+            .expect("the fixture is copied");
+        assert_eq!(run_check(root.path()), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn check_accepts_an_empty_directory() {
+        let root = TempDir::new().expect("a scratch directory");
+        assert_eq!(run_check(root.path()), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn check_fails_on_a_path_that_does_not_exist() {
+        let root = TempDir::new().expect("a scratch directory");
+        assert_eq!(run_check(&root.path().join("absent")), ExitCode::FAILURE);
+    }
+
+    /// Two masters, one of them in a subdirectory, and two files that are
+    /// not masters.
+    #[test]
+    fn every_file_below_the_path_is_checked() {
+        let root = TempDir::new().expect("a scratch directory");
+        let nested = root.path().join("nested");
+        fs::create_dir_all(&nested).expect("a subdirectory");
+        for master in [root.path().join("a.tif"), nested.join("b.tif")] {
+            fs::copy(repository(MASTER), master).expect("the fixture is copied");
+        }
+        for other in [root.path().join("notes.txt"), nested.join("notes.txt")] {
+            fs::write(other, "not an image").expect("a text file");
+        }
+        let tally = inspect(root.path());
+        assert_eq!(
+            tally,
+            Tally {
+                checked: 4,
+                failures: 2
+            }
+        );
+        assert_eq!(tally.to_string(), "checked 4 file(s), 2 rejected");
+    }
+
+    /// Permissions are what makes a directory unreadable, so this holds for
+    /// any user but root.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_directory_is_a_failure() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = TempDir::new().expect("a scratch directory");
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o000))
+            .expect("a mode of none");
+        let tally = inspect(root.path());
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))
+            .expect("the mode restored");
+        assert_eq!(
+            tally,
+            Tally {
+                checked: 0,
+                failures: 1
+            }
+        );
+    }
+}
