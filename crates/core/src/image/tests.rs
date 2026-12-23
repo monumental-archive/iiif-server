@@ -42,6 +42,47 @@ fn blit_refuses_another_layout() {
 }
 
 #[test]
+fn blit_refuses_a_rectangle_past_any_edge() {
+    let src = Raster::new(2, 2, Layout::Gray8, vec![1, 2, 3, 4]);
+    let whole = CopyRect {
+        src_x: 0,
+        src_y: 0,
+        width: 2,
+        height: 2,
+    };
+    // Each row is past one edge of one raster, the last by overflow.
+    for (rect, dst_x, dst_y) in [
+        (CopyRect { src_x: 1, ..whole }, 0, 0),
+        (CopyRect { src_y: 1, ..whole }, 0, 0),
+        (whole, 2, 0),
+        (whole, 0, 2),
+        (whole, u32::MAX, 0),
+    ] {
+        let mut dst = Raster::new(3, 3, Layout::Gray8, vec![0; 9]);
+        assert_eq!(
+            dst.blit(&src, rect, dst_x, dst_y),
+            Err(RasterError("blit rectangle out of bounds".to_owned())),
+            "{rect:?} at {dst_x}, {dst_y}"
+        );
+        assert_eq!(dst.data(), [0; 9]);
+    }
+}
+
+#[test]
+fn blit_fills_up_to_the_far_corner() {
+    let src = Raster::new(2, 2, Layout::Gray8, vec![1, 2, 3, 4]);
+    let mut dst = Raster::new(3, 3, Layout::Gray8, vec![0; 9]);
+    let whole = CopyRect {
+        src_x: 0,
+        src_y: 0,
+        width: 2,
+        height: 2,
+    };
+    assert_eq!(dst.blit(&src, whole, 1, 1), Ok(()));
+    assert_eq!(dst.data(), [0, 0, 0, 0, 1, 2, 0, 3, 4]);
+}
+
+#[test]
 fn blit_of_an_empty_rectangle_copies_nothing() {
     let src = Raster::new(0, 1, Layout::Rgb8, Vec::new());
     let mut dst = Raster::new(1, 1, Layout::Rgb8, vec![7, 8, 9]);
@@ -69,6 +110,35 @@ fn blit_refuses_a_raster_with_missing_rows() {
     ));
     assert_eq!(whole.blit(&missing, RIGHT, 0, 0), refusal);
     assert_eq!(missing.blit(&whole, RIGHT, 0, 0), refusal);
+}
+
+#[test]
+fn raster_error_names_itself_and_its_cause() {
+    assert_eq!(
+        RasterError("allocation size overflow".to_owned()).to_string(),
+        "raster error: allocation size overflow"
+    );
+}
+
+#[test]
+fn only_the_alpha_layouts_have_alpha() {
+    let with_alpha = [Layout::Gray8, Layout::GrayA8, Layout::Rgb8, Layout::Rgba8]
+        .map(|layout| (layout, layout.has_alpha()));
+    assert_eq!(
+        with_alpha,
+        [
+            (Layout::Gray8, false),
+            (Layout::GrayA8, true),
+            (Layout::Rgb8, false),
+            (Layout::Rgba8, true),
+        ]
+    );
+}
+
+#[test]
+fn pixel_count_holds_the_largest_image() {
+    assert_eq!(pixel_count(3, 5), 15);
+    assert_eq!(pixel_count(u32::MAX, u32::MAX), 0xFFFF_FFFE_0000_0001);
 }
 
 #[test]
@@ -108,6 +178,29 @@ fn quarter_turn_ignores_samples_past_the_declared_rows() {
 }
 
 #[test]
+fn gray_is_bt601_luma_and_keeps_alpha() {
+    // White, black, each primary alone, and a mix.
+    let colours = [
+        ([255, 255, 255], 255),
+        ([0, 0, 0], 0),
+        ([255, 0, 0], 76),
+        ([0, 255, 0], 150),
+        ([0, 0, 255], 29),
+        ([200, 100, 50], 124),
+    ];
+    let rgb = colours.iter().flat_map(|&(colour, _)| colour).collect();
+    let gray = colours.iter().map(|&(_, luma)| luma).collect();
+    assert_eq!(
+        Raster::new(6, 1, Layout::Rgb8, rgb).into_gray(),
+        Raster::new(6, 1, Layout::Gray8, gray)
+    );
+    assert_eq!(
+        Raster::new(1, 1, Layout::Rgba8, vec![255, 0, 0, 9]).into_gray(),
+        Raster::new(1, 1, Layout::GrayA8, vec![76, 9])
+    );
+}
+
+#[test]
 fn bitonal_keeps_alpha() {
     let source = Raster::new(2, 1, Layout::GrayA8, vec![127, 9, 128, 200]);
     let bitonal = Raster::new(2, 1, Layout::GrayA8, vec![0, 9, 255, 200]);
@@ -139,6 +232,51 @@ fn arbitrary_rotation_makes_the_inside_opaque() {
             Ok(Raster::new(1, 1, turned_layout, turned))
         );
     }
+}
+
+#[test]
+fn arbitrary_rotation_covers_a_sample_on_the_frames_edge() {
+    // The sine of a whole turn is a hair below zero, not zero, so the
+    // canvas is a pixel larger than a line across it. The samples on the
+    // line's middle are then exactly on its two long edges, and those on
+    // either side of the middle fall inside one edge and outside the other.
+    let line = vec![10, 20, 30, 40, 50];
+    let outside = [0, 0];
+    let [first, second, middle, fourth, fifth] =
+        [[10, 255], [20, 255], [30, 255], [40, 255], [50, 255]];
+
+    let lying = Raster::new(5, 1, Layout::Gray8, line.clone());
+    let lying_turned = [
+        [outside, outside, middle, fourth, fifth],
+        [first, second, middle, outside, outside],
+    ];
+    assert_eq!(
+        lying.rotate_arbitrary(360.0),
+        Ok(Raster::new(
+            5,
+            2,
+            Layout::GrayA8,
+            lying_turned.concat().concat()
+        ))
+    );
+
+    let standing = Raster::new(1, 5, Layout::Gray8, line);
+    let standing_turned = [
+        [first, outside],
+        [second, outside],
+        [middle, middle],
+        [outside, fourth],
+        [outside, fifth],
+    ];
+    assert_eq!(
+        standing.rotate_arbitrary(360.0),
+        Ok(Raster::new(
+            2,
+            5,
+            Layout::GrayA8,
+            standing_turned.concat().concat()
+        ))
+    );
 }
 
 #[test]

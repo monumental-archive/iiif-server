@@ -140,7 +140,7 @@ fn luma_of(red: u8, green: u8, blue: u8) -> u8 {
         f64::from(blue),
         0.587_f64.mul_add(f64::from(green), 0.299 * f64::from(red)),
     );
-    luma.round().clamp(0.0, 255.0).to_u8().unwrap_or(255)
+    luma.round().to_u8().unwrap_or(255)
 }
 
 /// One channel of source-over-white compositing.
@@ -176,7 +176,7 @@ fn bilinear(corners: [u8; 4], fx: f64, fy: f64) -> u8 {
             (top_right * fx).mul_add(1.0 - fy, top_left * (1.0 - fx) * (1.0 - fy)),
         ),
     );
-    value.round().clamp(0.0, 255.0).to_u8().unwrap_or(255)
+    value.round().to_u8().unwrap_or(255)
 }
 
 /// The `height` rows of `samples`, `width` pixels each, turned a quarter turn
@@ -200,6 +200,11 @@ const fn reverse_pixels(samples: &mut [u8], layout: Layout) {
         Layout::Rgb8 => samples.as_chunks_mut::<3>().0.reverse(),
         Layout::Rgba8 => samples.as_chunks_mut::<4>().0.reverse(),
     }
+}
+
+/// Whether `count` pixels from `start` on end within `limit`.
+fn fits(start: u32, count: u32, limit: u32) -> bool {
+    start.checked_add(count).is_some_and(|end| end <= limit)
 }
 
 /// A source rectangle for [`Raster::blit`].
@@ -321,21 +326,15 @@ impl Raster {
             width,
             height,
         } = rect;
-        if src_x.checked_add(width).is_none_or(|edge| edge > src.width)
-            || src_y
-                .checked_add(height)
-                .is_none_or(|edge| edge > src.height)
-            || dst_x
-                .checked_add(width)
-                .is_none_or(|edge| edge > self.width)
-            || dst_y
-                .checked_add(height)
-                .is_none_or(|edge| edge > self.height)
-        {
+        let inside = fits(src_x, width, src.width)
+            && fits(src_y, height, src.height)
+            && fits(dst_x, width, self.width)
+            && fits(dst_y, height, self.height);
+        if !inside {
             return Err(RasterError("blit rectangle out of bounds".to_owned()));
         }
         // Nothing to copy, and a raster without columns has no rows to walk.
-        if width == 0 || height == 0 {
+        if width == 0 {
             return Ok(());
         }
         let layout = self.layout;
@@ -387,16 +386,8 @@ impl Raster {
     pub fn rotate_quarters(self, quarters: u8) -> Self {
         match quarters % 4 {
             1 => self.rotated_90(),
-            2 => {
-                let mut out = self;
-                out.rotate_180();
-                out
-            }
-            3 => {
-                let mut out = self.rotated_90();
-                out.rotate_180();
-                out
-            }
+            2 => self.rotated_180(),
+            3 => self.rotated_90().rotated_180(),
             _ => self,
         }
     }
@@ -426,12 +417,13 @@ impl Raster {
         Self::new(self.height, self.width, self.layout, turned)
     }
 
-    /// Turn this raster a half turn, in place.
+    /// This raster turned a half turn, in the buffer it came in.
     ///
     /// A half turn preserves the dimensions, so it is a pixel reversal
     /// and needs no second buffer.
-    const fn rotate_180(&mut self) {
+    const fn rotated_180(mut self) -> Self {
         reverse_pixels(self.data.as_mut_slice(), self.layout);
+        self
     }
 
     /// Convert to grayscale (BT.601 luma), a no-op for gray input.
@@ -527,6 +519,10 @@ impl Raster {
         let mut canvas = Self::zeroed(canvas_w, canvas_h, layout)?;
         let source_center = (src_w / 2.0_f64, src_h / 2.0_f64);
         let canvas_center = (out_w / 2.0_f64, out_h / 2.0_f64);
+        // A pixel's centre is at a whole number, so the source reaches half a
+        // pixel past its first and last centres, edges included.
+        let across = -0.5_f64..=src_w - 0.5_f64;
+        let down = -0.5_f64..=src_h - 0.5_f64;
         let (pixels, _) = self.data.as_chunks::<FROM>();
         let columns = self.width as usize;
         let last_column = columns.saturating_sub(1);
@@ -541,15 +537,14 @@ impl Raster {
                 let dy = f64::from(oy) + 0.5_f64 - canvas_center.1;
                 let sx = dy.mul_add(sin, dx * cos) + source_center.0 - 0.5_f64;
                 let sy = dy.mul_add(cos, -(dx * sin)) + source_center.1 - 0.5_f64;
-                if sx < -0.5_f64 || sy < -0.5_f64 || sx > src_w - 0.5_f64 || sy > src_h - 0.5_f64 {
+                if !across.contains(&sx) || !down.contains(&sy) {
                     continue; // stays transparent
                 }
-                let x_floor = sx.floor().max(0.0);
-                let y_floor = sy.floor().max(0.0);
-                let fx = (sx - x_floor).clamp(0.0, 1.0);
-                let fy = (sy - y_floor).clamp(0.0, 1.0);
-                let x0 = x_floor.to_usize().unwrap_or(0).min(last_column);
-                let y0 = y_floor.to_usize().unwrap_or(0).min(last_row);
+                // Before the first centre there is no pixel to blend with.
+                let (x, y) = (sx.max(0.0), sy.max(0.0));
+                let (fx, fy) = (x.fract(), y.fract());
+                let x0 = x.to_usize().unwrap_or(0);
+                let y0 = y.to_usize().unwrap_or(0);
                 let x1 = x0.saturating_add(1).min(last_column);
                 let y1 = y0.saturating_add(1).min(last_row);
                 let (Some(top_left), Some(top_right), Some(bottom_left), Some(bottom_right)) =
