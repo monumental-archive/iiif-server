@@ -65,6 +65,12 @@ file = "mise-tasks/test/_default"
 description = "The workspace doc tests, all features, against the reviewed lockfile"
 file = "mise-tasks/test/doc"
 
+[tasks.bench]
+description = "Time five image requests on committed masters, open to encoded response"
+# Not test, lint:* or audit:*, so neither the gate nor the cron collects
+# it: its figures are those of the machine it runs on.
+file = "mise-tasks/bench"
+
 [tasks."lint:docs"]
 description = "rustdoc builds clean (warnings are errors)"
 # Deterministic and offline (--no-deps builds this workspace's docs

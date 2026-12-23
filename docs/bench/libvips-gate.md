@@ -1,10 +1,10 @@
 # Benchmark gate vs libvips (M2)
 
-**Gate (design spec):** p50 ≤ 1.5× libvips, p99 ≤ 2×, on a stated corpus
-and stated hardware.
+**Gate (the design spec's at the time):** p50 ≤ 1.5× libvips, p99 ≤ 2×,
+on a stated corpus and stated hardware.
 
-Run: `scripts/bench_libvips.sh` (its masters are committed under
-`tests/fixtures/`).
+This is a dated record. Its method, `bench_libvips.sh`, is in the tree at
+commit `b845e6c`.
 
 ## Method, and one honesty note
 
@@ -57,7 +57,7 @@ That took JP2 from 3.21× to 2.01× — real, but still outside the gate.
 
 ## Open decision (not taken unilaterally)
 
-The design spec's rule is: *miss → Plan B evaluation scoped to the
+The design spec's rule was: *miss → Plan B evaluation scoped to the
 failing codec only (vendored-FFI OpenJPEG for JP2)*. Taking Plan B would
 buy roughly 2× on JP2 region decode and **cost the zero-C headline**,
 which is a product-positioning decision, not an engineering one. The
