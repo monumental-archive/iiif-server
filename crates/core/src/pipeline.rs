@@ -135,9 +135,7 @@ pub fn execute(source: &mut dyn Master, plan: &Plan) -> Result<Vec<u8>, Pipeline
     if plan.mirror {
         recoloured.mirror();
     }
-    let raster = if plan.degrees == 0.0_f64 {
-        recoloured
-    } else if plan.degrees % 90.0_f64 == 0.0_f64 {
+    let raster = if plan.degrees % 90.0_f64 == 0.0_f64 {
         recoloured.rotate_quarters((plan.degrees / 90.0_f64).to_u8().unwrap_or(0))
     } else {
         recoloured.rotate_arbitrary(plan.degrees)?
