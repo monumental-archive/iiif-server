@@ -41,15 +41,17 @@ pub struct Jp2Master {
     width: u32,
     /// Full image height in pixels, from the codestream header.
     height: u32,
-    /// Component count: 1 for gray, 3 for colour.
-    components: u16,
+    /// The decoder's output format, and the raster layout it fills: gray
+    /// for a single-component codestream, RGB for a three-component one.
+    output: (PixelFormat, Layout),
     /// Resolution levels the codestream carries, which bounds how far a
     /// power-of-two downscale can be served by decoding less.
     resolution_levels: u8,
-    /// Tile dimensions, or the image dimensions when untiled.
+    /// Tile dimensions, or [`DEFAULT_TILE`] squared when untiled.
     tile: (u32, u32),
-    /// Live pool-pressure hint; see `Master::set_internal_parallelism`.
-    internal_parallelism: bool,
+    /// How far one decode may spread over the cores; follows live pool
+    /// pressure, see `Master::set_internal_parallelism`.
+    parallelism: CpuDecodeParallelism,
 }
 
 impl fmt::Debug for Jp2Master {
@@ -58,9 +60,10 @@ impl fmt::Debug for Jp2Master {
         f.debug_struct("Jp2Master")
             .field("width", &self.width)
             .field("height", &self.height)
-            .field("components", &self.components)
+            .field("output", &self.output)
             .field("resolution_levels", &self.resolution_levels)
             .field("tile", &self.tile)
+            .field("parallelism", &self.parallelism)
             .finish_non_exhaustive()
     }
 }
@@ -79,12 +82,15 @@ impl Jp2Master {
             .map_err(|err| CodecError::Corrupt(format!("JP2 parse: {err}")))?;
         let info = decoder.info();
         let (width, height) = info.dimensions;
-        let components = info.components;
-        if !matches!(components, 1 | 3) {
-            return Err(CodecError::Unsupported(format!(
-                "{components}-component JP2 is not yet in the supported matrix"
-            )));
-        }
+        let output = match info.components {
+            1 => (PixelFormat::Gray8, Layout::Gray8),
+            3 => (PixelFormat::Rgb8, Layout::Rgb8),
+            components => {
+                return Err(CodecError::Unsupported(format!(
+                    "{components}-component JP2 is not yet in the supported matrix"
+                )));
+            }
+        };
         let resolution_levels = info.resolution_levels.max(1);
         let tile = info
             .tile_layout
@@ -96,22 +102,11 @@ impl Jp2Master {
             bytes,
             width,
             height,
-            components,
+            output,
             resolution_levels,
             tile,
-            internal_parallelism: false,
+            parallelism: CpuDecodeParallelism::Serial,
         })
-    }
-
-    /// The decoder's output format for this master, and the raster layout
-    /// it fills: gray for a single-component codestream, RGB for anything
-    /// else.
-    const fn output(&self) -> (PixelFormat, Layout) {
-        if self.components == 1 {
-            (PixelFormat::Gray8, Layout::Gray8)
-        } else {
-            (PixelFormat::Rgb8, Layout::Rgb8)
-        }
     }
 
     /// The deepest cheap downscale, as a resolution-halving count:
@@ -121,14 +116,10 @@ impl Jp2Master {
     /// the whole ladder, so a 165 MP master rendered at 512 px decodes at
     /// 1/16–1/32 instead of decoding 1/8 and resampling.
     fn levels_for(&self, needed: f64) -> u8 {
-        let max_level = self.resolution_levels.saturating_sub(1);
-        let mut choice = 0_u8;
-        for level in 1..=max_level {
-            if f64::from(1_u32 << u32::from(level).min(31)) <= needed {
-                choice = level;
-            }
-        }
-        choice
+        (1..self.resolution_levels)
+            .rev()
+            .find(|&level| f64::from(1_u32 << u32::from(level).min(31)) <= needed)
+            .unwrap_or(0)
     }
 }
 
@@ -170,7 +161,14 @@ impl Master for Jp2Master {
 
     #[inline]
     fn set_internal_parallelism(&mut self, allow: bool) {
-        self.internal_parallelism = allow;
+        // An idle pool wants the codec's internal parallelism (1.7× lower
+        // latency), a saturated one does not (oversubscription costs ~16%
+        // throughput).
+        self.parallelism = if allow {
+            CpuDecodeParallelism::Auto
+        } else {
+            CpuDecodeParallelism::Serial
+        };
     }
 
     #[inline]
@@ -190,18 +188,10 @@ impl Master for Jp2Master {
     fn decode_crop(&mut self, crop: CropRect, needed: f64) -> Result<Raster, CodecError> {
         let mut decoder = J2kDecoder::new(&self.bytes)
             .map_err(|err| CodecError::Corrupt(format!("JP2 parse: {err}")))?;
-        // Pool pressure decides: an idle pool wants the codec's internal
-        // parallelism (1.7× lower latency), a saturated one does not
-        // (oversubscription costs ~16% throughput). See
-        // `Master::set_internal_parallelism`.
-        decoder.set_cpu_decode_parallelism(if self.internal_parallelism {
-            CpuDecodeParallelism::Auto
-        } else {
-            CpuDecodeParallelism::Serial
-        });
+        decoder.set_cpu_decode_parallelism(self.parallelism);
         let levels = self.levels_for(needed);
         let factor = NonZeroU32::new(1_u32 << u32::from(levels).min(31)).unwrap_or(NonZeroU32::MIN);
-        let (fmt, layout) = self.output();
+        let (fmt, layout) = self.output;
         let roi = Rect {
             x: crop.x,
             y: crop.y,
@@ -225,3 +215,6 @@ impl Master for Jp2Master {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests;

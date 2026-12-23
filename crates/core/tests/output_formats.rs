@@ -20,13 +20,14 @@ use std::io;
 
 use gif::{ColorOutput, DecodeOptions};
 use iiif_core::{
-    encode::encode,
+    encode::{EncodeError, encode},
     grammar::Format,
     image::{Layout, Raster},
 };
 use image_webp::WebPDecoder;
 use j2k::{J2kDecoder, PixelFormat};
 use tiff::{ColorType, TiffResult, decoder::Decoder};
+use zune_jpeg::{JpegDecoder, zune_core::bytestream::ZCursor};
 
 use crate::{
     pattern::{assert_every_pixel, expected_pixel, pixel_at},
@@ -199,5 +200,75 @@ fn an_alpha_raster_reaches_an_opaque_format_over_white() {
             size: (2, 1),
             samples: vec![204, 224, 255, 255, 255, 255]
         }
+    );
+}
+
+#[test]
+fn a_gray_raster_stays_gray_in_every_opaque_format() {
+    let gray = Raster::new(2, 1, Layout::Gray8, vec![9, 200]);
+
+    let jp2 = encode(&gray, Format::Jp2).expect("the raster encodes");
+    let mut jp2_decoder = J2kDecoder::new(&jp2).expect("the answer is a JP2");
+    assert_eq!(jp2_decoder.info().components, 1);
+    let mut samples = vec![0; 2];
+    jp2_decoder
+        .decode_into(&mut samples, 2, PixelFormat::Gray8)
+        .expect("the image decodes");
+    assert_eq!(samples, [9, 200]);
+
+    let gif = encode(&gray, Format::Gif).expect("the raster encodes");
+    let mut options = DecodeOptions::new();
+    options.set_color_output(ColorOutput::RGBA);
+    let mut gif_decoder = options
+        .read_info(io::Cursor::new(&gif))
+        .expect("the answer is a GIF");
+    let frame = gif_decoder
+        .read_next_frame()
+        .expect("the frame decodes")
+        .expect("the GIF has a frame");
+    // Two colours fit a palette: exact.
+    assert_eq!(*frame.buffer, [9, 9, 9, 255, 200, 200, 200, 255]);
+
+    let jpeg = encode(&gray, Format::Jpg).expect("the raster encodes");
+    let mut jpeg_decoder = JpegDecoder::new(ZCursor::new(&jpeg));
+    jpeg_decoder
+        .decode_headers()
+        .expect("the answer is a JPEG");
+    assert_eq!(jpeg_decoder.info().map(|info| info.components), Some(1));
+
+    let pdf = encode(&gray, Format::Pdf).expect("the raster encodes");
+    assert!(String::from_utf8_lossy(&pdf).contains("/ColorSpace /DeviceGray"));
+}
+
+#[test]
+fn a_side_past_sixteen_bits_is_refused_by_the_formats_that_store_it_in_them() {
+    for (width, height) in [(65_536, 1), (1, 65_536)] {
+        let raster = Raster::new(width, height, Layout::Gray8, vec![0; 65_536]);
+        for (format, name) in [
+            (Format::Jpg, "jpg"),
+            (Format::Gif, "gif"),
+            // Its image is a JPEG.
+            (Format::Pdf, "jpg"),
+        ] {
+            assert_eq!(
+                encode(&raster, format).map_err(|err| err.to_string()),
+                Err(format!(
+                    "{width}×{height} exceeds what {name} can represent"
+                )),
+                "{format:?}"
+            );
+        }
+    }
+    let widest = Raster::new(65_535, 1, Layout::Gray8, vec![0; 65_535]);
+    for format in [Format::Jpg, Format::Gif, Format::Pdf] {
+        assert!(encode(&widest, format).is_ok(), "{format:?}");
+    }
+}
+
+#[test]
+fn an_encoder_failure_carries_what_the_encoder_said() {
+    assert_eq!(
+        EncodeError::Internal("disk full".to_owned()).to_string(),
+        "encoder failure: disk full"
     );
 }
