@@ -9,42 +9,23 @@
     reason = "a test's panic is its failure signal"
 )]
 
-use core::net::{Ipv4Addr, SocketAddr};
-use std::{io, net::TcpListener, process::Command};
+#[path = "support/server.rs"]
+pub mod server;
 
-use iiif_harness::{health, output, repository, validator};
+use iiif_harness::{output, repository, validator};
 
-/// The server binary built from this tree.
-const SERVER: &str = env!("CARGO_BIN_EXE_iiif-server");
+use crate::server::{Server, serve};
 
 /// The validator's draws, fixed: the gate asks the same requests on every
 /// run. The audit of the published image draws its own.
 const SEED: u32 = 0;
 
-/// A local address no one listens on.
-///
-/// # Errors
-///
-/// No port is free.
-fn free_address() -> io::Result<SocketAddr> {
-    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()
-}
-
 #[test]
 fn the_official_validators_find_only_the_expected_failures() {
-    let address = free_address().expect("a free port");
-    let mut server = Command::new(SERVER)
-        .arg("serve")
-        .arg(repository("tests/fixtures"))
-        .args(["--bind", &address.to_string()])
-        .spawn()
-        .expect("the built server starts");
-    let mut probe = Command::new(SERVER);
-    probe.args(["healthcheck", &address.to_string()]);
-    let validated = health::wait(&output, &mut probe, health::LIMIT)
-        .and_then(|()| validator::run(&output, address, Some(SEED)));
-    server.kill().expect("the server is stopped");
-    server.wait().expect("the server has ended");
+    let server =
+        Server::start(&mut serve(repository("tests/fixtures"))).expect("the built server starts");
+    let validated = validator::run(&output, server.address(), Some(SEED));
+    drop(server);
 
     let departures: Vec<String> = validated
         .expect("both suites run to their end")

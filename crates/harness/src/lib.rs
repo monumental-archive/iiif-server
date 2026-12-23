@@ -3,11 +3,11 @@
 
 //! Checks of a running server and of a built container image.
 //!
-//! Three callers: the gate's conformance test, which runs the official
-//! IIIF validators against the server built from the tree; the
-//! `validate-image` binary, which runs them against a container image;
-//! and the `check-image` binary, which runs the release's own checks on
-//! one. Nothing here is shipped.
+//! The official IIIF validators run against the server built from the
+//! tree, in the gate, and against a container image, by the
+//! `validate-image` binary. The `check-image` binary runs the release's
+//! own checks on an image. The server's tests also wait for the server
+//! they start with [`health`]. Nothing here is shipped.
 
 #![doc(test(attr(deny(warnings))))]
 
