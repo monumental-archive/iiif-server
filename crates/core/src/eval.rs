@@ -54,11 +54,11 @@ fn percent_of(percent: f64, length: u32) -> u32 {
 }
 
 /// `length` pixels from `start`, cut at the image's edge, or `None` when
-/// `start` is already past it.
+/// that leaves none.
 fn clipped(start: u32, length: u32, full: u32) -> Option<u32> {
     full.checked_sub(start)
-        .filter(|&room| room > 0)
         .map(|room| length.min(room))
+        .filter(|&left| left > 0)
 }
 
 /// The extracted region in full-resolution pixel coordinates, already
@@ -226,7 +226,8 @@ pub fn evaluate(
 /// # Errors
 ///
 /// [`EvalError::RegionOutOfBounds`] when the region lies entirely
-/// outside the image, which is a 400 rather than an empty result.
+/// outside the image, or rounds to no pixels, which is a 400 rather than
+/// an empty result.
 #[expect(
     clippy::integer_division,
     clippy::integer_division_remainder_used,
@@ -273,14 +274,12 @@ fn resolve_region(region: Region, full_w: u32, full_h: u32) -> Result<CropRect, 
             y,
             width,
             height,
-        } => {
-            let pw = percent_of(width, full_w);
-            let ph = percent_of(height, full_h);
-            if pw == 0 || ph == 0 {
-                return Err(EvalError::RegionOutOfBounds);
-            }
-            clip_region(percent_of(x, full_w), percent_of(y, full_h), pw, ph)
-        }
+        } => clip_region(
+            percent_of(x, full_w),
+            percent_of(y, full_h),
+            percent_of(width, full_w),
+            percent_of(height, full_h),
+        ),
     }
 }
 
@@ -291,8 +290,10 @@ fn resolve_region(region: Region, full_w: u32, full_h: u32) -> Result<CropRect, 
 ///
 /// # Errors
 ///
-/// [`EvalError::UpscaleWithoutFlag`] when `w,`, `,h` or `w,h` asks for
-/// more than the region without the `^` flag.
+/// [`EvalError::UpscaleWithoutFlag`] when the result is larger than the
+/// region without the `^` flag. Only `w,`, `,h` and `w,h` can ask for
+/// that: without the flag `max` and `!w,h` stop at the region's own size
+/// and the grammar stops `pct:n` at 100.
 #[expect(
     clippy::float_arithmetic,
     reason = "Image API 3.0 §4.2, Size: every form that keeps the aspect ratio \
@@ -317,26 +318,15 @@ fn resolve_size(
             )
         }
         SizeKind::Width(width) => {
-            if !size.upscale && width > region_w {
-                return Err(EvalError::UpscaleWithoutFlag);
-            }
             let scale = f64::from(width) / rw;
             (width, round_u32(rh * scale))
         }
         SizeKind::Height(height) => {
-            if !size.upscale && height > region_h {
-                return Err(EvalError::UpscaleWithoutFlag);
-            }
             let scale = f64::from(height) / rh;
             (round_u32(rw * scale), height)
         }
         SizeKind::Percent(pct) => (percent_of(pct, region_w), percent_of(pct, region_h)),
-        SizeKind::WidthHeight(width, height) => {
-            if !size.upscale && (width > region_w || height > region_h) {
-                return Err(EvalError::UpscaleWithoutFlag);
-            }
-            (width, height)
-        }
+        SizeKind::WidthHeight(width, height) => (width, height),
         SizeKind::Confined(width, height) => {
             let fit = (f64::from(width) / rw).min(f64::from(height) / rh);
             // Image API 3.0, section 4.2: without `^` the image is "as
@@ -349,11 +339,7 @@ fn resolve_size(
     };
     let upscales = out_w > region_w || out_h > region_h;
     if upscales && !size.upscale {
-        // Belt and braces: rounding in the aspect-preserving forms can
-        // nudge one dimension past the region; the spec calls that an
-        // error only when the *requested* size exceeds the region, so
-        // clamp instead of failing.
-        return Ok((out_w.min(region_w), out_h.min(region_h), false));
+        return Err(EvalError::UpscaleWithoutFlag);
     }
     Ok((out_w, out_h, upscales))
 }
@@ -473,6 +459,43 @@ mod tests {
     }
 
     #[test]
+    fn max_respects_the_height_limit() {
+        let limits = Limits {
+            width: 10_000,
+            height: 1000,
+            area: 100_000_000,
+        };
+        let request = ImageRequest::parse("full/max/0/default.jpg").expect("the request parses");
+        let plan = evaluate(&request, 6000, 4000, limits).expect("the request evaluates");
+        assert_eq!((plan.out_w, plan.out_h), (1500, 1000));
+    }
+
+    #[test]
+    fn a_size_at_a_limit_is_served_and_one_past_it_is_refused() {
+        let limits = Limits {
+            width: 100,
+            height: 80,
+            area: 6000,
+        };
+        for (size, expected) in [
+            ("100,60", Ok((100, 60))),
+            ("75,80", Ok((75, 80))),
+            // One limit passed at a time: width, height, area.
+            ("101,1", Err(EvalError::ExceedsLimits)),
+            ("1,81", Err(EvalError::ExceedsLimits)),
+            ("100,61", Err(EvalError::ExceedsLimits)),
+        ] {
+            let request = ImageRequest::parse(&format!("full/{size}/0/default.jpg"))
+                .expect("the request parses");
+            assert_eq!(
+                evaluate(&request, 1000, 1000, limits).map(|plan| (plan.out_w, plan.out_h)),
+                expected,
+                "{size}"
+            );
+        }
+    }
+
+    #[test]
     fn square_centers() {
         let plan = eval("square/max/0/default.jpg", 6000, 4000)
             .expect("the request parses")
@@ -484,6 +507,19 @@ mod tests {
                 y: 0,
                 width: 4000,
                 height: 4000
+            }
+        );
+        // Portrait, with an odd pixel left over: it goes below the crop.
+        let portrait = eval("square/max/0/default.jpg", 400, 605)
+            .expect("the request parses")
+            .expect("the request evaluates");
+        assert_eq!(
+            portrait.crop,
+            CropRect {
+                x: 0,
+                y: 102,
+                width: 400,
+                height: 400
             }
         );
     }
@@ -518,17 +554,21 @@ mod tests {
         );
         // pct x/y at or past 100 is rejected at parse time (grammar), so
         // the closest evaluation-level case is a tiny region that rounds
-        // to zero pixels:
-        assert_eq!(
-            eval("pct:99.999,0,0.001,1/max/0/default.jpg", 60, 40),
-            Ok(Err(EvalError::RegionOutOfBounds))
-        );
+        // to zero pixels, on either axis:
+        for region in ["pct:0,0,0.001,50", "pct:0,0,50,0.001"] {
+            assert_eq!(
+                eval(&format!("{region}/max/0/default.jpg"), 60, 40),
+                Ok(Err(EvalError::RegionOutOfBounds)),
+                "{region}"
+            );
+        }
     }
 
     #[test]
-    fn clipped_refuses_a_start_at_or_past_the_edge() {
+    fn clipped_refuses_a_run_with_no_pixels_left() {
         assert_eq!(clipped(4, 9, 10), Some(6));
         assert_eq!(clipped(4, 5, 10), Some(5));
+        assert_eq!(clipped(4, 0, 10), None, "no length");
         assert_eq!(clipped(10, 1, 10), None, "at the edge");
         assert_eq!(clipped(11, 1, 10), None, "past the edge");
     }
@@ -559,15 +599,35 @@ mod tests {
     }
 
     #[test]
+    fn height_scales_aspect() {
+        let plan = eval("full/,200/0/default.jpg", 6000, 4000)
+            .expect("the request parses")
+            .expect("the request evaluates");
+        assert_eq!((plan.out_w, plan.out_h), (300, 200));
+        assert_eq!(plan.canonical_path(), "full/300,200/0/default.jpg");
+    }
+
+    #[test]
     fn upscale_without_flag_is_400() {
-        assert_eq!(
-            eval("full/7000,/0/default.jpg", 6000, 4000),
-            Ok(Err(EvalError::UpscaleWithoutFlag))
-        );
-        assert_eq!(
-            eval("full/7000,5000/0/default.jpg", 6000, 4000),
-            Ok(Err(EvalError::UpscaleWithoutFlag))
-        );
+        // `w,h` is refused for either side alone.
+        for size in ["7000,", ",5000", "7000,5000", "7000,4000", "6000,5000"] {
+            assert_eq!(
+                eval(&format!("full/{size}/0/default.jpg"), 6000, 4000),
+                Ok(Err(EvalError::UpscaleWithoutFlag)),
+                "{size}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_region_at_its_own_size_is_not_an_upscale() {
+        for size in ["6000,", ",4000", "6000,4000", "pct:100", "^6000,4000"] {
+            let plan = eval(&format!("full/{size}/0/default.jpg"), 6000, 4000)
+                .expect("the request parses")
+                .expect("the request evaluates");
+            assert_eq!((plan.out_w, plan.out_h), (6000, 4000), "{size}");
+            assert!(!plan.upscales, "{size}");
+        }
     }
 
     #[test]
@@ -578,6 +638,13 @@ mod tests {
         assert_eq!((plan.out_w, plan.out_h), (7500, 5000));
         assert!(plan.upscales);
         assert_eq!(plan.canonical_path(), "full/^7500,5000/0/default.jpg");
+        // Larger on one side only is an upscale too.
+        for size in ["^7500,100", "^100,5000"] {
+            let distorted = eval(&format!("full/{size}/0/default.jpg"), 6000, 4000)
+                .expect("the request parses")
+                .expect("the request evaluates");
+            assert!(distorted.upscales, "{size}");
+        }
     }
 
     #[test]
@@ -641,10 +708,54 @@ mod tests {
 
     #[test]
     fn below_one_pixel_is_400() {
-        assert_eq!(
-            eval("full/pct:0.001/0/default.jpg", 600, 400),
-            Ok(Err(EvalError::BelowOnePixel))
-        );
+        // Both sides, then one side at a time.
+        for (size, width, height) in [("pct:0.001", 600, 400), ("1,", 4000, 10), (",1", 10, 4000)] {
+            assert_eq!(
+                eval(&format!("full/{size}/0/default.jpg"), width, height),
+                Ok(Err(EvalError::BelowOnePixel)),
+                "{size}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_whole_image_is_the_full_region() {
+        for (region, canonical) in [
+            ("0,0,600,400", "full"),
+            ("0,0,600,300", "0,0,600,300"),
+            ("0,0,500,400", "0,0,500,400"),
+            ("0,100,600,300", "0,100,600,300"),
+            ("100,0,500,400", "100,0,500,400"),
+        ] {
+            let plan = eval(&format!("{region}/max/0/default.jpg"), 600, 400)
+                .expect("the request parses")
+                .expect("the request evaluates");
+            assert_eq!(
+                plan.canonical_path(),
+                format!("{canonical}/max/0/default.jpg")
+            );
+        }
+    }
+
+    #[test]
+    fn each_refusal_says_what_was_wrong() {
+        for (refusal, message) in [
+            (
+                EvalError::RegionOutOfBounds,
+                "region is outside the image bounds",
+            ),
+            (
+                EvalError::UpscaleWithoutFlag,
+                "requested size exceeds the extracted region (use the ^ prefix)",
+            ),
+            (EvalError::BelowOnePixel, "scaled size is below one pixel"),
+            (
+                EvalError::ExceedsLimits,
+                "scaled size exceeds the published limits",
+            ),
+        ] {
+            assert_eq!(refusal.to_string(), message);
+        }
     }
 
     #[test]

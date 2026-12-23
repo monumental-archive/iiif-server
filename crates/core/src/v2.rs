@@ -146,7 +146,7 @@ pub fn canonical_path(plan: &Plan, v2: &Request) -> String {
             plan.crop.x, plan.crop.y, plan.crop.width, plan.crop.height
         )
     };
-    let size = if v2.was_full && full_region && !plan.upscales {
+    let size = if v2.was_full && full_region {
         "full".to_owned()
     } else if v2.aspect_preserved {
         format!("{},", plan.out_w)
@@ -354,5 +354,24 @@ mod tests {
                 .any(|feature| feature == "sizeAboveFull")
         );
         assert_eq!(json.pointer("/tiles/0/width"), Some(&json!(256_i32)));
+        assert_eq!(
+            json.get("sizes"),
+            Some(&json!([{ "width": 1024_i32, "height": 768_i32 }]))
+        );
+    }
+
+    #[test]
+    fn info_document_omits_empty_lists() {
+        let description = ImageDescription {
+            width: 1024,
+            height: 768,
+            tiles: Vec::new(),
+            sizes: Vec::new(),
+        };
+        let json: Value =
+            serde_json::from_str(&info_json("https://x/iiif/2/a", &description, LIMITS))
+                .expect("info.json is JSON");
+        assert_eq!(json.get("tiles"), None);
+        assert_eq!(json.get("sizes"), None);
     }
 }
