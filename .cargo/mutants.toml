@@ -1,8 +1,18 @@
 # Mutation testing (canon #1355, iiif-server #220): tracking this file
 # adopts the belt's `audit:mutants` Rust leg, run weekly by the canon's
 # repo-mutants.yml and never in the gate or the audit. Every workspace
-# crate is mutated; the fuzz crate is outside the workspace and stays
-# outside. The measure is no unexplained surviving mutant: kill a
-# survivor with an assertion, or record it here as an `exclude_re`
-# entry with a `#` line above it saying why the mutant is equivalent.
-# Never `#[mutants::skip]` (a dependency in shipped code).
+# member is in the run; the fuzz crate is one, and holds nothing
+# cargo-mutants changes.
+#
+# The measure is no unexplained surviving mutant, never a score. A
+# survivor is first a question about the code, and takes the first of
+# these outcomes that fits (CONTRIBUTING.md, "No number can be bought"):
+#
+# 1. The code is redundant or roundabout: delete it, or write the
+#    better form. Nothing is recorded.
+# 2. A test can tell: write the assertion.
+# 3. The code must stay and no input can tell: record it at its site,
+#    `// mutants:equivalent <mutation>: <reason>`.
+#
+# Never an `exclude_re` entry here for a site, and never
+# `#[mutants::skip]` (a dependency in shipped code).

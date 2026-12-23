@@ -38,12 +38,9 @@ immutability, and writing the recovery half of the release runbook — what
 to do when a publish fails partway, which is the half that matters and the
 half that is currently thin.
 
-**Test coverage to the standard the sibling projects hold.** Statement
-coverage is measured on every pull request but nothing acts on it. The
-storage layer — the seam where untrusted remote bytes enter — is the
-least-tested part of the codebase and will be addressed first, along with
-extracting the testable parts of the server binary's entry point so they
-can be tested rather than excused.
+**Test coverage to the standard the sibling projects hold.** The
+testable parts of the server binary's entry point will be extracted, so
+that they can be tested rather than excused.
 
 **Correctness work already identified.** ICC colour management is
 specified and not yet implemented. The differential JP2 rig claims three

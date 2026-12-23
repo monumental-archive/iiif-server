@@ -1,6 +1,6 @@
 [package]
 name = "iiif-sources"
-description = "Source backends: local filesystem now, object_store later. Implements the byte-range source trait from iiif-core."
+description = "Storage backends: the local filesystem and S3-compatible object stores."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -34,6 +34,15 @@ rustls = { version = "0.23", default-features = false, features = [
   "ring",
   "std",
 ] }
+
+[dev-dependencies]
+async-trait.workspace = true
+hyper-util = { workspace = true, features = ["http1", "server-auto", "tokio"] }
+# The S3 protocol, served inside the test process: what the client signs,
+# sends and reads back is checked against a real server.
+s3s.workspace = true
+tempfile = "=3.27.0"
+tokio = { workspace = true, features = ["macros", "net"] }
 
 [package.metadata.cargo-machete]
 # reqwest is never `use`d here: the direct dependency exists solely to pin

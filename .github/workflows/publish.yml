@@ -47,11 +47,13 @@ jobs:
       # publish at all (.github#773).
       binary-crate: crates/server
       # Run on the loaded image before anything is published, and again
-      # on the bytes pulled back from the registry by digest — which is
-      # what makes it the right home for the conformance run: the IIIF
-      # claim is made about the image a stranger pulls, not a local
-      # twin.
-      smoke-test: scripts/image-checks.sh
+      # on the bytes pulled back from the registry by digest: the image
+      # reports its version, serves IIIF under the hardened flags
+      # docs/deployment.md gives, reaches healthy, stops on SIGTERM and
+      # is under its size ceiling. Conformance is not checked here: the
+      # official validators run in the gate, on the built server, and in
+      # audit:iiif-validate, on the published image.
+      smoke-test: mise-tasks/image/check
       # An image server that libraries, museums and archives run should
       # be citable by the people who document that infrastructure in
       # papers and dataset descriptions. Licence and creators come from

@@ -11,7 +11,6 @@
 extend-exclude = ["*.ppm"]
 
 [default.extend-words]
-# numpy's np.arange — the function's name, inside the embedded Python of
-# scripts/gen_eval_corpus.sh and tests/fixtures/PROVENANCE.md. typos
-# reads it as "arrange".
+# numpy's np.arange — the function's name, inside the Python of
+# tests/fixtures/PROVENANCE.md. typos reads it as "arrange".
 arange = "arange"
