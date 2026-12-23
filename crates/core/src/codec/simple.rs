@@ -10,7 +10,10 @@
 use std::io;
 
 use super::{CodecError, Master, guard_resident_pixels};
-use zune_jpeg::zune_core::bytestream::ZCursor;
+use zune_jpeg::{
+    JpegDecoder,
+    zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
+};
 
 use crate::{
     eval::CropRect,
@@ -43,32 +46,21 @@ impl SimpleMaster {
     /// [`CodecError::Unsupported`] for sample layouts outside the matrix.
     #[inline]
     pub fn from_jpeg(bytes: &[u8]) -> Result<Self, CodecError> {
-        use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
         let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
-        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+        let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
         // Headers first: dimensions must clear the bomb ceiling before
         // any pixel buffer is allocated.
         decoder
             .decode_headers()
             .map_err(|err| CodecError::Corrupt(format!("JPEG headers: {err}")))?;
-        if let Some((width, height)) = decoder.dimensions() {
-            guard_resident_pixels(
-                u32::try_from(width).unwrap_or(u32::MAX),
-                u32::try_from(height).unwrap_or(u32::MAX),
-            )?;
-        }
+        let (declared_width, declared_height) = jpeg_dimensions(&decoder)?;
+        guard_resident_pixels(declared_width, declared_height)?;
         let pixels = decoder
             .decode()
             .map_err(|err| CodecError::Corrupt(format!("JPEG decode: {err}")))?;
-        let (raw_width, raw_height) = decoder
-            .dimensions()
-            .ok_or_else(|| CodecError::Corrupt("JPEG has no dimensions".to_owned()))?;
-        let (width, height) = (
-            u32::try_from(raw_width)
-                .map_err(|err| CodecError::Corrupt(format!("width overflow: {err}")))?,
-            u32::try_from(raw_height)
-                .map_err(|err| CodecError::Corrupt(format!("height overflow: {err}")))?,
-        );
+        // Read again: a header may leave the height to a marker after the
+        // first scan (DNL, ITU-T T.81 B.2.5).
+        let (width, height) = jpeg_dimensions(&decoder)?;
         Ok(Self {
             raster: Raster::new(width, height, Layout::Rgb8, pixels),
         })
@@ -117,13 +109,18 @@ impl SimpleMaster {
         let raster = Raster::new(info.width, info.height, layout, buf).flatten_over_white();
         Ok(Self { raster })
     }
+}
 
-    /// Wrap an already-decoded raster (used by tests).
-    #[must_use]
-    #[inline]
-    pub const fn from_raster(raster: Raster) -> Self {
-        Self { raster }
-    }
+/// The width and height a JPEG decoder has read so far.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] when it has read no frame header.
+fn jpeg_dimensions(decoder: &JpegDecoder<ZCursor<&[u8]>>) -> Result<(u32, u32), CodecError> {
+    decoder
+        .info()
+        .map(|info| (u32::from(info.width), u32::from(info.height)))
+        .ok_or_else(|| CodecError::Corrupt("JPEG has no dimensions".to_owned()))
 }
 
 impl Master for SimpleMaster {
@@ -184,3 +181,6 @@ impl Master for SimpleMaster {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests;
