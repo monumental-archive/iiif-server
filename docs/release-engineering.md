@@ -73,11 +73,11 @@ would put an unpinned file inside a signed artifact.
 
 The size that buys — about 6 MB to pull, 16 MB unpacked on arm64 and 18
 MB on amd64, against the incumbent's 769 MB — is asserted rather than
-remembered. `scripts/check_image_size.sh` runs from
-`scripts/image-checks.sh`, the class's smoke test, which the release
-runs twice: on the locally built image before anything is published, and
-again on the bytes pulled back from the registry by digest. It fails
-above 25 MB unpacked, about 40% above the amd64 build. It measures with
+remembered. The `image:check` task is the class's smoke test, which the
+release runs twice: on the locally built image before anything is
+published, and again on the bytes pulled back from the registry by
+digest. It fails above 25 MB unpacked, about 40% above the amd64 build
+(`CEILING` in `crates/harness/src/image.rs`). It measures with
 `docker export`, because `docker image inspect .Size` means the unpacked
 total under one image store and the compressed total under the other.
 The ceiling is meant to be raised when growth is real; the gate exists

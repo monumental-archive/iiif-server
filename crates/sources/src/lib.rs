@@ -1,21 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Source backends implementing [`iiif_core::source::ByteRangeSource`].
+//! Storage backends: where an identifier's master image is read from.
 //!
-//! M0 ships the local-filesystem backend; `object_store` backends arrive
-//! at M4 through the same seam.
+//! [`LocalRoot`] serves masters from a directory, and [`ObjectRoot`] from
+//! an S3-compatible object store.
 
 #![doc(test(attr(deny(warnings))))]
 
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::{fmt, time::Duration};
+use core::fmt;
 use std::{
     collections::hash_map::DefaultHasher,
     fs::File,
     io,
+    os::unix::fs::FileExt as _,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -31,17 +32,16 @@ use iiif_core::{
 };
 
 /// A local file opened for ranged reads. Reads happen on the blocking
-/// thread pool; the file handle is shared and never mutated (seeks use
-/// per-call `read_at`-style offsets via a cloned handle).
+/// thread pool and are positional, so none moves the shared handle's
+/// cursor.
 #[derive(Debug)]
 pub struct LocalFile {
-    /// The open handle, shared so a blocking read can clone it rather
-    /// than reopen the path.
+    /// The open handle, shared with the reads in flight.
     file: Arc<File>,
     /// Byte length at open time — one half of the source-version pair.
     len: u64,
     /// Modification time in whole seconds since the epoch — one half of
-    /// the source-version pair the M5 `ETag` hashes.
+    /// the source-version pair.
     modified_secs: u64,
 }
 
@@ -67,13 +67,13 @@ impl LocalFile {
     #[inline]
     pub fn open(path: &Path) -> Result<Self, SourceError> {
         let file = File::open(path)?;
-        let metadata = file.metadata().map_err(SourceError::from)?;
+        let metadata = file.metadata()?;
         let len = metadata.len();
         let modified_secs = metadata
             .modified()
             .ok()
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |since: Duration| since.as_secs());
+            .map_or(0, |since| since.as_secs());
         Ok(Self {
             file: Arc::new(file),
             len,
@@ -96,14 +96,8 @@ impl ByteRangeSource for LocalFile {
         let file = Arc::clone(&self.file);
         let source_len = self.len;
         Box::pin(async move {
-            if offset.checked_add(len).is_none_or(|end| end > source_len) {
-                return Err(SourceError::OutOfRange {
-                    offset,
-                    len,
-                    source_len,
-                });
-            }
-            let Ok(len_usize) = usize::try_from(len) else {
+            let within = offset.checked_add(len).filter(|&end| end <= source_len);
+            let Some(size) = within.and_then(|_| usize::try_from(len).ok()) else {
                 return Err(SourceError::OutOfRange {
                     offset,
                     len,
@@ -111,8 +105,11 @@ impl ByteRangeSource for LocalFile {
                 });
             };
             let join = task::spawn_blocking(move || {
-                let mut buf = vec![0_u8; len_usize];
-                read_exact_at(&file, &mut buf, offset)?;
+                let mut buf = vec![0_u8; size];
+                // A short read is an error: the range was inside the file
+                // when it opened, so the master was changed or truncated
+                // under us.
+                file.read_exact_at(&mut buf, offset)?;
                 Ok::<_, io::Error>(Bytes::from(buf))
             })
             .await;
@@ -129,31 +126,6 @@ impl ByteRangeSource for LocalFile {
         let len = self.len;
         Box::pin(async move { Ok(len) })
     }
-}
-
-/// Positional read without moving a shared cursor.
-#[cfg(unix)]
-/// Fill `buf` from `file` starting at `offset`, refusing a short read.
-///
-/// # Errors
-///
-/// Any [`io::Error`] the platform read returns, and
-/// [`io::ErrorKind::UnexpectedEof`] when the source ends before `buf`
-/// is full — which for a ranged read means the master changed or was
-/// truncated under us.
-fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
-    use std::os::unix::fs::FileExt as _;
-    file.read_exact_at(buf, offset)
-}
-
-/// Fallback for non-unix targets: clone the handle so the shared cursor is
-/// untouched, then seek+read on the clone.
-#[cfg(not(unix))]
-fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut clone = file.try_clone()?;
-    clone.seek(SeekFrom::Start(offset))?;
-    clone.read_exact(buf)
 }
 
 /// Resolves identifiers against a filesystem root.
@@ -186,7 +158,7 @@ impl LocalRoot {
     #[inline]
     pub fn resolve(&self, id: &Identifier) -> Result<LocalFile, SourceError> {
         let path = self.root.join(id.as_path());
-        let canonical = path.canonicalize().map_err(SourceError::from)?;
+        let canonical = path.canonicalize()?;
         if !canonical.starts_with(&self.root) {
             return Err(SourceError::NotFound);
         }
@@ -201,8 +173,7 @@ impl LocalRoot {
 /// Cargo.toml note and docs/spikes/objstore-minio.md).
 #[inline]
 pub fn init_tls() {
-    // A second call returns Err(already installed) — fine.
-    // A second install (another thread won the race) is fine — same provider.
+    // `Err` means a provider is already installed, by an earlier call.
     #[expect(
         deprecated,
         reason = "ring is the recorded provider choice (docs/spikes/objstore-minio.md); \
@@ -216,8 +187,7 @@ pub fn init_tls() {
 /// custom endpoint (Hetzner, `MinIO`, …).
 ///
 /// Masters are fetched whole — the design spec's acknowledged model for JP2
-/// (`&[u8]` input); the bounded source-chunk/metadata cache is the recorded
-/// refinement.
+/// (`&[u8]` input).
 pub struct ObjectRoot {
     /// The configured backend; `dyn` because the bucket's provider is a
     /// runtime choice.
@@ -235,7 +205,43 @@ impl fmt::Debug for ObjectRoot {
     }
 }
 
+/// Split an `s3://bucket[/prefix]` URL into its bucket and its prefix,
+/// which is empty when the URL names the bucket alone.
+///
+/// # Errors
+///
+/// Fails when the URL is not `s3://bucket[/prefix]`.
+#[inline]
+pub fn parse_s3_url(url: &str) -> Result<(&str, &str), String> {
+    let rest = url
+        .strip_prefix("s3://")
+        .ok_or_else(|| format!("not an s3:// URL: {url}"))?;
+    let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+    if bucket.is_empty() {
+        return Err("s3 URL has no bucket".to_owned());
+    }
+    Ok((bucket, prefix.trim_end_matches('/')))
+}
+
 impl ObjectRoot {
+    /// Build from a client configuration that names its bucket, and the key
+    /// prefix the masters are under. Plain HTTP endpoints are allowed.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the client cannot be constructed.
+    #[inline]
+    pub fn from_builder(builder: AmazonS3Builder, prefix: &str) -> Result<Self, String> {
+        let store = builder
+            .with_allow_http(true)
+            .build()
+            .map_err(|err| format!("object store: {err}"))?;
+        Ok(Self {
+            store: Arc::new(store),
+            prefix: prefix.to_owned(),
+        })
+    }
+
     /// Build from an `s3://bucket[/prefix]` URL. Credentials and region
     /// come from the environment (the credential swamp is `object_store`’s
     /// job); `endpoint` overrides for S3-compatible services.
@@ -246,29 +252,12 @@ impl ObjectRoot {
     /// cannot be constructed.
     #[inline]
     pub fn new(url: &str, endpoint: Option<&str>) -> Result<Self, String> {
-        let rest = url
-            .strip_prefix("s3://")
-            .ok_or_else(|| format!("not an s3:// URL: {url}"))?;
-        let (bucket, prefix) = match rest.split_once('/') {
-            Some((bucket, prefix)) => (bucket, prefix.trim_end_matches('/').to_owned()),
-            None => (rest, String::new()),
-        };
-        if bucket.is_empty() {
-            return Err("s3 URL has no bucket".to_owned());
-        }
-        let mut builder = AmazonS3Builder::from_env()
-            .with_bucket_name(bucket)
-            .with_allow_http(true);
+        let (bucket, prefix) = parse_s3_url(url)?;
+        let mut builder = AmazonS3Builder::from_env().with_bucket_name(bucket);
         if let Some(endpoint_url) = endpoint {
             builder = builder.with_endpoint(endpoint_url);
         }
-        let store = builder
-            .build()
-            .map_err(|err| format!("object store: {err}"))?;
-        Ok(Self {
-            store: Arc::new(store),
-            prefix,
-        })
+        Self::from_builder(builder, prefix)
     }
 
     /// Fetch the master for `id` whole, returning its bytes and the
@@ -281,11 +270,8 @@ impl ObjectRoot {
     #[inline]
     pub async fn resolve(&self, id: &Identifier) -> Result<(Bytes, (u64, u64)), SourceError> {
         use object_store::ObjectStoreExt as _;
-        let path = if self.prefix.is_empty() {
-            ObjectPath::from(id.as_path())
-        } else {
-            ObjectPath::from(format!("{}/{}", self.prefix, id.as_path()))
-        };
+        // An object path drops empty segments, so an empty prefix adds none.
+        let path = ObjectPath::from(format!("{}/{}", self.prefix, id.as_path()));
         // `object_store` converts its own error, keeping a missing object
         // as `ErrorKind::NotFound`, which `SourceError` reads back.
         let result = self.store.get(&path).await.map_err(io::Error::from)?;

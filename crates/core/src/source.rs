@@ -4,9 +4,9 @@
 //! The source-read seam — a founding interface (see design spec,
 //! Architecture).
 //!
-//! Everything that can hold a master image implements this: local files via
-//! read/mmap in `iiif-sources`, object stores via ranged GETs later. Decoders
-//! are sync and bridge at the boundary.
+//! [`ByteRangeSource`] is the ranged read of a master image, and
+//! [`SourceError`] the failure every backend in `iiif-sources` maps to.
+//! Decoders are sync and bridge at the boundary.
 
 #![expect(
     clippy::pattern_type_mismatch,
@@ -123,6 +123,57 @@ impl From<io::Error> for SourceError {
             Self::NotFound
         } else {
             Self::Io(err)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::missing_panics_doc,
+        reason = "a test's panic is its failure signal"
+    )]
+
+    use super::*;
+
+    #[test]
+    fn a_missing_file_is_not_found_and_any_other_failure_is_io() {
+        assert!(matches!(
+            SourceError::from(io::Error::from(io::ErrorKind::NotFound)),
+            SourceError::NotFound
+        ));
+        assert!(matches!(
+            SourceError::from(io::Error::from(io::ErrorKind::PermissionDenied)),
+            SourceError::Io(err) if err.kind() == io::ErrorKind::PermissionDenied
+        ));
+    }
+
+    #[test]
+    fn each_failure_says_what_happened_and_names_its_cause() {
+        let out_of_range = SourceError::OutOfRange {
+            offset: 6,
+            len: 5,
+            source_len: 10,
+        };
+        for (err, message, cause) in [
+            (SourceError::NotFound, "source not found", None),
+            (
+                out_of_range,
+                "range 6+5 out of bounds for source of 10 bytes",
+                None,
+            ),
+            (
+                SourceError::Io(io::Error::other("disk gone")),
+                "source I/O error: disk gone",
+                Some("disk gone"),
+            ),
+        ] {
+            assert_eq!(err.to_string(), message);
+            assert_eq!(
+                err.source().map(ToString::to_string).as_deref(),
+                cause,
+                "{message}"
+            );
         }
     }
 }
