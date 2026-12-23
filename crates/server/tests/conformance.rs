@@ -12,7 +12,7 @@
 #[path = "support/server.rs"]
 pub mod server;
 
-use iiif_harness::{repository, validator};
+use iiif_harness::{output, repository, validator};
 
 use crate::server::{Server, serve};
 
@@ -24,7 +24,7 @@ const SEED: u32 = 0;
 fn the_official_validators_find_only_the_expected_failures() {
     let server =
         Server::start(&mut serve(repository("tests/fixtures"))).expect("the built server starts");
-    let validated = validator::run(server.address(), Some(SEED));
+    let validated = validator::run(&output, server.address(), Some(SEED));
     drop(server);
 
     let departures: Vec<String> = validated

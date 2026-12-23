@@ -11,7 +11,7 @@ use std::{
     process::{Child, Command},
 };
 
-use iiif_harness::health;
+use iiif_harness::{health, output};
 
 /// The server binary built from this tree.
 const SERVER: &str = env!("CARGO_BIN_EXE_iiif-server");
@@ -53,7 +53,7 @@ impl Server {
         let server = Self { address, process };
         let mut probe = Command::new(SERVER);
         probe.args(["healthcheck", &address.to_string()]);
-        health::wait(&mut probe, health::LIMIT)?;
+        health::wait(&output, &mut probe, health::LIMIT)?;
         Ok(server)
     }
 
