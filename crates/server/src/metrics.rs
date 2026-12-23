@@ -47,13 +47,13 @@ pub struct Metrics {
     /// Requests refused by the admission bound, counted separately from
     /// the 5xx total so backpressure stays distinguishable from failure.
     overload_503: AtomicU64,
-    /// Cumulative histogram counts, one per bound in [`BUCKETS`] plus a
-    /// final `+Inf` bucket.
-    latency_buckets: [AtomicU64; BUCKETS.len() + 1],
+    /// Observations per bound in [`BUCKETS`], each counted once, in the
+    /// first bucket that holds it.
+    latency_buckets: [AtomicU64; BUCKETS.len()],
+    /// Observations past the last bound: only `+Inf` holds them.
+    latency_overflow: AtomicU64,
     /// Total observed latency in microseconds — the histogram's `_sum`.
     latency_sum_micros: AtomicU64,
-    /// Number of observations — the histogram's `_count`.
-    latency_count: AtomicU64,
 }
 
 /// Which request family a hit belongs to, for the counter labels.
@@ -71,15 +71,6 @@ pub enum Family {
 impl Metrics {
     /// Record one finished request in its family's counters/histogram.
     #[inline]
-    #[expect(
-        clippy::integer_division,
-        clippy::integer_division_remainder_used,
-        clippy::indexing_slicing,
-        reason = "`status / 100` IS the status class, and the bucket index \
-                  comes from a search over BUCKETS so it is in range by \
-                  construction. Both are the arithmetic the histogram is \
-                  made of."
-    )]
     pub fn observe(&self, family: Family, status: u16, elapsed: Duration) {
         match family {
             Family::Info => &self.requests_info,
@@ -87,10 +78,10 @@ impl Metrics {
             Family::Other => &self.requests_other,
         }
         .fetch_add(1, Ordering::Relaxed);
-        match status / 100 {
-            2 => &self.responses_2xx,
-            3 => &self.responses_3xx,
-            4 => &self.responses_4xx,
+        match status {
+            200..=299 => &self.responses_2xx,
+            300..=399 => &self.responses_3xx,
+            400..=499 => &self.responses_4xx,
             _ => &self.responses_5xx,
         }
         .fetch_add(1, Ordering::Relaxed);
@@ -98,14 +89,14 @@ impl Metrics {
             self.overload_503.fetch_add(1, Ordering::Relaxed);
         }
         let seconds = elapsed.as_secs_f64();
-        let index = BUCKETS
+        BUCKETS
             .iter()
-            .position(|&bound| seconds <= bound)
-            .unwrap_or(BUCKETS.len());
-        self.latency_buckets[index].fetch_add(1, Ordering::Relaxed);
+            .zip(&self.latency_buckets)
+            .find(|&(&bound, _)| seconds <= bound)
+            .map_or(&self.latency_overflow, |(_, bucket)| bucket)
+            .fetch_add(1, Ordering::Relaxed);
         let micros = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
         self.latency_sum_micros.fetch_add(micros, Ordering::Relaxed);
-        self.latency_count.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Render the Prometheus text format. `in_flight` and `queued` are
@@ -113,20 +104,14 @@ impl Metrics {
     #[must_use]
     #[inline]
     #[expect(
-        clippy::integer_division,
-        clippy::integer_division_remainder_used,
-        clippy::indexing_slicing,
         clippy::arithmetic_side_effects,
         clippy::let_underscore_must_use,
-        reason = "Prometheus wants the histogram `_sum` as whole seconds \
-                  plus microseconds, which is what the division and \
-                  remainder produce; the cumulative counts only ever add \
-                  counters that already fit u64; and the `+Inf` bucket is \
-                  indexed by a constant this module owns. The discarded \
-                  `fmt::Result`s are `writeln!` into a `String`, which \
-                  cannot fail — `drop()` is refused there in turn, because \
-                  `fmt::Result` is `Copy` and dropping it is a no-op \
-                  (`dropping_copy_types`, measured)."
+        reason = "the cumulative counts only ever add counters that \
+                  already fit u64. The discarded `fmt::Result`s are \
+                  `writeln!` into a `String`, which cannot fail — `drop()` \
+                  is refused there in turn, because `fmt::Result` is `Copy` \
+                  and dropping it is a no-op (`dropping_copy_types`, \
+                  measured)."
     )]
     pub fn render(&self, in_flight: u64, queued: u64) -> String {
         let mut out = String::with_capacity(2048);
@@ -184,15 +169,16 @@ impl Metrics {
                 "iiif_request_duration_seconds_bucket{{le=\"{bound}\"}} {cumulative}"
             );
         }
-        cumulative += self.latency_buckets[BUCKETS.len()].load(Ordering::Relaxed);
+        // Every observation is in `+Inf`, so that bucket is the count too.
+        cumulative += self.latency_overflow.load(Ordering::Relaxed);
+        let sum = Duration::from_micros(self.latency_sum_micros.load(Ordering::Relaxed));
         let _: fmt::Result = writeln!(
             out,
             "iiif_request_duration_seconds_bucket{{le=\"+Inf\"}} {cumulative}\n\
             iiif_request_duration_seconds_sum {}.{:06}\n\
-            iiif_request_duration_seconds_count {}",
-            self.latency_sum_micros.load(Ordering::Relaxed) / 1_000_000,
-            self.latency_sum_micros.load(Ordering::Relaxed) % 1_000_000,
-            self.latency_count.load(Ordering::Relaxed),
+            iiif_request_duration_seconds_count {cumulative}",
+            sum.as_secs(),
+            sum.subsec_micros(),
         );
         let _: fmt::Result = writeln!(
             out,
@@ -204,5 +190,72 @@ impl Metrics {
             iiif_decode_queued {queued}"
         );
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::missing_panics_doc,
+        reason = "a test's panic is its failure signal"
+    )]
+
+    use core::time::Duration;
+
+    use super::{Family, Metrics};
+
+    #[test]
+    fn every_observation_lands_in_its_own_counters() {
+        let metrics = Metrics::default();
+        for (family, status, micros) in [
+            // A latency equal to a bound belongs to that bound's bucket.
+            (Family::Info, 200, 5_000),
+            (Family::Info, 304, 5_001),
+            (Family::Image, 200, 700_000),
+            (Family::Image, 299, 700_000),
+            (Family::Image, 503, 2_500_000),
+            (Family::Image, 500, 9_000_000),
+            (Family::Other, 303, 20),
+            (Family::Other, 399, 30),
+            (Family::Other, 400, 40),
+            (Family::Other, 404, 50),
+            (Family::Other, 405, 60),
+            (Family::Other, 499, 10_000_001),
+        ] {
+            metrics.observe(family, status, Duration::from_micros(micros));
+        }
+        let text = metrics.render(3, 7);
+        let samples: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.starts_with('#') && !line.starts_with("iiif_build_info"))
+            .collect();
+        assert_eq!(
+            samples,
+            [
+                "iiif_requests_total{family=\"info\"} 2",
+                "iiif_requests_total{family=\"image\"} 4",
+                "iiif_requests_total{family=\"other\"} 6",
+                "iiif_responses_total{class=\"2xx\"} 3",
+                "iiif_responses_total{class=\"3xx\"} 3",
+                "iiif_responses_total{class=\"4xx\"} 4",
+                "iiif_responses_total{class=\"5xx\"} 2",
+                "iiif_overload_total 1",
+                "iiif_request_duration_seconds_bucket{le=\"0.005\"} 6",
+                "iiif_request_duration_seconds_bucket{le=\"0.01\"} 7",
+                "iiif_request_duration_seconds_bucket{le=\"0.025\"} 7",
+                "iiif_request_duration_seconds_bucket{le=\"0.05\"} 7",
+                "iiif_request_duration_seconds_bucket{le=\"0.1\"} 7",
+                "iiif_request_duration_seconds_bucket{le=\"0.25\"} 7",
+                "iiif_request_duration_seconds_bucket{le=\"0.5\"} 7",
+                "iiif_request_duration_seconds_bucket{le=\"1\"} 9",
+                "iiif_request_duration_seconds_bucket{le=\"2.5\"} 10",
+                "iiif_request_duration_seconds_bucket{le=\"10\"} 11",
+                "iiif_request_duration_seconds_bucket{le=\"+Inf\"} 12",
+                "iiif_request_duration_seconds_sum 22.910202",
+                "iiif_request_duration_seconds_count 12",
+                "iiif_decode_in_flight 3",
+                "iiif_decode_queued 7",
+            ]
+        );
     }
 }

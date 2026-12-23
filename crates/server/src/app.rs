@@ -19,16 +19,8 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::{
-    fmt,
-    hash::{Hash as _, Hasher as _},
-};
-use std::{
-    collections::hash_map::DefaultHasher,
-    fs,
-    io::{self, Cursor, Read, Seek, SeekFrom},
-    time::Instant,
-};
+use core::hash::{Hash as _, Hasher as _};
+use std::{collections::hash_map::DefaultHasher, io::Cursor, time::Instant};
 
 use bytes::Bytes;
 use http_body_util::Full;
@@ -42,7 +34,7 @@ use hyper::{
     http::Result as HttpResult,
 };
 use iiif_core::{
-    codec::{CodecError, open_master},
+    codec::{CodecError, Master, open_master},
     encode::EncodeError,
     eval::{EvalError, Plan, evaluate},
     grammar::{ImageRequest, ParseError},
@@ -82,23 +74,31 @@ fn etag_for(identifier: &str, source_version: (u64, u64), canonical: &str) -> St
         identifier.hash(&mut hasher);
         source_version.hash(&mut hasher);
         canonical.hash(&mut hasher);
-        env!("CARGO_PKG_VERSION").hash(&mut hasher);
+        crate::VERSION.hash(&mut hasher);
         *half = hasher.finish();
     }
     format!("\"{:016x}{:016x}\"", halves[0], halves[1])
 }
 
-/// True when an `If-None-Match` header matches this `ETag` (or is `*`).
-fn if_none_match_hits<B>(req: &Request<B>, etag: &str) -> bool {
-    req.headers()
-        .get(IF_NONE_MATCH)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value == "*"
-                || value
-                    .split(',')
-                    .any(|candidate| candidate.trim().trim_start_matches("W/") == etag)
-        })
+/// The request's `If-None-Match` value, where it has one as text.
+fn if_none_match<B>(req: &Request<B>) -> Option<&str> {
+    req.headers().get(IF_NONE_MATCH)?.to_str().ok()
+}
+
+/// True when an `If-None-Match` value names this `ETag` (or is `*`).
+fn names_etag(candidates: &str, etag: &str) -> bool {
+    candidates == "*"
+        || candidates
+            .split(',')
+            .any(|candidate| candidate.trim().trim_start_matches("W/") == etag)
+}
+
+/// Whether a worker is free beside those already decoding.
+///
+/// A decode that finds one may use its codec's own threads; on a full
+/// pool those threads would only contend with the other workers.
+fn worker_is_free(decode_permits: &Semaphore) -> bool {
+    decode_permits.available_permits() > 0
 }
 
 /// Finish a response builder whose inputs are statically valid.
@@ -214,59 +214,19 @@ impl Resolved {
         }
     }
 
-    /// Surrender a synchronous reader for the decoder bridge.
+    /// Open the master with the decoder its content asks for.
     ///
     /// # Errors
     ///
-    /// Any [`io::Error`] from handing over the underlying file.
-    fn into_reader(self) -> io::Result<SourceReader> {
-        Ok(match self {
-            Self::Local(file) => SourceReader::File(file.into_std_file()?),
-            Self::Object(bytes, _) => SourceReader::Memory(Cursor::new(bytes)),
-        })
-    }
-}
-
-/// The sync `Read + Seek` bridge the codecs consume.
-enum SourceReader {
-    /// Reads go straight to the file handle.
-    File(fs::File),
-    /// Reads come from bytes already in memory.
-    Memory(Cursor<Bytes>),
-}
-
-#[expect(
-    clippy::missing_trait_methods,
-    reason = "unsatisfiable on stable, measured with rustc: `read_buf` is \
-          `error[E0658]: use of unstable library feature `read_buf``, and \
-          its `BorrowedCursor` argument is `core_io_borrowed_buf`. The \
-          provided methods this lint asks for are the ones std reserves \
-          to itself; `read` and `seek` are the whole contract a caller \
-          uses."
-)]
-impl Read for SourceReader {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+    /// [`CodecError::Corrupt`] when the file handle cannot be handed
+    /// over, and whatever [`open_master`] refuses.
+    fn open(self) -> Result<Box<dyn Master>, CodecError> {
         match self {
-            Self::File(file) => Read::read(file, buf),
-            Self::Memory(cursor) => Read::read(cursor, buf),
-        }
-    }
-}
-
-#[expect(
-    clippy::missing_trait_methods,
-    reason = "unsatisfiable on stable, measured with rustc: `read_buf` is \
-          `error[E0658]: use of unstable library feature `read_buf``, and \
-          its `BorrowedCursor` argument is `core_io_borrowed_buf`. The \
-          provided methods this lint asks for are the ones std reserves \
-          to itself; `read` and `seek` are the whole contract a caller \
-          uses."
-)]
-impl Seek for SourceReader {
-    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        match self {
-            Self::File(file) => Seek::seek(file, pos),
-            Self::Memory(cursor) => Seek::seek(cursor, pos),
+            Self::Local(file) => open_master(
+                file.into_std_file()
+                    .map_err(|err| CodecError::Corrupt(format!("source handle: {err}")))?,
+            ),
+            Self::Object(bytes, _) => open_master(Cursor::new(bytes)),
         }
     }
 }
@@ -286,6 +246,7 @@ impl Seek for SourceReader {
               place of a struct literal whose field names are the \
               documentation."
 )]
+#[derive(Debug)]
 pub struct App {
     /// Where masters are resolved from.
     pub root: SourceRoot,
@@ -308,19 +269,6 @@ pub struct App {
     pub metrics: Arc<Metrics>,
 }
 
-impl fmt::Debug for App {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("App")
-            .field("root", &self.root)
-            .field("limits", &self.limits)
-            .field("public_base", &self.public_base)
-            .field("workers", &self.workers)
-            .field("queue_depth", &self.queue_depth)
-            .finish_non_exhaustive()
-    }
-}
-
 impl App {
     /// Route and answer one request. Infallible at the HTTP layer: every
     /// failure becomes a spec-mandated status.
@@ -335,39 +283,28 @@ impl App {
         B: Send + Sync,
     {
         let started = Instant::now();
-        #[expect(
-            clippy::wildcard_enum_match_arm,
-            reason = "only the two counted families have distinct labels; \
-                      every other route is `Other` by definition, and \
-                      naming them would be a list to keep in step with the \
-                      router for no gain."
-        )]
-        let family = match Route::of(req.uri().path()) {
-            Route::InfoJson(_) => Family::Info,
-            Route::Image(_, _) => Family::Image,
-            _ => Family::Other,
-        };
-        let response = self.handle_inner(req).await;
+        let route = Route::of(req.uri().path());
+        let family = route.family();
+        let response = self.respond(&req, route).await;
         self.metrics
             .observe(family, response.status().as_u16(), started.elapsed());
         response
     }
 
-    /// Route and serve one request. The outer `handle` wraps this with
-    /// metrics and CORS so every exit path is counted exactly once.
-    async fn handle_inner<B>(self: &Arc<Self>, req: Request<B>) -> Response<Full<Bytes>>
+    /// Answer one routed request. The outer `handle` wraps this with
+    /// metrics so every exit path is counted exactly once.
+    async fn respond<B>(&self, req: &Request<B>, route: Route<'_>) -> Response<Full<Bytes>>
     where
-        B: Send + Sync,
+        B: Sync,
     {
-        let method = req.method().clone();
+        let method = req.method();
         if method == Method::OPTIONS {
             return preflight();
         }
-        if !matches!(method, Method::GET | Method::HEAD) {
+        if !matches!(*method, Method::GET | Method::HEAD) {
             return error(StatusCode::METHOD_NOT_ALLOWED, "only GET and HEAD");
         }
-        let path = req.uri().path().to_owned();
-        let mut response = match Route::of(&path) {
+        let mut response = match route {
             Route::Health => built(
                 Response::builder()
                     .status(StatusCode::OK)
@@ -415,26 +352,8 @@ impl App {
                     )
                 },
             ),
-            Route::InfoJson(Target {
-                version,
-                identifier,
-            }) => self.info_json(version, identifier, &req).await,
-            Route::Image(
-                Target {
-                    version,
-                    identifier,
-                },
-                rest,
-            ) => {
-                let base = self.base_uri(&req);
-                let if_none_match = req
-                    .headers()
-                    .get(IF_NONE_MATCH)
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_owned);
-                self.image(version, identifier, rest, &base, if_none_match)
-                    .await
-            }
+            Route::InfoJson(target) => self.info_json(target, req).await,
+            Route::Image(target, rest) => self.image(target, rest, req).await,
             Route::None => error(StatusCode::NOT_FOUND, "no such resource"),
         };
         add_cors(&mut response);
@@ -447,14 +366,16 @@ impl App {
     /// Serve an info.json for one identifier, at either API version.
     async fn info_json<B>(
         &self,
-        version: Version,
-        raw_id: &str,
+        Target {
+            version,
+            identifier,
+        }: Target<'_>,
         req: &Request<B>,
     ) -> Response<Full<Bytes>>
     where
         B: Sync,
     {
-        let Ok(id) = Identifier::decode(raw_id) else {
+        let Ok(id) = Identifier::decode(identifier) else {
             return error(StatusCode::NOT_FOUND, "unknown identifier");
         };
         let source = match self.root.resolve(&id).await {
@@ -467,16 +388,11 @@ impl App {
             source.source_version(),
             &format!("{}/info.json", version.prefix()),
         );
-        if if_none_match_hits(req, &etag) {
+        if if_none_match(req).is_some_and(|candidates| names_etag(candidates, &etag)) {
             return not_modified(&etag);
         }
-        let opened = task::spawn_blocking(move || {
-            let reader = source
-                .into_reader()
-                .map_err(|err| CodecError::Corrupt(format!("source handle: {err}")))?;
-            open_master(reader).map(|master| master.describe())
-        })
-        .await;
+        let opened =
+            task::spawn_blocking(move || source.open().map(|master| master.describe())).await;
         let description = match opened {
             Ok(Ok(description)) => description,
             Ok(Err(err)) => return codec_error(&err),
@@ -512,15 +428,19 @@ impl App {
     }
 
     /// Serve one image request: resolve, decode, transform, encode.
-    async fn image(
+    async fn image<B>(
         &self,
-        version: Version,
-        raw_id: &str,
+        Target {
+            version,
+            identifier,
+        }: Target<'_>,
         rest: &str,
-        base: &str,
-        if_none_match: Option<String>,
-    ) -> Response<Full<Bytes>> {
-        let Ok(id) = Identifier::decode(raw_id) else {
+        req: &Request<B>,
+    ) -> Response<Full<Bytes>>
+    where
+        B: Sync,
+    {
+        let Ok(id) = Identifier::decode(identifier) else {
             return error(StatusCode::NOT_FOUND, "unknown identifier");
         };
         let (request, v2_spelling) = match version {
@@ -546,18 +466,15 @@ impl App {
             return error(StatusCode::INTERNAL_SERVER_ERROR, "pool closed");
         };
         let limits = self.limits;
-        // Spare workers → let codecs use their own internal parallelism.
-        let pool_idle = self.decode_permits.available_permits() > 0;
+        let spare_worker = worker_is_free(&self.decode_permits);
         let source_version = source.source_version();
         let identifier_path = id.as_path().to_owned();
+        let revalidating = if_none_match(req).map(str::to_owned);
         let result = task::spawn_blocking(move || {
             let _permit = permit; // held for the duration of the decode
             let _admission = admission;
-            let reader = source.into_reader().map_err(|err| {
-                ImageFailure::Codec(CodecError::Corrupt(format!("source handle: {err}")))
-            })?;
-            let mut master = open_master(reader)?;
-            master.set_internal_parallelism(pool_idle);
+            let mut master = source.open()?;
+            master.set_internal_parallelism(spare_worker);
             let (full_w, full_h) = master.dimensions();
             let plan = evaluate(&request, full_w, full_h, limits).map_err(ImageFailure::Eval)?;
             let canonical_path = v2_spelling
@@ -567,12 +484,7 @@ impl App {
             // the same request revalidates against the same tag — and a
             // hit skips all pixel work.
             let etag = etag_for(&identifier_path, source_version, &canonical_path);
-            if let Some(candidates) = &if_none_match
-                && (candidates == "*"
-                    || candidates
-                        .split(',')
-                        .any(|candidate| candidate.trim().trim_start_matches("W/") == etag))
-            {
+            if revalidating.is_some_and(|candidates| names_etag(&candidates, &etag)) {
                 return Ok(ImageOutcome::NotModified { etag });
             }
             let bytes =
@@ -594,6 +506,7 @@ impl App {
                 etag,
             })) => {
                 // Optional features `canonicalLinkHeader` + `profileLinkHeader`.
+                let base = self.base_uri(req);
                 let canonical = format!(
                     "<{base}/{}/{}/{canonical_path}>;rel=\"canonical\", {}",
                     version.prefix(),
@@ -756,6 +669,22 @@ impl<'path> Route<'path> {
             _ => Self::None,
         }
     }
+
+    /// The family this request is counted under.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "only the two counted families have distinct labels; \
+                  every other route is `Other` by definition, and \
+                  naming them would be a list to keep in step with the \
+                  router for no gain."
+    )]
+    const fn family(&self) -> Family {
+        match self {
+            Self::InfoJson(_) => Family::Info,
+            Self::Image(_, _) => Family::Image,
+            _ => Family::Other,
+        }
+    }
 }
 
 /// Add the CORS headers every response carries, per the spec.
@@ -843,5 +772,27 @@ fn codec_error(err: &CodecError) -> Response<Full<Bytes>> {
         // Raster failures and any future variant are both "the pipeline
         // could not produce an image", which is a 500 either way.
         CodecError::Raster(_) | _ => error(StatusCode::INTERNAL_SERVER_ERROR, "pipeline failure"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::missing_panics_doc,
+        reason = "a test's panic is its failure signal"
+    )]
+
+    use tokio::sync::Semaphore;
+
+    use super::worker_is_free;
+
+    #[test]
+    fn a_worker_is_free_until_every_permit_is_held() {
+        let permits = Semaphore::new(2);
+        assert!(worker_is_free(&permits), "both free");
+        let _first = permits.try_acquire().expect("a permit is left");
+        assert!(worker_is_free(&permits), "one free");
+        let _second = permits.try_acquire().expect("a permit is left");
+        assert!(!worker_is_free(&permits), "none free");
     }
 }
