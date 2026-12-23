@@ -37,6 +37,48 @@ fn plain_identifiers() {
         decoded("M%C3%BCnchen.jp2").as_deref(),
         Ok("M\u{fc}nchen.jp2")
     );
+    // A space is not a control character.
+    assert_eq!(decoded("a%20b").as_deref(), Ok("a b"));
+}
+
+#[test]
+fn encoding_escapes_what_the_spec_lists_and_nothing_else() {
+    for (raw, encoded) in [
+        ("a%2Fb", "a%2Fb"),
+        ("a?#[]@%25b", "a%3F%23%5B%5D%40%25b"),
+        ("a%20b%C3%BC", "a%20b%C3%BC"),
+        // Printable and outside the list, escaped or not in the request.
+        ("%21a-b_c.t~", "!a-b_c.t~"),
+    ] {
+        assert_eq!(
+            Identifier::decode(raw).map(|id| id.encoded()).as_deref(),
+            Ok(encoded),
+            "input {raw:?}"
+        );
+    }
+}
+
+#[test]
+fn each_refusal_says_what_was_wrong() {
+    for (refusal, message) in [
+        (IdentifierError::Empty, "empty identifier"),
+        (IdentifierError::BadEscape, "invalid percent-encoding"),
+        (IdentifierError::NotUtf8, "identifier is not valid UTF-8"),
+        (
+            IdentifierError::ControlCharacter,
+            "identifier contains control characters",
+        ),
+        (
+            IdentifierError::Backslash,
+            "identifier contains a backslash",
+        ),
+        (
+            IdentifierError::Traversal,
+            "identifier contains path traversal",
+        ),
+    ] {
+        assert_eq!(refusal.to_string(), message);
+    }
 }
 
 #[test]

@@ -213,12 +213,18 @@ impl fmt::Display for ParseError {
 )]
 impl Error for ParseError {}
 
-/// Strict unsigned decimal integer: one or more ASCII digits, nothing else.
+/// One or more ASCII digits, nothing else.
+fn is_digits(input: &str) -> bool {
+    !input.is_empty() && input.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Strict unsigned decimal integer: [`is_digits`], where `u32::from_str`
+/// alone would also take a leading `+`.
 ///
 /// Leading zeros are accepted (the canonical print normalizes them away);
 /// values that overflow `u32` are rejected — every legal pixel value fits.
 fn parse_u32(input: &str) -> Option<u32> {
-    if input.is_empty() || !input.bytes().all(|byte| byte.is_ascii_digit()) {
+    if !is_digits(input) {
         return None;
     }
     input.parse().ok()
@@ -229,19 +235,14 @@ fn parse_u32(input: &str) -> Option<u32> {
 /// or `9.` or `+0.9` or `9e1`).
 fn parse_f64(input: &str) -> Option<f64> {
     let valid = match input.split_once('.') {
-        Some((int, frac)) => {
-            !int.is_empty()
-                && !frac.is_empty()
-                && int.bytes().all(|byte| byte.is_ascii_digit())
-                && frac.bytes().all(|byte| byte.is_ascii_digit())
-        }
-        None => !input.is_empty() && input.bytes().all(|byte| byte.is_ascii_digit()),
+        Some((int, frac)) => is_digits(int) && is_digits(frac),
+        None => is_digits(input),
     };
     if !valid {
         return None;
     }
-    // Grammar-valid decimal strings always parse; enormous ones saturate to
-    // a finite f64 (no exponent syntax exists to produce inf/NaN spellings).
+    // Grammar-valid decimal strings always parse, but one past `f64::MAX`
+    // parses to infinity.
     let value: f64 = input.parse().ok()?;
     value.is_finite().then_some(value)
 }
@@ -756,6 +757,7 @@ mod tests {
             "pct:1e2,0,1,1",
             "pct:NaN,0,1,1",
             "pct:inf,0,1,1",
+            "+1,0,1,1",
             "4294967296,0,1,1",
             "pct:-0.1,0,1,1",
         ] {
@@ -878,6 +880,9 @@ mod tests {
         ] {
             assert!(Size::parse(input).is_err(), "should reject {input:?}");
         }
+        // Digits alone, but past what an `f64` holds.
+        let enormous = format!("^pct:{}", "9".repeat(400));
+        assert!(Size::parse(&enormous).is_err(), "400 digits");
     }
 
     #[test]
@@ -974,6 +979,40 @@ mod tests {
                 input: input.to_owned(),
             };
             assert_eq!(Format::parse(input), Err(refusal));
+        }
+    }
+
+    #[test]
+    fn media_types() {
+        for (format, media_type) in [
+            (Format::Jpg, "image/jpeg"),
+            (Format::Tif, "image/tiff"),
+            (Format::Png, "image/png"),
+            (Format::Gif, "image/gif"),
+            (Format::Jp2, "image/jp2"),
+            (Format::Pdf, "application/pdf"),
+            (Format::Webp, "image/webp"),
+        ] {
+            assert_eq!(format.media_type(), media_type);
+        }
+    }
+
+    #[test]
+    fn each_refusal_names_its_component_and_its_input() {
+        for (path, message) in [
+            ("full/max/0", r#"malformed request path: "full/max/0""#),
+            ("whole/max/0/default.jpg", r#"malformed region: "whole""#),
+            ("full/huge/0/default.jpg", r#"malformed size: "huge""#),
+            ("full/max/361/default.jpg", r#"malformed rotation: "361""#),
+            ("full/max/0/grey.jpg", r#"malformed quality: "grey""#),
+            ("full/max/0/default.bmp", r#"malformed format: "bmp""#),
+            // A control character reaches the client escaped.
+            ("full/a\nb/0/default.jpg", r#"malformed size: "a\nb""#),
+        ] {
+            assert_eq!(
+                ImageRequest::parse(path).map_err(|refusal| refusal.to_string()),
+                Err(message.to_owned())
+            );
         }
     }
 
