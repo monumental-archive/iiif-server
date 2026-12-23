@@ -67,6 +67,7 @@ impl Identifier {
                     .next()
                     .and_then(hex_val)
                     .ok_or(IdentifierError::BadEscape)?;
+                // mutants:equivalent replace | with ^: the digits share no bit
                 bytes.push((hi << 4_i32) | lo);
             } else {
                 bytes.push(byte);
