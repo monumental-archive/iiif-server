@@ -73,6 +73,9 @@ Set up a clone with the once-per-clone lines in the
 - `mise run audit:iiif-validate` — the same validators against the
   published image of the current release (cron), or against
   `IMAGE=<ref>`
+- `mise run image:check <ref>` — what the release asserts about a built
+  image: it serves, stops cleanly and is under its size ceiling (needs
+  Docker)
 - `mise run audit:deny` / `audit:links` — advisory feed, link liveness
 
 Nothing is fingerprinted any more: the gate is cheap enough to run whole,
@@ -163,7 +166,8 @@ Three product crates:
 
 A fourth, `crates/harness` (iiif-harness), is test tooling and never
 shipped: it runs the official IIIF validators, from the locked project in
-`tools/iiif-validator/`, against a running server or a container image.
+`tools/iiif-validator/`, against a running server or a container image,
+and the release's own checks of a built image (`image:check`).
 Validator tests that are broken in the validator itself are expected to
 fail, by name, and the match is exact: one that starts to pass is red
 until its entry is deleted.
@@ -177,10 +181,10 @@ and goldens are committed under `tests/fixtures/`, and
 made), and property tests over the grammar. Correctness fixes want a
 failing test first.
 
-Performance-sensitive decode paths (notably JPEG 2000 via the `j2k`
-crate) have benchmark harnesses under `tools/bench/` and
-`scripts/bench_libvips.sh`; numbers get recorded in `docs/`, raw spike
-output is gitignored.
+`mise run bench` times five image requests on committed masters
+([serve.rs](crates/core/benches/serve.rs)); no gate or cron runs it. The
+comparisons with libvips and Cantaloupe under `docs/bench/` are dated
+records. Raw spike output is gitignored.
 
 ## What is published
 

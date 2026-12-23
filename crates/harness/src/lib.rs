@@ -1,18 +1,23 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Runs the official IIIF validators against a running server.
+//! Checks of a running server and of a built container image.
 //!
-//! Two callers: the gate's conformance test, which starts the server
-//! built from the tree, and the `validate-image` binary, which starts a
-//! container image. Nothing here is shipped.
+//! The official IIIF validators run against the server built from the
+//! tree, in the gate, and against a container image, by the
+//! `validate-image` binary. The `check-image` binary runs the release's
+//! own checks on an image. The server's tests also wait for the server
+//! they start with [`health`]. Nothing here is shipped.
 
 #![doc(test(attr(deny(warnings))))]
 
 pub mod container;
 pub mod health;
+pub mod image;
 pub mod validator;
 
+#[cfg(test)]
+use std::{os::unix::process::ExitStatusExt as _, process::ExitStatus};
 use std::{
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -27,26 +32,31 @@ pub fn repository(path: &str) -> PathBuf {
         .join(path)
 }
 
+/// What runs a command to its end: [`output`], or a test's recorded
+/// answers.
+pub type Run<'run> = &'run dyn Fn(&mut Command) -> Result<Output, String>;
+
 /// Run `command` to its end, whatever its exit status.
 ///
 /// # Errors
 ///
 /// The program cannot be started.
-fn output(command: &mut Command) -> Result<Output, String> {
+#[inline]
+pub fn output(command: &mut Command) -> Result<Output, String> {
     let program = command.get_program().to_string_lossy().into_owned();
     command.output().map_err(|err| format!("{program}: {err}"))
 }
 
-/// Run `command` and return the one value it prints.
+/// Run `command` and return the bytes it prints.
 ///
 /// # Errors
 ///
 /// The program cannot be started, or it fails; its standard error is the
 /// message.
-fn value(command: &mut Command) -> Result<String, String> {
-    let ran = output(command)?;
+fn bytes(run: Run<'_>, command: &mut Command) -> Result<Vec<u8>, String> {
+    let ran = run(command)?;
     if ran.status.success() {
-        Ok(String::from_utf8_lossy(&ran.stdout).trim().to_owned())
+        Ok(ran.stdout)
     } else {
         Err(format!(
             "{} ended with {}: {}",
@@ -55,6 +65,48 @@ fn value(command: &mut Command) -> Result<String, String> {
             String::from_utf8_lossy(&ran.stderr).trim()
         ))
     }
+}
+
+/// Run `command` and return the one value it prints.
+///
+/// # Errors
+///
+/// As [`bytes`].
+fn value(run: Run<'_>, command: &mut Command) -> Result<String, String> {
+    let printed = bytes(run, command)?;
+    Ok(String::from_utf8_lossy(&printed).trim().to_owned())
+}
+
+/// What a command that ended well after printing `text` answers.
+#[cfg(test)]
+fn printed(text: &str) -> Output {
+    Output {
+        status: ExitStatus::default(),
+        stdout: text.into(),
+        stderr: Vec::new(),
+    }
+}
+
+/// What a command that ended with exit status 1, saying `words`, answers.
+#[cfg(test)]
+fn failed(words: &str) -> Output {
+    Output {
+        status: ExitStatus::from_raw(0x100),
+        stdout: Vec::new(),
+        stderr: words.into(),
+    }
+}
+
+/// The words of `command`, as a shell shows them, for a test's recorded
+/// answers to match on.
+#[cfg(test)]
+fn line(command: &Command) -> String {
+    let mut words = command.get_program().to_string_lossy().into_owned();
+    for argument in command.get_args() {
+        words.push(' ');
+        words.push_str(&argument.to_string_lossy());
+    }
+    words
 }
 
 #[cfg(test)]
@@ -67,22 +119,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_path_starts_at_the_root_of_this_repository() {
+        assert!(repository("Cargo.lock").is_file());
+    }
+
+    #[test]
     fn a_value_is_the_output_without_its_line_end() {
-        let printed = value(Command::new("echo").arg("a value")).expect("echo runs");
+        let printed = value(&output, Command::new("echo").arg("a value")).expect("echo runs");
         assert_eq!(printed, "a value");
     }
 
     #[test]
     fn a_failing_command_reports_its_own_words() {
-        let failure = value(Command::new("sh").args(["-c", "echo the reason >&2; exit 3"]))
-            .expect_err("exit 3 is a failure");
+        let failure = value(
+            &output,
+            Command::new("sh").args(["-c", "echo the reason >&2; exit 3"]),
+        )
+        .expect_err("exit 3 is a failure");
         assert_eq!(failure, "sh ended with exit status: 3: the reason");
     }
 
     #[test]
     fn a_missing_program_is_named() {
-        let failure =
-            value(&mut Command::new("no-such-program")).expect_err("there is no such program");
+        let failure = value(&output, &mut Command::new("no-such-program"))
+            .expect_err("there is no such program");
         assert!(failure.starts_with("no-such-program: "), "{failure}");
     }
 }

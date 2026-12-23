@@ -27,12 +27,19 @@ FUZZ_TOOLCHAIN = "nightly-2026-07-20"
 # audit:coverage-branches assert llvm-tools, lint:rust asserts clippy
 # and rustfmt. No minimum is pinned: no crate here publishes, so none
 # declares a rust-version, and everyone who builds gets the stable pin.
+#
+# The minimal profile is rustc, cargo and the standard library, plus the
+# components named here. rustup's default profile adds rust-docs, the
+# offline HTML manual: 923 MB and 66,025 of the stable toolchain's 66,183
+# files (measured 2026-12-23 on macos-arm64), which no task reads and
+# every gate row unpacked from the tool cache. It also gave the nightly a
+# clippy and a rustfmt that nothing runs: linting is the stable pin's.
 rust = [
-  { version = "1.100.1", components = "clippy,rustfmt,llvm-tools" },
+  { version = "1.100.1", profile = "minimal", components = "clippy,rustfmt,llvm-tools" },
   # rust-src is not optional on the nightly: audit:fuzz runs `--careful`,
   # which implies -Zbuild-std and rebuilds the standard library from
   # source.
-  { version = "nightly-2026-07-20", components = "rust-src,llvm-tools" },
+  { version = "nightly-2026-07-20", profile = "minimal", components = "rust-src,llvm-tools" },
 ]
 # Build input of the oci-image class, which builds the binary from the
 # `binary-crate` declaration in publish.yml, in the toolchain pinned
@@ -65,6 +72,12 @@ file = "mise-tasks/test/_default"
 description = "The workspace doc tests, all features, against the reviewed lockfile"
 file = "mise-tasks/test/doc"
 
+[tasks.bench]
+description = "Time five image requests on committed masters, open to encoded response"
+# Not test, lint:* or audit:*, so neither the gate nor the cron collects
+# it: its figures are those of the machine it runs on.
+file = "mise-tasks/bench"
+
 [tasks."lint:docs"]
 description = "rustdoc builds clean (warnings are errors)"
 # Deterministic and offline (--no-deps builds this workspace's docs
@@ -74,6 +87,12 @@ description = "rustdoc builds clean (warnings are errors)"
 # green.
 env = { RUSTDOCFLAGS = "-D warnings" }
 file = "mise-tasks/lint/docs"
+
+[tasks."image:check"]
+description = "What the release asserts about a built image: it serves, stops cleanly and is under its size ceiling"
+# The oci-image class's smoke test, named in publish.yml, which runs the
+# file itself. Locally: mise run image:check iiif-server:local.
+file = "mise-tasks/image/check"
 
 [tasks."audit:iiif-validate"]
 description = "The official IIIF validators (v3 + v2.1, every level) against the published image — network, never the gate"

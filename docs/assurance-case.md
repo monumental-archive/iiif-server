@@ -165,10 +165,6 @@ Residual risks, stated plainly:
   without crashing. Golden and differential tests against independent
   implementations are the mitigation, and they are the reason those tests
   exist rather than only unit tests.
-- **The storage layer is under-tested.** The `Source` implementations,
-  particularly the object-store path, carry materially less test coverage
-  than the rest of the workspace. This is a real gap at a trust boundary,
-  it is known, and closing it is on the roadmap.
 - **The tracked dependency class can still produce advisories.** The
   honest claim in MAINTENANCE.md is a handful of interventions a year, not
   zero. Pure-Rust decoders demote those from RCE-class to mostly
