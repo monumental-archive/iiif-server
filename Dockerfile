@@ -26,7 +26,7 @@
 # unpinned file inside a signed artifact. Measured 2026-08-21 — this
 # digest ships etc/ssl/certs/ca-certificates.crt as a regular file,
 # 179359 bytes. Renovate rolls tag and digest together.
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS certs
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS certs
 
 FROM scratch
 
