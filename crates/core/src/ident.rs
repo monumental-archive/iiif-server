@@ -67,6 +67,7 @@ impl Identifier {
                     .next()
                     .and_then(hex_val)
                     .ok_or(IdentifierError::BadEscape)?;
+                // mutants:equivalent replace | with ^: the digits share no bit
                 bytes.push((hi << 4_i32) | lo);
             } else {
                 bytes.push(byte);
@@ -82,19 +83,18 @@ impl Identifier {
                       parsing it."
         )]
         let decoded = String::from_utf8(bytes).map_err(|_| IdentifierError::NotUtf8)?;
-        if decoded.bytes().any(|byte| byte < 0x20 || byte == 0x7F) {
+        if decoded.bytes().any(|byte| byte.is_ascii_control()) {
             return Err(IdentifierError::ControlCharacter);
         }
         if decoded.contains('\\') {
             return Err(IdentifierError::Backslash);
         }
-        if decoded.starts_with('/') {
+        // An absolute path is one whose first segment is empty.
+        if decoded
+            .split('/')
+            .any(|segment| matches!(segment, "" | "." | ".."))
+        {
             return Err(IdentifierError::Traversal);
-        }
-        for segment in decoded.split('/') {
-            if segment.is_empty() || segment == "." || segment == ".." {
-                return Err(IdentifierError::Traversal);
-            }
         }
         Ok(Self(decoded))
     }
@@ -114,27 +114,15 @@ impl Identifier {
     pub fn encoded(&self) -> String {
         fmt::from_fn(|out| {
             for byte in self.0.bytes() {
-                let escape = match byte {
-                    b'/' | b'?' | b'#' | b'[' | b']' | b'@' | b'%' => true,
-                    0x21..=0x7E => false,
-                    _ => true,
-                };
-                if escape {
-                    write!(out, "%{byte:02X}")?;
-                } else {
+                if byte.is_ascii_graphic() && !b"/?#[]@%".contains(&byte) {
                     out.write_char(char::from(byte))?;
+                } else {
+                    write!(out, "%{byte:02X}")?;
                 }
             }
             Ok(())
         })
         .to_string()
-    }
-}
-
-impl fmt::Display for Identifier {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
     }
 }
 
@@ -159,7 +147,7 @@ pub enum IdentifierError {
     ControlCharacter,
     /// Contains a backslash (never a path separator here).
     Backslash,
-    /// Contains a `.`/`..` path segment.
+    /// Contains an empty, `.` or `..` path segment.
     Traversal,
 }
 
