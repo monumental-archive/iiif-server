@@ -376,13 +376,12 @@ mod tests {
     )]
 
     use std::{
-        env,
         io::{self, Read as _, Write as _},
         net::TcpListener,
-        process,
     };
 
     use iiif_harness::repository;
+    use tempfile::TempDir;
 
     use super::*;
 
@@ -411,28 +410,6 @@ mod tests {
             queue_depth: 64,
             public_base: None,
             endpoint: None,
-        }
-    }
-
-    /// A directory of one test's own, removed when the test ends.
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        /// Make the directory; `name` is the test's.
-        ///
-        /// # Errors
-        ///
-        /// The directory cannot be made.
-        fn new(name: &str) -> io::Result<Self> {
-            let path = env::temp_dir().join(format!("iiif-server-cli-{name}-{}", process::id()));
-            fs::create_dir_all(&path)?;
-            Ok(Self(path))
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            drop(fs::remove_dir_all(&self.0));
         }
     }
 
@@ -734,37 +711,38 @@ mod tests {
 
     #[test]
     fn check_accepts_a_directory_with_a_readable_master() {
-        let root = Scratch::new("master").expect("a scratch directory");
-        fs::copy(repository(MASTER), root.0.join("master.tif")).expect("the fixture is copied");
-        assert_eq!(run_check(&root.0), ExitCode::SUCCESS);
+        let root = TempDir::new().expect("a scratch directory");
+        fs::copy(repository(MASTER), root.path().join("master.tif"))
+            .expect("the fixture is copied");
+        assert_eq!(run_check(root.path()), ExitCode::SUCCESS);
     }
 
     #[test]
     fn check_accepts_an_empty_directory() {
-        let root = Scratch::new("empty").expect("a scratch directory");
-        assert_eq!(run_check(&root.0), ExitCode::SUCCESS);
+        let root = TempDir::new().expect("a scratch directory");
+        assert_eq!(run_check(root.path()), ExitCode::SUCCESS);
     }
 
     #[test]
     fn check_fails_on_a_path_that_does_not_exist() {
-        let root = Scratch::new("absent").expect("a scratch directory");
-        assert_eq!(run_check(&root.0.join("absent")), ExitCode::FAILURE);
+        let root = TempDir::new().expect("a scratch directory");
+        assert_eq!(run_check(&root.path().join("absent")), ExitCode::FAILURE);
     }
 
     /// Two masters, one of them in a subdirectory, and two files that are
     /// not masters.
     #[test]
     fn every_file_below_the_path_is_checked() {
-        let root = Scratch::new("tree").expect("a scratch directory");
-        let nested = root.0.join("nested");
+        let root = TempDir::new().expect("a scratch directory");
+        let nested = root.path().join("nested");
         fs::create_dir_all(&nested).expect("a subdirectory");
-        for master in [root.0.join("a.tif"), nested.join("b.tif")] {
+        for master in [root.path().join("a.tif"), nested.join("b.tif")] {
             fs::copy(repository(MASTER), master).expect("the fixture is copied");
         }
-        for other in [root.0.join("notes.txt"), nested.join("notes.txt")] {
+        for other in [root.path().join("notes.txt"), nested.join("notes.txt")] {
             fs::write(other, "not an image").expect("a text file");
         }
-        let tally = inspect(&root.0);
+        let tally = inspect(root.path());
         assert_eq!(
             tally,
             Tally {
@@ -782,10 +760,12 @@ mod tests {
     fn an_unreadable_directory_is_a_failure() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let root = Scratch::new("unreadable").expect("a scratch directory");
-        fs::set_permissions(&root.0, fs::Permissions::from_mode(0o000)).expect("a mode of none");
-        let tally = inspect(&root.0);
-        fs::set_permissions(&root.0, fs::Permissions::from_mode(0o700)).expect("the mode restored");
+        let root = TempDir::new().expect("a scratch directory");
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o000))
+            .expect("a mode of none");
+        let tally = inspect(root.path());
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))
+            .expect("the mode restored");
         assert_eq!(
             tally,
             Tally {

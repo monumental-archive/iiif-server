@@ -1028,6 +1028,7 @@ dependencies = [
  "mimalloc",
  "s3s",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
