@@ -105,10 +105,7 @@ pub trait Master: Send {
 
     /// `check`-subcommand advice: serving-performance caveats this master
     /// carries, each with the one-line fix. Empty means "serves well".
-    #[inline]
-    fn advisories(&self) -> Vec<String> {
-        Vec::new()
-    }
+    fn advisories(&self) -> Vec<String>;
 
     /// Whether this decode may use the codec's own internal thread
     /// parallelism. The caller sets it from live pool pressure: idle pool
@@ -116,9 +113,8 @@ pub trait Master: Send {
     /// (our workers already own every core; oversubscription costs
     /// throughput). Measured crossover on JP2 region decode, M1 Pro:
     /// idle 39 ms vs 66 ms serial; saturated 68 ops/s parallel vs 81 ops/s
-    /// serial. Default no-op — most codecs have no internal pool.
-    #[inline]
-    fn set_internal_parallelism(&mut self, _allow: bool) {}
+    /// serial. A codec without an internal pool has nothing to set.
+    fn set_internal_parallelism(&mut self, allow: bool);
 }
 
 /// Sniff the container format and open the right decoder.
@@ -581,6 +577,7 @@ impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
     /// about.
     #[inline]
     fn advisories(&self) -> Vec<String> {
+        // mutants:equivalent replace <impl Master for TiffPyramid<R>>::advisories -> Vec<String> with vec![]: another spelling of the same empty list
         Vec::new()
     }
 
