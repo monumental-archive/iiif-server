@@ -12,7 +12,7 @@ design spec demanded.
 
 The method below last existed in the tree at commit `b845e6c`.
 
-`scripts/spike_alloc.sh` runs `crates/server/examples/alloc_bench.rs`
+`spike_alloc.sh` runs `crates/server/examples/alloc_bench.rs`
 inside `rust:1.97-alpine` (musl-native, the shipping environment): 8
 threads × 40 iterations of open → region decode (JPEG-in-TIFF 4:2:0
 pyramid) → resize → transform → encode, with a mixed request pattern.

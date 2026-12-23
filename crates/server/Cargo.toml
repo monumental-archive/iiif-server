@@ -14,8 +14,8 @@ path = "src/main.rs"
 iiif-core.workspace = true
 iiif-sources.workspace = true
 bytes.workspace = true
-hyper = { version = "1", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["server", "tokio", "http1"] }
+hyper = { workspace = true, features = ["http1", "server"] }
+hyper-util = { workspace = true, features = ["server", "tokio", "http1"] }
 http-body-util = "0.1"
 # io-util + time: the `healthcheck` self-probe (raw socket, no HTTP client).
 # sync + signal: graceful shutdown — watch fans the stop out to live
@@ -39,6 +39,12 @@ mimalloc = { version = "0.1", optional = true }
 
 [dev-dependencies]
 iiif-harness.workspace = true
+# The S3 endpoint of crates/sources/tests/support, and a client for the
+# built server's answers.
+async-trait.workspace = true
+hyper = { workspace = true, features = ["client"] }
+hyper-util = { workspace = true, features = ["server-auto"] }
+s3s.workspace = true
 serde_json = { workspace = true }
 
 [features]

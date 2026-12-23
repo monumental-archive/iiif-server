@@ -14,7 +14,7 @@
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24267359.svg)](https://doi.org/10.5281/zenodo.24267359)
 [![release](https://img.shields.io/github/v/release/monumental-archive/iiif-server)](https://github.com/monumental-archive/iiif-server/releases/latest)
 [![ghcr iiif-server](https://img.shields.io/badge/ghcr.io-monumental--archive%2Fiiif--server-blue)](https://github.com/orgs/monumental-archive/packages/container/package/iiif-server)
-[![image](https://img.shields.io/badge/image-%3C25%20MB-blue)](scripts/check_image_size.sh)
+[![image](https://img.shields.io/badge/image-%3C25%20MB-blue)](mise-tasks/image/check)
 [![IIIF 3.0](https://img.shields.io/badge/IIIF%203.0-official%20validator,%20every%20PR-blue)](crates/server/tests/conformance.rs)
 [![IIIF 2.1](https://img.shields.io/badge/IIIF%202.1-official%20validator,%20every%20PR-blue)](crates/server/tests/conformance.rs)
 [![fair-software](https://img.shields.io/badge/fair--software.eu-%E2%97%8F%20%E2%97%8F%20%E2%97%8F%20%E2%97%8F%20%E2%97%8F-green)](https://fair-software.eu)

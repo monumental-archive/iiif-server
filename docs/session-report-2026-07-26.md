@@ -72,10 +72,13 @@ deliberately left open with three options and a recommendation in
 
 ## Deviations from the spec worth knowing
 
-- **Fixture tooling lives in `tools/fixtures/mise.toml`**, not the root
+- **Fixture tooling lives in its own mise config root**, not the root
   config: mise's conda backend writes no Linux lock entries from a macOS
   host, which broke CI under locked mode. Exact pins and the 72 h
-  cooldown remain; the product toolchain stays fully locked.
+  cooldown remain; the product toolchain stays fully locked. (Later: that
+  root was deleted on 2026-12-23. The fixtures are committed, each with
+  its recipe in
+  [PROVENANCE.md](../tests/fixtures/PROVENANCE.md).)
 - **`object_store` is built with `aws-base` + ring**, not the packaged
   `aws` feature, so the outbound-TLS crypto provider is an explicit
   `init_tls()` call rather than a transitive aws-lc default. The

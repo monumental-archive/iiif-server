@@ -3,7 +3,7 @@
 **Question:** what does the S3 range-read pattern cost through
 `object_store`, and what should the M4 source-metadata cache amortize?
 
-The method, `scripts/spike_objstore.sh` against MinIO in Docker, last
+The method, `spike_objstore.sh` against MinIO in Docker, last
 existed in the tree at commit `b845e6c`. Real-network numbers were
 deferred to M4 by decision (2026-07-26).
 

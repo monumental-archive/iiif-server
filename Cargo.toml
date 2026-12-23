@@ -21,7 +21,11 @@ publish = false
 iiif-core = { path = "crates/core", version = "0.3.3" }
 iiif-harness = { path = "crates/harness", version = "0.3.3" }
 iiif-sources = { path = "crates/sources", version = "0.3.3" }
+async-trait = "0.1"
 bytes = "1"
+hyper = "1"
+hyper-util = "0.1"
+s3s = "0.17"
 serde_json = "1"
 tokio = "1"
 

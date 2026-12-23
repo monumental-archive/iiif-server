@@ -51,11 +51,11 @@ library is absent (see Findings). Two cache postures: derivative cache
 off (decode vs decode) and on (its deployed posture: the sample
 properties file ships with the filesystem derivative cache enabled).
 
-Build recipe: `tools/bench/cantaloupe/` (Dockerfile + both properties
-files). Harness: `scripts/bench_cantaloupe.sh`. Corpus:
-`scripts/gen_eval_corpus.sh`. Conformance:
-`crates/server/tests/conformance.rs` (ours) and
-`scripts/validate_cantaloupe.sh`.
+This is a dated record. Its method is in the tree at commit `b845e6c`:
+the Cantaloupe build recipe (Dockerfile + both properties files), the
+corpus generator, the harness `bench_cantaloupe.sh`, and Cantaloupe's
+conformance run, `validate_cantaloupe.sh`. Ours is
+`crates/server/tests/conformance.rs`.
 
 The processor choice is the identity of a Cantaloupe deployment; these
 numbers are for *a configuration* (the strongest reproducible
@@ -407,13 +407,3 @@ smaller gap: the 1/8 reduced-resolution ceiling). The gate decision
 fork patch — rather than choosing between misses; the fourth lever
 (ingest advice to avoid the fallback) is moot along with the fallback
 itself.
-
-## Reproducing
-
-```sh
-scripts/gen_eval_corpus.sh
-docker build -t cantaloupe-eval:openjpeg tools/bench/cantaloupe
-CANTALOUPE_CONF=tools/bench/cantaloupe scripts/bench_cantaloupe.sh
-cargo nextest run -p iiif-server --test conformance
-CANTALOUPE_CONF=tools/bench/cantaloupe scripts/validate_cantaloupe.sh
-```

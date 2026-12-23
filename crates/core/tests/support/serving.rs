@@ -10,7 +10,7 @@ use iiif_core::{
     codec::open_master, eval::evaluate, grammar::ImageRequest, info::Limits, pipeline,
 };
 
-/// The limits every test evaluates its request under.
+/// The limits every request here is evaluated under.
 pub(crate) const LIMITS: Limits = Limits::new(8192, 8192, 8192 * 8192);
 
 /// Open a file of `tests/fixtures`.
