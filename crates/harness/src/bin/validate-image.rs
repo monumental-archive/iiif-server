@@ -31,7 +31,7 @@ fn validate() -> io::Result<ExitCode> {
         &image,
         &[],
         &repository("tests/fixtures"),
-        |server| validator::run(server.address, None),
+        |server| validator::run(&output, server.address, None),
     ) {
         Ok(reports) => reports,
         Err(failure) => {

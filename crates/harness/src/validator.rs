@@ -7,7 +7,7 @@
 use core::net::SocketAddr;
 use std::process::Command;
 
-use crate::{output, repository, value};
+use crate::{Run, repository, value};
 
 /// The master both suites ask for: the validator's own reference image.
 /// `tests/fixtures/PROVENANCE.md` says how it was made.
@@ -119,20 +119,15 @@ random.seed(int(sys.argv.pop(1)))
 /// A suite does not run to its end. A test that fails is no error: its
 /// suite's [`Report`] says whether that was expected.
 #[inline]
-pub fn run(server: SocketAddr, seed: Option<u32>) -> Result<Vec<Report>, String> {
-    let libmagic = value(
-        &output,
-        Command::new("mise").args(["where", "conda:libmagic"]),
-    )?;
+pub fn run(run: Run<'_>, server: SocketAddr, seed: Option<u32>) -> Result<Vec<Report>, String> {
+    let libmagic = value(run, Command::new("mise").args(["where", "conda:libmagic"]))?;
     SUITES
         .into_iter()
         .map(|suite| {
             let arguments = arguments(&suite, server, seed, &libmagic);
-            let ran = output(
-                Command::new("uv")
-                    .args(arguments)
-                    .current_dir(repository("")),
-            )?;
+            let ran = run(Command::new("uv")
+                .args(arguments)
+                .current_dir(repository("")))?;
             let log = String::from_utf8_lossy(&ran.stderr).into_owned();
             Ok(Report {
                 version: suite.version,
@@ -248,6 +243,7 @@ mod tests {
     use core::net::{IpAddr, Ipv4Addr};
 
     use super::*;
+    use crate::{failed, line, printed};
 
     /// Lines of the 3.0 suite's log against a server that sends no CORS
     /// header, recorded 2026-12-22. The summary counts these lines.
@@ -361,6 +357,44 @@ Done (42 tests, 3 failures)
                 "size_up did not fail: delete its entry from the expected failures (it was there \
                  because it expects `^max` at the image's own size, where the specification \
                  scales it to the server's limits)"
+            ]
+        );
+    }
+
+    /// The 3.0 suite fails one test more than expected, and the 2.x suite
+    /// only those that are.
+    #[test]
+    fn every_version_is_run_and_reported() {
+        let reports = run(
+            &|command| {
+                let asked = line(command);
+                Ok(if asked == "mise where conda:libmagic" {
+                    printed("/magic\n")
+                } else if asked.contains("LD_LIBRARY_PATH=/magic/lib") && asked.contains("iiif/3") {
+                    failed(ONE_MORE)
+                } else {
+                    failed(VERSION_2)
+                })
+            },
+            SERVER,
+            None,
+        )
+        .expect("both suites end in their summary");
+        let found: Vec<_> = reports
+            .iter()
+            .map(|report| {
+                (
+                    report.version,
+                    report.departures.join("; "),
+                    report.log.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("3.0", "size_noup failed".to_owned(), ONE_MORE),
+                ("2.0", String::new(), VERSION_2),
             ]
         );
     }

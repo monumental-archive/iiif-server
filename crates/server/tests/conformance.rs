@@ -42,7 +42,7 @@ fn the_official_validators_find_only_the_expected_failures() {
     let mut probe = Command::new(SERVER);
     probe.args(["healthcheck", &address.to_string()]);
     let validated = health::wait(&output, &mut probe, health::LIMIT)
-        .and_then(|()| validator::run(address, Some(SEED)));
+        .and_then(|()| validator::run(&output, address, Some(SEED)));
     server.kill().expect("the server is stopped");
     server.wait().expect("the server has ended");
 
