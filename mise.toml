@@ -27,12 +27,19 @@ FUZZ_TOOLCHAIN = "nightly-2026-07-20"
 # audit:coverage-branches assert llvm-tools, lint:rust asserts clippy
 # and rustfmt. No minimum is pinned: no crate here publishes, so none
 # declares a rust-version, and everyone who builds gets the stable pin.
+#
+# The minimal profile is rustc, cargo and the standard library, plus the
+# components named here. rustup's default profile adds rust-docs, the
+# offline HTML manual: 923 MB and 66,025 of the stable toolchain's 66,183
+# files (measured 2026-12-23 on macos-arm64), which no task reads and
+# every gate row unpacked from the tool cache. It also gave the nightly a
+# clippy and a rustfmt that nothing runs: linting is the stable pin's.
 rust = [
-  { version = "1.100.1", components = "clippy,rustfmt,llvm-tools" },
+  { version = "1.100.1", profile = "minimal", components = "clippy,rustfmt,llvm-tools" },
   # rust-src is not optional on the nightly: audit:fuzz runs `--careful`,
   # which implies -Zbuild-std and rebuilds the standard library from
   # source.
-  { version = "nightly-2026-07-20", components = "rust-src,llvm-tools" },
+  { version = "nightly-2026-07-20", profile = "minimal", components = "rust-src,llvm-tools" },
 ]
 # Build input of the oci-image class, which builds the binary from the
 # `binary-crate` declaration in publish.yml, in the toolchain pinned
