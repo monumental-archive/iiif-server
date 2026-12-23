@@ -11,14 +11,13 @@
 
 extern crate alloc;
 
-use alloc::sync::Arc;
-use core::str;
+use alloc::{collections::BTreeSet, sync::Arc};
+use core::{str, time::Duration};
 use std::{
-    collections::BTreeSet,
     fs::{self, File},
     io,
     path::Path,
-    time::{Duration, UNIX_EPOCH},
+    time::UNIX_EPOCH,
 };
 
 use bytes::Bytes;

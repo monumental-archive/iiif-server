@@ -777,6 +777,11 @@ fn codec_error(err: &CodecError) -> Response<Full<Bytes>> {
 
 #[cfg(test)]
 mod tests {
+    #![expect(
+        clippy::missing_panics_doc,
+        reason = "a test's panic is its failure signal"
+    )]
+
     use tokio::sync::Semaphore;
 
     use super::worker_is_free;
