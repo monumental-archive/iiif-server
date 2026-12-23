@@ -286,12 +286,13 @@ message, never a wrong image.
   · `cargo-deny` (advisories + licenses) · digest-pinned CI images ·
   reproducible builds · SBOM per release · cosign-signed releases · `FROM
   scratch` image containing one static binary.
-- **Benchmark honesty, with numbers:** M2 benches against a libvips reference on
-  a stated corpus (pyramidal-TIFF and JP2 tile workloads) on fixed, documented
-  hardware. Gate: **p50 ≤ 1.5× libvips, p99 ≤ 2×**. Miss → Plan B evaluation
-  scoped to the failing codec only (vendored OpenJPEG for JP2, libvips wholesale
-  only as last resort). The M0 allocator bench exists so this gate measures our
-  pipeline, not musl's malloc.
+- **Benchmark honesty, with numbers:** our own figures are produced by
+  `mise run bench`: five requests on committed pyramidal-TIFF and JP2 masters,
+  timed from opening the master to the encoded response. It compares them with
+  nothing and holds them to no limit. The M2 comparison with libvips, the gate
+  it was held to and its result are a dated record,
+  [bench/libvips-gate.md](bench/libvips-gate.md). The M0 allocator bench came
+  first so that the comparison measured our pipeline, not musl's malloc.
 
 ## Maintenance policy — scope-freeze, stated loudly
 
@@ -367,8 +368,8 @@ the stillness is intentional.
 - **M1 — v3 level-2 conformance, one source format.** Full grammar, canonical
   URIs, CORS/conneg/base-redirect, error semantics. Validator green.
 - **M2 — source-format matrix.** The full matrix above; ICC via moxcms; golden
-  corpus + differential JP2 rig established; libvips bench against the stated
-  gates.
+  corpus + differential JP2 rig established; libvips bench against the
+  gate [its record](bench/libvips-gate.md) states.
 - **M3 — v2.1 endpoint.** Translation layer; all 18 features; v2 validator
   green.
 - **M4 — object_store sources.** S3-compatible custom endpoint (Hetzner) as a

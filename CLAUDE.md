@@ -177,10 +177,10 @@ and goldens are committed under `tests/fixtures/`, and
 made), and property tests over the grammar. Correctness fixes want a
 failing test first.
 
-Performance-sensitive decode paths (notably JPEG 2000 via the `j2k`
-crate) have benchmark harnesses under `tools/bench/` and
-`scripts/bench_libvips.sh`; numbers get recorded in `docs/`, raw spike
-output is gitignored.
+`mise run bench` times five image requests on committed masters
+([serve.rs](crates/core/benches/serve.rs)); no gate or cron runs it. The
+comparisons with libvips and Cantaloupe under `docs/bench/` are dated
+records. Raw spike output is gitignored.
 
 ## What is published
 
