@@ -13,7 +13,13 @@ extern crate alloc;
 
 use alloc::sync::Arc;
 use core::str;
-use std::{io, path::Path};
+use std::{
+    collections::BTreeSet,
+    fs::{self, File},
+    io,
+    path::Path,
+    time::{Duration, UNIX_EPOCH},
+};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Full};
@@ -25,6 +31,7 @@ use iiif_core::{
     codec::{Master as _, simple::SimpleMaster},
     info::Limits,
 };
+use iiif_harness::repository;
 use iiif_server::{
     app::{App, SourceRoot},
     metrics::Metrics,
@@ -37,7 +44,7 @@ use tokio::sync::Semaphore;
 ///
 /// The fixture directory is missing.
 fn fixture_root() -> io::Result<SourceRoot> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let root = repository("tests/fixtures");
     Ok(SourceRoot::Local(LocalRoot::new(&root)?))
 }
 
@@ -249,6 +256,20 @@ async fn error_semantics() {
 }
 
 #[tokio::test]
+async fn a_path_with_no_identifier_names_no_resource() {
+    let app = app().expect("the fixture root opens");
+    for (path, message) in [
+        ("/iiif/3/", "no such resource\n"),
+        ("/iiif/2/", "no such resource\n"),
+        ("/iiif/3/..", "unknown identifier\n"),
+    ] {
+        let response = get(&app, path).await.expect("a valid request");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(body_of(response).await, message, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn resident_pixel_ceiling_refusal_is_a_403_not_a_500() {
     // A master whose declared dimensions exceed the whole-decode ceiling
     // is refused, not broken: the status must say "deliberate limit"
@@ -451,6 +472,95 @@ async fn etag_and_conditional_requests() {
     .await
     .expect("a valid request");
     assert_eq!(wildcard.status(), StatusCode::NOT_MODIFIED);
+}
+
+#[tokio::test]
+async fn if_none_match_reads_a_list_of_tags() {
+    let app = app().expect("the fixture root opens");
+    for path in [
+        "/iiif/3/rgb_pyramid.tif/info.json",
+        "/iiif/3/rgb_pyramid.tif/full/64,/0/default.jpg",
+    ] {
+        let fresh = get(&app, path).await.expect("a valid request");
+        let etag = header(&fresh, "etag").expect("an etag header");
+        for (candidates, status) in [
+            ("*".to_owned(), StatusCode::NOT_MODIFIED),
+            (etag.to_owned(), StatusCode::NOT_MODIFIED),
+            (format!("W/{etag}"), StatusCode::NOT_MODIFIED),
+            (format!("\"other\", {etag}"), StatusCode::NOT_MODIFIED),
+            ("\"other\"".to_owned(), StatusCode::OK),
+        ] {
+            let response = send(
+                &app,
+                Request::get(path).header("if-none-match", &candidates),
+            )
+            .await
+            .expect("a valid request");
+            assert_eq!(response.status(), status, "{path}: {candidates}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_replaced_master_has_a_new_etag() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a_replaced_master_has_a_new_etag");
+    fs::create_dir_all(&root).expect("the scratch root is writable");
+    let shared = app().expect("the fixture root opens");
+    let app = Arc::new(App {
+        root: SourceRoot::Local(LocalRoot::new(&root).expect("the scratch root opens")),
+        ..Arc::into_inner(shared).expect("a new app has one owner")
+    });
+    let fixtures = repository("tests/fixtures");
+    let mut tags = Vec::new();
+    // The same file at a later time, then another length at that time.
+    for (fixture, modified) in [
+        ("rgb_plain.png", 1_000),
+        ("rgb_plain.png", 2_000),
+        ("rgb_plain.jpg", 2_000),
+    ] {
+        let pixels = fs::read(fixtures.join(fixture)).expect("the fixture is readable");
+        let master = root.join("master");
+        fs::write(&master, pixels).expect("the scratch root is writable");
+        File::options()
+            .write(true)
+            .open(&master)
+            .and_then(|file| file.set_modified(UNIX_EPOCH + Duration::from_secs(modified)))
+            .expect("the master's time can be set");
+        for path in [
+            "/iiif/3/master/info.json",
+            "/iiif/3/master/full/max/0/default.png",
+        ] {
+            let response = get(&app, path).await.expect("a valid request");
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            tags.push(
+                header(&response, "etag")
+                    .expect("an etag header")
+                    .to_owned(),
+            );
+        }
+    }
+    let distinct: BTreeSet<&String> = tags.iter().collect();
+    assert_eq!(distinct.len(), 6, "{tags:?}");
+}
+
+#[tokio::test]
+async fn the_gauges_split_admitted_requests_by_worker() {
+    // Four workers and a queue of four: five requests admitted, three of
+    // them decoding, leave two waiting.
+    let app = app().expect("the fixture root opens");
+    let _admitted = app.admission.acquire_many(5).await.expect("an open pool");
+    let _decoding = app
+        .decode_permits
+        .acquire_many(3)
+        .await
+        .expect("an open pool");
+    let response = get(&app, "/metrics").await.expect("a valid request");
+    let body = body_of(response).await;
+    let text = str::from_utf8(&body).expect("metrics are text");
+    assert!(
+        text.contains("\niiif_decode_in_flight 3\n") && text.contains("\niiif_decode_queued 2\n"),
+        "{text}"
+    );
 }
 
 #[tokio::test]
