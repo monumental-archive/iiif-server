@@ -34,13 +34,13 @@ fn a_crop_is_decoded_at_the_deepest_level_with_enough_detail() {
     };
     for (needed, size) in [
         (1.0_f64, (256, 128)),
-        (1.99, (256, 128)),
-        (2.0, (128, 64)),
-        (3.99, (128, 64)),
-        (4.0, (64, 32)),
-        (8.0, (32, 16)),
+        (1.99_f64, (256, 128)),
+        (2.0_f64, (128, 64)),
+        (3.99_f64, (128, 64)),
+        (4.0_f64, (64, 32)),
+        (8.0_f64, (32, 16)),
         // The codestream has no fifth level.
-        (1000.0, (32, 16)),
+        (1_000.0_f64, (32, 16)),
     ] {
         let raster = master.decode_crop(crop, needed).expect("the crop decodes");
         assert_eq!((raster.width(), raster.height()), size, "needed {needed}");
@@ -80,10 +80,7 @@ fn a_two_component_master_is_unsupported() {
         Jp2Master::new(encoded.codestream)
             .map(|master| master.dimensions())
             .map_err(|err| err.to_string()),
-        Err(
-            "unsupported master: 2-component JP2 is not yet in the supported matrix"
-                .to_owned()
-        )
+        Err("unsupported master: 2-component JP2 is not yet in the supported matrix".to_owned())
     );
 }
 

@@ -12,7 +12,7 @@ use super::*;
 
 #[test]
 fn only_a_large_master_is_advised_to_become_a_pyramid() {
-    let advice = "untiled 4000001×1 master decodes whole on every request; convert to a \
+    let advice = "untiled 4000001\u{d7}1 master decodes whole on every request; convert to a \
         pyramidal format for fast deep zoom: vips tiffsave in out.tif --tile --pyramid \
         --compression jpeg";
     for (width, expected) in [

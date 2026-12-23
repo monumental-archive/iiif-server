@@ -27,7 +27,7 @@ use iiif_core::{
 use image_webp::WebPDecoder;
 use j2k::{J2kDecoder, PixelFormat};
 use tiff::{ColorType, TiffResult, decoder::Decoder};
-use zune_jpeg::{JpegDecoder, zune_core::bytestream::ZCursor};
+use zune_jpeg::JpegDecoder;
 
 use crate::{
     pattern::{assert_every_pixel, expected_pixel, pixel_at},
@@ -230,10 +230,8 @@ fn a_gray_raster_stays_gray_in_every_opaque_format() {
     assert_eq!(*frame.buffer, [9, 9, 9, 255, 200, 200, 200, 255]);
 
     let jpeg = encode(&gray, Format::Jpg).expect("the raster encodes");
-    let mut jpeg_decoder = JpegDecoder::new(ZCursor::new(&jpeg));
-    jpeg_decoder
-        .decode_headers()
-        .expect("the answer is a JPEG");
+    let mut jpeg_decoder = JpegDecoder::new(io::Cursor::new(&jpeg));
+    jpeg_decoder.decode_headers().expect("the answer is a JPEG");
     assert_eq!(jpeg_decoder.info().map(|info| info.components), Some(1));
 
     let pdf = encode(&gray, Format::Pdf).expect("the raster encodes");
@@ -242,8 +240,8 @@ fn a_gray_raster_stays_gray_in_every_opaque_format() {
 
 #[test]
 fn a_side_past_sixteen_bits_is_refused_by_the_formats_that_store_it_in_them() {
-    for (width, height) in [(65_536, 1), (1, 65_536)] {
-        let raster = Raster::new(width, height, Layout::Gray8, vec![0; 65_536]);
+    for (width, height) in [(0x0001_0000, 1), (1, 0x0001_0000)] {
+        let raster = Raster::new(width, height, Layout::Gray8, vec![0; 0x0001_0000]);
         for (format, name) in [
             (Format::Jpg, "jpg"),
             (Format::Gif, "gif"),
@@ -259,7 +257,7 @@ fn a_side_past_sixteen_bits_is_refused_by_the_formats_that_store_it_in_them() {
             );
         }
     }
-    let widest = Raster::new(65_535, 1, Layout::Gray8, vec![0; 65_535]);
+    let widest = Raster::new(0xFFFF, 1, Layout::Gray8, vec![0; 0xFFFF]);
     for format in [Format::Jpg, Format::Gif, Format::Pdf] {
         assert!(encode(&widest, format).is_ok(), "{format:?}");
     }
