@@ -577,6 +577,7 @@ impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
     /// about.
     #[inline]
     fn advisories(&self) -> Vec<String> {
+        // mutants:equivalent replace <impl Master for TiffPyramid<R>>::advisories -> Vec<String> with vec![]: another spelling of the same empty list
         Vec::new()
     }
 

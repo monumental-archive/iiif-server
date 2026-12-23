@@ -16,17 +16,20 @@ pub mod pattern;
 pub mod png_image;
 #[path = "support/serving.rs"]
 pub mod serving;
+#[path = "support/tiled_tiff.rs"]
+pub mod tiled_tiff;
 
 use core::error::Error;
 use std::io;
 
 use iiif_core::{codec::open_master, eval::evaluate, grammar::ImageRequest, pipeline};
-use tiff::{TiffResult, encoder::TiffEncoder, tags::Tag};
+use tiff::tags::{PhotometricInterpretation, PlanarConfiguration};
 
 use crate::{
     pattern::{assert_every_pixel, expected_pixel, pixel_at},
     png_image::decode_png,
     serving::{LIMITS, fixture, serve},
+    tiled_tiff::{TiledImage, tiled_tiff},
 };
 
 /// A crop of a master, served as PNG and decoded.
@@ -170,44 +173,18 @@ fn declared_dimension_bomb_is_rejected_before_allocating() {
     assert!(message.contains("pyramidal"), "advice missing: {message}");
 }
 
-/// A one-tile RGB TIFF, 16×16, with its samples stored as separate
-/// planes: three tiles of one channel each.
-///
-/// # Errors
-///
-/// The encoder refuses a value it is given.
-fn planar_rgb_tiff() -> TiffResult<Vec<u8>> {
-    let mut file = io::Cursor::new(Vec::new());
-    let mut encoder = TiffEncoder::new(&mut file)?;
-    let mut directory = encoder.image_directory()?;
-    let mut planes = Vec::new();
-    for value in [10_u8, 20, 30] {
-        let offset = directory.write_data(&[value; 256][..])?;
-        planes.push(u32::try_from(offset)?);
-    }
-    for (tag, value) in [
-        (Tag::ImageWidth, 16_u16),
-        (Tag::ImageLength, 16),
-        (Tag::Compression, 1),
-        (Tag::PhotometricInterpretation, 2),
-        (Tag::SamplesPerPixel, 3),
-        (Tag::PlanarConfiguration, 2),
-        (Tag::TileWidth, 16),
-        (Tag::TileLength, 16),
-    ] {
-        directory.write_tag(tag, value)?;
-    }
-    directory.write_tag(Tag::BitsPerSample, &[8_u16; 3][..])?;
-    directory.write_tag(Tag::TileOffsets, planes.as_slice())?;
-    directory.write_tag(Tag::TileByteCounts, &[256_u32; 3][..])?;
-    directory.finish()?;
-    Ok(file.into_inner())
-}
-
 #[test]
 fn a_tile_shorter_than_its_layout_is_refused() {
     // One plane is a third of the samples an RGB tile needs.
-    let file = planar_rgb_tiff().expect("the TIFF encodes");
+    let file = tiled_tiff(&[TiledImage {
+        size: (16, 16),
+        tile: (16, 16),
+        color: PhotometricInterpretation::RGB,
+        samples: 3,
+        planes: PlanarConfiguration::Planar,
+        tiles: [10, 20, 30].map(|value| vec![value; 256]).to_vec(),
+    }])
+    .expect("the TIFF encodes");
     let mut master = open_master(io::Cursor::new(file)).expect("the master opens");
     let request = ImageRequest::parse("full/max/0/default.png").expect("the request parses");
     let plan = evaluate(&request, 16, 16, LIMITS).expect("the request evaluates");

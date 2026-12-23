@@ -34,6 +34,34 @@ fn edge_within_refuses_empty_and_outside_runs() {
 }
 
 #[test]
+fn the_whole_decode_ceiling_admits_its_own_size() {
+    let ceiling = u32::try_from(MAX_RESIDENT_PIXELS).expect("the ceiling fits one side");
+    assert_eq!(
+        guard_resident_pixels(1, ceiling).map_err(|err| err.to_string()),
+        Ok(())
+    );
+    assert_eq!(
+        guard_resident_pixels(1, ceiling.saturating_add(1)).map_err(|err| err.to_string()),
+        Err(
+            "limit exceeded: 1\u{d7}268435457 exceeds the whole-decode ceiling of \
+            268435456 pixels; masters this large must be pyramidal: vips \
+            tiffsave in out.tif --tile --pyramid --compression jpeg"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_pyramid_debugs_as_its_levels_and_not_its_file() {
+    let tiff = TiffPyramid::open(Cursor::new(PYRAMID)).expect("the pyramid opens");
+    let (base, reduced) = (tiff.base, &tiff.reduced);
+    assert_eq!(
+        format!("{tiff:?}"),
+        format!("TiffPyramid {{ base: {base:?}, reduced: {reduced:?}, current_ifd: 2, .. }}")
+    );
+}
+
+#[test]
 fn a_level_with_empty_tiles_is_corrupt() {
     for (tile_width, tile_height) in [(0, 256), (256, 0)] {
         let mut tiff = TiffPyramid::open(Cursor::new(PYRAMID)).expect("the pyramid opens");
