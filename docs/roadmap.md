@@ -15,8 +15,9 @@ level-2 compliance tables plus the entire optional feature surface,
 object-store sources, HTTP caching semantics, the completionist output
 sweep, and hardening. Three parts of M2 are not built: some formats of
 the source-format matrix ([#328]), ICC colour management ([#45]), and the
-third implementation of the differential JP2 rig ([#46]). One part of M4
-is not: the source-metadata cache ([#3]). The official validators gate
+third implementation of the differential JP2 rig ([#46]). Two parts of M4
+are not: the source-metadata cache ([#3]), and GCS and Azure ([#391]). The
+official validators gate
 every pull request and run again every week against the published
 container image.
 
@@ -32,9 +33,10 @@ which also holds what the project's own scheduled checks report.
 
 **The rest of the design.** The source formats the design lists and the
 server refuses ([#328]), ICC colour management ([#45]), and a third
-decoder in the JP2 comparison ([#46]). Two items are still to be decided:
-what to cache or read by range from an object store ([#3]), and whether
-settings can come from the environment ([#382]).
+decoder in the JP2 comparison ([#46]). Five items are still to be decided:
+what to cache or read by range from an object store ([#3]), settings from
+the environment ([#382]), GCS and Azure ([#391]), more than one root
+([#392]), and two pieces of `check` advice ([#393]).
 
 **Correctness of what is served.** A master's levels stated once ([#378]),
 bitonal output at an angle ([#350]), response headers and entity tags
@@ -137,3 +139,6 @@ to move. If the two ever disagree, the design spec wins.
 [#382]: https://github.com/monumental-archive/iiif-server/issues/382
 [#383]: https://github.com/monumental-archive/iiif-server/issues/383
 [#390]: https://github.com/monumental-archive/iiif-server/issues/390
+[#391]: https://github.com/monumental-archive/iiif-server/issues/391
+[#392]: https://github.com/monumental-archive/iiif-server/issues/392
+[#393]: https://github.com/monumental-archive/iiif-server/issues/393

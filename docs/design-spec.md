@@ -144,8 +144,8 @@ by deployment.
 - **Sources: `object_store`** (Apache Arrow project) — DECIDED, coverage over
   purity. It reads S3-compatible endpoints, custom endpoint URLs included; the
   tests run it against an S3 server inside the test process. The local
-  filesystem is read with the standard library. Native clients for GCS and Azure
-  are not built. We consume one call, `get`, so its 0.x breaking majors are
+  filesystem is read with the standard library. GCS and Azure are
+  not built ([#391]). We consume one call, `get`, so its 0.x breaking majors are
   mechanical renames absorbed at bump time; in exchange it owns the credential
   swamp (access keys, IMDS, IRSA). A hand-rolled S3 client was evaluated and
   rejected.
@@ -258,9 +258,9 @@ audit.
   s3://bucket/prefix --endpoint https://…` just works. Every setting is a flag;
   overriding one from the environment is not built ([#382]). The environment
   gives only the object-store client its credentials and region, and the log its
-  filter (`RUST_LOG`). The server takes one root. A **prefix→root map whose
-  default size is one** is not built. Anti-pattern on record: Cantaloupe's
-  ~200-key properties file.
+  filter (`RUST_LOG`). One server serves one root; a **prefix→root map whose
+  default size is one** is not built ([#392]). Anti-pattern on record:
+  Cantaloupe's ~200-key properties file.
 - **ETag definition (M5):** hash of (source identity + source version [store
   ETag or mtime+size], canonical request URI, binary version). Cheap, correct,
   no state.
@@ -270,9 +270,9 @@ audit.
   advises on a large plain JPEG or PNG, which decodes whole, and on a large JP2
   with a single resolution level. Rejecting old-style JPEG-in-TIFF (tag 6, a
   pre-1995 format) is not built ([#328]): it passes `check` and fails when an
-  image is asked for. Advice on a tiled TIFF without a pyramid, and on HTJ2K
-  transcoding, is not built. Converts the incumbent's #1 support burden into
-  setup-time advice. Operator tooling, not spec surface.
+  image is asked for. Advice on a tiled TIFF without a pyramid, and on
+  transcoding to HTJ2K, is not built ([#393]). Converts the incumbent's #1
+  support burden into setup-time advice. Operator tooling, not spec surface.
 
 ## Source-format matrix (M2 acceptance criteria)
 
@@ -418,9 +418,9 @@ the stillness is intentional.
 - **M3 — v2.1 endpoint.** Translation layer; all 18 features; v2 validator
   green.
 - **M4 — object_store sources.** S3-compatible custom endpoint (Hetzner) as a
-  first-class test; GCS/Azure by construction; metadata cache tuned with M0
-  spike data (not built, [#3]). (The seam already exists — this milestone adds
-  backends, not architecture.)
+  first-class test; GCS/Azure by construction (not built, [#391]); metadata
+  cache tuned with M0 spike data (not built, [#3]). (The seam already exists —
+  this milestone adds backends, not architecture.)
 - **M5 — HTTP caching correctness.** ETags (definition above), conditionals,
   immutability — headers, not machinery.
 - **M6 — completionist sweep.** Arbitrary rotation;
@@ -483,3 +483,6 @@ rest on these versions: `j2k`/`j2k-native` 0.7.5 · `hayro-jpeg2000` 0.4.0 ·
 [#372]: https://github.com/monumental-archive/iiif-server/issues/372
 [#382]: https://github.com/monumental-archive/iiif-server/issues/382
 [#383]: https://github.com/monumental-archive/iiif-server/issues/383
+[#391]: https://github.com/monumental-archive/iiif-server/issues/391
+[#392]: https://github.com/monumental-archive/iiif-server/issues/392
+[#393]: https://github.com/monumental-archive/iiif-server/issues/393
