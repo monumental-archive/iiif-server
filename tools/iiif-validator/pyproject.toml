@@ -1,13 +1,15 @@
 # The official IIIF validator, from the source its project publishes: the
-# PyPI package dates from 2019. `uv.lock` beside this file pins the commit
-# and every dependency by hash.
+# PyPI package dates from 2019. This file names the branch to follow;
+# `uv.lock` beside it pins the commit, and every other package by hash.
+# `uv lock --upgrade` moves them.
 [project]
 name = "iiif-validator-locked"
 version = "0"
 requires-python = ">=3.15"
-dependencies = [
-  "iiif-validator @ git+https://github.com/IIIF/image-validator@f05e365a1cb28f8707cbd50466a86d8f611d1ab8",
-]
+dependencies = ["iiif-validator"]
+
+[tool.uv.sources]
+iiif-validator = { git = "https://github.com/IIIF/image-validator", branch = "main" }
 
 [tool.uv]
 package = false
