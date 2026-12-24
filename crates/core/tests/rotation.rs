@@ -21,8 +21,12 @@ pub mod png_image;
 pub mod serving;
 
 use core::error::Error;
-use std::io::{self, BufRead, BufReader, Seek};
+use std::{
+    collections::BTreeSet,
+    io::{self, BufRead, BufReader, Seek},
+};
 
+use iiif_core::image::{AlphaRaster, Layout};
 use png::{ColorType, DecodingError};
 use zune_jpeg::JpegDecoder;
 
@@ -227,4 +231,37 @@ fn gray_rotation_carries_alpha() {
     assert_eq!(image.size(), (350, 350));
     let center = image.pixel(175, 175).expect("inside the canvas");
     assert_eq!(center.last(), Some(&255), "center alpha");
+}
+
+#[test]
+fn a_bitonal_image_at_an_angle_is_black_and_white() {
+    let image = Image::served("0,0,256,256/max/33/bitonal.png").expect("the rotation is served");
+    assert_eq!(image.color, ColorType::GrayscaleAlpha);
+    let inside: BTreeSet<_> = image
+        .rows
+        .iter()
+        .flatten()
+        .filter(|pixel| pixel.last() == Some(&255))
+        .filter_map(|pixel| pixel.first().copied())
+        .collect();
+    assert_eq!(inside, BTreeSet::from([0, 255]));
+}
+
+#[test]
+fn a_gray_image_at_an_angle_is_the_gray_of_the_turned_image() {
+    let turned = Image::served("0,0,256,256/max/33/default.png").expect("the rotation is served");
+    // 256×256 at 33°: each side is 354.13, rounded up.
+    assert_eq!(turned.size(), (355, 355));
+    let expected = AlphaRaster::new(355, 355, Layout::Rgb8, turned.rows.concat().concat())
+        .expect("every pixel has its alpha")
+        .into_gray();
+    let gray = Image::served("0,0,256,256/max/33/gray.png").expect("the rotation is served");
+    gray.assert_same_pixels(&Image {
+        color: ColorType::GrayscaleAlpha,
+        rows: expected
+            .data()
+            .chunks_exact(355 * 2)
+            .map(|row| row.chunks_exact(2).map(<[u8]>::to_vec).collect())
+            .collect(),
+    });
 }

@@ -10,7 +10,7 @@
 )]
 
 use super::*;
-use crate::{encode::encode, grammar::Format};
+use crate::{encode::encode, grammar::Format, image::Picture};
 
 /// The committed JP2 master: 1024×768 RGB in 512 px tiles, at four
 /// resolution levels.
@@ -49,8 +49,8 @@ fn a_crop_is_decoded_at_the_deepest_level_with_enough_detail() {
 
 #[test]
 fn a_gray_master_decodes_to_gray() {
-    let gray = Raster::new(2, 1, Layout::Gray8, vec![9, 200]);
-    let bytes = encode(&gray, Format::Jp2).expect("the raster encodes");
+    let gray = Raster::new(2, 1, Layout::Gray8, vec![9, 200]).expect("the raster is whole");
+    let bytes = encode(&Picture::Opaque(gray.clone()), Format::Jp2).expect("the raster encodes");
     let mut master = Jp2Master::new(bytes).expect("the master opens");
     let whole = CropRect {
         x: 0,

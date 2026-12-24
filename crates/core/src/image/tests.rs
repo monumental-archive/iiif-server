@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! What only this crate can reach: the checks in [`Raster::blit`], whose
-//! [`CopyRect`] cannot be built outside it, the buffer sizes, and the
-//! transforms of rasters no master yields.
+//! [`CopyRect`] cannot be built outside it, and the buffer sizes. And the
+//! checked constructors, and each transform on rasters small enough to
+//! write out.
 
 #![expect(
     clippy::missing_panics_doc,
@@ -20,18 +21,30 @@ const RIGHT: CopyRect = CopyRect {
     height: 1,
 };
 
+/// A whole raster, written out.
+#[track_caller]
+fn raster(width: u32, height: u32, layout: Layout, data: Vec<u8>) -> Raster {
+    Raster::new(width, height, layout, data).expect("the samples fill the raster")
+}
+
+/// A whole raster with alpha, written out.
+#[track_caller]
+fn alpha_raster(width: u32, height: u32, layout: Layout, data: Vec<u8>) -> AlphaRaster {
+    AlphaRaster::new(width, height, layout, data).expect("the samples fill the raster")
+}
+
 #[test]
 fn blit_copies_between_rasters_of_one_layout() {
-    let src = Raster::new(2, 1, Layout::Rgb8, vec![1, 2, 3, 4, 5, 6]);
-    let mut dst = Raster::new(2, 1, Layout::Rgb8, vec![0; 6]);
+    let src = raster(2, 1, Layout::Rgb8, vec![1, 2, 3, 4, 5, 6]);
+    let mut dst = raster(2, 1, Layout::Rgb8, vec![0; 6]);
     assert_eq!(dst.blit(&src, RIGHT, 0, 0), Ok(()));
     assert_eq!(dst.data(), [4, 5, 6, 0, 0, 0]);
 }
 
 #[test]
 fn blit_refuses_another_layout() {
-    let src = Raster::new(2, 1, Layout::Rgb8, vec![1, 2, 3, 4, 5, 6]);
-    let mut dst = Raster::new(2, 1, Layout::Gray8, vec![7, 8]);
+    let src = raster(2, 1, Layout::Rgb8, vec![1, 2, 3, 4, 5, 6]);
+    let mut dst = raster(2, 1, Layout::Gray8, vec![7, 8]);
     assert_eq!(
         dst.blit(&src, RIGHT, 0, 0),
         Err(RasterError(
@@ -43,7 +56,7 @@ fn blit_refuses_another_layout() {
 
 #[test]
 fn blit_refuses_a_rectangle_past_any_edge() {
-    let src = Raster::new(2, 2, Layout::Gray8, vec![1, 2, 3, 4]);
+    let src = raster(2, 2, Layout::Gray8, vec![1, 2, 3, 4]);
     let whole = CopyRect {
         src_x: 0,
         src_y: 0,
@@ -58,7 +71,7 @@ fn blit_refuses_a_rectangle_past_any_edge() {
         (whole, 0, 2),
         (whole, u32::MAX, 0),
     ] {
-        let mut dst = Raster::new(3, 3, Layout::Gray8, vec![0; 9]);
+        let mut dst = raster(3, 3, Layout::Gray8, vec![0; 9]);
         assert_eq!(
             dst.blit(&src, rect, dst_x, dst_y),
             Err(RasterError("blit rectangle out of bounds".to_owned())),
@@ -70,8 +83,8 @@ fn blit_refuses_a_rectangle_past_any_edge() {
 
 #[test]
 fn blit_fills_up_to_the_far_corner() {
-    let src = Raster::new(2, 2, Layout::Gray8, vec![1, 2, 3, 4]);
-    let mut dst = Raster::new(3, 3, Layout::Gray8, vec![0; 9]);
+    let src = raster(2, 2, Layout::Gray8, vec![1, 2, 3, 4]);
+    let mut dst = raster(3, 3, Layout::Gray8, vec![0; 9]);
     let whole = CopyRect {
         src_x: 0,
         src_y: 0,
@@ -84,8 +97,8 @@ fn blit_fills_up_to_the_far_corner() {
 
 #[test]
 fn blit_of_an_empty_rectangle_copies_nothing() {
-    let src = Raster::new(0, 1, Layout::Rgb8, Vec::new());
-    let mut dst = Raster::new(1, 1, Layout::Rgb8, vec![7, 8, 9]);
+    let src = raster(0, 1, Layout::Rgb8, Vec::new());
+    let mut dst = raster(1, 1, Layout::Rgb8, vec![7, 8, 9]);
     for (width, height) in [(0, 1), (0, 0)] {
         let rect = CopyRect {
             src_x: 0,
@@ -96,20 +109,9 @@ fn blit_of_an_empty_rectangle_copies_nothing() {
         assert_eq!(dst.blit(&src, rect, 0, 0), Ok(()));
     }
     let no_rows = CopyRect { height: 0, ..RIGHT };
-    let wide = Raster::new(2, 1, Layout::Rgb8, vec![1, 2, 3, 4, 5, 6]);
+    let wide = raster(2, 1, Layout::Rgb8, vec![1, 2, 3, 4, 5, 6]);
     assert_eq!(dst.blit(&wide, no_rows, 0, 0), Ok(()));
     assert_eq!(dst.data(), [7, 8, 9]);
-}
-
-#[test]
-fn blit_refuses_a_raster_with_missing_rows() {
-    let mut whole = Raster::new(2, 1, Layout::Gray8, vec![1, 2]);
-    let mut missing = Raster::new(2, 1, Layout::Gray8, vec![1]);
-    let refusal = Err(RasterError(
-        "raster holds fewer rows than it declares".to_owned(),
-    ));
-    assert_eq!(whole.blit(&missing, RIGHT, 0, 0), refusal);
-    assert_eq!(missing.blit(&whole, RIGHT, 0, 0), refusal);
 }
 
 #[test]
@@ -117,21 +119,6 @@ fn raster_error_names_itself_and_its_cause() {
     assert_eq!(
         RasterError("allocation size overflow".to_owned()).to_string(),
         "raster error: allocation size overflow"
-    );
-}
-
-#[test]
-fn only_the_alpha_layouts_have_alpha() {
-    let with_alpha = [Layout::Gray8, Layout::GrayA8, Layout::Rgb8, Layout::Rgba8]
-        .map(|layout| (layout, layout.has_alpha()));
-    assert_eq!(
-        with_alpha,
-        [
-            (Layout::Gray8, false),
-            (Layout::GrayA8, true),
-            (Layout::Rgb8, false),
-            (Layout::Rgba8, true),
-        ]
     );
 }
 
@@ -145,15 +132,50 @@ fn pixel_count_holds_the_largest_image() {
 fn buffer_len_counts_every_sample_or_refuses() {
     assert_eq!(Layout::Rgb8.buffer_len(5, 7), Ok(105));
     assert_eq!(
-        Layout::Rgba8.buffer_len(u32::MAX, u32::MAX),
+        Layout::Rgb8.buffer_len(u32::MAX, u32::MAX),
         Err(RasterError("allocation size overflow".to_owned()))
+    );
+}
+
+#[test]
+fn a_buffer_of_the_wrong_length_is_refused() {
+    let refusal = |expected: usize, samples: usize| {
+        RasterError(format!("2×1 pixels are {expected} samples, not {samples}"))
+    };
+    // A row one sample short, and a row one sample long.
+    for (layout, whole, wrong) in [(Layout::Gray8, 2, [1, 3]), (Layout::Rgb8, 6, [5, 7])] {
+        for samples in wrong {
+            assert_eq!(
+                Raster::new(2, 1, layout, vec![0; samples]),
+                Err(refusal(whole, samples))
+            );
+        }
+    }
+    for (layout, whole, wrong) in [(Layout::Gray8, 4, [3, 5]), (Layout::Rgb8, 8, [7, 9])] {
+        for samples in wrong {
+            assert_eq!(
+                AlphaRaster::new(2, 1, layout, vec![0; samples]),
+                Err(refusal(whole, samples))
+            );
+        }
+    }
+}
+
+#[test]
+fn mirror_reverses_each_row_and_keeps_each_pixel_whole() {
+    let gray = raster(2, 2, Layout::Gray8, vec![1, 2, 3, 4]);
+    assert_eq!(gray.mirror(), raster(2, 2, Layout::Gray8, vec![2, 1, 4, 3]));
+    let rgb = raster(2, 1, Layout::Rgb8, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(
+        rgb.mirror(),
+        raster(2, 1, Layout::Rgb8, vec![4, 5, 6, 1, 2, 3])
     );
 }
 
 #[test]
 fn quarter_turn_keeps_each_pixel_whole_in_every_layout() {
     // Two columns, three rows; pixel `n` is `n` repeated, then its channel.
-    for layout in [Layout::Gray8, Layout::GrayA8, Layout::Rgb8, Layout::Rgba8] {
+    for layout in [Layout::Gray8, Layout::Rgb8] {
         let pixels = |order: [u8; 6]| -> Vec<u8> {
             order
                 .into_iter()
@@ -164,17 +186,10 @@ fn quarter_turn_keeps_each_pixel_whole_in_every_layout() {
                 })
                 .collect()
         };
-        let source = Raster::new(2, 3, layout, pixels([0, 1, 2, 3, 4, 5]));
-        let turned = Raster::new(3, 2, layout, pixels([4, 2, 0, 5, 3, 1]));
+        let source = raster(2, 3, layout, pixels([0, 1, 2, 3, 4, 5]));
+        let turned = raster(3, 2, layout, pixels([4, 2, 0, 5, 3, 1]));
         assert_eq!(source.rotate_quarters(1), turned);
     }
-}
-
-#[test]
-fn quarter_turn_ignores_samples_past_the_declared_rows() {
-    let source = Raster::new(2, 2, Layout::Gray8, vec![1, 2, 3, 4, 5]);
-    let turned = Raster::new(2, 2, Layout::Gray8, vec![3, 1, 4, 2]);
-    assert_eq!(source.rotate_quarters(1), turned);
 }
 
 #[test]
@@ -191,47 +206,63 @@ fn gray_is_bt601_luma_and_keeps_alpha() {
     let rgb = colours.iter().flat_map(|&(colour, _)| colour).collect();
     let gray = colours.iter().map(|&(_, luma)| luma).collect();
     assert_eq!(
-        Raster::new(6, 1, Layout::Rgb8, rgb).into_gray(),
-        Raster::new(6, 1, Layout::Gray8, gray)
+        raster(6, 1, Layout::Rgb8, rgb).into_gray(),
+        raster(6, 1, Layout::Gray8, gray)
     );
     assert_eq!(
-        Raster::new(1, 1, Layout::Rgba8, vec![255, 0, 0, 9]).into_gray(),
-        Raster::new(1, 1, Layout::GrayA8, vec![76, 9])
+        alpha_raster(1, 1, Layout::Rgb8, vec![255, 0, 0, 9]).into_gray(),
+        alpha_raster(1, 1, Layout::Gray8, vec![76, 9])
     );
 }
 
 #[test]
 fn bitonal_keeps_alpha() {
-    let source = Raster::new(2, 1, Layout::GrayA8, vec![127, 9, 128, 200]);
-    let bitonal = Raster::new(2, 1, Layout::GrayA8, vec![0, 9, 255, 200]);
+    let source = alpha_raster(2, 1, Layout::Gray8, vec![127, 9, 128, 200]);
+    let bitonal = alpha_raster(2, 1, Layout::Gray8, vec![0, 9, 255, 200]);
     assert_eq!(source.into_bitonal(), bitonal);
 }
 
 #[test]
+fn bitonal_is_the_gray_at_its_threshold() {
+    // Luma 29 and 150.
+    let source = raster(2, 1, Layout::Rgb8, vec![0, 0, 255, 0, 255, 0]);
+    assert_eq!(
+        source.into_bitonal(),
+        raster(2, 1, Layout::Gray8, vec![0, 255])
+    );
+}
+
+#[test]
 fn arbitrary_rotation_makes_the_inside_opaque() {
-    // A 1×1 canvas is one sample at the source's only pixel. The source's
-    // own alpha is dropped.
-    for (layout, samples, turned_layout, turned) in [
-        (Layout::Gray8, vec![9], Layout::GrayA8, vec![9, 255]),
-        (Layout::GrayA8, vec![9, 4], Layout::GrayA8, vec![9, 255]),
-        (
-            Layout::Rgb8,
-            vec![9, 8, 7],
-            Layout::Rgba8,
-            vec![9, 8, 7, 255],
-        ),
-        (
-            Layout::Rgba8,
-            vec![9, 8, 7, 4],
-            Layout::Rgba8,
-            vec![9, 8, 7, 255],
-        ),
+    // A 1×1 canvas is one sample at the source's only pixel.
+    for (layout, samples, turned) in [
+        (Layout::Gray8, vec![9], vec![9, 255]),
+        (Layout::Rgb8, vec![9, 8, 7], vec![9, 8, 7, 255]),
     ] {
         assert_eq!(
-            Raster::new(1, 1, layout, samples).rotate_arbitrary(0.0),
-            Ok(Raster::new(1, 1, turned_layout, turned))
+            raster(1, 1, layout, samples).rotate_arbitrary(0.0),
+            Ok(alpha_raster(1, 1, layout, turned))
         );
     }
+}
+
+#[test]
+fn arbitrary_rotation_of_no_pixels_is_transparent() {
+    // The canvas is never smaller than a pixel.
+    assert_eq!(
+        raster(0, 0, Layout::Gray8, Vec::new()).rotate_arbitrary(0.0),
+        Ok(alpha_raster(1, 1, Layout::Gray8, vec![0, 0]))
+    );
+}
+
+#[test]
+fn arbitrary_rotation_refuses_a_canvas_too_large_to_allocate() {
+    // No columns, so no samples, but at 45° its height spans both sides of
+    // the canvas.
+    assert_eq!(
+        raster(0, u32::MAX, Layout::Rgb8, Vec::new()).rotate_arbitrary(45.0),
+        Err(RasterError("allocation size overflow".to_owned()))
+    );
 }
 
 #[test]
@@ -245,22 +276,22 @@ fn arbitrary_rotation_covers_a_sample_on_the_frames_edge() {
     let [first, second, middle, fourth, fifth] =
         [[10, 255], [20, 255], [30, 255], [40, 255], [50, 255]];
 
-    let lying = Raster::new(5, 1, Layout::Gray8, line.clone());
+    let lying = raster(5, 1, Layout::Gray8, line.clone());
     let lying_turned = [
         [outside, outside, middle, fourth, fifth],
         [first, second, middle, outside, outside],
     ];
     assert_eq!(
         lying.rotate_arbitrary(360.0),
-        Ok(Raster::new(
+        Ok(alpha_raster(
             5,
             2,
-            Layout::GrayA8,
+            Layout::Gray8,
             lying_turned.concat().concat()
         ))
     );
 
-    let standing = Raster::new(1, 5, Layout::Gray8, line);
+    let standing = raster(1, 5, Layout::Gray8, line);
     let standing_turned = [
         [first, outside],
         [second, outside],
@@ -270,21 +301,11 @@ fn arbitrary_rotation_covers_a_sample_on_the_frames_edge() {
     ];
     assert_eq!(
         standing.rotate_arbitrary(360.0),
-        Ok(Raster::new(
+        Ok(alpha_raster(
             2,
             5,
-            Layout::GrayA8,
+            Layout::Gray8,
             standing_turned.concat().concat()
-        ))
-    );
-}
-
-#[test]
-fn arbitrary_rotation_refuses_a_raster_with_missing_pixels() {
-    assert_eq!(
-        Raster::new(2, 2, Layout::Gray8, vec![1, 2, 3]).rotate_arbitrary(0.0),
-        Err(RasterError(
-            "raster holds fewer pixels than it declares".to_owned()
         ))
     );
 }

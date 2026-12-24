@@ -17,7 +17,7 @@ use zune_jpeg::{
 
 use crate::{
     eval::CropRect,
-    image::{CopyRect, Layout, Raster, pixel_count},
+    image::{AlphaRaster, CopyRect, Layout, Raster, pixel_count},
     info::{ImageDescription, SizeEntry},
 };
 
@@ -62,7 +62,7 @@ impl SimpleMaster {
         // first scan (DNL, ITU-T T.81 B.2.5).
         let (width, height) = jpeg_dimensions(&decoder)?;
         Ok(Self {
-            raster: Raster::new(width, height, Layout::Rgb8, pixels),
+            raster: Raster::new(width, height, Layout::Rgb8, pixels)?,
         })
     }
 
@@ -94,19 +94,25 @@ impl SimpleMaster {
             .next_frame(&mut buf)
             .map_err(|err| CodecError::Corrupt(format!("PNG decode: {err}")))?;
         buf.truncate(info.buffer_size());
-        let layout = match (info.color_type, info.bit_depth) {
-            (png::ColorType::Grayscale, png::BitDepth::Eight) => Layout::Gray8,
-            (png::ColorType::Rgb, png::BitDepth::Eight) => Layout::Rgb8,
-            (png::ColorType::Rgba, png::BitDepth::Eight) => Layout::Rgba8,
+        let (width, height) = (info.width, info.height);
+        let raster = match (info.color_type, info.bit_depth) {
+            (png::ColorType::Grayscale, png::BitDepth::Eight) => {
+                Raster::new(width, height, Layout::Gray8, buf)?
+            }
+            (png::ColorType::Rgb, png::BitDepth::Eight) => {
+                Raster::new(width, height, Layout::Rgb8, buf)?
+            }
+            // Composite over white: IIIF output formats are opaque (jpg) or
+            // would just carry the flattening anyway.
+            (png::ColorType::Rgba, png::BitDepth::Eight) => {
+                AlphaRaster::new(width, height, Layout::Rgb8, buf)?.flatten_over_white()
+            }
             (color, depth) => {
                 return Err(CodecError::Unsupported(format!(
                     "PNG {color:?}/{depth:?} is not yet in the supported matrix"
                 )));
             }
         };
-        // Composite over white: IIIF output formats are opaque (jpg) or
-        // would just carry the flattening anyway.
-        let raster = Raster::new(info.width, info.height, layout, buf).flatten_over_white();
         Ok(Self { raster })
     }
 }

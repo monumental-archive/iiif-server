@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Plan execution: level selection → region decode → resample → quality →
-//! mirror/rotate → encode. Pure compute; the caller owns threading and
+//! Plan execution: level selection → region decode → resample → mirror →
+//! rotate → quality → encode, the order of Image API 3.0 §4.6. Pure compute; the caller owns threading and
 //! backpressure.
 
 #![expect(
@@ -28,7 +28,7 @@ use crate::{
     encode::{EncodeError, encode},
     eval::Plan,
     grammar::Quality,
-    image::{Layout, Raster, RasterError},
+    image::{Layout, Picture, Raster, RasterError},
 };
 
 /// Pipeline failure, split by who caused it.
@@ -124,25 +124,28 @@ pub fn execute(source: &mut dyn Master, plan: &Plan) -> Result<Vec<u8>, Pipeline
     // 2. Resample to the output size.
     let resized = resize(decoded, plan.out_w, plan.out_h)?;
 
-    // 3. Quality.
-    let mut recoloured = match plan.quality {
-        Quality::Default | Quality::Color => resized,
-        Quality::Gray => resized.into_gray(),
-        Quality::Bitonal => resized.into_bitonal(),
+    // 3. Mirror, then rotate.
+    let mirrored = if plan.mirror {
+        resized.mirror()
+    } else {
+        resized
+    };
+    let turned = if plan.degrees % 90.0_f64 == 0.0_f64 {
+        Picture::Opaque(mirrored.rotate_quarters((plan.degrees / 90.0_f64).to_u8().unwrap_or(0)))
+    } else {
+        Picture::Alpha(mirrored.rotate_arbitrary(plan.degrees)?)
     };
 
-    // 4. Mirror, then rotate.
-    if plan.mirror {
-        recoloured.mirror();
-    }
-    let raster = if plan.degrees % 90.0_f64 == 0.0_f64 {
-        recoloured.rotate_quarters((plan.degrees / 90.0_f64).to_u8().unwrap_or(0))
-    } else {
-        recoloured.rotate_arbitrary(plan.degrees)?
+    // 4. Quality, of the turned picture: sampling between two pixels of a bitonal
+    //    one would make greys.
+    let picture = match plan.quality {
+        Quality::Default | Quality::Color => turned,
+        Quality::Gray => turned.into_gray(),
+        Quality::Bitonal => turned.into_bitonal(),
     };
 
     // 5. Encode.
-    Ok(encode(&raster, plan.format)?)
+    Ok(encode(&picture, plan.format)?)
 }
 
 /// Resample a raster to exactly `out_w` x `out_h`, Lanczos3 via
@@ -154,16 +157,15 @@ pub fn execute(source: &mut dyn Master, plan: &Plan) -> Result<Vec<u8>, Pipeline
 /// # Errors
 ///
 /// [`PipelineError::Resize`] if the resampler rejects the buffer or
-/// the target dimensions.
+/// the target dimensions, and [`PipelineError::Raster`] if what it
+/// returns is not a raster of them.
 fn resize(raster: Raster, out_w: u32, out_h: u32) -> Result<Raster, PipelineError> {
     if raster.width() == out_w && raster.height() == out_h {
         return Ok(raster);
     }
     let pixel_type = match raster.layout() {
         Layout::Gray8 => fir::PixelType::U8,
-        Layout::GrayA8 => fir::PixelType::U8x2,
         Layout::Rgb8 => fir::PixelType::U8x3,
-        Layout::Rgba8 => fir::PixelType::U8x4,
     };
     let src =
         fir::images::ImageRef::new(raster.width(), raster.height(), raster.data(), pixel_type)
@@ -175,5 +177,5 @@ fn resize(raster: Raster, out_w: u32, out_h: u32) -> Result<Raster, PipelineErro
     resizer
         .resize(&src, &mut dst, &options)
         .map_err(|err| PipelineError::Resize(err.to_string()))?;
-    Ok(Raster::new(out_w, out_h, raster.layout(), dst.into_vec()))
+    Ok(Raster::new(out_w, out_h, raster.layout(), dst.into_vec())?)
 }

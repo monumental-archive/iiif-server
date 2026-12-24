@@ -11,13 +11,10 @@ use core::{error::Error, fmt};
 
 use num_traits::cast::ToPrimitive as _;
 
-/// How a pixel's samples are laid out in a [`Raster`], one byte each.
+/// How a pixel's colour is laid out, one byte a sample.
 ///
-/// Alpha has two producers. A PNG master may carry it, and is flattened
-/// over white as it is opened. Arbitrary rotation makes its out-of-frame
-/// corners transparent, per the spec's recommendation, and only the
-/// encoders see that (PNG and WebP keep it; the opaque formats composite
-/// over white).
+/// It says nothing of alpha, which is the type's to say: a [`Raster`] has
+/// none, and an [`AlphaRaster`] has one sample of it after each colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Layout {
@@ -25,36 +22,20 @@ pub enum Layout {
     Gray8,
     /// Three channels, RGB order, 3 bytes per pixel.
     Rgb8,
-    /// Gray + alpha, 2 bytes per pixel.
-    GrayA8,
-    /// RGB + alpha, 4 bytes per pixel.
-    Rgba8,
 }
 
 impl Layout {
-    /// Samples per pixel (1, 2, 3 or 4).
+    /// Samples in one colour (1 or 3).
     #[must_use]
     #[inline]
     pub const fn channels(self) -> usize {
         match self {
             Self::Gray8 => 1,
-            Self::GrayA8 => 2,
             Self::Rgb8 => 3,
-            Self::Rgba8 => 4,
         }
     }
 
-    /// Whether the last sample of each pixel is its alpha.
-    #[must_use]
-    #[inline]
-    pub const fn has_alpha(self) -> bool {
-        match self {
-            Self::Gray8 | Self::Rgb8 => false,
-            Self::GrayA8 | Self::Rgba8 => true,
-        }
-    }
-
-    /// Bytes a run of `pixels` side by side takes.
+    /// Bytes a run of `pixels` opaque pixels side by side takes.
     #[must_use]
     #[expect(
         clippy::as_conversions,
@@ -70,18 +51,14 @@ impl Layout {
         (pixels as usize).saturating_mul(self.channels())
     }
 
-    /// Bytes a tightly packed `width` × `height` buffer takes.
+    /// Bytes a tightly packed `width` × `height` buffer of opaque pixels
+    /// takes.
     ///
     /// # Errors
     ///
-    /// Fails when the size overflows `usize` — the per-decode allocation
-    /// ceilings upstream make this unreachable in practice, but the
-    /// arithmetic stays checked.
+    /// Those of [`packed_len`].
     pub(crate) fn buffer_len(self, width: u32, height: u32) -> Result<usize, RasterError> {
-        height
-            .to_usize()
-            .and_then(|rows| rows.checked_mul(self.run_len(width)))
-            .ok_or_else(|| RasterError("allocation size overflow".to_owned()))
+        packed_len(width, height, self.channels())
     }
 }
 
@@ -91,7 +68,41 @@ pub(crate) fn pixel_count(width: u32, height: u32) -> u64 {
     u64::from(width).saturating_mul(u64::from(height))
 }
 
-/// An owned 8-bit raster, tightly packed, row-major.
+/// Bytes a tightly packed `width` × `height` buffer takes, at `channels`
+/// samples a pixel.
+///
+/// # Errors
+///
+/// Fails when the size overflows `usize` — the per-decode allocation
+/// ceilings upstream make this unreachable in practice, but the
+/// arithmetic stays checked.
+fn packed_len(width: u32, height: u32, channels: usize) -> Result<usize, RasterError> {
+    pixel_count(width, height)
+        .to_usize()
+        .and_then(|pixels| pixels.checked_mul(channels))
+        .ok_or_else(|| RasterError("allocation size overflow".to_owned()))
+}
+
+/// Hold a buffer of `samples` to `width` × `height` pixels of `channels`
+/// samples.
+///
+/// # Errors
+///
+/// Fails when the buffer is shorter or longer than that, or when that
+/// overflows `usize`.
+fn check_len(width: u32, height: u32, channels: usize, samples: usize) -> Result<(), RasterError> {
+    let expected = packed_len(width, height, channels)?;
+    if samples == expected {
+        Ok(())
+    } else {
+        Err(RasterError(format!(
+            "{width}×{height} pixels are {expected} samples, not {samples}"
+        )))
+    }
+}
+
+/// An owned, opaque 8-bit raster, tightly packed, row-major. Its buffer
+/// holds every pixel it declares and nothing else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Raster {
     /// Width in pixels.
@@ -102,6 +113,36 @@ pub struct Raster {
     layout: Layout,
     /// Row-major samples, tightly packed.
     data: Vec<u8>,
+}
+
+/// An owned 8-bit raster with an alpha sample after each pixel's colour,
+/// tightly packed, row-major. Its buffer holds every pixel it declares and
+/// nothing else.
+///
+/// It has two producers. A PNG master may carry alpha, and is flattened
+/// over white as it is opened. Arbitrary rotation leaves the corners of its
+/// canvas transparent, per the spec's recommendation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlphaRaster {
+    /// Width in pixels.
+    width: u32,
+    /// Height in pixels.
+    height: u32,
+    /// What the samples of one pixel's colour are.
+    layout: Layout,
+    /// Row-major samples, tightly packed, each colour followed by its
+    /// alpha.
+    data: Vec<u8>,
+}
+
+/// A picture once it is turned: opaque, or with transparent corners.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Picture {
+    /// Every pixel is opaque.
+    Opaque(Raster),
+    /// Each pixel has its own alpha.
+    Alpha(AlphaRaster),
 }
 
 /// Pixel-geometry or buffer-consistency failure inside the pipeline —
@@ -143,6 +184,11 @@ fn luma_of(red: u8, green: u8, blue: u8) -> u8 {
     luma.round().to_u8().unwrap_or(255)
 }
 
+/// One gray sample at the 50% threshold: black below it, white from it on.
+const fn black_or_white(gray: u8) -> u8 {
+    if gray >= 128 { 255 } else { 0 }
+}
+
 /// One channel of source-over-white compositing.
 #[expect(
     clippy::integer_division,
@@ -179,14 +225,13 @@ fn bilinear(corners: [u8; 4], fx: f64, fy: f64) -> u8 {
     value.round().to_u8().unwrap_or(255)
 }
 
-/// The `height` rows of `samples`, `width` pixels each, turned a quarter turn
+/// The rows of `samples`, `width` pixels each, turned a quarter turn
 /// clockwise: each column, read from the bottom, is a row.
-fn turned_clockwise<const CHANNELS: usize>(samples: &[u8], width: usize, height: usize) -> Vec<u8> {
+fn turned_clockwise<const CHANNELS: usize>(samples: &[u8], width: usize) -> Vec<u8> {
     let (pixels, _) = samples.as_chunks::<CHANNELS>();
     let mut turned = Vec::with_capacity(pixels.len());
     for column in 0..width {
-        let from_top = pixels.iter().skip(column).step_by(width).take(height);
-        turned.extend(from_top.rev());
+        turned.extend(pixels.iter().skip(column).step_by(width).rev());
     }
     turned.into_flattened()
 }
@@ -196,9 +241,7 @@ fn turned_clockwise<const CHANNELS: usize>(samples: &[u8], width: usize, height:
 const fn reverse_pixels(samples: &mut [u8], layout: Layout) {
     match layout {
         Layout::Gray8 => samples.reverse(),
-        Layout::GrayA8 => samples.as_chunks_mut::<2>().0.reverse(),
         Layout::Rgb8 => samples.as_chunks_mut::<3>().0.reverse(),
-        Layout::Rgba8 => samples.as_chunks_mut::<4>().0.reverse(),
     }
 }
 
@@ -222,19 +265,26 @@ pub struct CopyRect {
 }
 
 impl Raster {
-    /// A raster over samples that are already laid out.
+    /// A raster over samples that are already laid out, row-major and
+    /// tightly packed.
     ///
-    /// Nothing is checked: `data` is the caller's promise of
-    /// `width * height` pixels of `layout`, row-major and tightly packed.
-    #[must_use]
+    /// # Errors
+    ///
+    /// Fails unless `data` is exactly `width * height` pixels of `layout`.
     #[inline]
-    pub const fn new(width: u32, height: u32, layout: Layout, data: Vec<u8>) -> Self {
-        Self {
+    pub fn new(
+        width: u32,
+        height: u32,
+        layout: Layout,
+        data: Vec<u8>,
+    ) -> Result<Self, RasterError> {
+        check_len(width, height, layout.channels(), data.len())?;
+        Ok(Self {
             width,
             height,
             layout,
             data,
-        }
+        })
     }
 
     /// Width in pixels.
@@ -277,7 +327,12 @@ impl Raster {
     /// Fails when the buffer's size overflows `usize`.
     pub(crate) fn zeroed(width: u32, height: u32, layout: Layout) -> Result<Self, RasterError> {
         let samples = layout.buffer_len(width, height)?;
-        Ok(Self::new(width, height, layout, vec![0; samples]))
+        Ok(Self {
+            width,
+            height,
+            layout,
+            data: vec![0; samples],
+        })
     }
 
     /// Allocate a zeroed raster with the same pixel layout.
@@ -295,8 +350,8 @@ impl Raster {
     ///
     /// # Errors
     ///
-    /// Fails when the rectangles fall outside either raster, the pixel
-    /// layouts differ, or a raster holds fewer rows than it declares.
+    /// Fails when the rectangles fall outside either raster, or the pixel
+    /// layouts differ.
     #[inline]
     #[expect(
         clippy::as_conversions,
@@ -341,37 +396,33 @@ impl Raster {
         let copied = layout.run_len(width);
         let src_left = layout.run_len(src_x);
         let dst_left = layout.run_len(dst_x);
-        let mut src_rows = src
+        let src_rows = src
             .data
             .chunks_exact(layout.run_len(src.width))
-            .skip(src_y as usize);
-        let mut dst_rows = self
+            .skip(src_y as usize)
+            .take(height as usize);
+        let dst_rows = self
             .data
             .chunks_exact_mut(layout.run_len(self.width))
             .skip(dst_y as usize);
-        for _ in 0..height {
-            let from = src_rows
-                .next()
-                .and_then(|row| row.get(src_left..)?.get(..copied));
-            let to = dst_rows
-                .next()
-                .and_then(|row| row.get_mut(dst_left..)?.get_mut(..copied));
-            let (Some(from_run), Some(to_run)) = (from, to) else {
-                return Err(RasterError(
-                    "raster holds fewer rows than it declares".to_owned(),
-                ));
-            };
-            to_run.copy_from_slice(from_run);
+        for (dst_row, src_row) in dst_rows.zip(src_rows) {
+            let (_, dst_tail) = dst_row.split_at_mut(dst_left);
+            let (_, src_tail) = src_row.split_at(src_left);
+            let (dst_run, _) = dst_tail.split_at_mut(copied);
+            let (src_run, _) = src_tail.split_at(copied);
+            dst_run.copy_from_slice(src_run);
         }
         Ok(())
     }
 
-    /// Mirror on the vertical axis (left↔right), in place.
+    /// Mirror on the vertical axis (left↔right), in the buffer it came in.
+    #[must_use]
     #[inline]
-    pub fn mirror(&mut self) {
+    pub fn mirror(mut self) -> Self {
         for row in self.data.chunks_exact_mut(self.layout.run_len(self.width)) {
             reverse_pixels(row, self.layout);
         }
+        self
     }
 
     /// Rotate clockwise by the given number of quarter turns (0–3).
@@ -407,14 +458,17 @@ impl Raster {
               be reached."
     )]
     fn rotated_90(self) -> Self {
-        let (width, height) = (self.width as usize, self.height as usize);
-        let turned = match self.layout {
-            Layout::Gray8 => turned_clockwise::<1>(&self.data, width, height),
-            Layout::GrayA8 => turned_clockwise::<2>(&self.data, width, height),
-            Layout::Rgb8 => turned_clockwise::<3>(&self.data, width, height),
-            Layout::Rgba8 => turned_clockwise::<4>(&self.data, width, height),
+        let width = self.width as usize;
+        let data = match self.layout {
+            Layout::Gray8 => turned_clockwise::<1>(&self.data, width),
+            Layout::Rgb8 => turned_clockwise::<3>(&self.data, width),
         };
-        Self::new(self.height, self.width, self.layout, turned)
+        Self {
+            width: self.height,
+            height: self.width,
+            layout: self.layout,
+            data,
+        }
     }
 
     /// This raster turned a half turn, in the buffer it came in.
@@ -431,22 +485,18 @@ impl Raster {
     #[inline]
     pub fn into_gray(self) -> Self {
         match self.layout {
-            Layout::Gray8 | Layout::GrayA8 => self,
+            Layout::Gray8 => self,
             Layout::Rgb8 => {
                 let (pixels, _) = self.data.as_chunks::<3>();
-                let gray = pixels
+                let data = pixels
                     .iter()
                     .map(|&[red, green, blue]| luma_of(red, green, blue))
                     .collect();
-                Self::new(self.width, self.height, Layout::Gray8, gray)
-            }
-            Layout::Rgba8 => {
-                let (pixels, _) = self.data.as_chunks::<4>();
-                let gray = pixels
-                    .iter()
-                    .flat_map(|&[red, green, blue, alpha]| [luma_of(red, green, blue), alpha])
-                    .collect();
-                Self::new(self.width, self.height, Layout::GrayA8, gray)
+                Self {
+                    layout: Layout::Gray8,
+                    data,
+                    ..self
+                }
             }
         }
     }
@@ -457,9 +507,8 @@ impl Raster {
     #[inline]
     pub fn into_bitonal(self) -> Self {
         let mut gray = self.into_gray();
-        // Gray comes first in both gray layouts; an alpha after it is kept.
-        for sample in gray.data.iter_mut().step_by(gray.layout.channels()) {
-            *sample = if *sample >= 128 { 255 } else { 0 };
+        for sample in &mut gray.data {
+            *sample = black_or_white(*sample);
         }
         gray
     }
@@ -470,20 +519,16 @@ impl Raster {
     ///
     /// # Errors
     ///
-    /// Fails when the canvas is too large to allocate, or this raster holds
-    /// fewer pixels than it declares.
+    /// Fails when the canvas is too large to allocate.
     #[inline]
-    pub fn rotate_arbitrary(self, degrees: f64) -> Result<Self, RasterError> {
+    pub fn rotate_arbitrary(self, degrees: f64) -> Result<AlphaRaster, RasterError> {
         match self.layout {
-            Layout::Gray8 => self.turned_by::<1, 2>(degrees, Layout::GrayA8),
-            Layout::GrayA8 => self.turned_by::<2, 2>(degrees, Layout::GrayA8),
-            Layout::Rgb8 => self.turned_by::<3, 4>(degrees, Layout::Rgba8),
-            Layout::Rgba8 => self.turned_by::<4, 4>(degrees, Layout::Rgba8),
+            Layout::Gray8 => self.turned_by::<1>(degrees),
+            Layout::Rgb8 => self.turned_by::<3>(degrees),
         }
     }
 
-    /// [`Self::rotate_arbitrary`] from pixels of `FROM` samples to a canvas
-    /// of `layout`, whose pixels have `TO` samples, the last one alpha.
+    /// [`Self::rotate_arbitrary`] for a layout of `CHANNELS` samples.
     ///
     /// # Errors
     ///
@@ -504,11 +549,7 @@ impl Raster {
                   number from 0 to 360, so the canvas and the source position \
                   of each of its pixels are trigonometry."
     )]
-    fn turned_by<const FROM: usize, const TO: usize>(
-        &self,
-        degrees: f64,
-        layout: Layout,
-    ) -> Result<Self, RasterError> {
+    fn turned_by<const CHANNELS: usize>(&self, degrees: f64) -> Result<AlphaRaster, RasterError> {
         let (sin, cos) = degrees.to_radians().sin_cos();
         let src_w = f64::from(self.width);
         let src_h = f64::from(self.height);
@@ -516,87 +557,210 @@ impl Raster {
         let out_h = src_h.mul_add(cos.abs(), src_w * sin.abs()).ceil().max(1.0);
         let canvas_w = out_w.to_u32().unwrap_or(u32::MAX);
         let canvas_h = out_h.to_u32().unwrap_or(u32::MAX);
-        let mut canvas = Self::zeroed(canvas_w, canvas_h, layout)?;
+        let with_alpha = CHANNELS.saturating_add(1);
+        let mut data = vec![0; packed_len(canvas_w, canvas_h, with_alpha)?];
         let source_center = (src_w / 2.0_f64, src_h / 2.0_f64);
         let canvas_center = (out_w / 2.0_f64, out_h / 2.0_f64);
         // A pixel's centre is at a whole number, so the source reaches half a
         // pixel past its first and last centres, edges included.
         let across = -0.5_f64..=src_w - 0.5_f64;
         let down = -0.5_f64..=src_h - 0.5_f64;
-        let (pixels, _) = self.data.as_chunks::<FROM>();
+        let (pixels, _) = self.data.as_chunks::<CHANNELS>();
         let columns = self.width as usize;
         let last_column = columns.saturating_sub(1);
         let last_row = (self.height as usize).saturating_sub(1);
         let pixel = |x: usize, y: usize| pixels.get(y.saturating_mul(columns).saturating_add(x));
-        let (canvas_pixels, _) = canvas.data.as_chunks_mut::<TO>();
-        for (oy, row) in (0..canvas_h).zip(canvas_pixels.chunks_exact_mut(canvas_w as usize)) {
-            for (ox, turned) in (0..canvas_w).zip(row) {
+        // The colour at a point of the source, or none outside its frame.
+        let colour_at = |sx: f64, sy: f64| -> Option<[u8; CHANNELS]> {
+            if !across.contains(&sx) || !down.contains(&sy) {
+                return None;
+            }
+            // Before the first centre there is no pixel to blend with.
+            let (x, y) = (sx.max(0.0), sy.max(0.0));
+            let (fx, fy) = (x.fract(), y.fract());
+            let x0 = x.to_usize().unwrap_or(0);
+            let y0 = y.to_usize().unwrap_or(0);
+            let x1 = x0.saturating_add(1).min(last_column);
+            let y1 = y0.saturating_add(1).min(last_row);
+            let mut colour = *pixel(x0, y0)?;
+            let others = pixel(x1, y0)?
+                .iter()
+                .zip(pixel(x0, y1)?)
+                .zip(pixel(x1, y1)?);
+            for (sample, ((&top_right, &bottom_left), &bottom_right)) in
+                colour.iter_mut().zip(others)
+            {
+                *sample = bilinear([*sample, top_right, bottom_left, bottom_right], fx, fy);
+            }
+            Some(colour)
+        };
+        let canvas_row = (canvas_w as usize).saturating_mul(with_alpha);
+        for (oy, row) in (0..canvas_h).zip(data.chunks_exact_mut(canvas_row)) {
+            for (ox, turned) in (0..canvas_w).zip(row.chunks_exact_mut(with_alpha)) {
                 // Inverse map: rotate the output pixel back by -θ around
                 // the canvas center.
                 let dx = f64::from(ox) + 0.5_f64 - canvas_center.0;
                 let dy = f64::from(oy) + 0.5_f64 - canvas_center.1;
                 let sx = dy.mul_add(sin, dx * cos) + source_center.0 - 0.5_f64;
                 let sy = dy.mul_add(cos, -(dx * sin)) + source_center.1 - 0.5_f64;
-                if !across.contains(&sx) || !down.contains(&sy) {
-                    continue; // stays transparent
-                }
-                // Before the first centre there is no pixel to blend with.
-                let (x, y) = (sx.max(0.0), sy.max(0.0));
-                let (fx, fy) = (x.fract(), y.fract());
-                let x0 = x.to_usize().unwrap_or(0);
-                let y0 = y.to_usize().unwrap_or(0);
-                let x1 = x0.saturating_add(1).min(last_column);
-                let y1 = y0.saturating_add(1).min(last_row);
-                let (Some(top_left), Some(top_right), Some(bottom_left), Some(bottom_right)) =
-                    (pixel(x0, y0), pixel(x1, y0), pixel(x0, y1), pixel(x1, y1))
-                else {
-                    return Err(RasterError(
-                        "raster holds fewer pixels than it declares".to_owned(),
-                    ));
-                };
-                // The canvas pixel's alpha is set, not sampled, and a source
-                // alpha is left unread: the colours end before it.
-                if let Some((alpha, colours)) = turned.split_last_mut() {
-                    let corners = top_left
-                        .iter()
-                        .zip(top_right)
-                        .zip(bottom_left)
-                        .zip(bottom_right);
-                    for (colour, (((&tl, &tr), &bl), &br)) in colours.iter_mut().zip(corners) {
-                        *colour = bilinear([tl, tr, bl, br], fx, fy);
-                    }
-                    *alpha = 255;
+                // Outside the frame the canvas stays transparent.
+                if let Some(colour) = colour_at(sx, sy) {
+                    let (colours, alpha) = turned.split_at_mut(CHANNELS);
+                    colours.copy_from_slice(&colour);
+                    alpha.fill(255);
                 }
             }
         }
-        Ok(canvas)
+        Ok(AlphaRaster {
+            width: canvas_w,
+            height: canvas_h,
+            layout: self.layout,
+            data,
+        })
+    }
+}
+
+impl AlphaRaster {
+    /// A raster over samples that are already laid out, row-major and
+    /// tightly packed, an alpha sample after each colour of `layout`.
+    ///
+    /// # Errors
+    ///
+    /// Fails unless `data` is exactly `width * height` such pixels.
+    #[inline]
+    pub fn new(
+        width: u32,
+        height: u32,
+        layout: Layout,
+        data: Vec<u8>,
+    ) -> Result<Self, RasterError> {
+        check_len(
+            width,
+            height,
+            layout.channels().saturating_add(1),
+            data.len(),
+        )?;
+        Ok(Self {
+            width,
+            height,
+            layout,
+            data,
+        })
     }
 
-    /// Flatten alpha over a white background, producing an opaque raster.
-    /// No-op for already-opaque rasters.
+    /// Width in pixels.
     #[must_use]
     #[inline]
-    pub fn flatten_over_white(self) -> Self {
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Height in pixels.
+    #[must_use]
+    #[inline]
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// What the samples of one pixel's colour are.
+    #[must_use]
+    #[inline]
+    pub const fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    /// The raw row-major sample buffer.
+    #[must_use]
+    #[inline]
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Convert to grayscale (BT.601 luma), a no-op for gray input. Alpha
+    /// is kept as it is.
+    #[must_use]
+    #[inline]
+    pub fn into_gray(self) -> Self {
         match self.layout {
-            Layout::Gray8 | Layout::Rgb8 => self,
-            Layout::GrayA8 => {
+            Layout::Gray8 => self,
+            Layout::Rgb8 => {
+                let (pixels, _) = self.data.as_chunks::<4>();
+                let data = pixels
+                    .iter()
+                    .flat_map(|&[red, green, blue, alpha]| [luma_of(red, green, blue), alpha])
+                    .collect();
+                Self {
+                    layout: Layout::Gray8,
+                    data,
+                    ..self
+                }
+            }
+        }
+    }
+
+    /// Convert to bitonal: grayscale, then a 50% threshold to pure
+    /// black/white. Alpha is kept as it is.
+    #[must_use]
+    #[inline]
+    pub fn into_bitonal(self) -> Self {
+        let mut gray = self.into_gray();
+        for [sample, _] in gray.data.as_chunks_mut::<2>().0 {
+            *sample = black_or_white(*sample);
+        }
+        gray
+    }
+
+    /// This picture composited over a white background.
+    #[must_use]
+    #[inline]
+    pub fn flatten_over_white(&self) -> Raster {
+        let data = match self.layout {
+            Layout::Gray8 => {
                 let (pixels, _) = self.data.as_chunks::<2>();
-                let flat = pixels
+                pixels
                     .iter()
                     .map(|&[gray, alpha]| composite_channel(gray, alpha))
-                    .collect();
-                Self::new(self.width, self.height, Layout::Gray8, flat)
+                    .collect()
             }
-            Layout::Rgba8 => {
+            Layout::Rgb8 => {
                 let (pixels, _) = self.data.as_chunks::<4>();
-                let flat = pixels
+                pixels
                     .iter()
                     .flat_map(|&[red, green, blue, alpha]| {
                         [red, green, blue].map(|value| composite_channel(value, alpha))
                     })
-                    .collect();
-                Self::new(self.width, self.height, Layout::Rgb8, flat)
+                    .collect()
             }
+        };
+        Raster {
+            width: self.width,
+            height: self.height,
+            layout: self.layout,
+            data,
+        }
+    }
+}
+
+impl Picture {
+    /// Convert to grayscale (BT.601 luma), a no-op for gray input. Alpha
+    /// is kept as it is.
+    #[must_use]
+    #[inline]
+    pub fn into_gray(self) -> Self {
+        match self {
+            Self::Opaque(raster) => Self::Opaque(raster.into_gray()),
+            Self::Alpha(raster) => Self::Alpha(raster.into_gray()),
+        }
+    }
+
+    /// Convert to bitonal: grayscale, then a 50% threshold to pure
+    /// black/white. Alpha is kept as it is.
+    #[must_use]
+    #[inline]
+    pub fn into_bitonal(self) -> Self {
+        match self {
+            Self::Opaque(raster) => Self::Opaque(raster.into_bitonal()),
+            Self::Alpha(raster) => Self::Alpha(raster.into_bitonal()),
         }
     }
 }
