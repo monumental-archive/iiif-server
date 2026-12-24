@@ -7,15 +7,6 @@
 //!
 //! Pure request→response logic; `main.rs` owns sockets and runtime.
 
-#![expect(
-    clippy::pattern_type_mismatch,
-    reason = "matches on a `&self` or `&err` receiver using default binding \
-          modes, the edition-2021/2024 idiom. `match *self` does not \
-          compile on these types — `error[E0507]: cannot move out of \
-          a shared reference` — and what satisfies the lint is `ref` \
-          bindings, the pre-2018 style default binding modes replaced."
-)]
-
 extern crate alloc;
 
 use alloc::sync::Arc;
