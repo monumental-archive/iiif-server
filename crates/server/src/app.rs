@@ -133,7 +133,7 @@ impl Validators {
     fn of(document: &Document<'_>) -> Self {
         Self {
             etag: etag_for(document),
-            vary: match *document {
+            vary: match document {
                 Document::Info(_) => Some("Accept"),
                 Document::Image(_) => None,
             },
@@ -250,7 +250,7 @@ fn accepted(member: &str) -> Option<(&str, u16)> {
     let range = parts.next()?;
     let weight = parts
         .map(|parameter| parameter.split_once('=').unwrap_or((parameter, "")))
-        .find(|&(name, _)| name.eq_ignore_ascii_case("q"))
+        .find(|(name, _)| name.eq_ignore_ascii_case("q"))
         .map_or(Some(1000), |(_, value)| thousandths(value))?;
     Some((range, weight))
 }
@@ -268,8 +268,8 @@ fn negotiated(accept: &str, preferred: MediaType, other: MediaType) -> MediaType
             .find_map(|reaching| {
                 members
                     .iter()
-                    .filter(|&&(range, _)| range.eq_ignore_ascii_case(reaching))
-                    .map(|&(_, weight)| weight)
+                    .filter(|(range, _)| range.eq_ignore_ascii_case(reaching))
+                    .map(|(_, weight)| *weight)
                     .max()
             })
             .unwrap_or(0)
