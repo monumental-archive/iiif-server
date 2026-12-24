@@ -21,10 +21,7 @@ pub mod png_image;
 pub mod serving;
 
 use core::error::Error;
-use std::{
-    collections::BTreeSet,
-    io::{self, BufRead, BufReader, Seek},
-};
+use std::io::{self, BufRead, BufReader, Seek};
 
 use iiif_core::image::{AlphaRaster, Layout};
 use png::{ColorType, DecodingError};
@@ -49,23 +46,25 @@ struct Image {
 }
 
 impl Image {
+    /// Rows of `line_size` 8-bit samples, tightly packed.
+    fn packed(color: ColorType, line_size: usize, samples: &[u8]) -> Self {
+        let rows = samples
+            .chunks_exact(line_size)
+            .map(|row| {
+                row.chunks_exact(color.samples())
+                    .map(<[u8]>::to_vec)
+                    .collect()
+            })
+            .collect();
+        Self { color, rows }
+    }
+
     /// # Errors
     ///
     /// The bytes are not a PNG the decoder accepts.
     fn decode(encoded: impl BufRead + Seek) -> Result<Self, DecodingError> {
         let (info, samples) = decode_png(encoded)?;
-        let rows = samples
-            .chunks_exact(info.line_size)
-            .map(|row| {
-                row.chunks_exact(info.color_type.samples())
-                    .map(<[u8]>::to_vec)
-                    .collect()
-            })
-            .collect();
-        Ok(Self {
-            color: info.color_type,
-            rows,
-        })
+        Ok(Self::packed(info.color_type, info.line_size, &samples))
     }
 
     /// # Errors
@@ -237,14 +236,16 @@ fn gray_rotation_carries_alpha() {
 fn a_bitonal_image_at_an_angle_is_black_and_white() {
     let image = Image::served("0,0,256,256/max/33/bitonal.png").expect("the rotation is served");
     assert_eq!(image.color, ColorType::GrayscaleAlpha);
-    let inside: BTreeSet<_> = image
+    let mut inside: Vec<u8> = image
         .rows
         .iter()
         .flatten()
         .filter(|pixel| pixel.last() == Some(&255))
         .filter_map(|pixel| pixel.first().copied())
         .collect();
-    assert_eq!(inside, BTreeSet::from([0, 255]));
+    inside.sort_unstable();
+    inside.dedup();
+    assert_eq!(inside, [0, 255]);
 }
 
 #[test]
@@ -256,12 +257,9 @@ fn a_gray_image_at_an_angle_is_the_gray_of_the_turned_image() {
         .expect("every pixel has its alpha")
         .into_gray();
     let gray = Image::served("0,0,256,256/max/33/gray.png").expect("the rotation is served");
-    gray.assert_same_pixels(&Image {
-        color: ColorType::GrayscaleAlpha,
-        rows: expected
-            .data()
-            .chunks_exact(355 * 2)
-            .map(|row| row.chunks_exact(2).map(<[u8]>::to_vec).collect())
-            .collect(),
-    });
+    gray.assert_same_pixels(&Image::packed(
+        ColorType::GrayscaleAlpha,
+        355 * 2,
+        expected.data(),
+    ));
 }

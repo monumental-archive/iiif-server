@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! What only this crate can reach: the checks in [`Raster::blit`], whose
-//! [`CopyRect`] cannot be built outside it, and the buffer sizes. And the
-//! checked constructors, and each transform on rasters small enough to
-//! write out.
+//! The raster types: what their constructors refuse, and each transform on
+//! rasters small enough to write out.
+//!
+//! In the crate because [`CopyRect`] cannot be built, nor a buffer size
+//! asked for, outside it.
 
 #![expect(
     clippy::missing_panics_doc,
