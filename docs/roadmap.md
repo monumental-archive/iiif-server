@@ -11,51 +11,63 @@ depend on catching the maintainer in a particular mood.
 ## Where the project is
 
 Milestones M0 through M7 are built: the full IIIF Image API 3.0 and 2.1
-level-2 compliance tables plus the entire optional feature surface, the
-source-format matrix, object-store sources, HTTP caching semantics, the
-completionist output sweep, and hardening. The official validators gate
-every pull request and run again every week against the published
-container image.
+level-2 compliance tables plus the entire optional feature surface,
+object-store sources, HTTP caching semantics, the completionist output
+sweep, and hardening. Three parts of M2 are not built: some formats of
+the source-format matrix ([#328]), ICC colour management ([#45]), and the
+third implementation of the differential JP2 rig ([#46]). Three parts of
+M4 are not built: the source-metadata cache ([#3]), and GCS and Azure and
+a test against a hosted object store (both [#391]). The official
+validators gate every pull request and run again every week against the
+published container image.
 
-M8 — packaging and launch — is partly done. Signed, attested container
-images and static binaries publish from a tagged release. What remains of
-M8 is naming, the launch positioning work, and the assurance surface
-below.
+M8 — packaging and launch — is partly done. A signed, attested container
+image publishes from a tagged release, and it is the only artifact. What
+remains of M8 is naming and the launch work below.
 
 ## Will do
 
-**Supply-chain assurance and provenance.** OpenSSF Scorecard and Best
-Practices, REUSE licensing compliance, CodeQL static analysis, and the
-badges that make the result legible. Published images need to carry OCI
-labels and index annotations, which they currently do not. Release
-artifacts need their Sigstore bundles attached so the provenance is
-visible to consumers and scanners rather than only to the attestation
-store.
+Each item is an issue in the
+[tracker](https://github.com/monumental-archive/iiif-server/issues), which
+says where it stands.
 
-**Closing the release loop.** Restoring enforced egress control on every
-CI job from the audit data the first release produced, re-enabling tag
-immutability, and writing the recovery half of the release runbook — what
-to do when a publish fails partway, which is the half that matters and the
-half that is currently thin.
+**The rest of the design.** The source formats the design lists and the
+server refuses ([#328]), ICC colour management ([#45]), and a third
+decoder in the JP2 comparison ([#46]). Five items are still to be decided:
+what to cache or read by range from an object store ([#3]), settings from
+the environment ([#382]), GCS and Azure ([#391]), more than one root
+([#392]), and two pieces of `check` advice ([#393]).
 
-**Test coverage to the standard the sibling projects hold.** The
-testable parts of the server binary's entry point will be extracted, so
-that they can be tested rather than excused.
+**Correctness of what is served.** A master's levels stated once ([#378]),
+bitonal output at an angle ([#350]), response headers and entity tags
+([#372]), identifiers that name something other than a file ([#359]),
+and the rounding of `w,` and `,h` ([#390]). A robustness corpus mined from
+the incumbent's bug history ([#73]).
 
-**Correctness work already identified.** ICC colour management is
-specified and not yet implemented. The differential JP2 rig claims three
-implementations and currently has two. A robustness corpus mined from the
-incumbent's bug history. Deep-ladder zoom-out decode cost on very large
-masters is a codec-level follow-up.
+**Operating it.** Flag values the server cannot run with ([#374]), memory
+taken by info.json requests ([#383]), the `check` command's walk of a
+directory ([#375]), the start line in the log ([#327]), the command line's
+output ([#329]), and what follows from the deprecation of the TLS crypto
+provider ([#381]).
 
-**Platform and packaging breadth.** Windows support, which needs Windows
-identifier-resolution path semantics first. Broader CI platform coverage
-so contributor dev builds are guaranteed.
+**Speed.** A weekly comparison with the last release ([#312]), whole-number
+arithmetic per sample ([#310]), and deep zoom-outs on very large masters,
+which is a codec-level follow-up ([#41]).
 
-**Adoption surface.** A licensing FAQ answering the AGPL question before
-an evaluator has to ask it, and a public demo instance.
+**Tests.** The mutants that survive the weekly run ([#220]), the decoder
+fuzz target on the nightly run ([#342]), and the validator tests expected
+to fail, each until the validator is fixed ([#351]).
 
-**1.0.** Not a routine increment: it is the scope-freeze commitment in
+**Windows support**, which needs Windows identifier-resolution path
+semantics first ([#44]).
+
+**Launch.** Positioning and a recipe for transcoding to HTJ2K ([#38]), a
+public demo instance ([#48]), and a release runbook of this repository's
+own beside the organisation's ([#70]).
+
+## 1.0
+
+Not a routine increment: it is the scope-freeze commitment in
 MAINTENANCE.md, made deliberately and once. The release tooling is
 configured so that reaching 1.0.0 by accident is impossible.
 
@@ -84,8 +96,8 @@ rather than an argument. Each has a reason recorded in
   kind.** Lossy WebP would require C libwebp, which the security property
   forbids outright.
 - **crates.io publication.** Refused permanently and independently of
-  naming — nothing in this workspace is a library, so there is no API to
-  promise anything about.
+  naming — the library crates here divide one binary and have no other
+  consumer, so there is no API to promise anything about.
 
 Contributions in the welcome categories — correctness fixes with a failing
 test, security fixes, documentation accuracy, additional golden, property
@@ -99,3 +111,34 @@ The "will not do" list is stable by construction: changing it means
 changing the design spec, which is a deliberate act with its reasoning
 written down. The "will do" list tracks the issue tracker and is expected
 to move. If the two ever disagree, the design spec wins.
+
+[#3]: https://github.com/monumental-archive/iiif-server/issues/3
+[#38]: https://github.com/monumental-archive/iiif-server/issues/38
+[#41]: https://github.com/monumental-archive/iiif-server/issues/41
+[#44]: https://github.com/monumental-archive/iiif-server/issues/44
+[#45]: https://github.com/monumental-archive/iiif-server/issues/45
+[#46]: https://github.com/monumental-archive/iiif-server/issues/46
+[#48]: https://github.com/monumental-archive/iiif-server/issues/48
+[#70]: https://github.com/monumental-archive/iiif-server/issues/70
+[#73]: https://github.com/monumental-archive/iiif-server/issues/73
+[#220]: https://github.com/monumental-archive/iiif-server/issues/220
+[#310]: https://github.com/monumental-archive/iiif-server/issues/310
+[#312]: https://github.com/monumental-archive/iiif-server/issues/312
+[#327]: https://github.com/monumental-archive/iiif-server/issues/327
+[#328]: https://github.com/monumental-archive/iiif-server/issues/328
+[#329]: https://github.com/monumental-archive/iiif-server/issues/329
+[#342]: https://github.com/monumental-archive/iiif-server/issues/342
+[#350]: https://github.com/monumental-archive/iiif-server/issues/350
+[#351]: https://github.com/monumental-archive/iiif-server/issues/351
+[#359]: https://github.com/monumental-archive/iiif-server/issues/359
+[#372]: https://github.com/monumental-archive/iiif-server/issues/372
+[#374]: https://github.com/monumental-archive/iiif-server/issues/374
+[#375]: https://github.com/monumental-archive/iiif-server/issues/375
+[#378]: https://github.com/monumental-archive/iiif-server/issues/378
+[#381]: https://github.com/monumental-archive/iiif-server/issues/381
+[#382]: https://github.com/monumental-archive/iiif-server/issues/382
+[#383]: https://github.com/monumental-archive/iiif-server/issues/383
+[#390]: https://github.com/monumental-archive/iiif-server/issues/390
+[#391]: https://github.com/monumental-archive/iiif-server/issues/391
+[#392]: https://github.com/monumental-archive/iiif-server/issues/392
+[#393]: https://github.com/monumental-archive/iiif-server/issues/393
