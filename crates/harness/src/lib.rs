@@ -1,19 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Checks of a running server and of a built container image.
+//! Checks of a running server, of a built container image and of speed.
 //!
 //! The official IIIF validators run against the server built from the
 //! tree, in the gate, and against a container image, by the
 //! `validate-image` binary. The `check-image` binary runs the release's
-//! own checks on an image. The server's tests also wait for the server
-//! they start with [`health`]. Nothing here is shipped.
+//! own checks on an image. The `compare-speed` binary times this tree's
+//! server against the last release's. The server's tests also wait for the
+//! server they start with [`health`], and the benchmark of `iiif-core`
+//! times the cases of [`speed`]. Nothing here is shipped.
 
 #![doc(test(attr(deny(warnings))))]
 
 pub mod container;
 pub mod health;
 pub mod image;
+pub mod speed;
 pub mod validator;
 
 #[cfg(test)]

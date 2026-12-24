@@ -112,3 +112,15 @@ description = "The official IIIF validators (v3 + v2.1, every level) against the
 # The Monday own-audits run collects it. Override for a local build:
 # IMAGE=iiif-server:local mise run audit:iiif-validate.
 file = "mise-tasks/audit/iiif-validate"
+
+[tasks."audit:speed"]
+description = "Five image requests, no more than twice as slow as in the last release — builds two servers and times them, never the gate"
+# audit:*, not lint:*: timing is not deterministic, and the last release's
+# tag comes over the network. The Monday own-audits run collects it.
+#
+# Both servers are built and timed in the same run, so the ratio does not
+# depend on the machine. The release is the one of this workspace's own
+# version, so there is no pin to bump, and the Rust it is built with is
+# the one its own mise.toml names first: a slower compiler shows as well.
+# The cases are the benchmark's, in crates/harness/src/speed.rs.
+file = "mise-tasks/audit/speed"

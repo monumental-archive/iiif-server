@@ -301,10 +301,12 @@ message, never a wrong image.
 - **Benchmark honesty, with numbers:** our own figures are produced by
   `mise run bench`: five requests on committed pyramidal-TIFF and JP2 masters,
   timed from opening the master to the encoded response. It compares them with
-  nothing and holds them to no limit. The M2 comparison with libvips, the gate
-  it was held to and its result are a dated record,
-  [bench/libvips-gate.md](bench/libvips-gate.md). The M0 allocator bench came
-  first so that the comparison measured our pipeline, not musl's malloc.
+  nothing and holds them to no limit; the weekly `mise run audit:speed` is red
+  on a request more than twice as slow as in the last release. The M2
+  comparison with libvips, the gate it was held to and its result are a dated
+  record, [bench/libvips-gate.md](bench/libvips-gate.md). The M0 allocator
+  bench came first so that the comparison measured our pipeline, not musl's
+  malloc.
 
 ## Maintenance policy — scope-freeze, stated loudly
 
