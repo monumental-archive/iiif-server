@@ -15,11 +15,11 @@ level-2 compliance tables plus the entire optional feature surface,
 object-store sources, HTTP caching semantics, the completionist output
 sweep, and hardening. Three parts of M2 are not built: some formats of
 the source-format matrix ([#328]), ICC colour management ([#45]), and the
-third implementation of the differential JP2 rig ([#46]). Two parts of M4
-are not: the source-metadata cache ([#3]), and GCS and Azure ([#391]). The
-official validators gate
-every pull request and run again every week against the published
-container image.
+third implementation of the differential JP2 rig ([#46]). Three parts of
+M4 are not built: the source-metadata cache ([#3]), and GCS and Azure and
+a test against a hosted object store (both [#391]). The official
+validators gate every pull request and run again every week against the
+published container image.
 
 M8 — packaging and launch — is partly done. A signed, attested container
 image publishes from a tagged release, and it is the only artifact. What
@@ -27,9 +27,9 @@ remains of M8 is naming and the launch work below.
 
 ## Will do
 
-Every item is open in the
-[issue tracker](https://github.com/monumental-archive/iiif-server/issues),
-which also holds what the project's own scheduled checks report.
+Each item is an issue in the
+[tracker](https://github.com/monumental-archive/iiif-server/issues), which
+says where it stands.
 
 **The rest of the design.** The source formats the design lists and the
 server refuses ([#328]), ICC colour management ([#45]), and a third

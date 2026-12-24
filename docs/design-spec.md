@@ -400,15 +400,15 @@ the stillness is intentional.
   byte-range source trait defined in `core` from day one.** info.json for one
   local TIFF. One real tile decoded → resized → encoded. Official validator
   wired from git. Allocator bench (musl vs mimalloc). **Object-store
-  mini-spike:** S3 range-read latency profile against Hetzner; metadata-cache
-  sizing data. **SPIKE 1 (reduced scope — capability already confirmed from tiff
-  0.11.3 source):** correctness/perf goldens for JPEG-in-TIFF pyramid tiles,
-  esp. subsampled YCbCr. **SPIKE 2 (redefined):** `j2k` vs OpenJPEG goldens —
-  byte-level correctness and the region-at-scale perf gate on multi-gigapixel
-  pyramidal JP2s; verify decomposition-level metadata exposure (else write our
-  ~50-line SIZ/COD parse); pin rayon to pool sizing. Failure → vendored-FFI
-  OpenJPEG behind the codec trait (documented Plan B; cheap reversal at this
-  stage only).
+  mini-spike:** S3 range-read latency profile against Hetzner (not built,
+  [#391]); metadata-cache sizing data. **SPIKE 1 (reduced scope — capability
+  already confirmed from tiff 0.11.3 source):** correctness/perf goldens for
+  JPEG-in-TIFF pyramid tiles, esp. subsampled YCbCr. **SPIKE 2 (redefined):**
+  `j2k` vs OpenJPEG goldens — byte-level correctness and the region-at-scale
+  perf gate on multi-gigapixel pyramidal JP2s; verify decomposition-level
+  metadata exposure (else write our ~50-line SIZ/COD parse); pin rayon to pool
+  sizing. Failure → vendored-FFI OpenJPEG behind the codec trait (documented
+  Plan B; cheap reversal at this stage only).
 - **M1 — v3 level-2 conformance, one source format.** Full grammar, canonical
   URIs, CORS/conneg/base-redirect, error semantics. Validator green.
 - **M2 — source-format matrix.** The full matrix above (in part not built,
@@ -418,9 +418,9 @@ the stillness is intentional.
 - **M3 — v2.1 endpoint.** Translation layer; all 18 features; v2 validator
   green.
 - **M4 — object_store sources.** S3-compatible custom endpoint (Hetzner) as a
-  first-class test; GCS/Azure by construction (not built, [#391]); metadata
-  cache tuned with M0 spike data (not built, [#3]). (The seam already exists —
-  this milestone adds backends, not architecture.)
+  first-class test (not built, [#391]); GCS/Azure by construction (not built,
+  [#391]); metadata cache tuned with M0 spike data (not built, [#3]). (The seam
+  already exists — this milestone adds backends, not architecture.)
 - **M5 — HTTP caching correctness.** ETags (definition above), conditionals,
   immutability — headers, not machinery.
 - **M6 — completionist sweep.** Arbitrary rotation;
@@ -429,10 +429,11 @@ the stillness is intentional.
 - **M7 — hardening.** Local fuzz burn-in, limit tuning, load-tested
   backpressure.
 - **M8 — naming + packaging + launch.** Name sweep and decision; org
-  creation/transfer; static binaries; scratch image; trust bundle (SBOM,
-  reproducible-build verification, cosign); docs and
-  deployment recipes (proxy auth, CDN, TLS); **OSS-Fuzz enrollment under the
-  real name**. First public announcement happens here and not before.
+  creation/transfer; static binaries (not published, see [One artifact
+  class](release-engineering.md#the-deliverable)); scratch image; trust bundle
+  (SBOM, reproducible-build verification, cosign); docs and deployment recipes
+  (proxy auth, CDN, TLS); **OSS-Fuzz enrollment under the real name**. First
+  public announcement happens here and not before.
 
 ## Non-goals (permanent unless reality overrules)
 
