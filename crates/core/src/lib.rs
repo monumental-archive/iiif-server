@@ -6,6 +6,19 @@
 //!
 //! The grammar layer does no I/O. Nothing in this crate touches the network
 //! or filesystem; sources are abstracted behind [`source::ByteRangeSource`].
+//!
+//! A request path is parsed, then evaluated against the image's size and the
+//! server's limits; the resulting plan carries the request's canonical path:
+//!
+//! ```
+//! use iiif_core::{eval::evaluate, grammar::ImageRequest, info::Limits};
+//!
+//! let request = ImageRequest::parse("full/300,/0/default.jpg")?;
+//! let plan = evaluate(&request, 6000, 4000, Limits::new(8192, 8192, 33_554_432))?;
+//! assert_eq!((plan.out_w, plan.out_h), (300, 200));
+//! assert_eq!(plan.canonical_path(), "full/300,200/0/default.jpg");
+//! # Ok::<(), Box<dyn core::error::Error>>(())
+//! ```
 
 #![doc(test(attr(deny(warnings))))]
 
