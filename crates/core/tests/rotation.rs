@@ -8,8 +8,7 @@
 //! by pixel. The bilinear sampler is compared with the
 //! `rgb_rotated_*.png` fixtures: each is this server's own response to the
 //! request its test names, saved as served, so a change to the sampler's
-//! arithmetic fails here until the fixtures and their lines in `SHA256SUMS`
-//! are recorded again on purpose.
+//! arithmetic fails here until the fixtures are recorded again on purpose.
 
 #![expect(
     clippy::missing_panics_doc,

@@ -1,7 +1,7 @@
 # Where the fixtures came from
 
-The digests are in [SHA256SUMS](SHA256SUMS). An entry here records how a
-fixture was made, so that it can be made again.
+An entry here records how a fixture was made, so that it can be made
+again.
 
 ## `iiif_validator_reference.tif`
 
