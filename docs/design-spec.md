@@ -156,6 +156,18 @@ conformance. The only deployment-varying values are the numeric limits.
   `mimalloc`; if contention shows, ship mimalloc — which is C, classified
   honestly as **trusted-compute C that never parses hostile bytes**. The precise
   headline either way: *zero C parsing untrusted input.*
+- **TLS crypto provider: `ring`** — DECIDED 2026-12-24 (owner). Its C and
+  assembly are **trusted compute, in the same class as the allocator**, and the
+  headline stands as worded.
+  - **Reason:** that code does arithmetic (ciphers, hashes, elliptic curves, big
+    numbers) on buffers whose bounds Rust has already fixed. It never decides
+    where a field begins or ends. In the published image, every format that
+    arrives from the network is read by Rust: the TLS record and the handshake
+    by `rustls`, the certificate by `rustls-webpki`.
+  - **Limit:** when the root is an object store, the bytes that arithmetic runs
+    over do come from the network, so a fault inside a cipher or curve routine
+    is reachable from there. The claim is *zero C parses untrusted input*. It
+    must not be shortened to say that no C touches untrusted bytes.
 - **Observability:** `tracing` structured logs · `/healthz` · minimal
   hand-rolled Prometheus text `/metrics` (fixed set: request counts, latency
   histogram, worker-queue depth, 503 count; zero new deps, frozen surface).

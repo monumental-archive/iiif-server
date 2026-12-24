@@ -48,3 +48,6 @@ classified like mimalloc (trusted compute) with the headline unchanged
 (*zero C parses client input*), or whether a pure-Rust provider is
 mature enough by then. Local MinIO runs over plain HTTP; nothing tonight
 depends on the answer.
+
+**Decided 2026-12-24**, in the [design spec](../design-spec.md), beside the
+allocator: `ring`'s C is trusted compute, and the headline is unchanged.
