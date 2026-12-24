@@ -44,10 +44,9 @@ bitonal output at an angle ([#350]), response headers and entity tags
 mined from the incumbent's bug history ([#73]).
 
 **Operating it.** Flag values the server cannot run with ([#374]), memory
-taken by info.json requests ([#383]), the `check` command's walk of a
-directory ([#375]), the start line in the log ([#327]), the command line's
-output ([#329]), and what follows from the deprecation of the TLS crypto
-provider ([#381]).
+taken by info.json requests ([#383]), the start line in the log ([#327]),
+the command line's output ([#329]), and what follows from the deprecation of
+the TLS crypto provider ([#381]).
 
 **Speed.** A weekly comparison with the last release ([#312]), whole-number
 arithmetic per sample ([#310]), and deep zoom-outs on very large masters,
@@ -131,7 +130,6 @@ to move. If the two ever disagree, the design spec wins.
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
 [#372]: https://github.com/monumental-archive/iiif-server/issues/372
 [#374]: https://github.com/monumental-archive/iiif-server/issues/374
-[#375]: https://github.com/monumental-archive/iiif-server/issues/375
 [#378]: https://github.com/monumental-archive/iiif-server/issues/378
 [#381]: https://github.com/monumental-archive/iiif-server/issues/381
 [#382]: https://github.com/monumental-archive/iiif-server/issues/382
