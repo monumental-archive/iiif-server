@@ -14,7 +14,7 @@ use alloc::sync::Arc;
 use core::fmt;
 use std::{
     collections::hash_map::DefaultHasher,
-    fs::File,
+    fs::{self, File},
     io,
     os::unix::fs::{FileExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
@@ -81,7 +81,8 @@ impl LocalFile {
     ///
     /// The open does not wait, as one of a named pipe otherwise would for a
     /// writer. The open handle is asked what it is, and not the path, so
-    /// nothing can change between the question and the open.
+    /// nothing can change between the question and the open. The path is
+    /// asked only when the open failed.
     ///
     /// # Errors
     ///
@@ -93,7 +94,15 @@ impl LocalFile {
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(path)
-            .map_err(unopened)?;
+            .map_err(|err| {
+                // No open can hold a unix socket, so there is no handle to
+                // ask.
+                if fs::metadata(path).is_ok_and(|named| !named.is_file()) {
+                    SourceError::NotFound
+                } else {
+                    unopened(err)
+                }
+            })?;
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(SourceError::NotFound);

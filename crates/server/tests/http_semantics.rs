@@ -16,7 +16,7 @@ use core::{str, time::Duration};
 use std::{
     fs::{self, File},
     io,
-    os::unix::fs::symlink,
+    os::unix::{fs::symlink, net::UnixListener},
     path::Path,
     process::Command,
     sync::mpsc,
@@ -557,6 +557,7 @@ fn a_name_that_is_no_image_file_answers_404() {
     fs::write(path.join("master.tif"), "a file").expect("the file is written");
     let made = output(Command::new("mkfifo").arg(path.join("pipe"))).expect("mkfifo runs");
     assert!(made.status.success(), "{made:?}");
+    let _listener = UnixListener::bind(path.join("socket")).expect("the socket is bound");
     symlink("there", path.join("here")).expect("the link is made");
     symlink("here", path.join("there")).expect("the link is made");
     let shared = app().expect("the fixture root opens");
@@ -565,7 +566,15 @@ fn a_name_that_is_no_image_file_answers_404() {
         ..Arc::into_inner(shared).expect("a new app has one owner")
     });
     let too_long = "a".repeat(300);
-    let names = ["directory", "pipe", "master.tif%2Fx", &too_long, "here"].map(str::to_owned);
+    let names = [
+        "directory",
+        "pipe",
+        "socket",
+        "master.tif%2Fx",
+        &too_long,
+        "here",
+    ]
+    .map(str::to_owned);
     let expected = names
         .clone()
         .map(|name| (name, StatusCode::NOT_FOUND, "unknown identifier\n".into()));

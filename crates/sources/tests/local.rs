@@ -12,7 +12,10 @@ use core::{error::Error, time::Duration};
 use std::{
     fs::{self, File},
     io::{self, Read as _},
-    os::unix::fs::{PermissionsExt as _, symlink},
+    os::unix::{
+        fs::{PermissionsExt as _, symlink},
+        net::UnixListener,
+    },
     process::Command,
     time::UNIX_EPOCH,
 };
@@ -92,12 +95,14 @@ fn a_name_that_is_no_regular_file_is_not_found() {
         .status()
         .expect("mkfifo runs");
     assert!(made.success(), "mkfifo: {made}");
+    let _listener = UnixListener::bind(dir.path().join("socket")).expect("the socket is bound");
     symlink("there", dir.path().join("here")).expect("the link is made");
     symlink("here", dir.path().join("there")).expect("the link is made");
     let too_long = "a".repeat(300);
     for id in [
         "collection",
         "pipe",
+        "socket",
         "collection%2Fmaster.tif%2Fx",
         &too_long,
         "here",
