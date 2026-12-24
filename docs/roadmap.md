@@ -38,19 +38,17 @@ what to cache or read by range from an object store ([#3]), settings from
 the environment ([#382]), GCS and Azure ([#391]), more than one root
 ([#392]), and two pieces of `check` advice ([#393]).
 
-**Correctness of what is served.** A master's levels stated once ([#378]),
-bitonal output at an angle ([#350]), and the rounding of `w,` and `,h`
-([#390]). A robustness corpus mined from the incumbent's bug history
-([#73]).
+**Correctness of what is served.** A master's levels stated once ([#378])
+and the rounding of `w,` and `,h` ([#390]). A robustness corpus mined from
+the incumbent's bug history ([#73]).
 
 **Operating it.** Flag values the server cannot run with ([#374]), memory
 taken by info.json requests ([#383]), the start line in the log ([#327]),
 the command line's output ([#329]), and what follows from the deprecation of
 the TLS crypto provider ([#381]).
 
-**Speed.** A weekly comparison with the last release ([#312]), whole-number
-arithmetic per sample ([#310]), and deep zoom-outs on very large masters,
-which is a codec-level follow-up ([#41]).
+**Speed.** Whole-number arithmetic per sample ([#310]), and deep zoom-outs on
+very large masters, which is a codec-level follow-up ([#41]).
 
 **Tests.** The mutants that survive the weekly run ([#220]), the decoder
 fuzz target on the nightly run ([#342]), and the validator tests expected
@@ -121,12 +119,10 @@ to move. If the two ever disagree, the design spec wins.
 [#73]: https://github.com/monumental-archive/iiif-server/issues/73
 [#220]: https://github.com/monumental-archive/iiif-server/issues/220
 [#310]: https://github.com/monumental-archive/iiif-server/issues/310
-[#312]: https://github.com/monumental-archive/iiif-server/issues/312
 [#327]: https://github.com/monumental-archive/iiif-server/issues/327
 [#328]: https://github.com/monumental-archive/iiif-server/issues/328
 [#329]: https://github.com/monumental-archive/iiif-server/issues/329
 [#342]: https://github.com/monumental-archive/iiif-server/issues/342
-[#350]: https://github.com/monumental-archive/iiif-server/issues/350
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
 [#374]: https://github.com/monumental-archive/iiif-server/issues/374
 [#378]: https://github.com/monumental-archive/iiif-server/issues/378
