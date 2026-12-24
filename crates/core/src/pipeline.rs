@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Plan execution: level selection → region decode → resample → mirror →
-//! rotate → quality → encode, the order of Image API 3.0 §4.6. Pure compute; the caller owns threading and
-//! backpressure.
+//! rotate → quality → encode, the order of Image API 3.0 §4.6. Pure compute;
+//! the caller owns threading and backpressure.
 
 use core::{error::Error, fmt};
 
@@ -123,8 +123,8 @@ pub fn execute(source: &mut dyn Master, plan: &Plan) -> Result<Vec<u8>, Pipeline
         Picture::Alpha(mirrored.rotate_arbitrary(plan.degrees)?)
     };
 
-    // 4. Quality, of the turned picture: sampling between two pixels of a bitonal
-    //    one would make greys.
+    // 4. Quality, after the rotation: between quarter turns, turning a bitonal
+    //    picture blends its edges into greys.
     let picture = match plan.quality {
         Quality::Default | Quality::Color => turned,
         Quality::Gray => turned.into_gray(),
