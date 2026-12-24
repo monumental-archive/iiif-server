@@ -21,20 +21,6 @@ use crate::{
     info::{ImageDescription, Limits, PROTOCOL},
 };
 
-/// A parsed v2.1 request plus what the v2 canonical form needs to
-/// remember about the original size spelling.
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[non_exhaustive]
-pub struct Request {
-    /// The request mapped onto v3 semantics.
-    pub as_v3: ImageRequest,
-    /// v2 canonical size is `w,` for aspect-preserving forms, `w,h` for
-    /// the distorted form, `full` for the full-size aliases.
-    pub aspect_preserved: bool,
-    /// Whether the size was a full-size alias (`full`, `max`).
-    pub was_full: bool,
-}
-
 /// Parse the v2.1 `{region}/{size}/{rotation}/{quality}.{format}` suffix.
 ///
 /// Differences from v3, per the 2.1 spec: `full` (and 2.1's `max`) name
@@ -46,7 +32,7 @@ pub struct Request {
 ///
 /// [`ParseError`] (HTTP 400) exactly like the v3 grammar.
 #[inline]
-pub fn parse_image_request(path: &str) -> Result<Request, ParseError> {
+pub fn parse_image_request(path: &str) -> Result<ImageRequest, ParseError> {
     let structure = || ParseError {
         component: Component::Structure,
         input: path.to_owned(),
@@ -62,105 +48,51 @@ pub fn parse_image_request(path: &str) -> Result<Request, ParseError> {
         return Err(structure());
     }
     let (quality, format) = last.rsplit_once('.').ok_or_else(structure)?;
-    let (parsed_size, aspect_preserved, was_full) = parse_size(size)?;
-    Ok(Request {
-        as_v3: ImageRequest {
-            region: Region::parse(region)?,
-            size: parsed_size,
-            rotation: Rotation::parse(rotation)?,
-            quality: Quality::parse(quality)?,
-            format: Format::parse(format)?,
-        },
-        aspect_preserved,
-        was_full,
+    Ok(ImageRequest {
+        region: Region::parse(region)?,
+        size: parse_size(size)?,
+        rotation: Rotation::parse(rotation)?,
+        quality: Quality::parse(quality)?,
+        format: Format::parse(format)?,
     })
 }
 
 /// Parse a v2.1 size parameter into its v3 equivalent.
 ///
-/// Returns `(size, aspect_preserved, was_full)` — the two flags record which
-/// v2 spelling arrived, because canonical v2 output has to reproduce it.
+/// `full` and `max` are v3's `max`. Every other form may upscale freely
+/// (`sizeAboveFull`), which v3 spells with a `^`; v2.1 has no such prefix,
+/// and one in the input is then a second, which v3 refuses.
 ///
 /// # Errors
 ///
-/// [`ParseError`] naming [`Component::Size`] for any form v2.1 does not
-/// define, including the v3-only `^` upscale prefix.
-fn parse_size(input: &str) -> Result<(Size, bool, bool), ParseError> {
-    let err = || ParseError {
-        component: Component::Size,
-        input: input.to_owned(),
-    };
-    // v2 has no `^` prefix at all.
-    if input.starts_with('^') {
-        return Err(err());
-    }
+/// [`ParseError`] naming [`Component::Size`] and the size as it was sent,
+/// for any form v2.1 does not define.
+fn parse_size(input: &str) -> Result<Size, ParseError> {
     if input == "full" || input == "max" {
-        return Ok((
-            Size {
-                upscale: false,
-                kind: SizeKind::Max,
-            },
-            true,
-            true,
-        ));
+        return Ok(Size::new(false, SizeKind::Max));
     }
-    // Numeric forms: reuse the v3 component grammar, then lift the
-    // upscale restriction (`sizeAboveFull`). `pct:n` above 100 must
-    // bypass the v3 parse-time cap the same way.
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "the v3 grammar's ParseError names v3 components and v3 \
-                  spellings; a v2.1 request must fail with a v2-shaped \
-                  error, so the inner one is replaced rather than wrapped \
-                  — `err()` is the closure that builds it."
-    )]
-    let parsed = if let Some(pct) = input.strip_prefix("pct:") {
-        let spelled = format!("^pct:{pct}");
-        Size::parse(&spelled).map_err(|_| err())?
-    } else {
-        Size::parse(input).map_err(|_| err())?
-    };
-    let aspect = !matches!(parsed.kind, SizeKind::WidthHeight(..));
-    Ok((
-        Size {
-            upscale: true,
-            kind: parsed.kind,
-        },
-        aspect,
-        false,
-    ))
+    Size::parse(&format!("^{input}")).map_err(|refusal| ParseError {
+        input: input.to_owned(),
+        ..refusal
+    })
 }
 
-/// The v2 canonical request path (§4.7 of the 2.1 spec): region `full` or
-/// pixels; size `full`, `w,` (aspect preserved) or `w,h`; rotation and
+/// The v2 canonical request path (§4.7 of the 2.1 spec).
+///
+/// Region `full` or pixels; size `full` where the result is what `full`
+/// gives, `w,` where that names the same height, or `w,h`; rotation and
 /// quality as literals.
 #[must_use]
 #[inline]
-pub fn canonical_path(plan: &Plan, v2: &Request) -> String {
-    let full_region = plan.is_full_region();
-    let region = if full_region {
+pub fn canonical_path(plan: &Plan) -> String {
+    let size = if plan.is_max() {
         "full".to_owned()
-    } else {
-        format!(
-            "{},{},{},{}",
-            plan.crop.x, plan.crop.y, plan.crop.width, plan.crop.height
-        )
-    };
-    let size = if v2.was_full && full_region {
-        "full".to_owned()
-    } else if v2.aspect_preserved {
+    } else if plan.keeps_aspect() {
         format!("{},", plan.out_w)
     } else {
         format!("{},{}", plan.out_w, plan.out_h)
     };
-    let rotation = Rotation {
-        mirror: plan.mirror,
-        degrees: plan.degrees,
-    };
-    format!(
-        "{region}/{size}/{rotation}/{}.{}",
-        plan.quality, plan.format
-    )
+    plan.path_with_size(&size)
 }
 
 /// The v2 `@context` URI.
@@ -255,17 +187,15 @@ mod tests {
     /// # Errors
     ///
     /// The path does not parse, or does not evaluate.
-    fn plan(path: &str) -> Result<(Request, Plan), Box<dyn Error>> {
-        let parsed = parse_image_request(path)?;
-        let plan = evaluate(&parsed.as_v3, 1000, 800, LIMITS)?;
-        Ok((parsed, plan))
+    fn plan(path: &str) -> Result<Plan, Box<dyn Error>> {
+        Ok(evaluate(&parse_image_request(path)?, 1000, 800, LIMITS)?)
     }
 
     #[test]
     fn full_aliases_max() {
         for path in ["full/full/0/default.jpg", "full/max/0/default.jpg"] {
             assert_eq!(
-                parse_image_request(path).map(|parsed| parsed.as_v3.size.kind),
+                parse_image_request(path).map(|parsed| parsed.size.kind),
                 Ok(SizeKind::Max),
                 "{path}"
             );
@@ -279,7 +209,7 @@ mod tests {
             // pct over 100 is legal in v2.
             "full/pct:150/0/default.jpg",
         ] {
-            let (_, plan) = plan(path).expect("the request evaluates");
+            let plan = plan(path).expect("the request evaluates");
             assert_eq!((plan.out_w, plan.out_h), (1500, 1200), "{path}");
         }
     }
@@ -299,28 +229,36 @@ mod tests {
     }
 
     #[test]
-    fn distorted_wh_is_the_only_non_aspect_form() {
-        for (path, preserved) in [
-            ("full/300,300/0/default.jpg", false),
-            ("full/!300,300/0/default.jpg", true),
+    fn canonical_uses_v2_spellings() {
+        for path in [
+            "full/400,/0/default.jpg",
+            "100,100,300,300/full/90/gray.png",
+            "100,100,300,300/300,200/0/default.jpg",
+            // As large as the limits allow, and an upscale: not `full`.
+            "full/4000,/0/default.jpg",
+            "full/full/0/default.jpg",
         ] {
-            assert_eq!(
-                parse_image_request(path).map(|parsed| parsed.aspect_preserved),
-                Ok(preserved),
-                "{path}"
-            );
+            let plan = plan(path).expect("the request evaluates");
+            assert_eq!(canonical_path(&plan), path);
         }
     }
 
     #[test]
-    fn canonical_uses_v2_spellings() {
-        for path in [
-            "full/400,/0/default.jpg",
-            "100,100,300,300/300,300/90/gray.png",
-            "full/full/0/default.jpg",
+    fn the_canonical_size_is_read_from_the_result() {
+        for (size, canonical) in [
+            ("1024,", "full"),
+            ("512,384", "512,"),
+            ("!600,600", "600,"),
+            ("512,300", "512,300"),
         ] {
-            let (parsed, plan) = plan(path).expect("the request evaluates");
-            assert_eq!(canonical_path(&plan, &parsed), path);
+            let parsed = parse_image_request(&format!("full/{size}/0/default.jpg"))
+                .expect("the request parses");
+            let plan = evaluate(&parsed, 1024, 768, LIMITS).expect("the request evaluates");
+            assert_eq!(
+                canonical_path(&plan),
+                format!("full/{canonical}/0/default.jpg"),
+                "{size}"
+            );
         }
     }
 

@@ -443,15 +443,13 @@ impl App {
         let Ok(id) = Identifier::decode(identifier) else {
             return error(StatusCode::NOT_FOUND, "unknown identifier");
         };
-        let (request, v2_spelling) = match version {
-            Version::V3 => match ImageRequest::parse(rest) {
-                Ok(request) => (request, None),
-                Err(err) => return parse_error(&err),
-            },
-            Version::V2 => match v2::parse_image_request(rest) {
-                Ok(parsed) => (parsed.as_v3, Some(parsed)),
-                Err(err) => return parse_error(&err),
-            },
+        let parsed = match version {
+            Version::V3 => ImageRequest::parse(rest),
+            Version::V2 => v2::parse_image_request(rest),
+        };
+        let request = match parsed {
+            Ok(request) => request,
+            Err(err) => return parse_error(&err),
         };
         let source = match self.root.resolve(&id).await {
             Ok(source) => source,
@@ -477,9 +475,10 @@ impl App {
             master.set_internal_parallelism(spare_worker);
             let (full_w, full_h) = master.dimensions();
             let plan = evaluate(&request, full_w, full_h, limits).map_err(ImageFailure::Eval)?;
-            let canonical_path = v2_spelling
-                .as_ref()
-                .map_or_else(|| plan.canonical_path(), |v2| v2::canonical_path(&plan, v2));
+            let canonical_path = match version {
+                Version::V3 => plan.canonical_path(),
+                Version::V2 => v2::canonical_path(&plan),
+            };
             // ETag is derived from the canonical URI, so every spelling of
             // the same request revalidates against the same tag — and a
             // hit skips all pixel work.
