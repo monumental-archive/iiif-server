@@ -27,8 +27,9 @@ bundled-roots option and every rustls path now resolves to
 `rustls-platform-verifier`, so the container image ships a certificate
 bundle as a file instead — see
 [docs/release-engineering.md](docs/release-engineering.md). And `moxcms` is
-not a dependency yet, because ICC colour management is not implemented (#45), so
-the class is eight crates today and nine when it lands.
+in the tree only through `j2k`, because ICC colour management is not
+implemented (#45). It joins the class when that lands, so the class is eight
+crates today and nine then.
 
 Everything else (`fast_image_resize`, `jpeg-encoder`, `gif`,
 `image-webp`, the hand-rolled PDF writer, all geometry math) is
@@ -105,5 +106,6 @@ are hostile (fuzzed grammar and identifier resolution); source masters
 are operator-curated and semi-trusted — a malicious master is an
 availability problem, not RCE, because every decoder is memory-safe
 Rust. The optional mimalloc allocator and the ring crypto cores are C
-that computes over our own data and never parses hostile bytes; the
-headline survives audit precisely because it is stated this carefully.
+that parses nothing, though ring's does run over bytes from the network;
+the headline survives audit precisely because it is stated this
+carefully.

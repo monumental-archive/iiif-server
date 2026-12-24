@@ -14,6 +14,8 @@
 use core::time::Duration;
 use std::process::Command;
 
+use serde_json::{Value, json};
+
 use crate::{
     Run, bytes,
     container::{self, Serving},
@@ -30,7 +32,7 @@ const HARDENED: [&str; 5] = [
     "no-new-privileges",
 ];
 
-/// The master every request asks for, 1024 pixels wide.
+/// The master every request asks for, 1024 by 768 pixels.
 const MASTER: &str = "iiif/3/rgb_pyramid.tif";
 
 /// How long Docker may take to call the container healthy. Its first
@@ -182,14 +184,31 @@ fn version(printed: String) -> Result<String, String> {
 ///
 /// # Errors
 ///
-/// It does not claim level 2, or it does not hold the master's width.
+/// It is not JSON, it does not claim level 2, or it does not hold the
+/// master's width and height.
 fn information(info: &str) -> Result<(), String> {
-    [r#""profile":"level2""#, r#""width":1024"#]
-        .into_iter()
-        .find(|expected| !info.contains(expected))
-        .map_or(Ok(()), |missing| {
-            Err(format!("info.json has no {missing}: {info}"))
-        })
+    let document: Value = serde_json::from_str(info)
+        .map_err(|err| format!("info.json is not JSON: {err}: {info}"))?;
+    for (field, expected) in [
+        ("profile", json!("level2")),
+        ("width", json!(1024_u32)),
+        ("height", json!(768_u32)),
+    ] {
+        match document.get(field) {
+            Some(found) if *found == expected => {}
+            Some(found) => {
+                return Err(format!(
+                    "info.json: {field} is {found}, expected {expected}: {info}"
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "info.json has no {field}, expected {expected}: {info}"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Judge the status, type and size of the derivative's answer, and say
@@ -390,16 +409,50 @@ mod tests {
         let info = INFO.replace("level2", "level1");
         assert_eq!(
             refusal("info.json", &printed(&info)),
-            format!("info.json has no \"profile\":\"level2\": {info}")
+            format!("info.json: profile is \"level1\", expected \"level2\": {info}")
         );
     }
 
     #[test]
-    fn an_info_json_with_another_width_is_refused() {
-        let info = INFO.replace("1024", "1000");
+    fn an_info_json_whose_own_width_is_wrong_is_refused() {
+        let info = INFO.replacen("\"width\":1024", "\"width\":999", 1);
+        assert!(info.contains(r#"{"width":1024,"height":768}]"#), "{info}");
         assert_eq!(
             refusal("info.json", &printed(&info)),
-            format!("info.json has no \"width\":1024: {info}")
+            format!("info.json: width is 999, expected 1024: {info}")
+        );
+    }
+
+    #[test]
+    fn an_info_json_with_another_height_is_refused() {
+        let info = INFO.replacen("\"height\":768", "\"height\":999", 1);
+        assert!(info.contains(r#"{"width":1024,"height":768}]"#), "{info}");
+        assert_eq!(
+            refusal("info.json", &printed(&info)),
+            format!("info.json: height is 999, expected 768: {info}")
+        );
+    }
+
+    #[test]
+    fn an_info_json_without_a_field_is_refused() {
+        for (field, expected) in [
+            ("profile", "\"level2\""),
+            ("width", "1024"),
+            ("height", "768"),
+        ] {
+            let info = INFO.replacen(&format!("\"{field}\":{expected},"), "", 1);
+            assert_eq!(
+                refusal("info.json", &printed(&info)),
+                format!("info.json has no {field}, expected {expected}: {info}")
+            );
+        }
+    }
+
+    #[test]
+    fn an_answer_that_is_not_json_is_refused() {
+        assert_eq!(
+            refusal("info.json", &printed("<html>")),
+            "info.json is not JSON: expected value at line 1 column 1: <html>"
         );
     }
 

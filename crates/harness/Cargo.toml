@@ -1,6 +1,6 @@
 [package]
 name = "iiif-harness"
-description = "Runs the official IIIF validators against a server or a container image, and the release's checks of a built image. Test tooling: never shipped."
+description = "Runs the official IIIF validators against a server or a container image, the release's checks of a built image, and the comparison of speed with the last release. Test tooling: never shipped."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,8 +11,22 @@ name = "check-image"
 path = "src/bin/check-image.rs"
 
 [[bin]]
+name = "compare-speed"
+path = "src/bin/compare-speed.rs"
+
+[[bin]]
 name = "validate-image"
 path = "src/bin/validate-image.rs"
+
+[dependencies]
+serde_json = { workspace = true }
+tempfile.workspace = true
+# Reads the last release's mise.toml, for the Rust it pins.
+toml = { version = "1", default-features = false, features = [
+  "parse",
+  "serde",
+  "std",
+] }
 
 [lints]
 workspace = true

@@ -2,12 +2,12 @@
 
 **Status:** DECIDED — scoping session 2026-07-26, amended the same day by a full
 inline dependency evaluation (crate sources downloaded and inspected, official
-spec/compliance documents and validator status re-verified). The only open items
-are the two code-gated M0 spikes and the product name. **Naming:** the repo name
-`iiif-server` is a deliberate placeholder. Product name, GitHub org, and domain
-are deferred to the launch milestone (M8). The constraint this imposes:
-**publish nothing to crates.io, Docker Hub, or any registry until named** —
-registry names are forever.
+spec/compliance documents and validator status re-verified). Milestones M0 to M7
+are built, except what this document marks "not built". **Naming:** the repo
+name `iiif-server` is a deliberate placeholder. Product name and domain are
+deferred to the launch milestone (M8). The constraint this first imposed was to
+publish nothing to any registry until named, because registry names are forever.
+The amendment below narrows it.
 
 > **AMENDED 2026-08-01 — registry publication is unblocked for the container
 > image and release binaries; the announcement is not.** Owner decision,
@@ -23,14 +23,17 @@ registry names are forever.
 > The spec's other distinction survives intact: **public ≠ announced.**
 > Publishing an image is not announcing a product, and no candidate product name
 > appears anywhere. OSS-Fuzz enrolment stays at M8, where the real name is the
-> actual prerequisite. The GitHub repo itself is **public from M0** (decided
-> 2026-07-26, CI
-economics: public repos get unlimited free Actions minutes including the free
-arm64 runners our x86/ARM matrix wants; a later rename/transfer redirects
-cleanly, unlike registries). **Public ≠ announced:** no candidate product names
-in docs, issues, branches, or commits before M8; no announcement before M8.
-**Audience:** a fresh session (or contributor) should be able to run tooling
-standup and the build from this document alone.
+> actual prerequisite.
+
+The GitHub repo itself is **public from M0** (decided 2026-07-26, CI economics:
+public repos get unlimited free Actions minutes including the free arm64 runners
+our x86/ARM matrix wants; a later rename/transfer redirects cleanly, unlike
+registries). **Public ≠ announced:** no candidate product names in docs, issues,
+branches, or commits before M8; no announcement before M8.
+
+**Audience:** a fresh session (or contributor) who needs the design and its
+reasons. The [README](../README.md#building-and-developing) has the setup and
+the build.
 
 ---
 
@@ -65,10 +68,10 @@ the spec and compliance documents as pulled 2026-07-26.
 | --- | --- | --- |
 | Region | `full`, `square`, `x,y,w,h`, `pct:x,y,w,h` | Complete |
 | Size | `max`, `w,`, `,h`, `pct:n`, `w,h`, `!w,h` and **all `^` upscaling forms** | Upscaling supported ⇒ spec requires `maxWidth`/`maxArea` published — we always publish limits anyway (DoS posture) |
-| Rotation | Arbitrary floating-point degrees + mirroring (`!n`) | Core milestones ship 90° steps + mirroring; arbitrary rotation lands in the completionist sweep (M6), pure computation, zero new deps |
+| Rotation | Arbitrary floating-point degrees + mirroring (`!n`) | 90° steps and mirroring came with the core milestones, arbitrary rotation with the completionist sweep (M6): pure computation, zero new deps |
 | Quality | `default`, `color`, `gray`, `bitonal` | Complete |
-| Output formats | `jpg`, `png` (core, the L2 requirement), then `tif`, `jp2`, `gif`, `pdf`, `webp` in M6 | tif: `tiff` crate already present · jp2: `j2k` encode path · gif: small pure-Rust crates · pdf: ~150-line hand-rolled single-image wrapper · **webp: lossless-only via `image-webp`** (encoder verified present in 0.2.4 source) — the single asterisk: valid `image/webp`, larger files, documented in one README sentence. No lossy webp because that requires C libwebp |
-| Source formats | Pyramidal/tiled TIFF, JP2 + HTJ2K, plain JPEG, PNG | What real collections hold; working JP2 is the differentiator vs incumbents — and HTJ2K arrives free with `j2k`, a capability no OpenJPEG-based incumbent has. Full matrix in "Source-format matrix" below |
+| Output formats | `jpg`, `png` (core, the L2 requirement), then `tif`, `jp2`, `gif`, `pdf`, `webp` in M6 | tif: `tiff` crate already present · jp2: `j2k` encode path · gif: a small pure-Rust crate · pdf: hand-rolled single-image wrapper · **webp: lossless-only via `image-webp`** — the single asterisk: valid `image/webp`, larger files, documented in one README sentence. No lossy webp because that requires C libwebp |
+| Source formats | Pyramidal/tiled TIFF, JP2 + HTJ2K, plain JPEG, PNG | What real collections hold; working JP2 is the differentiator vs incumbents — and HTJ2K arrives free with `j2k`, a capability no OpenJPEG-based incumbent has. Full matrix, and what of it is not built, in "Source-format matrix" below |
 | HTTP (required at L2) | CORS + OPTIONS preflight · JSON-LD content negotiation for info.json (with `Vary`) · base-URI → info.json redirect | Conformance items, not polish — they belong to M1 |
 | HTTP (optional) | HEAD · canonical `Link rel="canonical"` · profile `Link` header · float-formatting canonicalization rules | All cheap, all shipped |
 | info.json | All required props · `tiles` and `sizes` **derived from the actual pyramid structure** · `maxWidth`/`maxHeight`/`maxArea` always published | Accurate tiles/sizes make viewers request only natively-cheap tiles — an underrated performance feature incumbents fumble |
@@ -76,20 +79,25 @@ the spec and compliance documents as pulled 2026-07-26.
 
 **Why full-table is optimal, not maximalist:** every optional feature is either
 pure math (rotation, `square`, `^` forms, bitonal, canonicalization) or
-encode-only output (gif, pdf, webp-lossless, tif, jp2) — all in the pin-forever
-dependency class. The forced-maintenance surface of the full-table build is
-**identical** to a bare-L2 build; the decoders set the floor and we need those
-anyway. Same cost, far stronger claim.
+encode-only output (gif, pdf, webp-lossless, tif, jp2). None adds a tracked
+dependency: tif and jp2 are encoded by the crates that already decode them, and
+the rest is in the pin-forever class. The forced-maintenance surface of the
+full-table build is **identical** to a bare-L2 build; the decoders set the floor
+and we need those anyway. Same cost, far stronger claim.
 
-**Error semantics (spec-defined, engine-enforced):** 400 malformed/out-of-range
-· 404 unknown identifier · 501 unsupported feature variant · 503 overload
-(backpressure, with `Retry-After`) · 401/403 belong to the proxy layer, not the
-engine.
+**Error semantics (spec-defined, engine-enforced):** 400 malformed,
+out-of-range, or a quality or format the API does not name · 403 a master whose
+whole decode would pass the resource ceiling · 404 unknown identifier · 500 a
+master that cannot be read or decoded · 503 overload (backpressure, with
+`Retry-After`). 501 is never sent: no request the grammar accepts names an
+unimplemented feature. 401, and any 403 about who may ask, belong to the proxy
+layer, not the engine.
 
 **Capability is baked in, not toggled.** The binary supports exactly one honest
 feature set; info.json is generated from that fact, identical for every image.
 No feature knobs, no way for a deployment to misdeclare itself or fall out of
-conformance. The only deployment-varying values are the numeric limits.
+conformance. In info.json only the numeric limits and the base of the `id` vary
+by deployment.
 
 ## Stack
 
@@ -99,49 +107,52 @@ conformance. The only deployment-varying values are the numeric limits.
   routing *is* the IIIF grammar parser we build anyway (two endpoint families);
   CORS/HEAD/conditional-request handling are a few honest lines each; hyper and
   tokio carry real multi-year 1.x stability promises. (Note the corrected claim:
-  hyper/tokio are the *only* 1.x-promised crates in the tree — avoiding axum
+  hyper/tokio are the *only* 1.x crates in the tracked class — avoiding axum
   removed one churn source, not the last one. The two-class doctrine below is
   what actually bounds churn.)
-- **Pure-Rust image pipeline — no libvips, no glib tree, no system libraries, no
-  C toolchain:**
+- **Pure-Rust image pipeline — no libvips, no glib tree, no system libraries:**
   - Decode: `tiff` (pyramidal/tiled; delegates JPEG-in-TIFF to zune-jpeg),
     `zune-jpeg`, `png`, `j2k`
-  - Encode: `jpeg-encoder`, `png`, `tiff`, `gif` (+ quantization), hand-rolled
-    single-image PDF, `image-webp` (lossless)
+  - Encode: `jpeg-encoder`, `png`, `tiff`, `gif` (+ quantization), `j2k`,
+    hand-rolled single-image PDF, `image-webp` (lossless)
   - Resample: `fast_image_resize` (SIMD)
-  - ICC color: **`moxcms`** — DECIDED. Actively maintained,
+  - ICC color: **`moxcms`** — DECIDED, not built ([#45]): the server converts no
+    colour by a profile. The crate is in the tree only through `j2k`, which
+    reads a JP2's embedded profile with it. Actively maintained,
     `forbid(unsafe_code)` when built without SIMD feature flags. `qcms`
     rejected: dormant on crates.io since early 2024, 103 raw unsafe sites.
 - **JP2/HTJ2K: `j2k` — pure Rust, DECIDED as primary (source-verified
   2026-07-26).** The engine crate `j2k-native` is `#![forbid(unsafe_code)]`
-  *including* its SIMD (via `fearless_simd`); MIT OR Apache-2.0; dep tree is
-  `bytemuck`, `rayon`, `libm`, `log` + internal crates. Its API is the IIIF
-  access pattern verbatim: tile decode, ROI decode, reduced-resolution decode,
-  and `decode_region_scaled_into` — region-at-scale in one call. Decodes HTJ2K
-  (Part 15) as well as classic JP2.
+  *including* its SIMD (via `fearless_simd`); MIT OR Apache-2.0. Its API is the
+  IIIF access pattern verbatim: tile decode, ROI decode, reduced-resolution
+  decode, and region-at-scale in one call, which is the one the server makes
+  (`decode_region_scaled_pow2_into`). Decodes HTJ2K (Part 15) as well as classic
+  JP2.
   - **Risk register (eyes open):** young (0.x, single org `frames-sg`, low
-    download count) · input model is `&[u8]` — mmap for local files;
-    object-store JP2 means full-object fetch or a bounded source-chunk cache
-    (recorded in Architecture) · internal rayon parallelism must be pinned to
-    our worker-pool sizing via its `CpuDecodeParallelism` setting ·
-    decomposition-level metadata for info.json `tiles`/`sizes` may need our own
-    ~50-line SIZ/COD marker parse if not exposed.
+    download count) · input model is `&[u8]`, so a JP2 master is read whole,
+    from a local root as from an object store; a bounded source-chunk cache is
+    not built ([#3]) · internal rayon parallelism is set for each decode through
+    its `CpuDecodeParallelism` setting (see the worker pool in Architecture) ·
+    decomposition-level metadata for info.json `tiles`/`sizes` is exposed by its
+    API, so no marker parse of our own is needed.
   - **Fallback ladder:** all codecs sit behind a trait in `core`. Plan B is
-    vendored-FFI OpenJPEG (battle-tested, upstream CVE tracking, costs a C
-    toolchain and the zero-C headline) — a contained swap, verifiable against
+    vendored-FFI OpenJPEG (battle-tested, upstream CVE tracking, costs the zero-C
+    headline) — a contained swap, verifiable against
     the differential goldens. The `openjp2` c2rust transpile is **dropped**:
     unsafe-riddled like the C it was translated from, but with CVE fixes lagging
     upstream — the worst of both paths.
 - **Sources: `object_store`** (Apache Arrow project) — DECIDED, coverage over
-  purity. Local filesystem + S3-compatible endpoints (custom endpoint URLs;
-  Hetzner Object Storage is a day-one test case) + GCS + Azure behind one small
-  trait. We consume a three-call surface (`get`, `get_range`, `head`), so its
-  0.x breaking majors are mechanical renames absorbed at bump time; in exchange
-  it owns the credential swamp (IMDS, IRSA, SAS, workload identity). A
-  hand-rolled S3 client was evaluated and rejected.
-- **TLS roots: `rustls` + bundled `webpki-roots`** — the only shape compatible
-  with a `FROM scratch` image (no system root store). Root-store refreshes are
-  routine Renovate items.
+  purity. It reads S3-compatible endpoints, custom endpoint URLs included; the
+  tests run it against an S3 server inside the test process. The local
+  filesystem is read with the standard library. GCS and Azure are
+  not built ([#391]). We consume one call, `get`, so its 0.x breaking majors are
+  mechanical renames absorbed at bump time; in exchange it owns the credential
+  swamp (access keys, IMDS, IRSA). A hand-rolled S3 client was evaluated and
+  rejected.
+- **TLS roots:** the image carries the certificate bundle as a file, and
+  `SSL_CERT_FILE` points `rustls` at it: a `FROM scratch` image has no system
+  root store. Bundle refreshes are routine Renovate items. The plan of
+  2026-07-26 was `rustls` with bundled `webpki-roots`:
   > **CORRECTED 2026-08-01.** This is not what shipped, and the drift went
   > unnoticed until an SBOM was generated from the binary. `reqwest` 0.13
   > removed the bundled-roots option outright: every rustls path now resolves to
@@ -152,22 +163,36 @@ conformance. The only deployment-varying values are the numeric limits.
   > the failure shape this hid: serving local files works regardless, so only
   > `s3://` deployments would have broken.
 - **Allocator:** musl's malloc is a known multithreaded-workload hazard and the
-  M2 bench must not measure it by accident. M0 benches musl-native vs
-  `mimalloc`; if contention shows, ship mimalloc — which is C, classified
+  M0 bench measured `mimalloc` 1.5–2.0× faster on concurrent decode
+  ([record](spikes/alloc-bench.md)). So mimalloc ships — it is C, classified
   honestly as **trusted-compute C that never parses hostile bytes**. The precise
-  headline either way: *zero C parsing untrusted input.*
-- **Observability:** `tracing` structured logs · `/healthz` · minimal
-  hand-rolled Prometheus text `/metrics` (fixed set: request counts, latency
-  histogram, worker-queue depth, 503 count; zero new deps, frozen surface).
-  Decided now because scope-freeze makes it permanent either way.
-- **Workspace:** `core` (pure library: grammar, pipeline, info.json, codec trait
-  — the grammar layer does no I/O), `server` (binary), `sources` (object_store
-  wrapper + identifier resolution). **`#![forbid(unsafe_code)]` workspace-wide**
-  — the JP2 boundary crate from the original plan is deleted; it existed to
-  contain unsafe, and there is none left to contain. **Licensed AGPL-3.0-only**
-  (decided 2026-07-26); external contributions require a CLA, which ships with
-  the repo at M0. All dependencies are permissively licensed (MIT/Apache/BSD),
-  verified by `cargo-deny`.
+  headline: *zero C parsing untrusted input.*
+- **TLS crypto provider: `ring`** — DECIDED 2026-12-24 (owner). Its C and
+  assembly are **trusted compute, in the same class as the allocator**, and the
+  headline stands as worded.
+  - **Reason:** that code does arithmetic (ciphers, hashes, elliptic curves, big
+    numbers) on buffers whose bounds Rust has already fixed. It never decides
+    where a field begins or ends. In the published image, every format that
+    arrives from the network is read by Rust: the TLS record and the handshake
+    by `rustls`, the certificate by `rustls-webpki`.
+  - **Limit:** when the root is an object store, the bytes that arithmetic runs
+    over do come from the network, so a fault inside a cipher or curve routine
+    is reachable from there. The claim is *zero C parses untrusted input*. It
+    must not be shortened to say that no C touches untrusted bytes.
+- **Observability:** `tracing` logs · `/healthz` · minimal hand-rolled
+  Prometheus text `/metrics` (fixed set: request counts by family, responses by
+  status class, latency histogram, decodes in flight and queued, 503 count,
+  build identity; zero new deps, frozen surface). Decided at the start because
+  scope-freeze makes it permanent either way.
+- **Workspace:** three product crates: `core` (pure library: grammar, pipeline,
+  info.json, codec trait — the grammar layer does no I/O), `server` (library and
+  binary), `sources` (local and object-store backends). Two members are test
+  tooling and never shipped: `iiif-harness` and the fuzz harness.
+  **`unsafe_code = "forbid"` workspace-wide** — the JP2 boundary crate from the
+  original plan is deleted; it existed to contain unsafe, and there is none left
+  to contain. **Licensed AGPL-3.0-only** (decided 2026-07-26); contributions are
+  signed off under the DCO. Every dependency is permissively licensed, verified
+  by `cargo-deny` against the list in `deny.toml`.
 
 ### Dependency doctrine — the two classes
 
@@ -177,7 +202,7 @@ majors, absorbed at bump time). Sorting the tree by that metric:
 
 | Class | Members | Policy |
 | --- | --- | --- |
-| **Tracked** (security watch, forever) | `hyper`, `tokio`, `rustls`+`webpki-roots`, `object_store`, `tiff`, `zune-jpeg`, `png`, `j2k`, `moxcms` | Renovate + advisory response within the MAINTENANCE.md window. Nine crates, all pure Rust — memory safety demotes decoder advisories from RCE-class to mostly DoS-class |
+| **Tracked** (security watch, forever) | `hyper`, `tokio`, `rustls`, `object_store`, `tiff`, `zune-jpeg`, `png`, `j2k` | Renovate + advisory response within the MAINTENANCE.md window. Eight crates, all Rust — memory safety demotes decoder advisories from RCE-class to mostly DoS-class. `moxcms` joins them with colour management ([#45]). `ring`, the crypto provider under `rustls`, is C and assembly, ruled on above |
 | **Pin-forever** (no hostile bytes, pure compute) | `fast_image_resize`, `jpeg-encoder`, `gif`, `image-webp`, PDF writer, all geometry/rotation/canonicalization math | Pinned at known-good versions; never forced to update. `fast_image_resize` being at major v6 is irrelevant — nobody sends an attack payload through a resampler |
 
 Honesty note, on the record: apart from hyper/tokio, the tracked class is 0.x
@@ -189,33 +214,37 @@ audit.
 
 ## Architecture
 
-- **Stateless; no derivative cache.** Correct `ETag` / `Cache-Control` /
-  conditional-request semantics; derivatives immutable. Derivative caching is
-  the CDN/reverse-proxy's job. (Cantaloupe's derivative-cache machinery is a
-  pre-CDN artifact.)
+- **Stateless; no derivative cache.** Every info.json and image carries a strong
+  `ETag` and `Cache-Control: public, max-age=3600`, and `If-None-Match` is
+  answered with a 304; [#372] corrects what those headers miss. Derivative
+  caching is the CDN/reverse-proxy's job. (Cantaloupe's derivative-cache
+  machinery is a pre-CDN artifact.)
   - **One precise carve-out, decided now so it can't be lawyered later:** a
     **bounded in-memory source-metadata cache** (TIFF headers/IFDs/tile indexes,
-    JP2 headers, optionally bounded JP2 source chunks). This is not derivative
-    caching: the CDN can never cache source range-reads, and without this cache
-    every tile request re-pays several sequential object-store round trips
-    before the first pixel moves. Bounded, in-memory, evicting — no disk, no
-    invalidation protocol.
+    JP2 headers, optionally bounded JP2 source chunks) is allowed. The cache is
+    not built ([#3]): every request to an object store fetches the whole master.
+    This is not derivative caching: the CDN can never cache source reads.
+    Bounded, in-memory, evicting — no disk, no invalidation protocol.
 - **The source-read seam is a founding interface, not an M4 discovery:** `core`
   defines an async byte-range trait (`read_range`/`length`) from M0. Decoders
-  are sync and bridge at the boundary; local files satisfy it via mmap/read,
-  `object_store` via ranged GETs with coalescing. This exists precisely so M4 is
-  "add a backend," not "rework core I/O."
+  are sync and bridge at the boundary. A local file implements the trait with
+  positional reads, but the server does not read through it: a decoder is given
+  the open file, or the bytes of an object fetched whole. Ranged, coalesced
+  object reads are not built ([#3]).
 - **No TLS in-process.** Terminate at the proxy/CDN; documented deployment
   recipe.
 - **No auth in the engine.** Access control = reverse proxy (`auth_request` /
   forward-auth pattern), documented as a recipe. Seam exists; revisit post-1.0
   only if reality demands.
-- **Bounded blocking-worker pool** for decode/resample with explicit queue
+- **Bounded blocking-worker pool** for image requests with explicit queue
   depth; overflow → 503 + `Retry-After`. Pool size and queue depth are the two
   tuning knobs of the DoS posture, alongside always-published
-  `maxWidth`/`maxHeight`/`maxArea` and per-decode allocation/pixel-count
-  ceilings (decompression-bomb guards). `j2k`'s internal rayon pool is pinned to
-  this sizing.
+  `maxWidth`/`maxHeight`/`maxArea` and the decompression-bomb guards: a pixel
+  ceiling on plain JPEG and PNG, which decode whole, and the TIFF and JP2
+  decoders' own allocation limits. `j2k` may use its internal threads while a
+  worker is free and runs serially when the pool is full. An info.json request
+  runs outside the pool, and for a plain JPEG or PNG it decodes the image
+  ([#383]).
 - **Threat model, explicit:** source masters are operator-curated (semi-trusted;
   a malicious master is an availability problem, not RCE, because every decoder
   is memory-safe Rust) · request URLs are hostile (fuzzed grammar + identifier
@@ -226,20 +255,24 @@ audit.
   percent-decode pass (spec rules: encoded slashes and `/ ? # [ ] @ %`), no
   re-decode, canonical-path traversal rejection. Directly fuzzed.
 - **Near-zero config:** `<binary> serve ./images` or `<binary> serve
-  s3://bucket/prefix --endpoint https://…` just works; env-var overrides. The
-  source layer takes a **prefix→root map whose default size is one** — so if
-  multi-root reality arrives, the answer is documentation, not architecture
-  (pre-decided to defuse the most likely config-growth pressure). Anti-pattern
-  on record: Cantaloupe's ~200-key properties file.
+  s3://bucket/prefix --endpoint https://…` just works. Every setting is a flag;
+  overriding one from the environment is not built ([#382]). The environment
+  gives only the object-store client its credentials and region, and the log its
+  filter (`RUST_LOG`). One server serves one root; a **prefix→root map whose
+  default size is one** is not built ([#392]). Anti-pattern on record:
+  Cantaloupe's ~200-key properties file.
 - **ETag definition (M5):** hash of (source identity + source version [store
   ETag or mtime+size], canonical request URI, binary version). Cheap, correct,
   no state.
-- **`<binary> check` subcommand:** offline master inspection — warns "this TIFF
-  isn't tiled/pyramidal and will serve slowly," flags old-style JPEG-in-TIFF
-  (tag 6 — cleanly unsupported by the decoder, pre-1995 format), prints the
-  one-line conversion fix; can advise HTJ2K transcode for faster JP2 serving.
-  Converts the incumbent's #1 support burden into setup-time advice. Operator
-  tooling, not spec surface.
+- **`<binary> check` subcommand:** offline master inspection. It opens each
+  master, prints its size, tiles and scale factors, and rejects one that does
+  not open; an untiled TIFF is rejected with the one-line conversion command. It
+  advises on a large plain JPEG or PNG, which decodes whole, and on a large JP2
+  with a single resolution level. Rejecting old-style JPEG-in-TIFF (tag 6, a
+  pre-1995 format) is not built ([#328]): it passes `check` and fails when an
+  image is asked for. Advice on a tiled TIFF without a pyramid, and on
+  transcoding to HTJ2K, is not built ([#393]). Converts the incumbent's #1
+  support burden into setup-time advice. Operator tooling, not spec surface.
 
 ## Source-format matrix (M2 acceptance criteria)
 
@@ -247,52 +280,65 @@ audit.
 matrix is stated and closed:
 
 **Supported:** tiled/pyramidal TIFF — none/deflate/LZW/ModernJPEG(tag 7)
-compression, shared `JPEGTables` (verified in tiff 0.11.3 source; JPEG path
-delegates to the zune-jpeg we ship anyway — zero added deps), 8/16-bit, chunky +
-planar, YCbCr incl. subsampled · JP2 and HTJ2K via `j2k` (incl. native bit
-depths, palette, subsampled components per its metadata API) · plain JPEG incl.
-CMYK/YCCK (zune-jpeg) · PNG incl. palette, 16-bit, gray+alpha. BigTIFF: expected
-supported, confirmed by M2 goldens.
+compression, shared `JPEGTables` (the JPEG path delegates to the zune-jpeg we
+ship anyway — zero added deps), 8-bit gray and RGB, chunky, YCbCr incl.
+subsampled · JP2 and HTJ2K via `j2k`, one or three components, incl. 16-bit
+(served at 8) and subsampled components · plain JPEG incl. CMYK/YCCK (zune-jpeg)
+· PNG 8-bit gray, RGB and RGBA.
+
+**In the matrix and not built ([#328]):** TIFF 16-bit and planar · BigTIFF · PNG
+palette, 16-bit and gray+alpha · JP2 palette.
 
 **Rejected, cleanly, with `check`-time advice:** old-style JPEG-in-TIFF (tag 6)
 · anything outside the matrix. A rejected master produces one actionable error
-message, never a wrong image.
+message, never a wrong image. For a layout that is seen only when a tile is
+decoded, this is not built ([#328]): the master passes `check`, and each image
+request answers 500.
 
 ## Quality regime
 
 - **Spec-derived property tests** on URL grammar and canonicalization (including
   float-formatting rules); parse↔print round-trips.
-- **Golden-tile corpus** with perceptual hashing — codec/resample regressions
+- **Golden-tile corpus**, compared pixel for pixel: exactly, or within a stated
+  tolerance where the reference is another decoder — codec/resample regressions
   cannot land silently. Test masters, and the reference decoders' output for
   them, are committed under `tests/fixtures/`; its `PROVENANCE.md` records the
   tool and command behind each — **dev-time fixture generation is exempt from
   the zero-C doctrine, which governs the shipped product only.**
-- **Differential JP2 testing — an advantage no incumbent has:** three
-  independent implementations (`j2k`, `hayro-jpeg2000` as pure-Rust second
-  opinion, OpenJPEG as golden reference) vote on the same corpus; disagreement
-  is a test failure and a fuzz oracle.
-- **Official IIIF validators** (v3 + v2) wired as a task and run in CI, **pinned
-  from the `IIIF/image-validator` git repo** (active, last pushed 2025-10) — the
-  PyPI package is stale (2019). **Validator output published as a release
-  artifact** — conformance as verifiable fact, not README claim. The validator
-  is the conformance *floor*: one leg of three (validator = spec conformance,
-  goldens = pixel correctness, property tests = grammar correctness).
+- **Differential JP2 testing:** two independent implementations, `j2k` and
+  OpenJPEG as golden reference, are compared on the same corpus; disagreement is
+  a test failure. The third, `hayro-jpeg2000` as pure-Rust second opinion, is
+  not built ([#46]); with it the three vote, and the vote is a fuzz oracle.
+- **Official IIIF validators** (v3 + v2) run in the gate on every pull request,
+  against the built server, and every week against the published image of the
+  current release (`mise run audit:iiif-validate`). Those public runs are the
+  evidence — conformance as verifiable fact, not README claim; a release carries
+  no copy of it. The validator comes from the main branch of the
+  `IIIF/image-validator` git repo, at the commit `tools/iiif-validator/uv.lock`
+  holds — the PyPI package is stale (2019). A run passes when exactly the tests
+  that are broken in the validator itself fail ([#351]). The validator is the
+  conformance *floor*: one leg of three (validator = spec conformance, goldens =
+  pixel correctness, property tests = grammar correctness).
 - **Fuzzing as the security posture:** `cargo-fuzz` targets for URL parser,
-  identifier resolution, and every decoder boundary; local burn-in at M7;
+  identifier resolution, and every decoder boundary, scheduled every night under
+  AddressSanitizer; the decoder target does not start there today ([#342]);
   **OSS-Fuzz enrollment lands after M8** — it requires the public name (moved
   from M7; enrolling under a placeholder then renaming is churn in a third-party
   repo).
 - **Supply chain (the monumental-archive gate discipline):** committed lockfile
-  · `cargo-deny` (advisories + licenses) · digest-pinned CI images ·
-  reproducible builds · SBOM per release · cosign-signed releases · `FROM
-  scratch` image containing one static binary.
+  · `cargo-deny` (advisories + licenses) · build inputs pinned by digest ·
+  reproducible builds · SBOM per release · releases signed by the organisation's
+  signer · `FROM scratch` image containing one static binary, its licence and a
+  certificate bundle.
 - **Benchmark honesty, with numbers:** our own figures are produced by
   `mise run bench`: five requests on committed pyramidal-TIFF and JP2 masters,
   timed from opening the master to the encoded response. It compares them with
-  nothing and holds them to no limit. The M2 comparison with libvips, the gate
-  it was held to and its result are a dated record,
-  [bench/libvips-gate.md](bench/libvips-gate.md). The M0 allocator bench came
-  first so that the comparison measured our pipeline, not musl's malloc.
+  nothing and holds them to no limit; the weekly `mise run audit:speed` is red
+  on a request more than twice as slow as in the last release. The M2
+  comparison with libvips, the gate it was held to and its result are a dated
+  record, [bench/libvips-gate.md](bench/libvips-gate.md). The M0 allocator
+  bench came first so that the comparison measured our pipeline, not musl's
+  malloc.
 
 ## Maintenance policy — scope-freeze, stated loudly
 
@@ -303,18 +349,18 @@ uniquely legitimate here because the upstream spec is itself frozen.
 
 Not claimed: literal code-freeze. A network server parsing untrusted bytes
 always needs security response and dependency bumps. The honest residual is the
-nine-crate tracked class above — advisories demoted by memory safety from
+tracked class above — advisories demoted by memory safety from
 RCE-class to mostly DoS-class, handled as Renovate bumps with occasional 0.x API
 absorption.
 
-**Finished must not look abandoned.** Ship `MAINTENANCE.md` declaring:
+**Finished must not look abandoned.** `MAINTENANCE.md` declares:
 feature-complete by design; security/correctness releases only; advisory
 response within a stated window. The visible heartbeat — merged Renovate PRs,
 signed patch releases, green scheduled CI — is what tells adoption committees
 the stillness is intentional.
 
 **Pre-refusals, written down now so future refusals are quotes, not debates**
-(these go in MAINTENANCE.md verbatim):
+(`MAINTENANCE.md` carries them too):
 
 - **AVIF / JPEG-XL output:** refused in advance. Spec-legal via `extraFormats`,
   and exactly how scope-frozen projects die. We ship the spec's enumerated
@@ -356,26 +402,27 @@ the stillness is intentional.
   byte-range source trait defined in `core` from day one.** info.json for one
   local TIFF. One real tile decoded → resized → encoded. Official validator
   wired from git. Allocator bench (musl vs mimalloc). **Object-store
-  mini-spike:** S3 range-read latency profile against Hetzner; metadata-cache
-  sizing data. **SPIKE 1 (reduced scope — capability already confirmed from tiff
-  0.11.3 source):** correctness/perf goldens for JPEG-in-TIFF pyramid tiles,
-  esp. subsampled YCbCr. **SPIKE 2 (redefined):** `j2k` vs OpenJPEG goldens —
-  byte-level correctness and the region-at-scale perf gate on multi-gigapixel
-  pyramidal JP2s; verify decomposition-level metadata exposure (else write our
-  ~50-line SIZ/COD parse); pin rayon to pool sizing. Failure → vendored-FFI
-  OpenJPEG behind the codec trait (documented Plan B; cheap reversal at this
-  stage only).
+  mini-spike:** S3 range-read latency profile against Hetzner (not built,
+  [#391]); metadata-cache sizing data. **SPIKE 1 (reduced scope — capability
+  already confirmed from tiff 0.11.3 source):** correctness/perf goldens for
+  JPEG-in-TIFF pyramid tiles, esp. subsampled YCbCr. **SPIKE 2 (redefined):**
+  `j2k` vs OpenJPEG goldens — byte-level correctness and the region-at-scale
+  perf gate on multi-gigapixel pyramidal JP2s; verify decomposition-level
+  metadata exposure (else write our ~50-line SIZ/COD parse); pin rayon to pool
+  sizing. Failure → vendored-FFI OpenJPEG behind the codec trait (documented
+  Plan B; cheap reversal at this stage only).
 - **M1 — v3 level-2 conformance, one source format.** Full grammar, canonical
   URIs, CORS/conneg/base-redirect, error semantics. Validator green.
-- **M2 — source-format matrix.** The full matrix above; ICC via moxcms; golden
-  corpus + differential JP2 rig established; libvips bench against the
-  gate [its record](bench/libvips-gate.md) states.
+- **M2 — source-format matrix.** The full matrix above (in part not built,
+  [#328]); ICC via moxcms (not built, [#45]); golden corpus + differential JP2
+  rig established (third implementation not built, [#46]); libvips bench against
+  the gate [its record](bench/libvips-gate.md) states.
 - **M3 — v2.1 endpoint.** Translation layer; all 18 features; v2 validator
   green.
 - **M4 — object_store sources.** S3-compatible custom endpoint (Hetzner) as a
-  first-class test; GCS/Azure by construction; metadata cache tuned with M0
-  spike data. (The seam already exists — this milestone adds backends, not
-  architecture.)
+  first-class test (not built, [#391]); GCS/Azure by construction (not built,
+  [#391]); metadata cache tuned with M0 spike data (not built, [#3]). (The seam
+  already exists — this milestone adds backends, not architecture.)
 - **M5 — HTTP caching correctness.** ETags (definition above), conditionals,
   immutability — headers, not machinery.
 - **M6 — completionist sweep.** Arbitrary rotation;
@@ -384,10 +431,11 @@ the stillness is intentional.
 - **M7 — hardening.** Local fuzz burn-in, limit tuning, load-tested
   backpressure.
 - **M8 — naming + packaging + launch.** Name sweep and decision; org
-  creation/transfer; static binaries; scratch image; trust bundle (SBOM,
-  reproducible-build verification, cosign, validator artifact); docs and
-  deployment recipes (proxy auth, CDN, TLS); **OSS-Fuzz enrollment under the
-  real name**. First public announcement happens here and not before.
+  creation/transfer; static binaries (not published, see [One artifact
+  class](release-engineering.md#the-deliverable)); scratch image; trust bundle
+  (SBOM, reproducible-build verification, cosign); docs and deployment recipes
+  (proxy auth, CDN, TLS); **OSS-Fuzz enrollment under the real name**. First
+  public announcement happens here and not before.
 
 ## Non-goals (permanent unless reality overrules)
 
@@ -407,16 +455,15 @@ server, including this one.
 
 ## Open items
 
-1. **SPIKE 1 (M0):** JPEG-in-TIFF correctness/perf goldens (capability confirmed
-   from source 2026-07-26).
-2. **SPIKE 2 (M0):** `j2k` correctness + region-at-scale performance vs OpenJPEG
-   goldens; levels-metadata check; rayon pinning. Plan B: vendored-FFI OpenJPEG
-   behind the codec trait.
-3. **Allocator bench (M0):** musl-native vs mimalloc under concurrent decode.
-4. **Product name / org / domain** — parked until M8 by explicit decision. Until
-   then: no *announcement*. Registry publication was unblocked for the image and
-   binaries on 2026-08-01 (see the amendment at the top); crates.io publication
-   is refused permanently, independent of naming.
+**Product name and domain** — parked until M8 by explicit decision. Until then:
+no *announcement*. Registry publication was unblocked for the image and binaries
+on 2026-08-01 (see the amendment at the top); crates.io publication is refused
+permanently, independent of naming.
+
+The M0 items are closed, each with its record:
+[SPIKE 1](spikes/spike1-jpeg-in-tiff.md), JPEG-in-TIFF correctness;
+[SPIKE 2](spikes/spike2-j2k-vs-openjpeg.md), `j2k` against OpenJPEG, which left
+Plan B unused; and the [allocator bench](spikes/alloc-bench.md).
 
 ## Appendix — evaluation record (2026-07-26)
 
@@ -427,5 +474,18 @@ rest on these versions: `j2k`/`j2k-native` 0.7.5 · `hayro-jpeg2000` 0.4.0 ·
 0.2.4 (encoder verified) · `moxcms` 0.9.0 (selected) · `qcms` 0.3.0 (rejected) ·
 `fast_image_resize` 6.1.0 · `jpeg-encoder` 0.7.0 · `gif` 0.14.2 · `object_store`
 0.14.1 · `hyper` 1.11.0 · `tokio` 1.53.1. Validator: `IIIF/image-validator` git
-(pushed 2025-10; PyPI package stale at 2019). v2.1 feature names enumerated from
+(PyPI package stale at 2019). v2.1 feature names enumerated from
 `iiif.io/api/image/2.1/compliance/`.
+
+[#3]: https://github.com/monumental-archive/iiif-server/issues/3
+[#45]: https://github.com/monumental-archive/iiif-server/issues/45
+[#46]: https://github.com/monumental-archive/iiif-server/issues/46
+[#328]: https://github.com/monumental-archive/iiif-server/issues/328
+[#342]: https://github.com/monumental-archive/iiif-server/issues/342
+[#351]: https://github.com/monumental-archive/iiif-server/issues/351
+[#372]: https://github.com/monumental-archive/iiif-server/issues/372
+[#382]: https://github.com/monumental-archive/iiif-server/issues/382
+[#383]: https://github.com/monumental-archive/iiif-server/issues/383
+[#391]: https://github.com/monumental-archive/iiif-server/issues/391
+[#392]: https://github.com/monumental-archive/iiif-server/issues/392
+[#393]: https://github.com/monumental-archive/iiif-server/issues/393

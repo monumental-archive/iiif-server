@@ -7,19 +7,6 @@
 //!
 //! All the dimension-dependent rules the grammar could not check live here.
 
-#![expect(
-    clippy::pattern_type_mismatch,
-    reason = "these matches use default binding modes on a `&self` receiver, \
-          which is the edition-2021/2024 idiom. The fix does not \
-          compile as written: `match *self` on these enums gives \
-          `error[E0507]: cannot move out of `self` as enum variant `Io` \
-          which is behind a shared reference`, because the payloads are \
-          not `Copy`. What satisfies the lint is `ref` bindings — the \
-          pre-2018 style default binding modes were introduced to \
-          remove — so this is a case where conforming would move the \
-          code backwards."
-)]
-
 use core::{error::Error, fmt};
 
 use num_traits::cast::ToPrimitive as _;
@@ -53,6 +40,16 @@ fn percent_of(percent: f64, length: u32) -> u32 {
     round_u32(percent / 100.0_f64 * f64::from(length))
 }
 
+/// `length` scaled as `from` is to `to`, to the nearest pixel.
+#[expect(
+    clippy::float_arithmetic,
+    reason = "Image API 3.0 §4.2, Size: `w,` and `,h` scale the other side by \
+              the same ratio, which is rarely whole."
+)]
+fn in_proportion(length: u32, from: u32, to: u32) -> u32 {
+    round_u32(f64::from(length) * (f64::from(to) / f64::from(from)))
+}
+
 /// `length` pixels from `start`, cut at the image's edge, or `None` when
 /// that leaves none.
 fn clipped(start: u32, length: u32, full: u32) -> Option<u32> {
@@ -82,9 +79,9 @@ pub struct CropRect {
 #[expect(
     clippy::partial_pub_fields,
     reason = "the public fields are the plan a caller acts on; the three \
-              private ones are canonical-form bookkeeping that only \
-              `canonical_path` reads. Making those public would invite a \
-              caller to depend on how the spelling is reproduced."
+              private ones are what the canonical paths of both API \
+              versions are read from. Making those public would invite a \
+              caller to depend on how the spelling is chosen."
 )]
 pub struct Plan {
     /// Region to extract, clipped, in full-resolution pixels.
@@ -104,14 +101,9 @@ pub struct Plan {
     /// Whether the scale step upscales beyond the extracted region — used
     /// for the canonical `^` spelling.
     pub upscales: bool,
-    /// Whether the size parameter was a `max` form — canonical spelling
-    /// keeps `max` rather than `w,h`.
-    ///
-    /// This and the two below are deliberately private: they are the
-    /// canonical-form bookkeeping `canonical_path` reads, not part of the
-    /// plan a caller acts on. `partial_pub_fields` is expected on the
-    /// struct for that reason.
-    size_was_max: bool,
+    /// Whether the output is the largest the limits allow: what `max` gives
+    /// for this region or, for an upscale, what `^max` gives.
+    is_largest: bool,
     /// Full image width, kept for canonical-form decisions.
     full_w: u32,
     /// Full image height, kept for canonical-form decisions.
@@ -214,7 +206,7 @@ pub fn evaluate(
         quality: request.quality,
         format: request.format,
         upscales,
-        size_was_max: matches!(request.size.kind, SizeKind::Max),
+        is_largest: (out_w, out_h) == best_fit(crop.width, crop.height, upscales, limits),
         full_w,
         full_h,
     })
@@ -294,48 +286,24 @@ fn resolve_region(region: Region, full_w: u32, full_h: u32) -> Result<CropRect, 
 /// region without the `^` flag. Only `w,`, `,h` and `w,h` can ask for
 /// that: without the flag `max` and `!w,h` stop at the region's own size
 /// and the grammar stops `pct:n` at 100.
-#[expect(
-    clippy::float_arithmetic,
-    reason = "Image API 3.0 §4.2, Size: every form that keeps the aspect ratio \
-              scales both sides by one ratio, which is rarely whole."
-)]
 fn resolve_size(
     size: Size,
     region_w: u32,
     region_h: u32,
     limits: Limits,
 ) -> Result<(u32, u32, bool), EvalError> {
-    let rw = f64::from(region_w);
-    let rh = f64::from(region_h);
     let (out_w, out_h) = match size.kind {
-        SizeKind::Max => {
-            let fit = limit_fit_scale(rw, rh, limits);
-            let scale = if size.upscale { fit } else { fit.min(1.0) };
-            // Floor under the cap so rounding can never push past a limit.
-            (
-                floor_u32((rw * scale).max(1.0)),
-                floor_u32((rh * scale).max(1.0)),
-            )
-        }
-        SizeKind::Width(width) => {
-            let scale = f64::from(width) / rw;
-            (width, round_u32(rh * scale))
-        }
-        SizeKind::Height(height) => {
-            let scale = f64::from(height) / rh;
-            (round_u32(rw * scale), height)
-        }
+        SizeKind::Max => best_fit(region_w, region_h, size.upscale, limits),
+        SizeKind::Confined(width, height) => best_fit(
+            region_w,
+            region_h,
+            size.upscale,
+            narrowed(limits, width, height),
+        ),
+        SizeKind::Width(width) => (width, in_proportion(region_h, region_w, width)),
+        SizeKind::Height(height) => (in_proportion(region_w, region_h, height), height),
         SizeKind::Percent(pct) => (percent_of(pct, region_w), percent_of(pct, region_h)),
         SizeKind::WidthHeight(width, height) => (width, height),
-        SizeKind::Confined(width, height) => {
-            let fit = (f64::from(width) / rw).min(f64::from(height) / rh);
-            // Image API 3.0, section 4.2: without `^` the image is "as
-            // large as possible but not larger than the extracted region".
-            // The box is a bound, not a requested size, so one larger than
-            // the region yields the region at its own size.
-            let scale = if size.upscale { fit } else { fit.min(1.0) };
-            (round_u32(rw * scale), round_u32(rh * scale))
-        }
     };
     let upscales = out_w > region_w || out_h > region_h;
     if upscales && !size.upscale {
@@ -344,18 +312,50 @@ fn resolve_size(
     Ok((out_w, out_h, upscales))
 }
 
-/// The largest scale of `rw`×`rh` that stays inside every limit.
+/// `limits` with neither side past `width` × `height`.
+fn narrowed(limits: Limits, width: u32, height: u32) -> Limits {
+    Limits {
+        width: limits.width.min(width),
+        height: limits.height.min(height),
+        ..limits
+    }
+}
+
+/// The largest size inside `bounds` that keeps the region's aspect ratio,
+/// and that is no larger than the region unless it may `upscale`.
+///
+/// Each side goes to the nearest pixel, or both go down where the nearest
+/// ones pass the area. Neither is less than one pixel, so neither is longer
+/// than the area.
 #[expect(
     clippy::float_arithmetic,
-    reason = "Image API 3.0 §4.2, Size: `max` is the largest size inside \
-              `maxWidth`, `maxHeight` and `maxArea`, and the area limit \
-              bounds the scale by a square root."
+    reason = "Image API 3.0 §4.2, Size: a best fit keeps the aspect ratio, \
+              which is rarely whole, and the area bounds each side by a \
+              square root."
 )]
-fn limit_fit_scale(rw: f64, rh: f64, limits: Limits) -> f64 {
-    let by_width = f64::from(limits.width) / rw;
-    let by_height = f64::from(limits.height) / rh;
-    let by_area = (limits.area.to_f64().unwrap_or(f64::MAX) / (rw * rh)).sqrt();
-    by_width.min(by_height).min(by_area)
+fn best_fit(region_w: u32, region_h: u32, upscale: bool, bounds: Limits) -> (u32, u32) {
+    let within = if upscale {
+        bounds
+    } else {
+        narrowed(bounds, region_w, region_h)
+    };
+    let area = within.area.to_f64().unwrap_or(f64::MAX);
+    let side = |bound: u32, along: u32, other_bound: u32, across: u32| {
+        let (length, breadth) = (f64::from(along), f64::from(across));
+        f64::from(bound)
+            .min(f64::from(other_bound) * length / breadth)
+            .min((area * length / breadth).sqrt())
+            .min(area)
+    };
+    let width = side(within.width, region_w, within.height, region_h);
+    let height = side(within.height, region_h, within.width, region_w);
+    let whole = |to_pixels: fn(f64) -> u32| (to_pixels(width).max(1), to_pixels(height).max(1));
+    let (out_w, out_h) = whole(round_u32);
+    if pixel_count(out_w, out_h) > within.area {
+        whole(floor_u32)
+    } else {
+        (out_w, out_h)
+    }
 }
 
 impl Plan {
@@ -369,30 +369,44 @@ impl Plan {
             && self.crop.height == self.full_h
     }
 
+    /// Whether the output is what `max` gives for this region.
+    pub(crate) const fn is_max(&self) -> bool {
+        self.is_largest && !self.upscales
+    }
+
+    /// Whether the output height is the one `w,` gives for the output width.
+    pub(crate) fn keeps_aspect(&self) -> bool {
+        self.out_h == in_proportion(self.crop.height, self.crop.width, self.out_w)
+    }
+
     /// The canonical request path (region/size/rotation/quality.format)
     /// per the spec's canonical-form rules, used for the `Link
     /// rel="canonical"` header.
     #[must_use]
     #[inline]
     pub fn canonical_path(&self) -> String {
-        let region = if self.is_full_region() {
-            "full".to_owned()
+        let kind = if self.is_largest {
+            SizeKind::Max
         } else {
-            format!(
-                "{},{},{},{}",
-                self.crop.x, self.crop.y, self.crop.width, self.crop.height
-            )
+            SizeKind::WidthHeight(self.out_w, self.out_h)
         };
-        let size = match (self.size_was_max, self.upscales) {
-            (true, false) => "max".to_owned(),
-            (true, true) => "^max".to_owned(),
-            (false, false) => format!("{},{}", self.out_w, self.out_h),
-            (false, true) => format!("^{},{}", self.out_w, self.out_h),
+        self.path_with_size(&Size::new(self.upscales, kind).to_string())
+    }
+
+    /// The canonical path around a size already spelled: the two API
+    /// versions differ in that segment alone.
+    pub(crate) fn path_with_size(&self, size: &str) -> String {
+        let region = if self.is_full_region() {
+            Region::Full
+        } else {
+            Region::Pixels {
+                x: self.crop.x,
+                y: self.crop.y,
+                width: self.crop.width,
+                height: self.crop.height,
+            }
         };
-        let rotation = Rotation {
-            mirror: self.mirror,
-            degrees: self.degrees,
-        };
+        let rotation = Rotation::new(self.mirror, self.degrees);
         format!(
             "{region}/{size}/{rotation}/{}.{}",
             self.quality, self.format
@@ -692,6 +706,120 @@ mod tests {
             .expect("the request evaluates");
         assert_eq!((enlarged.out_w, enlarged.out_h), (9000, 6000));
         assert!(enlarged.upscales);
+    }
+
+    #[test]
+    fn the_limits_bound_every_best_fit() {
+        for ((region_w, region_h), (width, height, area), size, expected) in [
+            (
+                (8192, 8192),
+                (1000, 1000, 32 * 1024 * 1024),
+                "!2000,2000",
+                (1000, 1000),
+            ),
+            (
+                (8192, 8192),
+                (1000, 1000, 32 * 1024 * 1024),
+                "^!2000,2000",
+                (1000, 1000),
+            ),
+            (
+                (20_000, 20_000),
+                (10_000, 10_000, 100_000_000),
+                "!15000,15000",
+                (10_000, 10_000),
+            ),
+            (
+                (20_000, 20_000),
+                (10_000, 10_000, 100_000_000),
+                "^!30000,30000",
+                (10_000, 10_000),
+            ),
+            (
+                (6000, 4000),
+                (1000, 10_000, 100_000_000),
+                "max",
+                (1000, 667),
+            ),
+            (
+                (3000, 2000),
+                (10_000, 10_000, 1_000_000),
+                "max",
+                (1225, 816),
+            ),
+            ((10, 10), (100, 100, 31), "^max", (5, 5)),
+            (
+                (1000, 333),
+                (10_000, 10_000, 100_000_000),
+                "!100,100",
+                (100, 33),
+            ),
+        ] {
+            let limits = Limits {
+                width,
+                height,
+                area,
+            };
+            let request = ImageRequest::parse(&format!("full/{size}/0/default.jpg"))
+                .expect("the request parses");
+            assert_eq!(
+                evaluate(&request, region_w, region_h, limits).map(|plan| (plan.out_w, plan.out_h)),
+                Ok(expected),
+                "{size} of {region_w}x{region_h}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_canonical_size_is_read_from_the_result() {
+        for ((width, height), size, canonical) in [
+            ((1024, 768), "1024,768", "max"),
+            ((1024, 768), "1024,", "max"),
+            ((1024, 768), "pct:100", "max"),
+            ((1024, 768), "^1024,768", "max"),
+            ((1024, 768), "!2000,2000", "max"),
+            ((1024, 768), "512,", "512,384"),
+            ((500, 250), "^10000,5000", "^max"),
+        ] {
+            let plan = eval(&format!("full/{size}/0/default.jpg"), width, height)
+                .expect("the request parses")
+                .expect("the request evaluates");
+            assert_eq!(
+                plan.canonical_path(),
+                format!("full/{canonical}/0/default.jpg"),
+                "{size}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_best_fit_may_fill_the_whole_area() {
+        let limits = Limits { area: 12, ..LIMITS };
+        let request = ImageRequest::parse("full/max/0/default.jpg").expect("the request parses");
+        // 4.40 x 2.73: the nearest pixels are the 12 allowed, one side
+        // rounded up.
+        let plan = evaluate(&request, 1000, 620, limits).expect("the request evaluates");
+        assert_eq!((plan.out_w, plan.out_h), (4, 3));
+    }
+
+    #[test]
+    fn a_best_fit_is_never_less_than_one_pixel() {
+        for ((region_w, region_h), area, size, expected) in [
+            ((100_000, 10), 100_000_000, "!100,100", (100, 1)),
+            ((10, 100_000), 100_000_000, "!100,100", (1, 100)),
+            // The one-pixel side leaves the other the whole area.
+            ((1000, 1), 10, "max", (10, 1)),
+            ((1, 1000), 10, "max", (1, 10)),
+        ] {
+            let limits = Limits { area, ..LIMITS };
+            let request = ImageRequest::parse(&format!("full/{size}/0/default.jpg"))
+                .expect("the request parses");
+            assert_eq!(
+                evaluate(&request, region_w, region_h, limits).map(|plan| (plan.out_w, plan.out_h)),
+                Ok(expected),
+                "{size} of {region_w}x{region_h}"
+            );
+        }
     }
 
     #[test]
