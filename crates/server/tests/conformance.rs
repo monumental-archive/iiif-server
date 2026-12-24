@@ -12,9 +12,13 @@
 #[path = "support/server.rs"]
 pub mod server;
 
-use iiif_harness::{output, repository, validator};
+use iiif_harness::{
+    health,
+    local::{spawn, start},
+    output, repository, validator,
+};
 
-use crate::server::{Server, serve};
+use crate::server::serve;
 
 /// The validator's draws, fixed: the gate asks the same requests on every
 /// run. The audit of the published image draws its own.
@@ -22,8 +26,13 @@ const SEED: u32 = 0;
 
 #[test]
 fn the_official_validators_find_only_the_expected_failures() {
-    let server =
-        Server::start(&mut serve(repository("tests/fixtures"))).expect("the built server starts");
+    let server = start(
+        &output,
+        &spawn,
+        &mut serve(repository("tests/fixtures")),
+        health::LIMIT,
+    )
+    .expect("the built server starts");
     let validated = validator::run(&output, server.address(), Some(SEED));
     drop(server);
 
