@@ -7,7 +7,6 @@
 //! `main.rs` owns the process and the server.
 
 #![expect(
-    clippy::print_stdout,
     clippy::print_stderr,
     reason = "a command's result is its stdout, and its diagnostics are stderr"
 )]
@@ -21,7 +20,9 @@ use core::{
     time::Duration,
 };
 use std::{
+    collections::HashSet,
     fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     thread,
@@ -293,9 +294,7 @@ async fn probe_health(addr: SocketAddr) -> Result<(), String> {
 /// tool that turns serving-time surprises into setup-time advice.
 #[inline]
 pub fn run_check(path: &Path) -> ExitCode {
-    let tally = inspect(path);
-    println!("{tally}");
-    if tally.failures == 0 {
+    if inspect(path, &mut io::stdout().lock()).is_ok_and(|tally| tally.failures == 0) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -303,7 +302,7 @@ pub fn run_check(path: &Path) -> ExitCode {
 }
 
 /// What `check` counted; its display is the command's last line.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 struct Tally {
     /// Paths tried as masters.
     checked: u32,
@@ -331,27 +330,61 @@ fn open(path: &Path) -> Result<Box<dyn Master>, Box<dyn Error>> {
     Ok(open_master(file)?)
 }
 
-/// Inspect `path`, or every file under it, printing a verdict for each.
+/// The entries of the directory at `path`, in name order.
+///
+/// # Errors
+///
+/// The directory cannot be read.
+fn children(path: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut children: Vec<_> = fs::read_dir(path)?
+        .flatten()
+        .map(|child| child.path())
+        .collect();
+    children.sort_unstable();
+    Ok(children)
+}
+
+/// Inspect `path`, or every file under it, writing a verdict for each to
+/// `out`, and then the tally.
+///
+/// The walk is depth first and in name order. It follows links, so what it
+/// walks is a graph: a real path is taken once, under the name it is first
+/// reached by, and any arrangement of links ends.
+///
+/// # Errors
+///
+/// `out` refuses a line.
 #[expect(
     clippy::arithmetic_side_effects,
     reason = "counters over a directory listing."
 )]
-fn inspect(path: &Path) -> Tally {
+fn inspect<W>(path: &Path, out: &mut W) -> io::Result<Tally>
+where
+    W: Write,
+{
     let mut tally = Tally::default();
+    let mut taken = HashSet::new();
     let mut walk = vec![path.to_path_buf()];
     while let Some(entry) = walk.pop() {
-        if entry.is_dir() {
-            match fs::read_dir(&entry) {
-                Ok(children) => walk.extend(children.flatten().map(|child| child.path())),
-                Err(err) => {
-                    eprintln!("{}: unreadable directory: {err}", entry.display());
-                    tally.failures += 1;
-                }
+        let resolved = fs::canonicalize(&entry);
+        if let Ok(real) = &resolved {
+            if !taken.insert(real.clone()) {
+                continue;
             }
-            continue;
+            if real.is_dir() {
+                match children(&entry) {
+                    // The last one pushed is the next one walked.
+                    Ok(children) => walk.extend(children.into_iter().rev()),
+                    Err(err) => {
+                        eprintln!("{}: unreadable directory: {err}", entry.display());
+                        tally.failures += 1;
+                    }
+                }
+                continue;
+            }
         }
         tally.checked += 1;
-        match open(&entry) {
+        match resolved.map_err(Into::into).and_then(|real| open(&real)) {
             Ok(master) => {
                 let (width, height) = master.dimensions();
                 let structure = master.describe().tiles.first().map_or_else(
@@ -363,18 +396,23 @@ fn inspect(path: &Path) -> Tally {
                         )
                     },
                 );
-                println!("{}: OK — {width}×{height}, {structure}", entry.display());
+                writeln!(
+                    out,
+                    "{}: OK — {width}×{height}, {structure}",
+                    entry.display()
+                )?;
                 for advisory in master.advisories() {
-                    println!("  advice: {advisory}");
+                    writeln!(out, "  advice: {advisory}")?;
                 }
             }
             Err(err) => {
-                println!("{}: REJECTED — {err}", entry.display());
+                writeln!(out, "{}: REJECTED — {err}", entry.display())?;
                 tally.failures += 1;
             }
         }
     }
-    tally
+    writeln!(out, "{tally}")?;
+    Ok(tally)
 }
 
 #[cfg(test)]
@@ -385,11 +423,13 @@ mod tests {
     )]
 
     use std::{
-        io::{self, Read as _, Write as _},
+        io::Read as _,
         net::TcpListener,
+        os::unix::fs::{PermissionsExt as _, symlink},
         process,
     };
 
+    use iiif_core::{eval::evaluate, grammar::ImageRequest, info::Limits, pipeline::execute};
     use iiif_harness::{output, repository};
     use tempfile::TempDir;
 
@@ -449,6 +489,33 @@ mod tests {
     /// No ephemeral port can be bound.
     fn closed_port() -> io::Result<SocketAddr> {
         TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()
+    }
+
+    /// The lines `check` writes for `path`.
+    fn printed(path: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        inspect(path, &mut out).expect("memory takes every line");
+        String::from_utf8(out)
+            .expect("the lines are UTF-8")
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The line of a copy of [`MASTER`] at `path`.
+    fn accepted(path: &Path) -> String {
+        format!(
+            "{}: OK — 1024×768, 256px tiles, scale factors [1, 2, 4]",
+            path.display()
+        )
+    }
+
+    /// The line of a path that is no servable master, and why.
+    fn rejected<E>(path: &Path, why: E) -> String
+    where
+        E: Display,
+    {
+        format!("{}: REJECTED — {why}", path.display())
     }
 
     #[test]
@@ -744,23 +811,146 @@ mod tests {
     #[test]
     fn every_file_below_the_path_is_checked() {
         let root = TempDir::new().expect("a scratch directory");
-        let nested = root.path().join("nested");
-        fs::create_dir_all(&nested).expect("a subdirectory");
-        for master in [root.path().join("a.tif"), nested.join("b.tif")] {
-            fs::copy(repository(MASTER), master).expect("the fixture is copied");
+        let path = root.path();
+        fs::create_dir_all(path.join("nested")).expect("a subdirectory");
+        for master in ["a.tif", "nested/b.tif"] {
+            fs::copy(repository(MASTER), path.join(master)).expect("the fixture is copied");
         }
-        for other in [root.path().join("notes.txt"), nested.join("notes.txt")] {
-            fs::write(other, "not an image").expect("a text file");
+        for other in ["nested/notes.txt", "notes.txt"] {
+            fs::write(path.join(other), "not an image").expect("a text file");
         }
-        let tally = inspect(root.path());
+        let refusal = open(&path.join("notes.txt"))
+            .err()
+            .expect("a text file is no master");
         assert_eq!(
-            tally,
-            Tally {
-                checked: 4,
-                failures: 2
-            }
+            printed(path),
+            [
+                accepted(&path.join("a.tif")),
+                accepted(&path.join("nested/b.tif")),
+                rejected(&path.join("nested/notes.txt"), &refusal),
+                rejected(&path.join("notes.txt"), &refusal),
+                "checked 4 file(s), 2 rejected".to_owned(),
+            ]
         );
-        assert_eq!(tally.to_string(), "checked 4 file(s), 2 rejected");
+    }
+
+    /// Over four million pixels and no pyramid: the master is advised on.
+    #[test]
+    fn advice_follows_the_verdict_of_its_master() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("large.png");
+        let mut small =
+            open(&repository("tests/fixtures/rgb_plain.png")).expect("the fixture is a master");
+        let (width, height) = small.dimensions();
+        let request =
+            ImageRequest::parse("full/^2001,2000/0/default.png").expect("a valid request");
+        let plan = evaluate(&request, width, height, Limits::new(2001, 2000, 4_002_000))
+            .expect("the size is within the limits");
+        let large = execute(small.as_mut(), &plan).expect("the fixture is enlarged");
+        fs::write(&path, large).expect("the file is written");
+        let master = open(&path).expect("the PNG is a master");
+        let [advisory] = <[String; 1]>::try_from(master.advisories()).expect("one advisory");
+        assert_eq!(
+            printed(&path),
+            [
+                format!("{}: OK — 2001×2000, untiled", path.display()),
+                format!("  advice: {advisory}"),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    /// With two links the paths double at every step, so a walk that took
+    /// each one would not end.
+    #[test]
+    fn a_directory_that_links_to_itself_is_walked_once() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path();
+        fs::copy(repository(MASTER), path.join("master.tif")).expect("the fixture is copied");
+        for link in ["a", "b"] {
+            symlink(".", path.join(link)).expect("the link is made");
+        }
+        assert_eq!(
+            printed(path),
+            [
+                accepted(&path.join("master.tif")),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_master_reached_by_two_names_is_checked_once() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path();
+        fs::copy(repository(MASTER), path.join("master.tif")).expect("the fixture is copied");
+        symlink("master.tif", path.join("link.tif")).expect("the link is made");
+        assert_eq!(
+            printed(path),
+            [
+                accepted(&path.join("link.tif")),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_link_to_nothing_is_rejected() {
+        let root = TempDir::new().expect("a scratch directory");
+        let link = root.path().join("link.tif");
+        symlink("absent.tif", &link).expect("the link is made");
+        assert_eq!(
+            printed(root.path()),
+            [
+                rejected(&link, "No such file or directory (os error 2)"),
+                "checked 1 file(s), 1 rejected".to_owned(),
+            ]
+        );
+    }
+
+    /// The system's words for the loop differ from one platform to the next.
+    #[test]
+    fn a_loop_of_links_is_rejected() {
+        let root = TempDir::new().expect("a scratch directory");
+        let (here, there) = (root.path().join("here"), root.path().join("there"));
+        symlink("there", &here).expect("the link is made");
+        symlink("here", &there).expect("the link is made");
+        let refusal = here.canonicalize().expect_err("a loop names no file");
+        assert_eq!(
+            printed(root.path()),
+            [
+                rejected(&here, &refusal),
+                rejected(&there, &refusal),
+                "checked 2 file(s), 2 rejected".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_lines_are_in_name_order() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path();
+        fs::create_dir_all(path.join("b")).expect("a subdirectory");
+        for master in ["c", "a", "b/d"] {
+            fs::copy(repository(MASTER), path.join(master)).expect("the fixture is copied");
+        }
+        assert_eq!(
+            printed(path),
+            [
+                accepted(&path.join("a")),
+                accepted(&path.join("b/d")),
+                accepted(&path.join("c")),
+                "checked 3 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_output_that_refuses_a_line_ends_the_walk() {
+        let root = TempDir::new().expect("a scratch directory");
+        let mut full: &mut [u8] = &mut [];
+        let err = inspect(root.path(), &mut full).expect_err("the output holds nothing");
+        assert_eq!(err.kind(), io::ErrorKind::WriteZero);
     }
 
     /// Nothing writes to the pipe, so an open that waited for a writer would
@@ -768,39 +958,31 @@ mod tests {
     #[test]
     fn check_rejects_a_pipe_and_ends() {
         let root = TempDir::new().expect("a scratch directory");
-        fs::copy(repository(MASTER), root.path().join("master.tif"))
-            .expect("the fixture is copied");
-        let made = output(process::Command::new("mkfifo").arg(root.path().join("pipe")))
-            .expect("mkfifo runs");
+        let path = root.path();
+        fs::copy(repository(MASTER), path.join("master.tif")).expect("the fixture is copied");
+        let made =
+            output(process::Command::new("mkfifo").arg(path.join("pipe"))).expect("mkfifo runs");
         assert!(made.status.success(), "{made:?}");
         assert_eq!(
-            inspect(root.path()),
-            Tally {
-                checked: 2,
-                failures: 1
-            }
+            printed(path),
+            [
+                accepted(&path.join("master.tif")),
+                rejected(&path.join("pipe"), "source not found"),
+                "checked 2 file(s), 1 rejected".to_owned(),
+            ]
         );
     }
 
     /// Permissions are what makes a directory unreadable, so this holds for
     /// any user but root.
-    #[cfg(unix)]
     #[test]
     fn an_unreadable_directory_is_a_failure() {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let root = TempDir::new().expect("a scratch directory");
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o000))
             .expect("a mode of none");
-        let tally = inspect(root.path());
+        let lines = printed(root.path());
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))
             .expect("the mode restored");
-        assert_eq!(
-            tally,
-            Tally {
-                checked: 0,
-                failures: 1
-            }
-        );
+        assert_eq!(lines, ["checked 0 file(s), 1 rejected"]);
     }
 }
