@@ -419,6 +419,10 @@ impl Raster {
     #[must_use]
     #[inline]
     pub fn mirror(mut self) -> Self {
+        // A raster without columns has no rows to walk.
+        if self.width == 0 {
+            return self;
+        }
         for row in self.data.chunks_exact_mut(self.layout.run_len(self.width)) {
             reverse_pixels(row, self.layout);
         }

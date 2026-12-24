@@ -171,6 +171,8 @@ fn mirror_reverses_each_row_and_keeps_each_pixel_whole() {
         rgb.mirror(),
         raster(2, 1, Layout::Rgb8, vec![4, 5, 6, 1, 2, 3])
     );
+    let no_columns = raster(0, 2, Layout::Rgb8, Vec::new());
+    assert_eq!(no_columns.clone().mirror(), no_columns);
 }
 
 #[test]
