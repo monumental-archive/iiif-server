@@ -129,9 +129,10 @@ laundered into an attested artifact.
 **Defence stated at its true strength.** The security property is "zero C
 parses untrusted input, anywhere in the product" — not "no C anywhere".
 The optional mimalloc allocator and the ring crypto cores are C that
-computes over our own data and never parses hostile bytes. Stating the
-property this precisely is itself part of the design: an overclaim that
-fails audit destroys the credibility of the claims that are true.
+parses nothing, though ring's does run over bytes from the network.
+Stating the property this precisely is itself part of the design: an
+overclaim that fails audit destroys the credibility of the claims that
+are true.
 
 ## Common implementation weaknesses, countered
 
