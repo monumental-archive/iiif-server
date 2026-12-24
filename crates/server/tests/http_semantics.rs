@@ -718,10 +718,9 @@ fn a_name_that_is_no_image_file_answers_404() {
     let _listener = UnixListener::bind(path.join("socket")).expect("the socket is bound");
     symlink("there", path.join("here")).expect("the link is made");
     symlink("here", path.join("there")).expect("the link is made");
-    let shared = app().expect("the fixture root opens");
     let app = Arc::new(App {
         root: SourceRoot::Local(LocalRoot::new(path).expect("the scratch root opens")),
-        ..Arc::into_inner(shared).expect("a new app has one owner")
+        ..unshared_app().expect("the fixture root opens")
     });
     let too_long = "a".repeat(300);
     let names = [
