@@ -31,12 +31,12 @@ use hyper::{
         ACCEPT, ALLOW, CACHE_CONTROL, CONTENT_TYPE, ETAG, HeaderValue, IF_NONE_MATCH, LINK,
         LOCATION, RETRY_AFTER, VARY,
     },
-    http::Result as HttpResult,
+    http::{Result as HttpResult, response::Builder},
 };
 use iiif_core::{
     codec::{CodecError, Master, open_master},
     encode::EncodeError,
-    eval::{EvalError, Plan, evaluate},
+    eval::{EvalError, evaluate},
     grammar::{ImageRequest, ParseError},
     ident::Identifier,
     info::{Info, Limits},
@@ -59,38 +59,240 @@ const LD_JSON_V2: &str = "application/ld+json;profile=\"http://iiif.io/api/image
 /// job is correct revalidation semantics.
 const CACHE_CONTROL_VALUE: &str = "public, max-age=3600";
 
+/// The methods this server answers, as a 405 and a preflight name them.
+const ALLOWED_METHODS: &str = "GET, HEAD, OPTIONS";
+
+/// One document, by everything its bytes depend on beside the binary.
+///
+/// Its hash is its tag, so an input the bytes gain is a field here.
+#[derive(Hash)]
+enum Document<'request> {
+    /// An info.json.
+    Info(InfoInputs<'request>),
+    /// An image.
+    Image(ImageInputs<'request>),
+}
+
+/// What the bytes of an info.json depend on.
+#[derive(Hash)]
+struct InfoInputs<'request> {
+    /// The decoded identifier.
+    identifier: &'request str,
+    /// The (mtime seconds, byte length) pair of the master.
+    source_version: (u64, u64),
+    /// The API version it is written for.
+    version: Version,
+    /// The media type it is served as.
+    media_type: MediaType,
+    /// The published `maxWidth`.
+    max_width: u32,
+    /// The published `maxHeight`.
+    max_height: u32,
+    /// The published `maxArea`.
+    max_area: u64,
+    /// The base URI its `id` is built from.
+    base: &'request str,
+}
+
+/// What the bytes of an image depend on.
+#[derive(Hash)]
+struct ImageInputs<'request> {
+    /// The decoded identifier.
+    identifier: &'request str,
+    /// The (mtime seconds, byte length) pair of the master.
+    source_version: (u64, u64),
+    /// The canonical path, the same for every spelling of a request.
+    canonical_path: &'request str,
+    /// The output width, which the path of `max` does not hold.
+    width: u32,
+    /// The output height, which the path of `max` does not hold.
+    height: u32,
+}
+
 /// The M5 `ETag` definition.
 ///
-/// A hash of (source identity, source version [mtime+size], canonical
-/// request URI, binary version). Cheap, correct, no state. Two `DefaultHasher` passes with domain separation give 128
-/// bits against accidental collision; `DefaultHasher::new()` is
+/// A hash of the document's inputs and the binary version. Cheap,
+/// correct, no state. Two `DefaultHasher` passes with domain separation
+/// give 128 bits against accidental collision; `DefaultHasher::new()` is
 /// deterministic across runs of the same binary, and the binary version
 /// is part of the input.
-fn etag_for(identifier: &str, source_version: (u64, u64), canonical: &str) -> String {
+fn etag_for(document: &Document<'_>) -> String {
     let mut halves = [0_u64; 2];
     for (domain, half) in halves.iter_mut().enumerate() {
         let mut hasher = DefaultHasher::new();
         domain.hash(&mut hasher);
-        identifier.hash(&mut hasher);
-        source_version.hash(&mut hasher);
-        canonical.hash(&mut hasher);
+        document.hash(&mut hasher);
         crate::VERSION.hash(&mut hasher);
         *half = hasher.finish();
     }
     format!("\"{:016x}{:016x}\"", halves[0], halves[1])
 }
 
+/// The validator headers of one document: the whole of its 304, and the
+/// part of its 200 that the 304 repeats.
+struct Validators {
+    /// The strong tag.
+    etag: String,
+    /// The request header the document was negotiated on, if any.
+    vary: Option<&'static str>,
+}
+
+impl Validators {
+    /// The validators of one document.
+    fn of(document: &Document<'_>) -> Self {
+        Self {
+            etag: etag_for(document),
+            vary: match *document {
+                Document::Info(_) => Some("Accept"),
+                Document::Image(_) => None,
+            },
+        }
+    }
+
+    /// True when an `If-None-Match` value names this tag (or is `*`).
+    fn named_by(&self, candidates: &str) -> bool {
+        candidates == "*"
+            || candidates
+                .split(',')
+                .any(|candidate| candidate.trim().trim_start_matches("W/") == self.etag)
+    }
+
+    /// An answer that carries these headers.
+    fn answer(&self, status: StatusCode) -> Builder {
+        let answer = Response::builder()
+            .status(status)
+            .header(ETAG, &self.etag)
+            .header(CACHE_CONTROL, CACHE_CONTROL_VALUE);
+        match self.vary {
+            Some(name) => answer.header(VARY, name),
+            None => answer,
+        }
+    }
+
+    /// The 304 of a client that holds the document already.
+    fn not_modified(&self) -> Response<Full<Bytes>> {
+        built(
+            self.answer(StatusCode::NOT_MODIFIED)
+                .body(Full::new(Bytes::new())),
+        )
+    }
+
+    /// The 200 that serves the document.
+    fn ok(&self, content_type: &str, link: &str, body: Bytes) -> Response<Full<Bytes>> {
+        built(
+            self.answer(StatusCode::OK)
+                .header(CONTENT_TYPE, content_type)
+                .header(LINK, link)
+                .body(Full::new(body)),
+        )
+    }
+}
+
+/// A media type an info.json is served as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum MediaType {
+    /// `application/json`.
+    Json,
+    /// `application/ld+json`.
+    JsonLd,
+}
+
+impl MediaType {
+    /// The media ranges that reach this type, the closest first.
+    const fn ranges(self) -> [&'static str; 3] {
+        let exact = match self {
+            Self::Json => "application/json",
+            Self::JsonLd => "application/ld+json",
+        };
+        [exact, "application/*", "*/*"]
+    }
+}
+
+/// The request's `Accept` header, its lines joined into the one list they
+/// stand for; empty where there is none.
+fn accept_of<B>(req: &Request<B>) -> String {
+    let lines: Vec<&str> = req
+        .headers()
+        .get_all(ACCEPT)
+        .iter()
+        .filter_map(|line| line.to_str().ok())
+        .collect();
+    lines.join(",")
+}
+
+/// The parts of a header value between the separators that stand outside a
+/// quoted string.
+fn split_unquoted(value: &str, separator: char) -> impl Iterator<Item = &str> {
+    let mut quoted = false;
+    let mut escaped = false;
+    value.split(move |character| {
+        if escaped {
+            escaped = false;
+        } else if character == '"' {
+            quoted = !quoted;
+        } else {
+            escaped = quoted && character == '\\';
+        }
+        character == separator && !quoted
+    })
+}
+
+/// A weight in thousandths, where it is written as RFC 9110 section 12.4.2
+/// has it: 0 to 1, with at most three decimals.
+fn thousandths(weight: &str) -> Option<u16> {
+    let (whole, decimals) = weight.split_once('.').unwrap_or((weight, ""));
+    if decimals.len() > 3 || !decimals.bytes().all(|digit| digit.is_ascii_digit()) {
+        return None;
+    }
+    let fraction = format!("{decimals:0<3}").parse().ok()?;
+    match (whole, fraction) {
+        ("0", _) => Some(fraction),
+        ("1", 0) => Some(1000),
+        _ => None,
+    }
+}
+
+/// One member of an `Accept` header: its media range and its weight, which
+/// is 1 where it gives none. A malformed weight drops the member.
+fn accepted(member: &str) -> Option<(&str, u16)> {
+    let mut parts = split_unquoted(member, ';').map(str::trim);
+    let range = parts.next()?;
+    let weight = parts
+        .map(|parameter| parameter.split_once('=').unwrap_or((parameter, "")))
+        .find(|&(name, _)| name.eq_ignore_ascii_case("q"))
+        .map_or(Some(1000), |(_, value)| thousandths(value))?;
+    Some((range, weight))
+}
+
+/// The type to answer an `Accept` header with: the preferred one, unless
+/// the other is wanted more.
+fn negotiated(accept: &str, preferred: MediaType, other: MediaType) -> MediaType {
+    let members: Vec<(&str, u16)> = split_unquoted(accept, ',').filter_map(accepted).collect();
+    // The closest range that is present gives the weight; a type no range
+    // reaches is not wanted at all.
+    let wanted = |offer: MediaType| {
+        offer
+            .ranges()
+            .into_iter()
+            .find_map(|reaching| {
+                members
+                    .iter()
+                    .filter(|&&(range, _)| range.eq_ignore_ascii_case(reaching))
+                    .map(|&(_, weight)| weight)
+                    .max()
+            })
+            .unwrap_or(0)
+    };
+    if wanted(other) > wanted(preferred) {
+        other
+    } else {
+        preferred
+    }
+}
+
 /// The request's `If-None-Match` value, where it has one as text.
 fn if_none_match<B>(req: &Request<B>) -> Option<&str> {
     req.headers().get(IF_NONE_MATCH)?.to_str().ok()
-}
-
-/// True when an `If-None-Match` value names this `ETag` (or is `*`).
-fn names_etag(candidates: &str, etag: &str) -> bool {
-    candidates == "*"
-        || candidates
-            .split(',')
-            .any(|candidate| candidate.trim().trim_start_matches("W/") == etag)
 }
 
 /// Whether a worker is free beside those already decoding.
@@ -115,17 +317,6 @@ fn built(res: HttpResult<Response<Full<Bytes>>>) -> Response<Full<Bytes>> {
     })
 }
 
-/// A bare 304 carrying the `ETag` that matched.
-fn not_modified(etag: &str) -> Response<Full<Bytes>> {
-    built(
-        Response::builder()
-            .status(StatusCode::NOT_MODIFIED)
-            .header(ETAG, etag)
-            .header(CACHE_CONTROL, CACHE_CONTROL_VALUE)
-            .body(Full::new(Bytes::new())),
-    )
-}
-
 /// The compliance-level profile documents, sent as a Link header on every
 /// image and info.json response (optional feature `profileLinkHeader`).
 const PROFILE_LINK: &str = "<http://iiif.io/api/image/3/level2.json>;rel=\"profile\"";
@@ -134,7 +325,7 @@ const PROFILE_LINK_V2: &str = "<http://iiif.io/api/image/2/level2.json>;rel=\"pr
 
 /// Which API family a request addresses. Both mount over the same engine
 /// (design spec: the v2.1 endpoint is a translation layer, M3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Version {
     /// Image API 2.1.
     V2,
@@ -159,11 +350,23 @@ impl Version {
         }
     }
 
-    /// The JSON-LD `Content-Type` for this version's info.json.
-    const fn ld_json(self) -> &'static str {
+    /// The type this version's info.json is served as.
+    ///
+    /// Image API 3.0 section 5.1 makes JSON-LD the default; 2.1 section 5.1
+    /// gives it only to a client that asks for it.
+    fn media_type(self, accept: &str) -> MediaType {
         match self {
-            Self::V2 => LD_JSON_V2,
-            Self::V3 => LD_JSON,
+            Self::V2 => negotiated(accept, MediaType::Json, MediaType::JsonLd),
+            Self::V3 => negotiated(accept, MediaType::JsonLd, MediaType::Json),
+        }
+    }
+
+    /// The `Content-Type` of this version's info.json in a media type.
+    const fn content_type(self, media_type: MediaType) -> &'static str {
+        match (self, media_type) {
+            (_, MediaType::Json) => "application/json",
+            (Self::V2, MediaType::JsonLd) => LD_JSON_V2,
+            (Self::V3, MediaType::JsonLd) => LD_JSON,
         }
     }
 }
@@ -285,14 +488,22 @@ impl App {
         let started = Instant::now();
         let route = Route::of(req.uri().path());
         let family = route.family();
-        let response = self.respond(&req, route).await;
+        let mut response = self.respond(&req, route).await;
+        // What every answer carries, whichever way it was reached.
+        response
+            .headers_mut()
+            .insert("access-control-allow-origin", HeaderValue::from_static("*"));
+        if req.method() == Method::HEAD {
+            *response.body_mut() = Full::new(Bytes::new());
+        }
         self.metrics
             .observe(family, response.status().as_u16(), started.elapsed());
         response
     }
 
-    /// Answer one routed request. The outer `handle` wraps this with
-    /// metrics so every exit path is counted exactly once.
+    /// Answer one routed request. The outer `handle` wraps this with the
+    /// metrics and with what every answer carries, so no exit path misses
+    /// either.
     async fn respond<B>(&self, req: &Request<B>, route: Route<'_>) -> Response<Full<Bytes>>
     where
         B: Sync,
@@ -302,9 +513,9 @@ impl App {
             return preflight();
         }
         if !matches!(*method, Method::GET | Method::HEAD) {
-            return error(StatusCode::METHOD_NOT_ALLOWED, "only GET and HEAD");
+            return method_not_allowed();
         }
-        let mut response = match route {
+        match route {
             Route::Health => built(
                 Response::builder()
                     .status(StatusCode::OK)
@@ -355,12 +566,7 @@ impl App {
             Route::InfoJson(target) => self.info_json(target, req).await,
             Route::Image(target, rest) => self.image(target, rest, req).await,
             Route::None => error(StatusCode::NOT_FOUND, "no such resource"),
-        };
-        add_cors(&mut response);
-        if method == Method::HEAD {
-            *response.body_mut() = Full::new(Bytes::new());
         }
-        response
     }
 
     /// Serve an info.json for one identifier, at either API version.
@@ -382,14 +588,21 @@ impl App {
             Ok(source) => source,
             Err(err) => return source_error(&err),
         };
-        // ETag first: a revalidation hit never opens the master at all.
-        let etag = etag_for(
-            id.as_path(),
-            source.source_version(),
-            &format!("{}/info.json", version.prefix()),
-        );
-        if if_none_match(req).is_some_and(|candidates| names_etag(candidates, &etag)) {
-            return not_modified(&etag);
+        let media_type = version.media_type(&accept_of(req));
+        let base = self.base_uri(req);
+        // Validators first: a revalidation hit never opens the master.
+        let validators = Validators::of(&Document::Info(InfoInputs {
+            identifier: id.as_path(),
+            source_version: source.source_version(),
+            version,
+            media_type,
+            max_width: self.limits.width,
+            max_height: self.limits.height,
+            max_area: self.limits.area,
+            base: &base,
+        }));
+        if if_none_match(req).is_some_and(|candidates| validators.named_by(candidates)) {
+            return validators.not_modified();
         }
         let opened =
             task::spawn_blocking(move || source.open().map(|master| master.describe())).await;
@@ -398,32 +611,15 @@ impl App {
             Ok(Err(err)) => return codec_error(&err),
             Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "decode task failed"),
         };
-        let base = self.base_uri(req);
         let document_id = format!("{base}/{}/{}", version.prefix(), id.encoded());
         let body = match version {
             Version::V3 => Info::new(document_id, &description, self.limits).to_json(),
             Version::V2 => v2::info_json(&document_id, &description, self.limits),
         };
-        // Content negotiation (§5.2): ld+json when asked for, with Vary.
-        let accept = req
-            .headers()
-            .get(ACCEPT)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("");
-        let content_type = if accept.contains("application/ld+json") {
-            version.ld_json()
-        } else {
-            "application/json"
-        };
-        built(
-            Response::builder()
-                .status(StatusCode::OK)
-                .header(CONTENT_TYPE, content_type)
-                .header(VARY, "Accept")
-                .header(LINK, version.profile_link())
-                .header(ETAG, etag)
-                .header(CACHE_CONTROL, CACHE_CONTROL_VALUE)
-                .body(Full::new(Bytes::from(body))),
+        validators.ok(
+            version.content_type(media_type),
+            version.profile_link(),
+            Bytes::from(body),
         )
     }
 
@@ -466,9 +662,9 @@ impl App {
         let limits = self.limits;
         let spare_worker = worker_is_free(&self.decode_permits);
         let source_version = source.source_version();
-        let identifier_path = id.as_path().to_owned();
+        let base = self.base_uri(req);
         let revalidating = if_none_match(req).map(str::to_owned);
-        let result = task::spawn_blocking(move || {
+        task::spawn_blocking(move || {
             let _permit = permit; // held for the duration of the decode
             let _admission = admission;
             let mut master = source.open()?;
@@ -479,52 +675,39 @@ impl App {
                 Version::V3 => plan.canonical_path(),
                 Version::V2 => v2::canonical_path(&plan),
             };
-            // ETag is derived from the canonical URI, so every spelling of
-            // the same request revalidates against the same tag — and a
-            // hit skips all pixel work.
-            let etag = etag_for(&identifier_path, source_version, &canonical_path);
-            if revalidating.is_some_and(|candidates| names_etag(&candidates, &etag)) {
-                return Ok(ImageOutcome::NotModified { etag });
+            // The tag is of the canonical path, so every spelling of the
+            // same request revalidates against it — and a hit skips all
+            // pixel work.
+            let validators = Validators::of(&Document::Image(ImageInputs {
+                identifier: id.as_path(),
+                source_version,
+                canonical_path: &canonical_path,
+                width: plan.out_w,
+                height: plan.out_h,
+            }));
+            if revalidating.is_some_and(|candidates| validators.named_by(&candidates)) {
+                return Ok(validators.not_modified());
             }
             let bytes =
                 pipeline::execute(master.as_mut(), &plan).map_err(ImageFailure::Pipeline)?;
-            Ok::<_, ImageFailure>(ImageOutcome::Fresh {
-                bytes,
-                plan,
-                canonical_path,
-                etag,
-            })
+            // Optional features `canonicalLinkHeader` + `profileLinkHeader`.
+            let link = format!(
+                "<{base}/{}/{}/{canonical_path}>;rel=\"canonical\", {}",
+                version.prefix(),
+                id.encoded(),
+                version.profile_link()
+            );
+            Ok::<_, ImageFailure>(validators.ok(
+                plan.format.media_type(),
+                &link,
+                Bytes::from(bytes),
+            ))
         })
-        .await;
-        match result {
-            Ok(Ok(ImageOutcome::NotModified { etag })) => not_modified(&etag),
-            Ok(Ok(ImageOutcome::Fresh {
-                bytes,
-                plan,
-                canonical_path,
-                etag,
-            })) => {
-                // Optional features `canonicalLinkHeader` + `profileLinkHeader`.
-                let base = self.base_uri(req);
-                let canonical = format!(
-                    "<{base}/{}/{}/{canonical_path}>;rel=\"canonical\", {}",
-                    version.prefix(),
-                    id.encoded(),
-                    version.profile_link()
-                );
-                built(
-                    Response::builder()
-                        .status(StatusCode::OK)
-                        .header(CONTENT_TYPE, plan.format.media_type())
-                        .header(LINK, canonical)
-                        .header(ETAG, etag)
-                        .header(CACHE_CONTROL, CACHE_CONTROL_VALUE)
-                        .body(Full::new(Bytes::from(bytes))),
-                )
-            }
-            Ok(Err(failure)) => failure.into_response(),
-            Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "decode task failed"),
-        }
+        .await
+        .map_or_else(
+            |_| error(StatusCode::INTERNAL_SERVER_ERROR, "decode task failed"),
+            |answer| answer.unwrap_or_else(ImageFailure::into_response),
+        )
     }
 
     /// The scheme+authority the response's `id`/`@id` are built from —
@@ -540,26 +723,6 @@ impl App {
             .unwrap_or("localhost");
         format!("http://{host}")
     }
-}
-
-/// What the blocking image task produced.
-enum ImageOutcome {
-    /// Revalidation hit: no pixel work was done.
-    NotModified {
-        /// The `ETag` the client's `If-None-Match` matched.
-        etag: String,
-    },
-    /// The image was produced.
-    Fresh {
-        /// The encoded image.
-        bytes: Vec<u8>,
-        /// The plan that produced it, for the canonical link header.
-        plan: Plan,
-        /// The spec's canonical form of this request.
-        canonical_path: String,
-        /// The `ETag` for these bytes.
-        etag: String,
-    },
 }
 
 /// Failures on the image path, unified for status mapping.
@@ -686,25 +849,25 @@ impl<'path> Route<'path> {
     }
 }
 
-/// Add the CORS headers every response carries, per the spec.
-fn add_cors(response: &mut Response<Full<Bytes>>) {
-    response
-        .headers_mut()
-        .insert("access-control-allow-origin", HeaderValue::from_static("*"));
-}
-
 /// The `OPTIONS` preflight response.
 fn preflight() -> Response<Full<Bytes>> {
-    let mut response = built(
+    built(
         Response::builder()
             .status(StatusCode::NO_CONTENT)
-            .header(ALLOW, "GET, HEAD, OPTIONS")
-            .header("access-control-allow-methods", "GET, HEAD, OPTIONS")
+            .header(ALLOW, ALLOWED_METHODS)
+            .header("access-control-allow-methods", ALLOWED_METHODS)
             .header("access-control-allow-headers", "Accept")
             .header("access-control-max-age", "86400")
             .body(Full::new(Bytes::new())),
-    );
-    add_cors(&mut response);
+    )
+}
+
+/// The 405 of a method this server does not answer, with `Allow`.
+fn method_not_allowed() -> Response<Full<Bytes>> {
+    let mut response = error(StatusCode::METHOD_NOT_ALLOWED, "only GET and HEAD");
+    response
+        .headers_mut()
+        .insert(ALLOW, HeaderValue::from_static(ALLOWED_METHODS));
     response
 }
 
@@ -783,7 +946,7 @@ mod tests {
 
     use tokio::sync::Semaphore;
 
-    use super::worker_is_free;
+    use super::{MediaType, negotiated, thousandths, worker_is_free};
 
     #[test]
     fn a_worker_is_free_until_every_permit_is_held() {
@@ -793,5 +956,113 @@ mod tests {
         assert!(worker_is_free(&permits), "one free");
         let _second = permits.try_acquire().expect("a permit is left");
         assert!(!worker_is_free(&permits), "none free");
+    }
+
+    #[test]
+    fn the_preferred_type_answers_unless_the_other_is_wanted_more() {
+        for (accept, chosen) in [
+            ("", MediaType::JsonLd),
+            ("*/*", MediaType::JsonLd),
+            ("application/*", MediaType::JsonLd),
+            ("application/json", MediaType::Json),
+            ("application/ld+json", MediaType::JsonLd),
+            ("application/ld+json;q=0, application/json", MediaType::Json),
+            (
+                "application/ld+json;q=0.5, application/json;q=0.8",
+                MediaType::Json,
+            ),
+            ("application/json;q=0.5, */*", MediaType::JsonLd),
+            ("Application/JSON ; Q=1.000", MediaType::Json),
+            ("application/ld+json;profile=\"x\"", MediaType::JsonLd),
+            ("application/json;q=2, text/html", MediaType::JsonLd),
+        ] {
+            assert_eq!(
+                negotiated(accept, MediaType::JsonLd, MediaType::Json),
+                chosen,
+                "{accept}"
+            );
+        }
+        for (accept, chosen) in [
+            ("*/*", MediaType::Json),
+            ("application/ld+json", MediaType::JsonLd),
+        ] {
+            assert_eq!(
+                negotiated(accept, MediaType::Json, MediaType::JsonLd),
+                chosen,
+                "{accept}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_closest_range_gives_the_weight() {
+        for (accept, chosen) in [
+            // Exactly, before `type/*`, before `*/*`, in any order.
+            ("application/*;q=0, application/json", MediaType::Json),
+            ("*/*, application/ld+json;q=0", MediaType::Json),
+            (
+                "*/*;q=0, application/*, application/json;q=0.5",
+                MediaType::JsonLd,
+            ),
+            // A type that is refused is wanted no more than one unnamed.
+            ("application/json;q=0", MediaType::JsonLd),
+            // A range named twice weighs the most it is given.
+            (
+                "application/json;q=0.2, application/json, application/ld+json;q=0.5",
+                MediaType::Json,
+            ),
+            (
+                "application/json, application/json;q=0.2, application/ld+json;q=0.5",
+                MediaType::Json,
+            ),
+        ] {
+            assert_eq!(
+                negotiated(accept, MediaType::JsonLd, MediaType::Json),
+                chosen,
+                "{accept}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_quoted_parameter_is_no_member_and_no_weight() {
+        for (accept, chosen) in [
+            ("text/html;a=\", application/json, \"", MediaType::JsonLd),
+            ("application/json;a=\";q=0\"", MediaType::Json),
+            // An escaped quote does not end the string.
+            (r#"text/html;a="\", application/json, ""#, MediaType::JsonLd),
+            // An escaped backslash does not escape the quote after it.
+            (r#"text/html;a="\\", application/json"#, MediaType::Json),
+            // A backslash outside a quoted string escapes nothing.
+            (r#"text/html;a=\", application/json, ""#, MediaType::JsonLd),
+        ] {
+            assert_eq!(
+                negotiated(accept, MediaType::JsonLd, MediaType::Json),
+                chosen,
+                "{accept}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_weight_is_zero_to_one_with_at_most_three_decimals() {
+        for (weight, value) in [
+            ("0", Some(0)),
+            ("0.", Some(0)),
+            ("0.5", Some(500)),
+            ("0.05", Some(50)),
+            ("0.999", Some(999)),
+            ("1", Some(1000)),
+            ("1.000", Some(1000)),
+            ("1.001", None),
+            ("0.1234", None),
+            ("0.+1", None),
+            ("2", None),
+            ("00", None),
+            ("-0", None),
+            ("", None),
+        ] {
+            assert_eq!(thousandths(weight), value, "{weight}");
+        }
     }
 }

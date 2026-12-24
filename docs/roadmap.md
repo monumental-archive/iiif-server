@@ -39,10 +39,9 @@ the environment ([#382]), GCS and Azure ([#391]), more than one root
 ([#392]), and two pieces of `check` advice ([#393]).
 
 **Correctness of what is served.** A master's levels stated once ([#378]),
-bitonal output at an angle ([#350]), response headers and entity tags
-([#372]), identifiers that name something other than a file ([#359]),
-and the rounding of `w,` and `,h` ([#390]). A robustness corpus mined from
-the incumbent's bug history ([#73]).
+bitonal output at an angle ([#350]), identifiers that name something
+other than a file ([#359]), and the rounding of `w,` and `,h` ([#390]). A
+robustness corpus mined from the incumbent's bug history ([#73]).
 
 **Operating it.** Flag values the server cannot run with ([#374]), memory
 taken by info.json requests ([#383]), the `check` command's walk of a
@@ -131,7 +130,6 @@ to move. If the two ever disagree, the design spec wins.
 [#350]: https://github.com/monumental-archive/iiif-server/issues/350
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
 [#359]: https://github.com/monumental-archive/iiif-server/issues/359
-[#372]: https://github.com/monumental-archive/iiif-server/issues/372
 [#374]: https://github.com/monumental-archive/iiif-server/issues/374
 [#375]: https://github.com/monumental-archive/iiif-server/issues/375
 [#378]: https://github.com/monumental-archive/iiif-server/issues/378
