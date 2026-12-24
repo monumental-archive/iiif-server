@@ -179,5 +179,5 @@ NoNewPrivileges=yes
 ```
 
 The binary is static (musl) and needs no shared libraries, no config
-file, and no writable filesystem — download it from the release, or copy it
-out of the container image, which is the same build.
+file, and no writable filesystem — copy it out of the container image, or
+build it from source.

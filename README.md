@@ -85,7 +85,7 @@ starts to pass is red until its entry is deleted.
 
 The spec surface is frozen (3.0 unchanged since 2020, 2.1 since 2016;
 codecs are frozen file formats), so *complete* is reachable — and after
-1.0 the feature set never grows. What remains forever is a nine-crate
+1.0 the feature set never grows. What remains forever is an eight-crate
 tracked dependency class, all pure Rust, handled as routine bumps. The
 full doctrine, response window, and **pre-refusals** (AVIF/JXL, auth,
 Presentation API, per-image metadata — declined in advance, with
