@@ -10,6 +10,9 @@ publish.workspace = true
 iiif-core.workspace = true
 bytes.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "rt"] }
+# Two constants std does not name: the flag that opens a named pipe without
+# waiting (O_NONBLOCK) and the error of a loop of links (ELOOP).
+libc = "0.2"
 # Tracked class: owns the credential swamp (design spec, Sources decision).
 # aws-base + ring: SigV4 signing via ring, the crate that is also the TLS
 # crypto provider below. Its C is trusted compute (design spec, TLS crypto
