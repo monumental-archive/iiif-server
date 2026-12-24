@@ -14,5 +14,8 @@ path = "src/bin/check-image.rs"
 name = "validate-image"
 path = "src/bin/validate-image.rs"
 
+[dependencies]
+serde_json = { workspace = true }
+
 [lints]
 workspace = true

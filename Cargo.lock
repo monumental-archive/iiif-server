@@ -1012,6 +1012,9 @@ dependencies = [
 [[package]]
 name = "iiif-harness"
 version = "0.3.3"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "iiif-server"
