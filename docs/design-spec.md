@@ -216,7 +216,7 @@ audit.
 
 - **Stateless; no derivative cache.** Every info.json and image carries a strong
   `ETag` and `Cache-Control: public, max-age=3600`, and `If-None-Match` is
-  answered with a 304; [#372] corrects what those headers miss. Derivative
+  answered with a 304 that repeats them and, for info.json, `Vary`. Derivative
   caching is the CDN/reverse-proxy's job. (Cantaloupe's derivative-cache
   machinery is a pre-CDN artifact.)
   - **One precise carve-out, decided now so it can't be lawyered later:** a
@@ -261,9 +261,12 @@ audit.
   filter (`RUST_LOG`). One server serves one root; a **prefix→root map whose
   default size is one** is not built ([#392]). Anti-pattern on record:
   Cantaloupe's ~200-key properties file.
-- **ETag definition (M5):** hash of (source identity + source version [store
-  ETag or mtime+size], canonical request URI, binary version). Cheap, correct,
-  no state.
+- **ETag definition (M5):** hash of everything the bytes depend on. For every
+  document: identifier, source version (store ETag or mtime, and size), binary
+  version. For info.json also: API version, the media type chosen, the three
+  limits, and the base URI its `id` is built from. For an image also: the
+  canonical path, and the output width and height the plan resolved, which the
+  path of `max` does not hold. Cheap, correct, no state.
 - **`<binary> check` subcommand:** offline master inspection. It opens each
   master, prints its size, tiles and scale factors, and rejects one that does
   not open; an untiled TIFF is rejected with the one-line conversion command. It
@@ -483,7 +486,6 @@ rest on these versions: `j2k`/`j2k-native` 0.7.5 · `hayro-jpeg2000` 0.4.0 ·
 [#328]: https://github.com/monumental-archive/iiif-server/issues/328
 [#342]: https://github.com/monumental-archive/iiif-server/issues/342
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
-[#372]: https://github.com/monumental-archive/iiif-server/issues/372
 [#382]: https://github.com/monumental-archive/iiif-server/issues/382
 [#383]: https://github.com/monumental-archive/iiif-server/issues/383
 [#391]: https://github.com/monumental-archive/iiif-server/issues/391

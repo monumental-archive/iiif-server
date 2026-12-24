@@ -44,6 +44,10 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::{runtime, sync::Semaphore};
 
+/// The type of a 3.0 info.json, with the profile parameter the
+/// specification gives it.
+const LD_JSON: &str = "application/ld+json;profile=\"http://iiif.io/api/image/3/context.json\"";
+
 /// # Errors
 ///
 /// The fixture directory is missing.
@@ -52,11 +56,13 @@ fn fixture_root() -> io::Result<SourceRoot> {
     Ok(SourceRoot::Local(LocalRoot::new(&root)?))
 }
 
+/// The application [`app`] shares, for a test that changes a field first.
+///
 /// # Errors
 ///
 /// The fixture directory is missing.
-fn app() -> io::Result<Arc<App>> {
-    Ok(Arc::new(App {
+fn unshared_app() -> io::Result<App> {
+    Ok(App {
         root: fixture_root()?,
         limits: Limits::new(8192, 8192, 8192 * 8192),
         public_base: Some("https://images.example.org".to_owned()),
@@ -65,7 +71,14 @@ fn app() -> io::Result<Arc<App>> {
         workers: 4,
         queue_depth: 4,
         metrics: Arc::new(Metrics::default()),
-    }))
+    })
+}
+
+/// # Errors
+///
+/// The fixture directory is missing.
+fn app() -> io::Result<Arc<App>> {
+    unshared_app().map(Arc::new)
 }
 
 /// Answer a request that has no body.
@@ -121,7 +134,7 @@ async fn info_json_semantics() {
         .await
         .expect("a valid request");
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(header(&response, "content-type"), Some("application/json"));
+    assert_eq!(header(&response, "content-type"), Some(LD_JSON));
     assert_eq!(header(&response, "vary"), Some("Accept"));
     assert!(
         header(&response, "link")
@@ -129,17 +142,19 @@ async fn info_json_semantics() {
             .contains("level2.json>;rel=\"profile\"")
     );
 
-    // JSON-LD negotiation flips the media type.
+    // Asking for plain JSON flips the media type, on whichever line of
+    // the header it is asked for.
     let negotiated = send(
         &app,
-        Request::get("/iiif/3/rgb_pyramid.tif/info.json").header("accept", "application/ld+json"),
+        Request::get("/iiif/3/rgb_pyramid.tif/info.json")
+            .header("accept", "text/html")
+            .header("accept", "application/json"),
     )
     .await
     .expect("a valid request");
-    assert!(
-        header(&negotiated, "content-type")
-            .expect("a content-type header")
-            .starts_with("application/ld+json;profile=")
+    assert_eq!(
+        header(&negotiated, "content-type"),
+        Some("application/json")
     );
 }
 
@@ -201,7 +216,7 @@ async fn head_returns_headers_without_body() {
         .await
         .expect("a valid request");
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(header(&response, "content-type"), Some("application/json"));
+    assert_eq!(header(&response, "content-type"), Some(LD_JSON));
     let body = body_of(response).await;
     assert!(body.is_empty());
 }
@@ -213,12 +228,55 @@ async fn options_preflight() {
         .await
         .expect("a valid request");
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    assert_eq!(header(&response, "access-control-allow-origin"), Some("*"));
-    assert!(
-        header(&response, "access-control-allow-methods")
-            .expect("a access-control-allow-methods header")
-            .contains("GET")
-    );
+    for name in ["allow", "access-control-allow-methods"] {
+        assert_eq!(
+            header(&response, name),
+            Some("GET, HEAD, OPTIONS"),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_answer_carries_the_cors_header() {
+    let app = app().expect("the fixture root opens");
+    let info = "/iiif/3/rgb_pyramid.tif/info.json";
+    for (request, status) in [
+        (Request::get(info), StatusCode::OK),
+        (
+            Request::get(info).header("if-none-match", "*"),
+            StatusCode::NOT_MODIFIED,
+        ),
+        (
+            Request::get("/iiif/3/rgb_pyramid.tif/full/nope/0/default.jpg"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            Request::get("/iiif/3/missing.tif/info.json"),
+            StatusCode::NOT_FOUND,
+        ),
+        (Request::post(info), StatusCode::METHOD_NOT_ALLOWED),
+        (Request::options(info), StatusCode::NO_CONTENT),
+    ] {
+        let response = send(&app, request).await.expect("a valid request");
+        assert_eq!(response.status(), status);
+        assert_eq!(
+            header(&response, "access-control-allow-origin"),
+            Some("*"),
+            "{status}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_405_names_the_allowed_methods() {
+    let app = app().expect("the fixture root opens");
+    let response = send(&app, Request::post("/iiif/3/rgb_pyramid.tif/info.json"))
+        .await
+        .expect("a valid request");
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(header(&response, "allow"), Some("GET, HEAD, OPTIONS"));
+    assert_eq!(body_of(response).await, "only GET and HEAD\n");
 }
 
 #[tokio::test]
@@ -300,10 +358,9 @@ async fn resident_pixel_ceiling_refusal_is_a_403_not_a_500() {
 async fn an_output_past_the_format_ceiling_is_the_clients_error() {
     // JPEG holds 65535 pixels a side. The published limits here allow
     // more, so it is the encoder that refuses, not the evaluation.
-    let shared = app().expect("the fixture root opens");
     let app = Arc::new(App {
         limits: Limits::new(100_000, 8192, 8192 * 8192),
-        ..Arc::into_inner(shared).expect("a new app has one owner")
+        ..unshared_app().expect("the fixture root opens")
     });
     let widest = get(
         &app,
@@ -354,6 +411,18 @@ async fn v2_endpoint_semantics() {
         header(&response, "link")
             .expect("a link header")
             .contains("image/2/level2.json")
+    );
+    // Image API 2.1, section 5.1: JSON-LD only when it is asked for.
+    assert_eq!(header(&response, "content-type"), Some("application/json"));
+    let json_ld = send(
+        &app,
+        Request::get("/iiif/2/rgb_pyramid.tif/info.json").header("accept", "application/ld+json"),
+    )
+    .await
+    .expect("a valid request");
+    assert_eq!(
+        header(&json_ld, "content-type"),
+        Some("application/ld+json;profile=\"http://iiif.io/api/image/2/context.json\"")
     );
     let body = body_of(response).await;
     let document: Value = serde_json::from_slice(&body).expect("info.json is JSON");
@@ -479,6 +548,96 @@ async fn etag_and_conditional_requests() {
 }
 
 #[tokio::test]
+async fn a_304_carries_the_validators_of_its_200() {
+    let app = app().expect("the fixture root opens");
+    for path in [
+        "/iiif/3/rgb_pyramid.tif/info.json",
+        "/iiif/2/rgb_pyramid.tif/info.json",
+        "/iiif/3/rgb_pyramid.tif/full/64,/0/default.jpg",
+    ] {
+        let fresh = get(&app, path).await.expect("a valid request");
+        assert_eq!(fresh.status(), StatusCode::OK, "{path}");
+        let etag = header(&fresh, "etag").expect("an etag header");
+        let revalidated = send(&app, Request::get(path).header("if-none-match", etag))
+            .await
+            .expect("a valid request");
+        assert_eq!(revalidated.status(), StatusCode::NOT_MODIFIED, "{path}");
+        for name in ["etag", "cache-control", "vary"] {
+            assert_eq!(
+                header(&revalidated, name),
+                header(&fresh, name),
+                "{path}: {name}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn each_media_type_of_an_info_json_has_its_own_tag() {
+    let app = app().expect("the fixture root opens");
+    for path in [
+        "/iiif/3/rgb_pyramid.tif/info.json",
+        "/iiif/2/rgb_pyramid.tif/info.json",
+    ] {
+        for (asked, other) in [
+            ("application/json", "application/ld+json"),
+            ("application/ld+json", "application/json"),
+        ] {
+            let held = send(&app, Request::get(path).header("accept", other))
+                .await
+                .expect("a valid request");
+            let held_tag = header(&held, "etag").expect("an etag header");
+            let response = send(
+                &app,
+                Request::get(path)
+                    .header("accept", asked)
+                    .header("if-none-match", held_tag),
+            )
+            .await
+            .expect("a valid request");
+            assert_eq!(response.status(), StatusCode::OK, "{path}: {asked}");
+            assert_ne!(header(&response, "etag"), Some(held_tag), "{path}: {asked}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_changed_limit_changes_the_tags_it_reaches() {
+    let wide = app().expect("the fixture root opens");
+    let narrow = Arc::new(App {
+        limits: Limits::new(512, 8192, 8192 * 8192),
+        ..unshared_app().expect("the fixture root opens")
+    });
+    // The image is 1024 pixels wide.
+    for (path, reached) in [
+        ("/iiif/3/rgb_pyramid.tif/info.json", true),
+        ("/iiif/3/rgb_pyramid.tif/full/max/0/default.jpg", true),
+        ("/iiif/3/rgb_pyramid.tif/full/64,/0/default.jpg", false),
+    ] {
+        let before = get(&wide, path).await.expect("a valid request");
+        let after = get(&narrow, path).await.expect("a valid request");
+        let before_tag = header(&before, "etag").expect("an etag header");
+        let after_tag = header(&after, "etag").expect("an etag header");
+        assert_eq!(before_tag != after_tag, reached, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_changed_public_base_changes_the_info_json_tag() {
+    let before = app().expect("the fixture root opens");
+    let after = Arc::new(App {
+        public_base: Some("https://moved.example.org".to_owned()),
+        ..unshared_app().expect("the fixture root opens")
+    });
+    let path = "/iiif/3/rgb_pyramid.tif/info.json";
+    let old = get(&before, path).await.expect("a valid request");
+    let new = get(&after, path).await.expect("a valid request");
+    let old_tag = header(&old, "etag").expect("an etag header");
+    let new_tag = header(&new, "etag").expect("an etag header");
+    assert_ne!(old_tag, new_tag);
+}
+
+#[tokio::test]
 async fn if_none_match_reads_a_list_of_tags() {
     let app = app().expect("the fixture root opens");
     for path in [
@@ -509,10 +668,9 @@ async fn if_none_match_reads_a_list_of_tags() {
 async fn a_replaced_master_has_a_new_etag() {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a_replaced_master_has_a_new_etag");
     fs::create_dir_all(&root).expect("the scratch root is writable");
-    let shared = app().expect("the fixture root opens");
     let app = Arc::new(App {
         root: SourceRoot::Local(LocalRoot::new(&root).expect("the scratch root opens")),
-        ..Arc::into_inner(shared).expect("a new app has one owner")
+        ..unshared_app().expect("the fixture root opens")
     });
     let fixtures = repository("tests/fixtures");
     let mut tags = Vec::new();
@@ -560,10 +718,9 @@ fn a_name_that_is_no_image_file_answers_404() {
     let _listener = UnixListener::bind(path.join("socket")).expect("the socket is bound");
     symlink("there", path.join("here")).expect("the link is made");
     symlink("here", path.join("there")).expect("the link is made");
-    let shared = app().expect("the fixture root opens");
     let app = Arc::new(App {
         root: SourceRoot::Local(LocalRoot::new(path).expect("the scratch root opens")),
-        ..Arc::into_inner(shared).expect("a new app has one owner")
+        ..unshared_app().expect("the fixture root opens")
     });
     let too_long = "a".repeat(300);
     let names = [
