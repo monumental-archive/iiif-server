@@ -18,7 +18,7 @@ wheels = [
 [[package]]
 name = "iiif-validator"
 version = "0.0.0.dev0"
-source = { git = "https://github.com/IIIF/image-validator?rev=f05e365a1cb28f8707cbd50466a86d8f611d1ab8#f05e365a1cb28f8707cbd50466a86d8f611d1ab8" }
+source = { git = "https://github.com/IIIF/image-validator?branch=main#f05e365a1cb28f8707cbd50466a86d8f611d1ab8" }
 dependencies = [
     { name = "bottle" },
     { name = "lxml" },
@@ -35,7 +35,7 @@ dependencies = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "iiif-validator", git = "https://github.com/IIIF/image-validator?rev=f05e365a1cb28f8707cbd50466a86d8f611d1ab8" }]
+requires-dist = [{ name = "iiif-validator", git = "https://github.com/IIIF/image-validator?branch=main" }]
 
 [[package]]
 name = "lxml"
