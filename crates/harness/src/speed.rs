@@ -11,20 +11,23 @@
 
 use core::{
     fmt::{self, Display, Formatter},
-    net::{Ipv4Addr, SocketAddr},
+    net::SocketAddr,
     time::Duration,
 };
 use std::{
     fs::{self, File},
     io::{self, Write},
-    net::TcpListener,
     path::Path,
-    process::{Child, Command},
+    process::Command,
 };
 
 use toml::Table;
 
-use crate::{Run, health, repository, value};
+use crate::{
+    Run, health,
+    local::{self, Spawn},
+    repository, value,
+};
 
 /// A JPEG-in-TIFF pyramid, 2048×1536.
 const TIFF: &str = "jpeg_tiff_ycbcr420.tif";
@@ -87,29 +90,13 @@ impl Display for Case {
 
 /// How long one case takes in the last release and in this tree.
 #[derive(Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct Timing {
     /// The label of the case.
-    pub case: &'static str,
+    case: &'static str,
     /// The fastest request to the release's server.
-    pub release: Duration,
+    release: Duration,
     /// The fastest request to this tree's server.
-    pub tree: Duration,
-}
-
-impl Timing {
-    /// The finding of a case that collapsed: it takes more than twice as
-    /// long as in the release.
-    #[must_use]
-    #[inline]
-    pub fn collapse(&self) -> Option<String> {
-        (self.tree > self.release.saturating_mul(2)).then(|| {
-            format!(
-                "{} is more than twice as slow as in the last release",
-                self.case
-            )
-        })
-    }
+    tree: Duration,
 }
 
 impl Display for Timing {
@@ -127,37 +114,6 @@ impl Display for Timing {
     }
 }
 
-/// A running server, stopped when it is dropped.
-#[derive(Debug)]
-pub struct Server(Child);
-
-impl Drop for Server {
-    #[inline]
-    fn drop(&mut self) {
-        // Either fails only for a server that has already ended.
-        drop(self.0.kill());
-        drop(self.0.wait());
-    }
-}
-
-/// What starts a server and leaves it running until the value returned is
-/// dropped: [`start`], or a test's record of it.
-pub type Start<'start, S> = &'start dyn Fn(&mut Command) -> Result<S, String>;
-
-/// Start `command` and leave it running.
-///
-/// # Errors
-///
-/// The program cannot be started.
-#[inline]
-pub fn start(command: &mut Command) -> Result<Server, String> {
-    let program = command.get_program().to_string_lossy().into_owned();
-    command
-        .spawn()
-        .map(Server)
-        .map_err(|err| format!("{program}: {err}"))
-}
-
 /// Build the release `version` in `scratch`, an empty directory, and this
 /// tree, and time every one of [`CASES`] on both.
 ///
@@ -166,9 +122,9 @@ pub fn start(command: &mut Command) -> Result<Server, String> {
 /// The release has no tag, either server cannot be built, started or
 /// reached, or a request is not answered with an image.
 #[inline]
-pub fn compare<S>(
+pub fn compare<P>(
     run: Run<'_>,
-    start: Start<'_, S>,
+    spawn: Spawn<'_, P>,
     version: &str,
     scratch: &Path,
 ) -> Result<Vec<Timing>, String> {
@@ -184,19 +140,53 @@ pub fn compare<S>(
         run,
         Command::new("cargo").args(["build", "--release", "--locked", "-p", "iiif-server"]),
     )?;
-    let built = Path::new("target/release/iiif-server");
-    let (release, _release_server) = serve(run, start, &exported.join(built), health::LIMIT)?;
-    let (tree, _tree_server) = serve(run, start, &repository("").join(built), health::LIMIT)?;
+    let serve = |tree: &Path| {
+        local::start(
+            run,
+            spawn,
+            Command::new(tree.join("target/release/iiif-server"))
+                .arg("serve")
+                .arg(repository("tests/fixtures")),
+            health::LIMIT,
+        )
+    };
+    let release = serve(&exported)?;
+    let tree = serve(&repository(""))?;
     CASES
         .iter()
         .map(|case| {
             Ok(Timing {
                 case: case.label,
-                release: fastest(run, release, case)?,
-                tree: fastest(run, tree, case)?,
+                release: fastest(run, release.address(), case)?,
+                tree: fastest(run, tree.address(), case)?,
             })
         })
         .collect()
+}
+
+/// Judge `timings`: no case may take more than twice as long as in the
+/// release.
+///
+/// # Errors
+///
+/// A case does; the message is a line for each that does.
+#[inline]
+pub fn verdict(timings: &[Timing]) -> Result<(), String> {
+    let collapsed: Vec<_> = timings
+        .iter()
+        .filter(|timing| timing.tree > timing.release.saturating_mul(2))
+        .map(|timing| {
+            format!(
+                "{} is more than twice as slow as in the last release",
+                timing.case
+            )
+        })
+        .collect();
+    if collapsed.is_empty() {
+        Ok(())
+    } else {
+        Err(collapsed.join("\n"))
+    }
 }
 
 /// Print a line for each of `timings` to `out`, and add it to the file
@@ -300,34 +290,6 @@ fn release_build(version: &str, exported: &Path) -> [Command; 2] {
     [install, build]
 }
 
-/// Start the server `binary` on this tree's fixtures and a free local
-/// port, and wait up to `limit` until it is healthy by its own word.
-///
-/// # Errors
-///
-/// No port is free, or the server does not start or become healthy.
-fn serve<S>(
-    run: Run<'_>,
-    start: Start<'_, S>,
-    binary: &Path,
-    limit: Duration,
-) -> Result<(SocketAddr, S), String> {
-    let address = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .and_then(|listener| listener.local_addr())
-        .map_err(|err| format!("a free port: {err}"))?;
-    let server = start(
-        Command::new(binary)
-            .arg("serve")
-            .arg(repository("tests/fixtures"))
-            .args(["--bind", &address.to_string()]),
-    )?;
-    let mut probe = Command::new(binary);
-    probe.args(["healthcheck", &address.to_string()]);
-    health::wait(run, &mut probe, limit)
-        .map_err(|failure| format!("{}: {failure}", binary.display()))?;
-    Ok((address, server))
-}
-
 /// The fastest of [`SAMPLES`] requests for `case` to `server`, after one
 /// that is not counted.
 ///
@@ -376,7 +338,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::{failed, line, output, printed};
+    use crate::{failed, line, printed};
 
     /// The pins of the release 0.3.3, without their options.
     const PINS: &str = r#"
@@ -467,11 +429,26 @@ mod tests {
 
     #[test]
     fn a_case_more_than_twice_as_slow_is_red() {
+        let collapsed = |case| Timing {
+            case,
+            ..timing(100, 201)
+        };
+        assert_eq!(verdict(&[timing(100, 200)]), Ok(()));
         assert_eq!(
-            timing(100, 201).collapse(),
-            Some("TIFF tile, native is more than twice as slow as in the last release".to_owned())
+            verdict(&[timing(100, 200), collapsed("rotation, sampled")]),
+            Err("rotation, sampled is more than twice as slow as in the last release".to_owned())
         );
-        assert_eq!(timing(100, 200).collapse(), None);
+        assert_eq!(
+            verdict(&[
+                collapsed("TIFF tile, native"),
+                collapsed("rotation, sampled")
+            ]),
+            Err(
+                "TIFF tile, native is more than twice as slow as in the last release\n\
+                 rotation, sampled is more than twice as slow as in the last release"
+                    .to_owned()
+            )
+        );
     }
 
     #[test]
@@ -678,45 +655,6 @@ mod tests {
             .filter(|asked| asked.starts_with("stop "))
             .count();
         assert_eq!(stopped, 2);
-    }
-
-    #[test]
-    fn a_server_that_never_becomes_healthy_is_stopped_and_named() {
-        let log = RefCell::new(Vec::new());
-        let failure = serve(
-            &|_| Ok(failed("connection refused")),
-            &|_| {
-                Ok(Recorded {
-                    log: &log,
-                    binary: "iiif-server".to_owned(),
-                })
-            },
-            Path::new("iiif-server"),
-            Duration::ZERO,
-        )
-        .map(|(address, _)| address);
-        assert_eq!(
-            failure,
-            Err("iiif-server: not healthy after 0 s: connection refused".to_owned())
-        );
-        assert_eq!(log.into_inner(), ["stop iiif-server"]);
-    }
-
-    #[test]
-    fn a_dropped_server_has_ended() {
-        let server = start(Command::new("sleep").arg("30")).expect("sleep starts");
-        let mut alive = Command::new("kill");
-        alive.args(["-0", &server.0.id().to_string()]);
-        value(&output, &mut alive).expect("the server runs until it is dropped");
-        drop(server);
-        value(&output, &mut alive).expect_err("the server has ended");
-    }
-
-    #[test]
-    fn a_server_that_cannot_be_started_is_named() {
-        let failure =
-            start(&mut Command::new("no-such-server")).expect_err("there is no such program");
-        assert!(failure.starts_with("no-such-server: "), "{failure}");
     }
 
     #[test]

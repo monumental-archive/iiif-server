@@ -21,12 +21,16 @@ use bytes::Bytes;
 use http_body_util::{BodyExt as _, Empty};
 use hyper::{Request, StatusCode, client::conn::http1, header::HOST};
 use hyper_util::rt::TokioIo;
-use iiif_harness::repository;
+use iiif_harness::{
+    health,
+    local::{Server, spawn, start},
+    output, repository,
+};
 use tokio::net::TcpStream;
 
 use crate::{
     s3_endpoint::{ACCESS_KEY, Object, SECRET_KEY},
-    server::{Server, serve},
+    server::serve,
 };
 
 /// Serve `objects` from the bucket `masters`, and the built server from
@@ -37,12 +41,15 @@ use crate::{
 /// The endpoint or the server does not start.
 async fn object_server(objects: s3_endpoint::Objects) -> Result<Server, Box<dyn Error>> {
     let endpoint = s3_endpoint::start(objects).await?;
-    let server = Server::start(
+    let server = start(
+        &output,
+        &spawn,
         serve("s3://masters/collection")
             .args(["--endpoint", &format!("http://{endpoint}")])
             .env("AWS_ACCESS_KEY_ID", ACCESS_KEY)
             .env("AWS_SECRET_ACCESS_KEY", SECRET_KEY)
             .env("AWS_REGION", "us-east-1"),
+        health::LIMIT,
     )?;
     Ok(server)
 }
@@ -84,7 +91,8 @@ async fn masters_in_a_bucket_are_served_as_local_ones_are() {
     ]))
     .await
     .expect("the server starts on the bucket");
-    let local = Server::start(&mut serve(&fixtures)).expect("the server starts on the fixtures");
+    let local = start(&output, &spawn, &mut serve(&fixtures), health::LIMIT)
+        .expect("the server starts on the fixtures");
     for master in ["rgb_pyramid.jp2", "rgb_pyramid.tif"] {
         let path = format!("/iiif/3/{master}/300,200,256,256/max/0/default.png");
         let (status, body) = get(bucket.address(), &path).await.expect("an answer");

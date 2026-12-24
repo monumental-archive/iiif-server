@@ -12,10 +12,7 @@ use std::{
     process::ExitCode,
 };
 
-use iiif_harness::{
-    output,
-    speed::{self, Timing},
-};
+use iiif_harness::{local, output, speed};
 use tempfile::TempDir;
 
 /// Compare with the release of this workspace's version, and report.
@@ -33,7 +30,7 @@ fn compare() -> io::Result<ExitCode> {
     let scratch = TempDir::new()?;
     let timings = match speed::compare(
         &output,
-        &speed::start,
+        &local::spawn,
         env!("CARGO_PKG_VERSION"),
         scratch.path(),
     ) {
@@ -45,14 +42,12 @@ fn compare() -> io::Result<ExitCode> {
     };
     let summary = env::var_os("GITHUB_STEP_SUMMARY");
     speed::report(&timings, &mut stdout, summary.as_deref().map(Path::new))?;
-    let findings: Vec<_> = timings.iter().filter_map(Timing::collapse).collect();
-    for finding in &findings {
-        writeln!(stderr, "{finding}")?;
-    }
-    if findings.is_empty() {
-        Ok(ExitCode::SUCCESS)
-    } else {
-        Ok(ExitCode::FAILURE)
+    match speed::verdict(&timings) {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(finding) => {
+            writeln!(stderr, "{finding}")?;
+            Ok(ExitCode::FAILURE)
+        }
     }
 }
 

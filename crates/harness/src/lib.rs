@@ -7,15 +7,16 @@
 //! tree, in the gate, and against a container image, by the
 //! `validate-image` binary. The `check-image` binary runs the release's
 //! own checks on an image. The `compare-speed` binary times this tree's
-//! server against the last release's. The server's tests also wait for the
-//! server they start with [`health`], and the benchmark of `iiif-core`
-//! times the cases of [`speed`]. Nothing here is shipped.
+//! server against the last release's. The server's tests start
+//! the server with [`local`], and the benchmark of `iiif-core` times the
+//! cases of [`speed`]. Nothing here is shipped.
 
 #![doc(test(attr(deny(warnings))))]
 
 pub mod container;
 pub mod health;
 pub mod image;
+pub mod local;
 pub mod speed;
 pub mod validator;
 
