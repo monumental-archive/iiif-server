@@ -105,5 +105,6 @@ are hostile (fuzzed grammar and identifier resolution); source masters
 are operator-curated and semi-trusted — a malicious master is an
 availability problem, not RCE, because every decoder is memory-safe
 Rust. The optional mimalloc allocator and the ring crypto cores are C
-that computes over our own data and never parses hostile bytes; the
-headline survives audit precisely because it is stated this carefully.
+that parses nothing, though ring's does run over bytes from the network;
+the headline survives audit precisely because it is stated this
+carefully.
