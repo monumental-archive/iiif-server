@@ -39,7 +39,7 @@ concurrency:
 
 jobs:
   security-release:
-    uses: monumental-archive/.github/.github/workflows/security-release.yml@10cb8b34f3c12d98e7de92b33c6a62fe224ebf0e # v3.0.0
+    uses: monumental-archive/.github/.github/workflows/security-release.yml@24012d8c956d47ce1de2051ebe1a2274703c76fe # v3.1.0
     permissions:
       # Stated, not inherited: a `uses:` job takes the workflow-level
       # default above, never an ambient grant.
