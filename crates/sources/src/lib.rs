@@ -14,9 +14,9 @@ use alloc::sync::Arc;
 use core::fmt;
 use std::{
     collections::hash_map::DefaultHasher,
-    fs::File,
+    fs::{self, File},
     io,
-    os::unix::fs::FileExt as _,
+    os::unix::fs::{FileExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -31,9 +31,26 @@ use iiif_core::{
     source::{BoxFuture, ByteRangeSource, SourceError},
 };
 
-/// A local file opened for ranged reads. Reads happen on the blocking
-/// thread pool and are positional, so none moves the shared handle's
-/// cursor.
+/// The failure to resolve or open a local path. A path that names no file
+/// is not found, whatever the reason; any other error is the operator's to
+/// see.
+fn unopened(err: io::Error) -> SourceError {
+    let names_no_file = matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidFilename
+    )
+        // A loop of links, which stable Rust names by no kind.
+        || err.raw_os_error() == Some(libc::ELOOP);
+    if names_no_file {
+        SourceError::NotFound
+    } else {
+        SourceError::Io(err)
+    }
+}
+
+/// A regular local file opened for ranged reads. Reads happen on the
+/// blocking thread pool and are positional, so none moves the shared
+/// handle's cursor.
 #[derive(Debug)]
 pub struct LocalFile {
     /// The open handle, shared with the reads in flight.
@@ -60,14 +77,36 @@ impl LocalFile {
         }
     }
 
+    /// Open `path`, which is a master only if it is a regular file.
+    ///
+    /// The open does not wait, as one of a named pipe otherwise would for a
+    /// writer. The open handle is asked what it is, and not the path, so
+    /// nothing can change between the question and the open. The path is
+    /// asked only when the open failed.
+    ///
     /// # Errors
     ///
-    /// [`SourceError::NotFound`] when the path does not exist;
+    /// [`SourceError::NotFound`] when the path names no regular file;
     /// [`SourceError::Io`] for any other open/stat failure.
     #[inline]
     pub fn open(path: &Path) -> Result<Self, SourceError> {
-        let file = File::open(path)?;
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|err| {
+                // No open can hold a unix socket, so there is no handle to
+                // ask.
+                if fs::metadata(path).is_ok_and(|named| !named.is_file()) {
+                    SourceError::NotFound
+                } else {
+                    unopened(err)
+                }
+            })?;
         let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(SourceError::NotFound);
+        }
         let len = metadata.len();
         let modified_secs = metadata
             .modified()
@@ -153,12 +192,12 @@ impl LocalRoot {
     /// # Errors
     ///
     /// [`SourceError::NotFound`] when the identifier does not resolve to a
-    /// file inside the root (including symlink escapes); [`SourceError::Io`]
-    /// for other filesystem failures.
+    /// regular file inside the root (including symlink escapes);
+    /// [`SourceError::Io`] for other filesystem failures.
     #[inline]
     pub fn resolve(&self, id: &Identifier) -> Result<LocalFile, SourceError> {
         let path = self.root.join(id.as_path());
-        let canonical = path.canonicalize()?;
+        let canonical = path.canonicalize().map_err(unopened)?;
         if !canonical.starts_with(&self.root) {
             return Err(SourceError::NotFound);
         }

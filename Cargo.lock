@@ -1048,6 +1048,7 @@ dependencies = [
  "bytes",
  "hyper-util",
  "iiif-core",
+ "libc",
  "object_store",
  "reqwest",
  "rustls",

@@ -13,6 +13,7 @@
 )]
 
 use core::{
+    error::Error,
     fmt::{self, Display},
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     num::NonZero,
@@ -26,7 +27,8 @@ use std::{
     thread,
 };
 
-use iiif_core::codec::open_master;
+use iiif_core::codec::{Master, open_master};
+use iiif_sources::LocalFile;
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     net::TcpStream,
@@ -303,9 +305,9 @@ pub fn run_check(path: &Path) -> ExitCode {
 /// What `check` counted; its display is the command's last line.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Tally {
-    /// Files opened as masters.
+    /// Paths tried as masters.
     checked: u32,
-    /// Files that are not servable masters, and unreadable directories.
+    /// Paths that are not servable masters, and unreadable directories.
     failures: u32,
 }
 
@@ -317,6 +319,16 @@ impl Display for Tally {
             self.checked, self.failures
         )
     }
+}
+
+/// Open the master at `path` as the server does.
+///
+/// # Errors
+///
+/// `path` cannot be opened as a regular file, or is not a servable master.
+fn open(path: &Path) -> Result<Box<dyn Master>, Box<dyn Error>> {
+    let file = LocalFile::open(path)?.into_std_file()?;
+    Ok(open_master(file)?)
 }
 
 /// Inspect `path`, or every file under it, printing a verdict for each.
@@ -339,10 +351,7 @@ fn inspect(path: &Path) -> Tally {
             continue;
         }
         tally.checked += 1;
-        let opened = fs::File::open(&entry)
-            .map_err(|err| format!("unreadable: {err}"))
-            .and_then(|file| open_master(file).map_err(|err| err.to_string()));
-        match opened {
+        match open(&entry) {
             Ok(master) => {
                 let (width, height) = master.dimensions();
                 let structure = master.describe().tiles.first().map_or_else(
@@ -359,8 +368,8 @@ fn inspect(path: &Path) -> Tally {
                     println!("  advice: {advisory}");
                 }
             }
-            Err(message) => {
-                println!("{}: REJECTED — {message}", entry.display());
+            Err(err) => {
+                println!("{}: REJECTED — {err}", entry.display());
                 tally.failures += 1;
             }
         }
@@ -378,9 +387,10 @@ mod tests {
     use std::{
         io::{self, Read as _, Write as _},
         net::TcpListener,
+        process,
     };
 
-    use iiif_harness::repository;
+    use iiif_harness::{output, repository};
     use tempfile::TempDir;
 
     use super::*;
@@ -751,6 +761,25 @@ mod tests {
             }
         );
         assert_eq!(tally.to_string(), "checked 4 file(s), 2 rejected");
+    }
+
+    /// Nothing writes to the pipe, so an open that waited for a writer would
+    /// never end.
+    #[test]
+    fn check_rejects_a_pipe_and_ends() {
+        let root = TempDir::new().expect("a scratch directory");
+        fs::copy(repository(MASTER), root.path().join("master.tif"))
+            .expect("the fixture is copied");
+        let made = output(process::Command::new("mkfifo").arg(root.path().join("pipe")))
+            .expect("mkfifo runs");
+        assert!(made.status.success(), "{made:?}");
+        assert_eq!(
+            inspect(root.path()),
+            Tally {
+                checked: 2,
+                failures: 1
+            }
+        );
     }
 
     /// Permissions are what makes a directory unreadable, so this holds for

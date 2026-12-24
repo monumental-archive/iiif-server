@@ -12,7 +12,11 @@ use core::{error::Error, time::Duration};
 use std::{
     fs::{self, File},
     io::{self, Read as _},
-    os::unix::fs::symlink,
+    os::unix::{
+        fs::{PermissionsExt as _, symlink},
+        net::UnixListener,
+    },
+    process::Command,
     time::UNIX_EPOCH,
 };
 
@@ -81,6 +85,50 @@ fn a_link_that_leaves_the_root_is_not_found() {
     fs::write(&secret, MASTER).expect("the outside file is written");
     symlink(&secret, dir.path().join("escape.tif")).expect("the link is made");
     assert!(is_not_found(&root, "escape.tif"));
+}
+
+#[test]
+fn a_name_that_is_no_regular_file_is_not_found() {
+    let (dir, root) = served().expect("the master is written");
+    let made = Command::new("mkfifo")
+        .arg(dir.path().join("pipe"))
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "mkfifo: {made}");
+    let _listener = UnixListener::bind(dir.path().join("socket")).expect("the socket is bound");
+    symlink("there", dir.path().join("here")).expect("the link is made");
+    symlink("here", dir.path().join("there")).expect("the link is made");
+    let too_long = "a".repeat(300);
+    for id in [
+        "collection",
+        "pipe",
+        "socket",
+        "collection%2Fmaster.tif%2Fx",
+        &too_long,
+        "here",
+    ] {
+        assert!(is_not_found(&root, id), "{id}");
+    }
+}
+
+/// Permissions are what makes the master unreadable, so this holds for any
+/// user but root.
+#[test]
+fn a_file_the_server_may_not_read_is_an_io_error() {
+    let (dir, root) = served().expect("the master is written");
+    fs::set_permissions(
+        dir.path().join("collection/master.tif"),
+        fs::Permissions::from_mode(0o000),
+    )
+    .expect("a mode of none");
+    let refused = resolve(&root, "collection%2Fmaster.tif").expect_err("the master is unreadable");
+    assert!(
+        matches!(
+            refused.downcast_ref(),
+            Some(SourceError::Io(err)) if err.kind() == io::ErrorKind::PermissionDenied
+        ),
+        "{refused:?}"
+    );
 }
 
 #[test]

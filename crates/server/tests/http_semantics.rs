@@ -16,7 +16,11 @@ use core::{str, time::Duration};
 use std::{
     fs::{self, File},
     io,
+    os::unix::{fs::symlink, net::UnixListener},
     path::Path,
+    process::Command,
+    sync::mpsc,
+    thread,
     time::UNIX_EPOCH,
 };
 
@@ -30,14 +34,15 @@ use iiif_core::{
     codec::{Master as _, simple::SimpleMaster},
     info::Limits,
 };
-use iiif_harness::repository;
+use iiif_harness::{output, repository};
 use iiif_server::{
     app::{App, SourceRoot},
     metrics::Metrics,
 };
 use iiif_sources::LocalRoot;
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
+use tempfile::TempDir;
+use tokio::{runtime, sync::Semaphore};
 
 /// # Errors
 ///
@@ -540,6 +545,59 @@ async fn a_replaced_master_has_a_new_etag() {
     }
     let distinct: BTreeSet<&String> = tags.iter().collect();
     assert_eq!(distinct.len(), 6, "{tags:?}");
+}
+
+/// The requests are answered on a thread of their own: one that blocks its
+/// runtime would stop a timer there too.
+#[test]
+fn a_name_that_is_no_image_file_answers_404() {
+    let root = TempDir::new().expect("a scratch root");
+    let path = root.path();
+    fs::create_dir_all(path.join("directory")).expect("the directory is made");
+    fs::write(path.join("master.tif"), "a file").expect("the file is written");
+    let made = output(Command::new("mkfifo").arg(path.join("pipe"))).expect("mkfifo runs");
+    assert!(made.status.success(), "{made:?}");
+    let _listener = UnixListener::bind(path.join("socket")).expect("the socket is bound");
+    symlink("there", path.join("here")).expect("the link is made");
+    symlink("here", path.join("there")).expect("the link is made");
+    let shared = app().expect("the fixture root opens");
+    let app = Arc::new(App {
+        root: SourceRoot::Local(LocalRoot::new(path).expect("the scratch root opens")),
+        ..Arc::into_inner(shared).expect("a new app has one owner")
+    });
+    let too_long = "a".repeat(300);
+    let names = [
+        "directory",
+        "pipe",
+        "socket",
+        "master.tif%2Fx",
+        &too_long,
+        "here",
+    ]
+    .map(str::to_owned);
+    let expected = names
+        .clone()
+        .map(|name| (name, StatusCode::NOT_FOUND, "unknown identifier\n".into()));
+    let (answers, answered) = mpsc::channel();
+    thread::spawn(move || {
+        let runtime = runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        answers.send(runtime.block_on(async {
+            let mut received = Vec::new();
+            for name in names {
+                let response = get(&app, &format!("/iiif/3/{name}/info.json"))
+                    .await
+                    .expect("a valid request");
+                received.push((name, response.status(), body_of(response).await));
+            }
+            received
+        }))
+    });
+    assert_eq!(
+        answered.recv_timeout(Duration::from_secs(5)),
+        Ok(expected.to_vec())
+    );
 }
 
 #[tokio::test]
