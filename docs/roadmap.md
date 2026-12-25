@@ -38,9 +38,8 @@ what to cache or read by range from an object store ([#3]), settings from
 the environment ([#382]), GCS and Azure ([#391]), more than one root
 ([#392]), and two pieces of `check` advice ([#393]).
 
-**Correctness of what is served.** A master's levels stated once ([#378])
-and the rounding of `w,` and `,h` ([#390]). A robustness corpus mined from
-the incumbent's bug history ([#73]).
+**Correctness of what is served.** The rounding of `w,` and `,h` ([#390]). A
+robustness corpus mined from the incumbent's bug history ([#73]).
 
 **Operating it.** Memory taken by info.json requests ([#383]), and what
 follows from the deprecation of the TLS crypto provider ([#381]).
@@ -119,7 +118,6 @@ to move. If the two ever disagree, the design spec wins.
 [#328]: https://github.com/monumental-archive/iiif-server/issues/328
 [#342]: https://github.com/monumental-archive/iiif-server/issues/342
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
-[#378]: https://github.com/monumental-archive/iiif-server/issues/378
 [#381]: https://github.com/monumental-archive/iiif-server/issues/381
 [#382]: https://github.com/monumental-archive/iiif-server/issues/382
 [#383]: https://github.com/monumental-archive/iiif-server/issues/383

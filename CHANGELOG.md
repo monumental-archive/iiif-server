@@ -12,6 +12,78 @@ over the surface named in [MAINTENANCE.md](MAINTENANCE.md) — the HTTP API, the
 CLI flags and the container contract. Internal Rust APIs are not covered:
 nothing in this workspace is published to a registry.
 
+## [0.3.4](https://github.com/monumental-archive/iiif-server/compare/v0.3.3...v0.3.4) - 2026-12-25
+
+### Changed
+
+- make raster one struct with a fieldless layout ([#324](https://github.com/monumental-archive/iiif-server/pull/324))
+- excuse no lint for the whole crate ([#349](https://github.com/monumental-archive/iiif-server/pull/349))
+- clear the surviving mutants of the request path ([#367](https://github.com/monumental-archive/iiif-server/pull/367))
+- clear the surviving mutants of the raster ([#376](https://github.com/monumental-archive/iiif-server/pull/376))
+- move the command line into a tested module ([#368](https://github.com/monumental-archive/iiif-server/pull/368))
+
+### Fixed
+
+- lock file maintenance ([#303](https://github.com/monumental-archive/iiif-server/pull/303))
+- update j2k to 0.15.0 and the minimum rust to 1.97 ([#325](https://github.com/monumental-archive/iiif-server/pull/325))
+- return the region when a confined box exceeds it ([#347](https://github.com/monumental-archive/iiif-server/pull/347))
+- pin divan to =0.1.21 ([#363](https://github.com/monumental-archive/iiif-server/pull/363))
+- pin tempfile to =3.27.0 ([#364](https://github.com/monumental-archive/iiif-server/pull/364))
+- read the image check's info.json as json ([#386](https://github.com/monumental-archive/iiif-server/pull/386))
+- judge a size request by its result, not its spelling ([#389](https://github.com/monumental-archive/iiif-server/pull/389))
+- answer 404 for a name that is no regular file ([#398](https://github.com/monumental-archive/iiif-server/pull/398))
+- state once what each kind of answer carries ([#399](https://github.com/monumental-archive/iiif-server/pull/399))
+- check each real file once, in name order ([#403](https://github.com/monumental-archive/iiif-server/pull/403))
+- apply quality after rotation, and keep rasters whole ([#401](https://github.com/monumental-archive/iiif-server/pull/401))
+- refuse flag values the server cannot run with ([#406](https://github.com/monumental-archive/iiif-server/pull/406))
+- name the bound address in the start line ([#408](https://github.com/monumental-archive/iiif-server/pull/408))
+- write what a command says to streams it is given ([#409](https://github.com/monumental-archive/iiif-server/pull/409))
+
+### Performance
+
+- do the per-sample arithmetic in whole numbers ([#407](https://github.com/monumental-archive/iiif-server/pull/407))
+
+### Documentation
+
+- give a fresh clone setup lines that work ([#313](https://github.com/monumental-archive/iiif-server/pull/313))
+- state the zero-c rule and the clippy count as they are ([#319](https://github.com/monumental-archive/iiif-server/pull/319))
+- record the measured regression-test answer ([#332](https://github.com/monumental-archive/iiif-server/pull/332))
+- stop copying moving figures into best practices ([#340](https://github.com/monumental-archive/iiif-server/pull/340))
+- restore the iiif validator shields on the gate test ([#354](https://github.com/monumental-archive/iiif-server/pull/354))
+- classify the TLS provider's C as trusted compute ([#385](https://github.com/monumental-archive/iiif-server/pull/385))
+- make the design spec and roadmap say what is built ([#394](https://github.com/monumental-archive/iiif-server/pull/394))
+- show the engine in use on the crate's front page ([#387](https://github.com/monumental-archive/iiif-server/pull/387))
+
+### Testing
+
+- pin every pixel of a rotated image ([#323](https://github.com/monumental-archive/iiif-server/pull/323))
+- run the doc tests once, with warnings as errors ([#326](https://github.com/monumental-archive/iiif-server/pull/326))
+- run the official iiif validators on every pull request ([#352](https://github.com/monumental-archive/iiif-server/pull/352))
+- run the libjpeg and openjpeg comparisons in the gate ([#356](https://github.com/monumental-archive/iiif-server/pull/356))
+- time five image requests with mise run bench ([#358](https://github.com/monumental-archive/iiif-server/pull/358))
+- cover the storage backends over real files and s3 ([#362](https://github.com/monumental-archive/iiif-server/pull/362))
+- clear the simple, jp2 and encode mutants ([#369](https://github.com/monumental-archive/iiif-server/pull/369))
+- assert what the handler and metrics compute ([#371](https://github.com/monumental-archive/iiif-server/pull/371))
+- kill the mutants left in codec.rs and pipeline.rs ([#377](https://github.com/monumental-archive/iiif-server/pull/377))
+- drop the fixture digests file nothing reads ([#388](https://github.com/monumental-archive/iiif-server/pull/388))
+- compare speed with the last release every week ([#395](https://github.com/monumental-archive/iiif-server/pull/395))
+
+### Build
+
+- follow the IIIF validator's branch and lock its commit ([#384](https://github.com/monumental-archive/iiif-server/pull/384))
+
+### CI
+
+- add llvm-tools to the nightly so the branch floor is held ([#333](https://github.com/monumental-archive/iiif-server/pull/333))
+- check the built image with a tested rust program ([#360](https://github.com/monumental-archive/iiif-server/pull/360))
+- install the rust toolchains without their html docs ([#366](https://github.com/monumental-archive/iiif-server/pull/366))
+
+### Dependencies
+
+- update github/codeql-action to v4.39.7 ([#305](https://github.com/monumental-archive/iiif-server/pull/305))
+- update rust to 1.100.1 ([#330](https://github.com/monumental-archive/iiif-server/pull/330))
+- update alpine to deacde4 ([#357](https://github.com/monumental-archive/iiif-server/pull/357))
+
 ## [0.3.3](https://github.com/monumental-archive/iiif-server/compare/v0.3.2...v0.3.3) - 2026-12-18
 
 ### Fixed

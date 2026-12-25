@@ -74,7 +74,7 @@ the spec and compliance documents as pulled 2026-07-26.
 | Source formats | Pyramidal/tiled TIFF, JP2 + HTJ2K, plain JPEG, PNG | What real collections hold; working JP2 is the differentiator vs incumbents — and HTJ2K arrives free with `j2k`, a capability no OpenJPEG-based incumbent has. Full matrix, and what of it is not built, in "Source-format matrix" below |
 | HTTP (required at L2) | CORS + OPTIONS preflight · JSON-LD content negotiation for info.json (with `Vary`) · base-URI → info.json redirect | Conformance items, not polish — they belong to M1 |
 | HTTP (optional) | HEAD · canonical `Link rel="canonical"` · profile `Link` header · float-formatting canonicalization rules | All cheap, all shipped |
-| info.json | All required props · `tiles` and `sizes` **derived from the actual pyramid structure** · `maxWidth`/`maxHeight`/`maxArea` always published | Accurate tiles/sizes make viewers request only natively-cheap tiles — an underrated performance feature incumbents fumble |
+| info.json | All required props · `tiles` and `sizes` **derived from the actual pyramid structure**, less what the limits refuse · `maxWidth`/`maxHeight`/`maxArea` always published | Accurate tiles/sizes make viewers request only natively-cheap tiles — an underrated performance feature incumbents fumble |
 | v2.1 endpoint | Full translation layer over the same engine — **all 18 named v2.1 features**, enumerated from the official compliance document: `regionByPx`, `regionByPct`, `regionSquare`, `sizeByW`, `sizeByH`, `sizeByPct`, `sizeByWh`, `sizeByConfinedWh`, `sizeByDistortedWh`, `sizeAboveFull`, `rotationBy90s`, `rotationArbitrary`, `mirroring`, `baseUriRedirect`, `canonicalLinkHeader`, `profileLinkHeader`, `cors`, `jsonldMediaType` | `full`↔`max` aliasing, profile-array info.json shape, `@id` vs `id`, `sizeAboveFull` mapped to the engine upscale path, `sizeByDistortedWh` (v2-only, dropped in v3) is non-aspect-preserving `w,h` — trivial for the resampler. Mounted at `/iiif/2/`, v3 at `/iiif/3/`. Both validator-locked |
 
 **Why full-table is optimal, not maximalist:** every optional feature is either
@@ -269,11 +269,12 @@ audit.
   path of `max` does not hold. Cheap, correct, no state.
 - **`<binary> check` subcommand:** offline master inspection. It opens each
   master, prints its size, tiles and scale factors, and rejects one that does
-  not open; an untiled TIFF is rejected with the one-line conversion command. It
-  advises on a large plain JPEG or PNG, which decodes whole, and on a large JP2
-  with a single resolution level. Rejecting old-style JPEG-in-TIFF (tag 6, a
-  pre-1995 format) is not built ([#328]): it passes `check` and fails when an
-  image is asked for. Advice on a tiled TIFF without a pyramid, and on
+  not open; an untiled TIFF, and one with an image after the first that is not
+  marked as a reduced version of it, are rejected with the one-line conversion
+  command. It advises on a large plain JPEG or PNG, which decodes whole, and on
+  a large JP2 with a single resolution level. Rejecting old-style JPEG-in-TIFF
+  (tag 6, a pre-1995 format) is not built ([#328]): it passes `check` and fails
+  when an image is asked for. Advice on a tiled TIFF without a pyramid, and on
   transcoding to HTJ2K, is not built ([#393]). Converts the incumbent's #1
   support burden into setup-time advice. Operator tooling, not spec surface.
 
@@ -293,8 +294,9 @@ subsampled · JP2 and HTJ2K via `j2k`, one or three components, incl. 16-bit
 palette, 16-bit and gray+alpha · JP2 palette.
 
 **Rejected, cleanly, with `check`-time advice:** old-style JPEG-in-TIFF (tag 6)
-· anything outside the matrix. A rejected master produces one actionable error
-message, never a wrong image. For a layout that is seen only when a tile is
+· a TIFF of several pages, whose images are not one picture's levels · anything
+outside the matrix. A rejected master produces one actionable error message,
+never a wrong image. For a layout that is seen only when a tile is
 decoded, this is not built ([#328]): the master passes `check`, and each image
 request answers 500.
 

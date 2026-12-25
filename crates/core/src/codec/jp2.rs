@@ -9,11 +9,11 @@ use core::{fmt, num::NonZeroU32};
 
 use j2k::{CpuDecodeParallelism, J2kDecoder, J2kScratchPool, PixelFormat, Rect};
 
-use super::{CodecError, Master, covering};
+use super::{CodecError, Ladder, Master};
 use crate::{
     eval::CropRect,
     image::{Layout, Raster, pixel_count},
-    info::{ImageDescription, SizeEntry, TileSet},
+    info::ImageDescription,
 };
 
 /// Default tile size advertised for untiled codestreams: reduced-
@@ -37,16 +37,12 @@ pub struct Jp2Master {
     /// The whole compressed codestream. The `Debug` impl below skips it
     /// deliberately — it is megabytes.
     bytes: Vec<u8>,
-    /// Full image width in pixels, from the codestream header.
-    width: u32,
-    /// Full image height in pixels, from the codestream header.
-    height: u32,
+    /// The codestream's resolution levels, each numbered by how many times
+    /// it halves the full image.
+    ladder: Ladder,
     /// The decoder's output format, and the raster layout it fills: gray
     /// for a single-component codestream, RGB for a three-component one.
     output: (PixelFormat, Layout),
-    /// Resolution levels the codestream carries, which bounds how far a
-    /// power-of-two downscale can be served by decoding less.
-    resolution_levels: u8,
     /// Tile dimensions, or [`DEFAULT_TILE`] squared when untiled.
     tile: (u32, u32),
     /// How far one decode may spread over the cores; follows live pool
@@ -58,10 +54,8 @@ impl fmt::Debug for Jp2Master {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Jp2Master")
-            .field("width", &self.width)
-            .field("height", &self.height)
+            .field("ladder", &self.ladder)
             .field("output", &self.output)
-            .field("resolution_levels", &self.resolution_levels)
             .field("tile", &self.tile)
             .field("parallelism", &self.parallelism)
             .finish_non_exhaustive()
@@ -91,7 +85,7 @@ impl Jp2Master {
                 )));
             }
         };
-        let resolution_levels = info.resolution_levels.max(1);
+        let ladder = ladder_of(width, height, info.resolution_levels);
         let tile = info
             .tile_layout
             .as_ref()
@@ -100,63 +94,39 @@ impl Jp2Master {
             });
         Ok(Self {
             bytes,
-            width,
-            height,
+            ladder,
             output,
-            resolution_levels,
             tile,
             parallelism: CpuDecodeParallelism::Serial,
         })
     }
+}
 
-    /// The deepest cheap downscale, as a resolution-halving count:
-    /// bounded only by the codestream's own resolution ladder. The old
-    /// 1/8 ceiling came from the shared `Downscale` enum (a DCT-geometry
-    /// limit foreign to wavelets); `decode_region_scaled_pow2_into` walks
-    /// the whole ladder, so a 165 MP master rendered at 512 px decodes at
-    /// 1/16–1/32 instead of decoding 1/8 and resampling.
-    fn levels_for(&self, needed: f64) -> u8 {
-        (1..self.resolution_levels)
-            .rev()
-            .find(|&level| f64::from(1_u32 << u32::from(level).min(31)) <= needed)
-            .unwrap_or(0)
-    }
+/// The ladder of a codestream `width` × `height` with so many
+/// `resolution_levels`, the full image among them.
+///
+/// Level `k` is the image halved `k` times. The codestream may declare 33
+/// levels whatever its size (ITU-T T.800, Table A.15): the ladder ends at
+/// the first that is one pixel by one, or at 31, the last whose factor a
+/// `u32` holds.
+fn ladder_of(width: u32, height: u32, resolution_levels: u8) -> Ladder {
+    let halvings = 1..u32::from(resolution_levels).min(32);
+    let factors = halvings
+        .filter_map(|level| NonZeroU32::new(1 << level))
+        // While the level before is longer than one pixel.
+        .take_while(|factor| factor.get().div_ceil(2) < width.max(height));
+    Ladder::new(width, height, factors)
 }
 
 impl Master for Jp2Master {
     #[inline]
     fn dimensions(&self) -> (u32, u32) {
-        (self.width, self.height)
+        (self.ladder.base.width, self.ladder.base.height)
     }
 
     #[inline]
     fn describe(&self) -> ImageDescription {
-        // scaleFactors mirror the codestream's real resolution ladder.
-        let scale_factors: Vec<u32> = (0..self.resolution_levels)
-            .map(|level| 1_u32 << level)
-            .collect();
-        let mut sizes: Vec<SizeEntry> = scale_factors
-            .iter()
-            .map(|factor| SizeEntry {
-                width: self.width.div_ceil(*factor),
-                height: self.height.div_ceil(*factor),
-            })
-            .collect();
-        sizes.reverse();
-        ImageDescription {
-            width: self.width,
-            height: self.height,
-            tiles: vec![TileSet {
-                width: self.tile.0,
-                height: if self.tile.1 == self.tile.0 {
-                    None
-                } else {
-                    Some(self.tile.1)
-                },
-                scale_factors,
-            }],
-            sizes,
-        }
+        self.ladder.describe(Some(self.tile))
     }
 
     #[inline]
@@ -174,7 +144,8 @@ impl Master for Jp2Master {
     #[inline]
     fn advisories(&self) -> Vec<String> {
         let mut notes = Vec::new();
-        if self.resolution_levels <= 1 && pixel_count(self.width, self.height) > 4_000_000 {
+        let (width, height) = self.dimensions();
+        if self.ladder.reduced.is_empty() && pixel_count(width, height) > 4_000_000 {
             notes.push(
                 "large JP2 with a single resolution level: zoomed-out requests decode the \
                 full image. Re-encode with resolution levels, e.g.: opj_compress -n 6"
@@ -185,12 +156,16 @@ impl Master for Jp2Master {
     }
 
     #[inline]
-    fn decode_crop(&mut self, crop: CropRect, needed: f64) -> Result<Raster, CodecError> {
+    fn decode_crop(&mut self, crop: CropRect, output: (u32, u32)) -> Result<Raster, CodecError> {
         let mut decoder = J2kDecoder::new(&self.bytes)
             .map_err(|err| CodecError::Corrupt(format!("JP2 parse: {err}")))?;
         decoder.set_cpu_decode_parallelism(self.parallelism);
-        let levels = self.levels_for(needed);
-        let factor = NonZeroU32::new(1_u32 << u32::from(levels).min(31)).unwrap_or(NonZeroU32::MIN);
+        // `decode_region_scaled_pow2_into` sizes its output as the ladder
+        // maps the crop, but only reports it after decoding: the buffer
+        // needs it first.
+        let (level, region) = self.ladder.choose(crop, output);
+        // No ladder reaches past level 31.
+        let halvings = u8::try_from(level).unwrap_or(u8::MAX);
         let (fmt, layout) = self.output;
         let roi = Rect {
             x: crop.x,
@@ -198,19 +173,11 @@ impl Master for Jp2Master {
             w: crop.width,
             h: crop.height,
         };
-        // `decode_region_scaled_pow2_into` sizes its output this way, but
-        // only reports it after decoding: the buffer needs it first.
-        let columns = covering(crop.x, crop.width, factor);
-        let rows = covering(crop.y, crop.height, factor);
-        let mut out = Raster::zeroed(
-            columns.end.saturating_sub(columns.start),
-            rows.end.saturating_sub(rows.start),
-            layout,
-        )?;
+        let mut out = Raster::zeroed(region.width, region.height, layout)?;
         let stride = layout.run_len(out.width());
         let mut pool = J2kScratchPool::new();
         decoder
-            .decode_region_scaled_pow2_into(&mut pool, out.data_mut(), stride, fmt, roi, levels)
+            .decode_region_scaled_pow2_into(&mut pool, out.data_mut(), stride, fmt, roi, halvings)
             .map_err(|err| CodecError::Corrupt(format!("JP2 decode: {err}")))?;
         Ok(out)
     }
