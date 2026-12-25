@@ -40,14 +40,49 @@ fn percent_of(percent: f64, length: u32) -> u32 {
     round_u32(percent / 100.0_f64 * f64::from(length))
 }
 
+/// Which whole pixel a length between two of them goes to.
+#[derive(Clone, Copy)]
+enum Rounding {
+    /// The nearest, a half going up.
+    Nearest,
+    /// The one below.
+    Down,
+}
+
+impl Rounding {
+    /// `length` in whole pixels.
+    fn whole(self, length: f64) -> u32 {
+        match self {
+            Self::Nearest => round_u32(length),
+            Self::Down => floor_u32(length),
+        }
+    }
+
+    /// `length` scaled as `from` is to `to`, in whole pixels. It is worked
+    /// out in whole numbers, so that a half is exactly one, and saturates as
+    /// [`round_u32`] does.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        clippy::integer_division,
+        clippy::integer_division_remainder_used,
+        reason = "the product of two `u32` fits a `u64`, `from` is a side of a \
+                  region, which is never empty, and the remainder is what rounds."
+    )]
+    fn scaled(self, length: u32, from: u32, to: u32) -> u32 {
+        let product = u64::from(length) * u64::from(to);
+        let divisor = u64::from(from);
+        let rest = product % divisor;
+        let goes_up = match self {
+            Self::Nearest => rest >= divisor - rest,
+            Self::Down => false,
+        };
+        u32::try_from(product / divisor + u64::from(goes_up)).unwrap_or(u32::MAX)
+    }
+}
+
 /// `length` scaled as `from` is to `to`, to the nearest pixel.
-#[expect(
-    clippy::float_arithmetic,
-    reason = "Image API 3.0 §4.2, Size: `w,` and `,h` scale the other side by \
-              the same ratio, which is rarely whole."
-)]
 fn in_proportion(length: u32, from: u32, to: u32) -> u32 {
-    round_u32(f64::from(length) * (f64::from(to) / f64::from(from)))
+    Rounding::Nearest.scaled(length, from, to)
 }
 
 /// `length` pixels from `start`, cut at the image's edge, or `None` when
@@ -171,6 +206,11 @@ impl Error for EvalError {}
 /// # Errors
 ///
 /// Every [`EvalError`] maps to HTTP 400 per the spec's region/size rules.
+///
+/// # Panics
+///
+/// It may, when `full_w` or `full_h` is zero. No master has such a side: a
+/// file whose header declares one does not open.
 #[inline]
 #[expect(
     clippy::modulo_arithmetic,
@@ -353,9 +393,8 @@ impl Bounds {
 /// than the area.
 #[expect(
     clippy::float_arithmetic,
-    reason = "Image API 3.0 §4.2, Size: a best fit keeps the aspect ratio, \
-              which is rarely whole, and the area bounds each side by a \
-              square root."
+    reason = "the area bounds each side by a square root, which is rarely \
+              whole."
 )]
 fn best_fit(region_w: u32, region_h: u32, upscale: bool, bounds: Bounds) -> (u32, u32) {
     let within = if upscale {
@@ -364,19 +403,22 @@ fn best_fit(region_w: u32, region_h: u32, upscale: bool, bounds: Bounds) -> (u32
         bounds.narrowed(region_w, region_h)
     };
     let area = within.area.to_f64().unwrap_or(f64::MAX);
-    let side = |bound: u32, along: u32, other_bound: u32, across: u32| {
-        let (length, breadth) = (f64::from(along), f64::from(across));
-        f64::from(bound)
-            .min(f64::from(other_bound) * length / breadth)
-            .min((area * length / breadth).sqrt())
-            .min(area)
+    let fit = |rounding: Rounding| {
+        let side = |bound: u32, along: u32, other_bound: u32, across: u32| {
+            let by_area = (area * f64::from(along) / f64::from(across)).sqrt();
+            bound
+                .min(rounding.scaled(other_bound, across, along))
+                .min(rounding.whole(by_area.min(area)))
+                .max(1)
+        };
+        (
+            side(within.width, region_w, within.height, region_h),
+            side(within.height, region_h, within.width, region_w),
+        )
     };
-    let width = side(within.width, region_w, within.height, region_h);
-    let height = side(within.height, region_h, within.width, region_w);
-    let whole = |to_pixels: fn(f64) -> u32| (to_pixels(width).max(1), to_pixels(height).max(1));
-    let (out_w, out_h) = whole(round_u32);
+    let (out_w, out_h) = fit(Rounding::Nearest);
     if pixel_count(out_w, out_h) > within.area {
-        whole(floor_u32)
+        fit(Rounding::Down)
     } else {
         (out_w, out_h)
     }
@@ -469,6 +511,33 @@ mod tests {
     /// result, which is what the tests are about.
     fn eval(path: &str, width: u32, height: u32) -> Result<Result<Plan, EvalError>, ParseError> {
         Ok(evaluate(&ImageRequest::parse(path)?, width, height, LIMITS))
+    }
+
+    /// Every image up to 120×120 with every third width up to its own, as
+    /// `(image_w, image_h, width)`.
+    fn small_images_and_widths() -> impl Iterator<Item = (u32, u32, u32)> {
+        (1..=120).flat_map(|image_w| {
+            (1..=120).flat_map(move |image_h| {
+                (1..=image_w)
+                    .step_by(3)
+                    .map(move |width| (image_w, image_h, width))
+            })
+        })
+    }
+
+    /// The size a `size` parameter gives the whole of an image `width` ×
+    /// `height`.
+    ///
+    /// # Errors
+    ///
+    /// As [`eval`]'s.
+    fn size_of(
+        size: &str,
+        width: u32,
+        height: u32,
+    ) -> Result<Result<(u32, u32), EvalError>, ParseError> {
+        let evaluated = eval(&format!("full/{size}/0/default.jpg"), width, height)?;
+        Ok(evaluated.map(|plan| (plan.out_w, plan.out_h)))
     }
 
     #[test]
@@ -638,6 +707,52 @@ mod tests {
             .expect("the request evaluates");
         assert_eq!((plan.out_w, plan.out_h), (300, 200));
         assert_eq!(plan.canonical_path(), "full/300,200/0/default.jpg");
+    }
+
+    #[test]
+    fn a_half_goes_up_in_w_and_h() {
+        assert_eq!(size_of("60,", 88, 11), Ok(Ok((60, 8))));
+        assert_eq!(size_of(",60", 11, 88), Ok(Ok((8, 60))));
+    }
+
+    #[test]
+    fn a_side_in_proportion_is_the_nearest_pixel() {
+        let wrong: Vec<_> = small_images_and_widths()
+            .filter_map(|(image_w, image_h, width)| {
+                let (out_w, out_h) = size_of(&format!("{width},"), image_w, image_h)
+                    .expect("the request parses")
+                    .ok()?;
+                // Twice the pixels between the height and the exact one, in
+                // parts of the image's width.
+                let doubled = i64::from(out_h) * i64::from(image_w) * 2;
+                let past = doubled - i64::from(image_h) * i64::from(out_w) * 2;
+                let nearest = -i64::from(image_w) < past && past <= i64::from(image_w);
+                (!nearest).then_some((image_w, image_h, out_w, out_h))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{} cases: {wrong:?}", wrong.len());
+    }
+
+    #[test]
+    fn a_width_and_its_best_fit_are_one_size() {
+        let unlike: Vec<_> = small_images_and_widths()
+            .filter_map(|(image_w, image_h, width)| {
+                let by_width = size_of(&format!("{width},"), image_w, image_h)
+                    .expect("the request parses")
+                    .ok()?;
+                let fit = size_of(&format!("!{width},{image_h}"), image_w, image_h);
+                (fit != Ok(Ok(by_width))).then_some((image_w, image_h, by_width, fit))
+            })
+            .collect();
+        assert!(unlike.is_empty(), "{} cases: {unlike:?}", unlike.len());
+    }
+
+    #[test]
+    fn a_side_in_proportion_stops_at_the_largest_u32() {
+        let limits = limits_of(u32::MAX, u32::MAX, u64::MAX);
+        let request = ImageRequest::parse("full/^2,/0/default.jpg").expect("the request parses");
+        let plan = evaluate(&request, 1, 4_000_000_000, limits).expect("the request evaluates");
+        assert_eq!((plan.out_w, plan.out_h), (2, u32::MAX));
     }
 
     #[test]
@@ -815,6 +930,22 @@ mod tests {
         // rounded up.
         let plan = evaluate(&request, 1000, 620, limits).expect("the request evaluates");
         assert_eq!((plan.out_w, plan.out_h), (4, 3));
+    }
+
+    #[test]
+    fn a_side_in_proportion_goes_down_where_the_nearest_passes_the_area() {
+        let request = ImageRequest::parse("full/max/0/default.jpg").expect("the request parses");
+        // Three pixels by 1.6: the nearest are 6, one past the area.
+        for ((region_w, region_h), (width, height), expected) in
+            [((15, 8), (3, 10), (3, 1)), ((8, 15), (10, 3), (1, 3))]
+        {
+            let limits = limits_of(width, height, 5);
+            assert_eq!(
+                evaluate(&request, region_w, region_h, limits).map(|plan| (plan.out_w, plan.out_h)),
+                Ok(expected),
+                "{region_w}x{region_h}"
+            );
+        }
     }
 
     #[test]
