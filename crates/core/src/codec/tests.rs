@@ -421,6 +421,7 @@ fn a_pyramid_debugs_as_its_levels_and_not_its_file() {
     let tilings = [Tiling {
         tile: (nonzero(256), nonzero(256)),
         samples: Samples::Rgb,
+        row_bytes: 768,
     }; 3];
     assert_eq!(
         format!("{tiff:?}"),

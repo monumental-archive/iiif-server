@@ -22,10 +22,14 @@ pub mod tiled_tiff;
 use core::error::Error;
 use std::io;
 
-use iiif_core::codec::{CodecError, Master, open_master};
+use iiif_core::codec::{CodecError, Master, TiffPyramid, open_master};
 use tiff::{
     TiffResult,
-    encoder::{TiffEncoder, colortype::Gray8},
+    encoder::{
+        TiffEncoder,
+        colortype::Gray8,
+        compression::{CompressionAlgorithm as _, Lzw},
+    },
     tags::{
         CompressionMethod, PhotometricInterpretation, PlanarConfiguration, Predictor, SampleFormat,
         Tag,
@@ -245,6 +249,42 @@ fn each_supported_layout_serves_the_pixels_of_its_8_bit_twin() {
 }
 
 #[test]
+fn an_lzw_tile_the_edge_cuts_is_read() {
+    let file = fixture("layout_lzw.tif").expect("the fixture is committed");
+    let mut master = TiffPyramid::open(file).expect("the master opens");
+    let levels = [(512_u32, 384_u32), (256, 192), (128, 96)];
+    let tiles = levels
+        .iter()
+        .enumerate()
+        .flat_map(|(ifd, &(width, height))| {
+            (0..height).step_by(144).flat_map(move |top| {
+                (0..width).step_by(144).map(move |left| {
+                    let across = width.saturating_sub(left).min(144);
+                    let down = height.saturating_sub(top).min(144);
+                    (ifd, left, top, across, down)
+                })
+            })
+        });
+    let refused: Vec<_> = tiles
+        .filter_map(|(ifd, left, top, across, down)| {
+            let err = master.decode_region(ifd, left, top, across, down).err()?;
+            Some((ifd, left, top, err.to_string()))
+        })
+        .collect();
+    assert_eq!(refused, []);
+
+    let served = crop_via_pipeline("layout_lzw.tif", "full/max/0/default.png")
+        .expect("the master is served");
+    let twin = crop_via_pipeline("layout_lzw_twin.png", "full/max/0/default.png")
+        .expect("the twin is served");
+    assert_eq!(served.size, twin.size);
+    assert!(
+        served.samples == twin.samples,
+        "the master differs from its twin"
+    );
+}
+
+#[test]
 fn a_palette_jp2_serves_its_colours_from_one_level() {
     let file = fixture("jp2_palette.jp2").expect("the fixture is committed");
     let description = open_master(file).expect("the master opens").describe();
@@ -272,7 +312,7 @@ const CONVERT: &str = "convert with: ";
 /// What a refusal says first when the file does not say all of them.
 const MADE_PLAIN: &str = "make it 8-bit gray or sRGB first, then convert with: ";
 /// The same, of a file whose planes vips does not read.
-const JOINED: &str = "make it 8-bit gray or sRGB first, its planes joined (tiffcp -p contig), then \
+const JOINED: &str = "make it 8-bit gray or sRGB first, its planes joined (tiffcp -m 0 -p contig), then \
     convert with: ";
 /// The command alone, on a TIFF.
 const TILE_IT: &str = "vips tiffsave in.tif out.tif --tile --pyramid";
@@ -434,23 +474,148 @@ fn refusal(file: Vec<u8>) -> Result<CodecError, (u32, u32)> {
     }
 }
 
-/// An image that is refused for how it is stored, though its samples are in
-/// the matrix.
-fn four_samples_with_a_predictor() -> TiledImage {
-    TiledImage {
-        predictor: Predictor::Horizontal,
-        ..four_samples()
-    }
-}
-
 #[test]
 fn a_layout_outside_the_matrix_is_refused_when_opened() {
-    let images = layouts_outside_the_matrix().map(|(image, ..)| image);
-    for image in images.into_iter().chain([four_samples_with_a_predictor()]) {
+    for (image, ..) in layouts_outside_the_matrix() {
         let file = tiled_tiff(&[image]).expect("the TIFF encodes");
         let err = refusal(file).expect("the master is refused");
         assert!(matches!(err, CodecError::Unsupported(_)), "{err}");
     }
+}
+
+/// The width of a tile the tests below declare: 32,768 pixels, the widest
+/// vips writes.
+const WIDEST: u16 = 0x8000;
+
+/// A gray image a pixel wide and `rows` high, in one tile whose every row
+/// is 65,536 bytes: 4,096 of them are what the decoder allows a tile.
+fn wide_tile(rows: u16) -> TiledImage {
+    TiledImage {
+        size: (1, rows),
+        tile: (WIDEST, 8192),
+        bits: 16,
+        tiles: vec![Vec::new()],
+        ..TiledImage::gray((16, 16), |_, _| 0)
+    }
+}
+
+/// An RGB image a pixel wide and high, in one tile to each colour, whose
+/// every row is 32,768 bytes and which is `rows` high.
+fn wide_planes(rows: u16) -> TiledImage {
+    TiledImage {
+        size: (1, 1),
+        tile: (WIDEST, rows),
+        color: PhotometricInterpretation::RGB,
+        samples: 3,
+        planes: PlanarConfiguration::Planar,
+        tiles: vec![vec![0; WIDEST.into()], Vec::new(), Vec::new()],
+        ..TiledImage::gray((16, 16), |_, _| 0)
+    }
+}
+
+/// What is said first of tiles too large for vips as well.
+const CUT: &str = "cut its tiles smaller (tiffcp -m 0 -t -w 256 -l 256), then ";
+/// What a TIFF is told to run to lose a fourth sample.
+const TO_THREE: &str = "vips extract_band in.tif extract_band.v 0 --n 3 && \
+    vips tiffsave extract_band.v out.tif --tile --pyramid";
+
+#[test]
+fn a_layout_the_decoder_cannot_be_relied_on_is_refused_when_opened() {
+    let base = || TiledImage::gray((48, 8194), |_, _| 0);
+    for (images, what, before, words, commands) in [
+        (
+            vec![TiledImage {
+                predictor: Predictor::Horizontal,
+                ..four_samples()
+            }],
+            "IFD 0 has 4 samples to a pixel of RGB, stored with a predictor, which is not read",
+            "",
+            CONVERT,
+            TO_THREE,
+        ),
+        (
+            vec![TiledImage {
+                compression: CompressionMethod::LZW,
+                ..four_samples()
+            }],
+            "IFD 0 has 4 samples to a pixel of RGB, compressed with LZW, which is not read",
+            "",
+            CONVERT,
+            TO_THREE,
+        ),
+        (
+            vec![wide_tile(4097)],
+            "IFD 0 has tiles of 32768\u{d7}8192 pixels, 268500992 bytes to decode, past the \
+            limit of 268435456",
+            CUT,
+            CONVERT,
+            TILE_IT,
+        ),
+        // The decoder clips the image's edge in the first plane alone.
+        (
+            vec![wide_planes(8208)],
+            "IFD 0 has tiles of 32768\u{d7}8208 pixels, 268959744 bytes to decode, past the \
+            limit of 268435456",
+            CUT,
+            JOINED,
+            TILE_IT,
+        ),
+        // Every level counts.
+        (
+            vec![
+                base(),
+                TiledImage {
+                    kind: Some(1),
+                    size: (24, 4097),
+                    ..wide_tile(4097)
+                },
+            ],
+            "IFD 1 has tiles of 32768\u{d7}8192 pixels, 268500992 bytes to decode, past the \
+            limit of 268435456",
+            CUT,
+            CONVERT,
+            TILE_IT,
+        ),
+    ] {
+        let file = tiled_tiff(&images).expect("the TIFF encodes");
+        assert_eq!(
+            refusal(file).map(|err| err.to_string()),
+            Ok(format!(
+                "unsupported master: {what} \u{2014} {before}{words}{commands}"
+            ))
+        );
+    }
+}
+
+#[test]
+fn a_tile_at_the_decoders_limit_is_not_past_it_when_it_is_read() {
+    // The tiles hold no samples, or a row of them: the decoder gets as far
+    // as looking for the rest.
+    for image in [wide_tile(4096), wide_planes(8192)] {
+        let err = whole_of(image).err().expect("the tile is cut short");
+        assert_eq!(
+            err.to_string(),
+            "corrupt master: failed to fill whole buffer"
+        );
+    }
+}
+
+#[test]
+fn an_lzw_plane_of_no_meaning_is_dropped() {
+    let compressed = |value| {
+        let mut stream = Vec::new();
+        Lzw.write_to(&mut stream, &[value; 256])
+            .map(|_| stream)
+            .expect("the plane compresses")
+    };
+    let whole = whole_of(TiledImage {
+        planes: PlanarConfiguration::Planar,
+        compression: CompressionMethod::LZW,
+        tiles: [10, 20, 30, 40].map(compressed).to_vec(),
+        ..four_samples()
+    })
+    .expect("the master is served");
+    assert_eq!(whole.samples, [10, 20, 30].repeat(256));
 }
 
 #[test]
@@ -552,14 +717,6 @@ fn every_refusal_names_the_conversion() {
             "a TIFF whose image is not in strips alone or in tiles alone".to_owned(),
             MADE_PLAIN,
             ANY,
-        ),
-        (
-            tiled_tiff(&[four_samples_with_a_predictor()]).expect("the TIFF encodes"),
-            "IFD 0 has 4 samples to a pixel of RGB, stored with a predictor, which is not read"
-                .to_owned(),
-            CONVERT,
-            "vips extract_band in.tif extract_band.v 0 --n 3 && \
-            vips tiffsave extract_band.v out.tif --tile --pyramid",
         ),
     ];
     refused.extend(
