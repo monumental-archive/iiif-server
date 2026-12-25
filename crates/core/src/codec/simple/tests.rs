@@ -193,7 +193,9 @@ fn a_jpeg_with_damaged_image_data_is_corrupt() {
 #[test]
 fn a_png_cut_short_is_an_error() {
     assert_eq!(PNG.len(), 422_154);
-    for kept in [105_538, 211_077, 316_615] {
+    // The last four bytes are the checksum of the end chunk, which holds no
+    // image data: a file that lacks only those is whole.
+    for kept in [105_538, 211_077, 316_615, 422_149] {
         let cut = PNG.get(..kept).expect("the fixture is longer").to_vec();
         let master = SimpleMaster::from_png(cut).expect("the header is whole");
         assert_eq!(

@@ -433,15 +433,16 @@ fn open(path: &Path) -> Result<Box<dyn Master>, Box<dyn Error>> {
 }
 
 /// Open the master at `path`, and decode it where any request would decode it
-/// whole, which is where it has no tiles.
+/// whole.
 ///
 /// # Errors
 ///
 /// As [`open`], or the image data does not decode.
 fn vet(path: &Path) -> Result<Box<dyn Master>, Box<dyn Error>> {
     let mut master = open(path)?;
+    // A master that describes no tiles is a plain JPEG or PNG, which any request
+    // decodes whole: the smallest, one pixel, finds what every other would.
     if master.describe().tiles.is_empty() {
-        // The smallest request there is: one pixel, at its own size.
         let request = ImageRequest::parse("0,0,1,1/max/0/default.png")?;
         let limits = Limits::new(
             NonZero::<u32>::MIN,
@@ -1154,6 +1155,26 @@ mod tests {
                 "checked 4 file(s), 2 rejected".to_owned(),
             ]
         );
+    }
+
+    /// They are too small to be advised on; one that is not is in
+    /// [`advice_follows_the_verdict_of_its_master`].
+    #[test]
+    fn check_accepts_a_sound_plain_master() {
+        for (name, size) in [
+            ("rgb_plain.jpg", "1024×768"),
+            ("rgb_progressive.jpg", "512×384"),
+            ("rgb_plain.png", "512×384"),
+        ] {
+            let path = repository("tests/fixtures").join(name);
+            assert_eq!(
+                printed(&path),
+                [
+                    format!("{}: OK — {size}, untiled", path.display()),
+                    "checked 1 file(s), 0 rejected".to_owned(),
+                ]
+            );
+        }
     }
 
     /// Each opens, for its header is whole.
