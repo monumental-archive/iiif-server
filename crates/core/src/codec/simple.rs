@@ -80,8 +80,9 @@ impl SimpleMaster {
     /// # Errors
     ///
     /// [`CodecError::Corrupt`] when the header is malformed;
-    /// [`CodecError::Unsupported`] for a kind of JPEG that is not read, or one
-    /// whose height is not in its header; [`CodecError::LimitExceeded`] when it declares too many pixels.
+    /// [`CodecError::Unsupported`] for a kind of JPEG that is not read, or
+    /// one whose height is not in its header;
+    /// [`CodecError::LimitExceeded`] when it declares too many pixels.
     #[inline]
     pub fn from_jpeg(bytes: Vec<u8>) -> Result<Self, CodecError> {
         let mut decoder = jpeg_decoder(&bytes);
@@ -90,18 +91,18 @@ impl SimpleMaster {
         // buffer runs its own: it reads the headers, refuses those kinds, and
         // only then finds the buffer too small, before any sample. No other
         // outcome says that the kind is read.
-        let outcome = decoder.decode_into(&mut []);
+        let Err(stop) = decoder.decode_into(&mut []) else {
+            return Err(CodecError::Corrupt("JPEG has no pixels".to_owned()));
+        };
+        let Some(info) = decoder.info() else {
+            return Err(jpeg_refusal(&stop, "headers"));
+        };
         // The header's own facts come first: the decoder calls some of these
         // malformed, or finds them only as it decodes.
-        if let Some(info) = decoder.info() {
-            refuse_unread(&info)?;
+        refuse_unread(&info)?;
+        if !matches!(stop, DecodeErrors::TooSmallOutput(..)) {
+            return Err(jpeg_refusal(&stop, "headers"));
         }
-        let info = match outcome {
-            Err(DecodeErrors::TooSmallOutput(..)) => decoder.info(),
-            Err(err) => return Err(jpeg_refusal(&err, "headers")),
-            Ok(()) => None,
-        }
-        .ok_or_else(|| CodecError::Corrupt("JPEG has no dimensions".to_owned()))?;
         Self::opened(info.width.into(), info.height.into(), Encoded::Jpeg(bytes))
     }
 
