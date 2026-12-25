@@ -19,7 +19,7 @@ use core::{
     error::Error,
     fmt, iter,
     num::{NonZeroU32, NonZeroU64},
-    ops::Range,
+    ops::{Range, RangeInclusive},
 };
 use std::io::{Read, Seek, SeekFrom};
 
@@ -196,11 +196,11 @@ impl Scale {
         self.down(start)..self.up(start.saturating_add(length))
     }
 
-    /// Whether a block takes no more pixels than `length` pixels drawn as
-    /// `output` ones give each, rounded up to a whole number.
-    fn within_reduction(self, length: u32, output: u32) -> bool {
-        let given = u64::from(length).saturating_add(u64::from(output));
-        pixel_count(self.pixels.get(), output) < given.saturating_mul(u64::from(self.blocks))
+    /// Whether `length` pixels drawn as `output` ones are reduced as much as
+    /// these blocks reduce them, the reduction rounded up.
+    fn is_reached(self, length: u32, output: u32) -> bool {
+        let reduction = length.div_ceil(output.max(1));
+        pixel_count(self.blocks, reduction) >= u64::from(self.pixels.get())
     }
 }
 
@@ -272,14 +272,21 @@ impl LevelInfo {
         }
     }
 
-    /// Whether this level has the detail an `output` so many pixels wide
-    /// and high needs of `crop`, a region of the full-resolution image.
+    /// Whether an `output` so many pixels wide and high of `crop`, a region
+    /// of the full-resolution image, can be drawn from this level.
+    ///
+    /// On both sides it is no larger than the region at this level, rounded
+    /// up as a viewer rounds a tile at the image's edge. That alone would
+    /// give a pixel asked at its own size to every level, so on one side at
+    /// least the request is a reduction as large as the level's. One is
+    /// enough: a tile cut to a pixel by the image's edge is not reduced
+    /// across it.
     fn serves(&self, crop: CropRect, (out_width, out_height): (u32, u32)) -> bool {
         let (across, down) = self.scales();
         let enough = across.up(crop.width) >= out_width && down.up(crop.height) >= out_height;
         enough
-            && (across.within_reduction(crop.width, out_width)
-                || down.within_reduction(crop.height, out_height))
+            && (across.is_reached(crop.width, out_width)
+                || down.is_reached(crop.height, out_height))
     }
 
     /// The pixels of this level that `crop`, a region of the
@@ -304,20 +311,39 @@ fn clipped(run: Range<u32>, side: u32) -> Range<u32> {
     run.start.min(side.saturating_sub(1))..run.end.min(side)
 }
 
-/// The whole number `base` is divided by to give `level`, each a width and
-/// a height, or `None` when a side is not its quotient rounded up or down.
-fn whole_factor(base: (u32, u32), level: (u32, u32)) -> Option<NonZeroU32> {
-    // The longer side: rounding moved its ratio the least.
-    let (long, reduced) = (base.0, level.0).max((base.1, level.1));
-    let ratio = Scale {
-        blocks: long,
-        pixels: NonZeroU32::new(reduced)?,
+/// The whole numbers that divide `side` into `quotient`, rounded down or
+/// up. The range is empty when there is none.
+fn divisors(side: u32, quotient: NonZeroU32) -> RangeInclusive<u32> {
+    // One more pixel is what a divisor too small gives, and one fewer what
+    // one too large does. Nothing is too large for a single pixel.
+    let too_small = Scale::one_to(quotient.saturating_add(1)).down(side);
+    let too_large = NonZeroU32::new(quotient.get().saturating_sub(1))
+        .map_or(u32::MAX, |fewer| Scale::one_to(fewer).up(side));
+    too_small.saturating_add(1)..=too_large.saturating_sub(1)
+}
+
+/// Of the multiples of `step` in `numbers`, the nearest to the ratio of
+/// `side` to `quotient`, and the smaller of two as near.
+fn nearest_multiple(
+    numbers: &RangeInclusive<u32>,
+    step: NonZeroU32,
+    (side, quotient): (u32, NonZeroU32),
+) -> Option<NonZeroU32> {
+    let multiple = |count: u32| count.saturating_mul(step.get());
+    let first = multiple(Scale::one_to(step).up(*numbers.start()));
+    let last = multiple(Scale::one_to(step).down(*numbers.end()));
+    if first > last {
+        return None;
+    }
+    let ratio_in_steps = Scale {
+        blocks: side,
+        pixels: quotient.saturating_mul(step),
     };
-    // Half of twice the ratio, so that it rounds to nearest.
-    let factor = NonZeroU32::new(ratio.down(2).div_ceil(2))?;
-    let scale = Scale::one_to(factor);
-    let gives = |side, quotient| quotient == scale.down(side) || quotient == scale.up(side);
-    (gives(base.0, level.0) && gives(base.1, level.1)).then_some(factor)
+    [ratio_in_steps.down(1), ratio_in_steps.up(1)]
+        .map(|count| multiple(count).clamp(first, last))
+        .into_iter()
+        .min_by_key(|&number| pixel_count(number, quotient.get()).abs_diff(side.into()))
+        .and_then(NonZeroU32::new)
 }
 
 /// A master's resolution levels, stated once, when it is opened.
@@ -362,7 +388,7 @@ impl Ladder {
         if skew > u64::from(base.width.max(base.height)) {
             return None;
         }
-        let relation = match whole_factor((base.width, base.height), (width, height)) {
+        let relation = match self.factor_below(width, height) {
             Some(factor) => Relation::Whole(factor),
             None => Relation::Resized(NonZeroU32::new(base.width)?, NonZeroU32::new(base.height)?),
         };
@@ -373,9 +399,29 @@ impl Ladder {
         })
     }
 
-    /// The smallest level that has the detail an `output` so many pixels
-    /// wide and high needs of `crop`, a region of the full-resolution
-    /// image: its number, and the region in its own pixels.
+    /// The whole number both sides of the full-resolution image are divided
+    /// by, and rounded down or up, to give a level `width` × `height` below
+    /// the last one, or `None` when there is none.
+    ///
+    /// Several numbers fit a small level: 126, 127 and 128 all divide 10000
+    /// into 79. A pyramid is built by dividing each level again, so its
+    /// factor is a multiple of the one before where such a number fits. The
+    /// nearest to the longer side's ratio is taken, which rounding moved the
+    /// least.
+    fn factor_below(&self, width: u32, height: u32) -> Option<NonZeroU32> {
+        let columns = (self.base.width, NonZeroU32::new(width)?);
+        let rows = (self.base.height, NonZeroU32::new(height)?);
+        let [across, down] = [columns, rows].map(|(side, quotient)| divisors(side, quotient));
+        let both = *across.start().max(down.start())..=*across.end().min(down.end());
+        let before = self.reduced.last().and_then(LevelInfo::factor);
+        [before.unwrap_or(NonZeroU32::MIN), NonZeroU32::MIN]
+            .into_iter()
+            .find_map(|step| nearest_multiple(&both, step, columns.max(rows)))
+    }
+
+    /// The smallest level an `output` so many pixels wide and high of
+    /// `crop`, a region of the full-resolution image, can be drawn from:
+    /// its number, and the region in its own pixels.
     fn choose(&self, crop: CropRect, output: (u32, u32)) -> (usize, CropRect) {
         self.reduced
             .iter()
@@ -397,7 +443,8 @@ impl Ladder {
             .filter_map(LevelInfo::factor)
             .map(NonZeroU32::get)
             .collect();
-        // Two levels a pixel apart can be the same division, rounded both ways.
+        // Two levels a pixel apart can be one division, rounded up and then
+        // down.
         scale_factors.dedup();
         ImageDescription {
             width: self.base.width,

@@ -48,31 +48,107 @@ fn covering_rounds_outwards() {
     assert_eq!(two_thirds.covering(3, 3), 2..4);
 }
 
+/// The factors of the levels after the base, `None` for one no whole number
+/// gives.
+fn factors(base: (u32, u32), reduced: &[(u32, u32)]) -> Vec<Option<u32>> {
+    ladder(base, reduced)
+        .expect("each is a level")
+        .reduced
+        .iter()
+        .map(|level| level.factor().map(NonZeroU32::get))
+        .collect()
+}
+
+#[test]
+fn the_divisors_of_a_side_are_every_number_that_gives_the_level() {
+    for (side, quotient) in [(48, 32), (48, 24), (100, 33), (10000, 79), (7, 1), (7, 7)] {
+        let range = divisors(side, nonzero(quotient));
+        for divisor in 1..=200 {
+            let scale = Scale::one_to(nonzero(divisor));
+            assert_eq!(
+                range.contains(&divisor),
+                scale.down(side) == quotient || scale.up(side) == quotient,
+                "{side} by {divisor} to {quotient}"
+            );
+        }
+    }
+    assert_eq!(divisors(10000, nonzero(79)), 126..=128);
+    assert_eq!(*divisors(7, nonzero(1)).end(), u32::MAX - 1);
+}
+
+#[test]
+fn the_nearest_multiple_is_taken_from_the_numbers_that_fit() {
+    let nearest = |numbers, step, side, quotient| {
+        nearest_multiple(&numbers, nonzero(step), (side, nonzero(quotient))).map(NonZeroU32::get)
+    };
+    // The ratio is 10, then 10.5, 10.4 and 10.6.
+    assert_eq!(nearest(1..=100, 1, 100, 10), Some(10));
+    assert_eq!(nearest(1..=100, 1, 21, 2), Some(10), "the smaller of two");
+    assert_eq!(nearest(1..=100, 1, 52, 5), Some(10));
+    assert_eq!(nearest(1..=100, 1, 53, 5), Some(11));
+    // Multiples of 4: 8 and 12 are as near to 10, and 12 nearer to 10.6.
+    assert_eq!(nearest(1..=100, 4, 100, 10), Some(8));
+    assert_eq!(nearest(1..=100, 4, 53, 5), Some(12));
+    // The first and the last that fit, when the nearest does not.
+    assert_eq!(nearest(13..=100, 4, 100, 10), Some(16));
+    assert_eq!(nearest(1..=7, 4, 100, 10), Some(4));
+    // One multiple in the range, and none.
+    assert_eq!(nearest(9..=12, 4, 100, 10), Some(12));
+    assert_eq!(nearest(8..=11, 4, 100, 10), Some(8));
+    assert_eq!(nearest(9..=11, 4, 100, 10), None);
+}
+
 #[test]
 fn a_level_states_the_whole_number_it_is_divided_by() {
-    for (base, level, factor) in [
-        ((1024, 768), (512, 384), Some(2)),
-        // An odd side goes up, down, or each its own way.
-        ((1025, 769), (513, 385), Some(2)),
-        ((1025, 769), (512, 384), Some(2)),
-        ((1025, 769), (513, 384), Some(2)),
-        // A pixel past either rounding, on one side.
-        ((1024, 768), (513, 384), None),
-        ((1024, 768), (512, 383), None),
-        // The ratio of the short side is nearer to 33.
-        ((1400, 4962), (43, 155), Some(32)),
-        ((4962, 1400), (155, 43), Some(32)),
-        // A ratio of a half goes up.
-        ((10, 10), (4, 4), Some(3)),
-        ((48, 48), (32, 32), None),
-        ((48, 48), (0, 0), None),
-    ] {
-        assert_eq!(
-            whole_factor(base, level).map(NonZeroU32::get),
-            factor,
-            "{base:?} to {level:?}"
-        );
+    // An odd side goes up, down, or each its own way.
+    for level in [(513, 385), (512, 384), (513, 384), (512, 385)] {
+        assert_eq!(factors((1025, 769), &[level]), [Some(2)], "{level:?}");
     }
+    // A pixel past the quotient, on one side and on the other.
+    assert_eq!(factors((1024, 768), &[(513, 384)]), [None]);
+    assert_eq!(factors((1024, 768), &[(512, 383)]), [None]);
+    assert_eq!(factors((48, 48), &[(32, 32)]), [None]);
+}
+
+#[test]
+fn a_small_level_continues_its_ladder() {
+    // vips halves 1413 by 16481 to 11 by 128, which 129 fits as well, and
+    // is nearer to 16481 / 128.
+    let levels = [
+        (706, 8240),
+        (353, 4120),
+        (176, 2060),
+        (88, 1030),
+        (44, 515),
+        (22, 257),
+        (11, 128),
+    ];
+    let halved = [2, 4, 8, 16, 32, 64, 128].map(Some);
+    assert_eq!(factors((1413, 16481), &levels), halved);
+    assert_eq!(
+        factors(
+            (16481, 1413),
+            &levels.map(|(width, height)| (height, width))
+        ),
+        halved
+    );
+    // No multiple of 2 fits the second level: the nearest of all that do.
+    assert_eq!(factors((90, 90), &[(45, 45), (30, 30)]), [Some(2), Some(3)]);
+    // A level of no whole number starts no multiples.
+    assert_eq!(factors((48, 48), &[(32, 32), (16, 16)]), [None, Some(3)]);
+}
+
+#[test]
+fn a_ladder_need_not_halve() {
+    // Thirds, rounded down and rounded up.
+    assert_eq!(
+        factors((1000, 700), &[(333, 233), (111, 77), (37, 25)]),
+        [3, 9, 27].map(Some)
+    );
+    assert_eq!(
+        factors((1000, 700), &[(334, 234), (112, 78), (38, 26)]),
+        [3, 9, 27].map(Some)
+    );
 }
 
 #[test]
@@ -195,6 +271,9 @@ fn a_level_of_no_whole_fraction_is_mapped_by_its_sizes() {
         &[
             ([24, 0, 24, 48], (16, 32), 1, [16, 0, 16, 32]),
             ([24, 0, 24, 48], (17, 32), 0, [24, 0, 24, 48]),
+            // Rounded up, a pixel asked at its own size is reduced by one.
+            ([7, 7, 1, 1], (1, 1), 0, [7, 7, 1, 1]),
+            ([7, 7, 2, 2], (1, 1), 1, [4, 4, 2, 2]),
             // Pixels 1 and 2 are the level's from 2/3 to 2, and rows 2 to 6
             // are its rows from 4/3 to 14/3.
             ([1, 2, 2, 5], (2, 4), 1, [0, 1, 2, 4]),

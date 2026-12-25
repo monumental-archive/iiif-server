@@ -290,19 +290,97 @@ fn a_stretched_size_is_drawn_from_a_level_with_enough_rows() {
     assert_eq!(narrow.samples, rows);
 }
 
+/// Masters whose base is all 10 and whose one level, half of it, is all
+/// 200: the odd side rounded up, then down.
+fn halved_masters() -> [[TiledImage; 2]; 2] {
+    [((1025, 768), (513, 384)), ((1000, 667), (500, 333))].map(|(base, level)| {
+        [
+            TiledImage::gray(base, |_, _| 10),
+            TiledImage::reduced(level, 200),
+        ]
+    })
+}
+
 #[test]
 fn a_listed_size_and_an_edge_tile_are_the_levels_own_pixels() {
-    let images = [
-        TiledImage::gray((1025, 768), |_, _| 10),
-        TiledImage::reduced((513, 384), 200),
+    let requests = [
+        ["full/513,384", "1024,0,1,768/1,384"],
+        ["full/500,333", "512,512,488,155/244,78"],
     ];
-    let mut master = open_tiff(&images).expect("the master opens");
-    for (path, size) in [
-        ("full/513,/0/default.png", (513, 384)),
-        ("1024,0,1,768/1,384/0/default.png", (1, 384)),
-    ] {
-        let answer = crop_of(master.as_mut(), path).expect("the image is served");
-        assert_eq!(answer.size, size, "{path}");
-        assert!(answer.samples.iter().all(|sample| *sample == 200), "{path}");
+    for (images, paths) in halved_masters().iter().zip(requests) {
+        let mut master = open_tiff(images).expect("the master opens");
+        for path in paths {
+            let answer = crop_of(master.as_mut(), &format!("{path}/0/default.png"))
+                .expect("the image is served");
+            assert!(answer.samples.iter().all(|sample| *sample == 200), "{path}");
+        }
     }
+}
+
+#[test]
+fn a_pixel_asked_at_its_own_size_is_the_bases() {
+    for images in &halved_masters() {
+        let mut master = open_tiff(images).expect("the master opens");
+        let pixel =
+            crop_of(master.as_mut(), "7,7,1,1/1,1/0/default.png").expect("the pixel is served");
+        assert_eq!((pixel.size, pixel.samples), ((1, 1), vec![10]));
+    }
+}
+
+/// The scale factors of the TIFF whose images have these sizes, the ones
+/// after the first marked as reduced. Its tiles hold no samples: opening a
+/// master reads none.
+///
+/// # Errors
+///
+/// The TIFF does not encode, or is refused as a master.
+fn scale_factors(sizes: &[(u16, u16)]) -> Result<Vec<u32>, Box<dyn Error>> {
+    let images: Vec<_> = sizes
+        .iter()
+        .zip(0_u32..)
+        .map(|(&(width, height), number)| TiledImage {
+            kind: Some(number.min(1)),
+            size: (width, height),
+            tile: (width.next_multiple_of(16), height.next_multiple_of(16)),
+            tiles: vec![Vec::new()],
+            ..TiledImage::gray((16, 16), |_, _| 0)
+        })
+        .collect();
+    let described = open_tiff(&images)?.describe();
+    Ok(described
+        .tiles
+        .into_iter()
+        .flat_map(|tiles| tiles.scale_factors)
+        .collect())
+}
+
+// The sizes below are those `vips tiffsave --tile --pyramid` of libvips
+// 8.19.0 gives an image of the first.
+
+#[test]
+fn a_tall_pyramids_narrow_level_is_a_level() {
+    let sizes = [
+        (2000, 20000),
+        (1000, 10000),
+        (500, 5000),
+        (250, 2500),
+        (125, 1250),
+        (62, 625),
+    ];
+    let factors = scale_factors(&sizes).expect("the pyramid opens");
+    assert_eq!(factors, [1, 2, 4, 8, 16, 32]);
+}
+
+#[test]
+fn a_small_levels_factor_is_the_ladders() {
+    let sizes = [
+        (1400, 4962),
+        (700, 2481),
+        (350, 1240),
+        (175, 620),
+        (87, 310),
+        (43, 155),
+    ];
+    let factors = scale_factors(&sizes).expect("the pyramid opens");
+    assert_eq!(factors, [1, 2, 4, 8, 16, 32]);
 }
