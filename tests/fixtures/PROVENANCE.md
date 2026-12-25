@@ -421,6 +421,29 @@ A 68-byte PNG whose header declares 512×16777335 pixels.
 
 - **Licence:** this repository's own.
 
+## `cut_rgb.png` and `cut_lossless_gray.jpg`
+
+Masters whose header is whole and whose image data is cut off: a 512×384 PNG,
+and a 16×16 lossless JPEG that ends where its data would start. Read by
+`crates/core/src/codec/simple/tests.rs` and
+`crates/server/tests/http_semantics.rs`.
+
+- **Source:** `rgb_plain.png`, and the bytes below.
+
+- **Commands,** in bash, from this directory:
+
+  ```bash
+  head -c 1000 rgb_plain.png > cut_rgb.png
+  {
+    printf '\xff\xd8\xff\xc4\x00\x15\x00\x01\x01'
+    head -c 15 /dev/zero
+    printf '\x01\xff\xc3\x00\x0b\x08\x00\x10\x00\x10\x01\x01\x11\x00'
+    printf '\xff\xda\x00\x08\x01\x01\x00\x01\x00\x00'
+  } > cut_lossless_gray.jpg
+  ```
+
+- **Licence:** this repository's own.
+
 ## What a refused master is told to run
 
 No fixture: a record that each command the server prints was run, on

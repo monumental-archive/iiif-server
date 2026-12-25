@@ -220,7 +220,8 @@ async fn a_box_larger_than_the_image_returns_it_at_its_own_size() {
     .await
     .expect("a valid request");
     assert_eq!(response.status(), StatusCode::OK);
-    let image = SimpleMaster::from_jpeg(&body_of(response).await).expect("the body is a JPEG");
+    let image =
+        SimpleMaster::from_jpeg(body_of(response).await.into()).expect("the body is a JPEG");
     assert_eq!(image.dimensions(), (1024, 768));
 }
 
@@ -717,6 +718,25 @@ async fn a_replaced_master_has_a_new_etag() {
     }
     let distinct: BTreeSet<&String> = tags.iter().collect();
     assert_eq!(distinct.len(), 6, "{tags:?}");
+}
+
+#[tokio::test]
+async fn an_info_json_decodes_no_plain_master() {
+    let app = app().expect("the fixture root opens");
+    // The header of each is whole, and its image data is cut off.
+    for (name, width) in [("cut_rgb.png", 512_u32), ("cut_lossless_gray.jpg", 16)] {
+        let info = get(&app, &format!("/iiif/3/{name}/info.json"))
+            .await
+            .expect("a valid request");
+        assert_eq!(info.status(), StatusCode::OK, "{name}");
+        let document: Value =
+            serde_json::from_slice(&body_of(info).await).expect("info.json is JSON");
+        assert_eq!(document.get("width"), Some(&json!(width)), "{name}");
+        let image = get(&app, &format!("/iiif/3/{name}/full/max/0/default.jpg"))
+            .await
+            .expect("a valid request");
+        assert_eq!(image.status(), StatusCode::INTERNAL_SERVER_ERROR, "{name}");
+    }
 }
 
 /// The requests are answered on a thread of their own: one that blocks its
