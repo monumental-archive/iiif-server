@@ -22,7 +22,7 @@ use gif::{ColorOutput, DecodeOptions};
 use iiif_core::{
     encode::{EncodeError, encode},
     grammar::Format,
-    image::{Layout, Raster},
+    image::{AlphaRaster, Layout, Picture, Raster},
 };
 use image_webp::WebPDecoder;
 use j2k::{J2kDecoder, PixelFormat};
@@ -154,13 +154,15 @@ fn alpha_survives_webp_and_flattens_elsewhere() {
 /// # Errors
 ///
 /// The raster does not encode, or what it encodes to is not a TIFF.
-fn through_tiff(raster: &Raster) -> Result<Tiff, Box<dyn Error>> {
-    Ok(decode_tiff(&encode(raster, Format::Tif)?)?)
+fn through_tiff(picture: &Picture) -> Result<Tiff, Box<dyn Error>> {
+    Ok(decode_tiff(&encode(picture, Format::Tif)?)?)
 }
 
 #[test]
 fn an_opaque_raster_reaches_an_opaque_format_unchanged() {
-    let gray = Raster::new(2, 1, Layout::Gray8, vec![9, 200]);
+    let gray = Picture::Opaque(
+        Raster::new(2, 1, Layout::Gray8, vec![9, 200]).expect("the raster is whole"),
+    );
     assert_eq!(
         through_tiff(&gray).expect("the raster round-trips"),
         Tiff {
@@ -169,7 +171,9 @@ fn an_opaque_raster_reaches_an_opaque_format_unchanged() {
             samples: vec![9, 200]
         }
     );
-    let rgb = Raster::new(2, 1, Layout::Rgb8, vec![1, 2, 3, 4, 5, 6]);
+    let rgb = Picture::Opaque(
+        Raster::new(2, 1, Layout::Rgb8, vec![1, 2, 3, 4, 5, 6]).expect("the raster is whole"),
+    );
     assert_eq!(
         through_tiff(&rgb).expect("the raster round-trips"),
         Tiff {
@@ -183,7 +187,9 @@ fn an_opaque_raster_reaches_an_opaque_format_unchanged() {
 #[test]
 fn an_alpha_raster_reaches_an_opaque_format_over_white() {
     // Alpha 51 is a fifth: 100 becomes 20 + 204, 0 becomes 204.
-    let gray = Raster::new(2, 1, Layout::GrayA8, vec![100, 51, 9, 255]);
+    let gray = Picture::Alpha(
+        AlphaRaster::new(2, 1, Layout::Gray8, vec![100, 51, 9, 255]).expect("the raster is whole"),
+    );
     assert_eq!(
         through_tiff(&gray).expect("the raster round-trips"),
         Tiff {
@@ -192,7 +198,10 @@ fn an_alpha_raster_reaches_an_opaque_format_over_white() {
             samples: vec![224, 9]
         }
     );
-    let rgb = Raster::new(2, 1, Layout::Rgba8, vec![0, 100, 255, 51, 7, 8, 9, 0]);
+    let rgb = Picture::Alpha(
+        AlphaRaster::new(2, 1, Layout::Rgb8, vec![0, 100, 255, 51, 7, 8, 9, 0])
+            .expect("the raster is whole"),
+    );
     assert_eq!(
         through_tiff(&rgb).expect("the raster round-trips"),
         Tiff {
@@ -205,7 +214,9 @@ fn an_alpha_raster_reaches_an_opaque_format_over_white() {
 
 #[test]
 fn a_gray_raster_stays_gray_in_every_opaque_format() {
-    let gray = Raster::new(2, 1, Layout::Gray8, vec![9, 200]);
+    let gray = Picture::Opaque(
+        Raster::new(2, 1, Layout::Gray8, vec![9, 200]).expect("the raster is whole"),
+    );
 
     let jp2 = encode(&gray, Format::Jp2).expect("the raster encodes");
     let mut jp2_decoder = J2kDecoder::new(&jp2).expect("the answer is a JP2");
@@ -241,7 +252,10 @@ fn a_gray_raster_stays_gray_in_every_opaque_format() {
 #[test]
 fn a_side_past_sixteen_bits_is_refused_by_the_formats_that_store_it_in_them() {
     for (width, height) in [(0x0001_0000, 1), (1, 0x0001_0000)] {
-        let raster = Raster::new(width, height, Layout::Gray8, vec![0; 0x0001_0000]);
+        let raster = Picture::Opaque(
+            Raster::new(width, height, Layout::Gray8, vec![0; 0x0001_0000])
+                .expect("the raster is whole"),
+        );
         for (format, name) in [
             (Format::Jpg, "jpg"),
             (Format::Gif, "gif"),
@@ -257,7 +271,9 @@ fn a_side_past_sixteen_bits_is_refused_by_the_formats_that_store_it_in_them() {
             );
         }
     }
-    let widest = Raster::new(0xFFFF, 1, Layout::Gray8, vec![0; 0xFFFF]);
+    let widest = Picture::Opaque(
+        Raster::new(0xFFFF, 1, Layout::Gray8, vec![0; 0xFFFF]).expect("the raster is whole"),
+    );
     for format in [Format::Jpg, Format::Gif, Format::Pdf] {
         assert!(encode(&widest, format).is_ok(), "{format:?}");
     }

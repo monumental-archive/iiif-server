@@ -555,7 +555,7 @@ fn raster_from_decoded(
                 .map(|value| value.round().clamp(0.0, 255.0).to_u8().unwrap_or(0));
         }
     }
-    Ok(Raster::new(width, height, layout, data))
+    Ok(Raster::new(width, height, layout, data)?)
 }
 
 impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
