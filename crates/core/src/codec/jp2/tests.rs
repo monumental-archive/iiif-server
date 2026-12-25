@@ -251,7 +251,8 @@ fn debug_shows_everything_but_the_bytes() {
         assert_eq!(
             format!("{master:?}"),
             format!(
-                "Jp2Master {{ ladder: {:?}, output: (Rgb8, Rgb8), tile: (512, 512), \
+                "Jp2Master {{ ladder: {:?}, output: (Rgb8, Rgb8), has_palette: false, \
+                tile: (512, 512), \
                 parallelism: {parallelism}, .. }}",
                 ladder_of(1024, 768, 4)
             )
@@ -261,9 +262,8 @@ fn debug_shows_everything_but_the_bytes() {
 
 #[test]
 fn only_a_large_master_without_a_pyramid_is_advised_to_grow_one() {
-    let advice = "large JP2 served from a single resolution level: zoomed-out requests decode \
-        the full image; convert to a pyramidal format for fast deep zoom: vips tiffsave in.jp2 \
-        out.tif --tile --pyramid";
+    let advice = "large JP2 with a single resolution level: zoomed-out requests decode the \
+        full image. Re-encode with resolution levels, e.g.: opj_compress -n 6";
     for (width, resolution_levels, expected) in [
         (2001, 1, vec![advice.to_owned()]),
         // Four million pixels exactly are not large.
@@ -278,4 +278,18 @@ fn only_a_large_master_without_a_pyramid_is_advised_to_grow_one() {
             "{width}×2000, {resolution_levels} levels"
         );
     }
+}
+
+#[test]
+fn a_large_master_with_a_palette_is_not_advised_to_grow_levels() {
+    let mut master = Jp2Master::new(PALETTE.to_vec()).expect("the master opens");
+    assert_eq!(master.advisories(), Vec::<String>::new());
+    master.ladder = Ladder::new(2001, 2000, []);
+    assert_eq!(
+        master.advisories(),
+        [
+            "large JP2 with a palette: zoomed-out requests decode the full image. Convert \
+            with: vips tiffsave in.jp2 out.tif --tile --pyramid"
+        ]
+    );
 }

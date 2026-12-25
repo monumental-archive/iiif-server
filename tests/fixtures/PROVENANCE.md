@@ -338,3 +338,39 @@ A 68-byte PNG whose header declares 512×16777335 pixels.
   found.
 
 - **Licence:** this repository's own.
+
+## What a refused master is told to run
+
+No fixture: a record that each command the server prints was run, on
+2026-12-25, with libvips 8.19.0 (`conda:libvips`), on a master of the kind it
+was printed for. Each copy opened, and one pixel of it was looked at: it was the
+one expected, or near it where the master is lossy or has few levels. The
+masters were made from `rgb_plain.png` with `vips`, `tiffcp`, `tiffmedian` and
+`cjpeg`; an extra sample of no stated meaning is an alpha whose `ExtraSamples`
+was then set to 0. The last command of each row is
+`vips tiffsave <the step before> out.tif --tile --pyramid`.
+
+| Refused master | Steps printed before it |
+| --- | --- |
+| TIFF, untiled: RGB, YCbCr in JPEG strips, 8-bit palette | none |
+| TIFF of 1, 2 or 4 bits, and 1-bit with 0 as white | none |
+| TIFF compressed with WebP, Zstandard or JPEG 2000 | none |
+| CMYK, 8-bit and 16-bit | `vips colourspace in.tif colourspace.v srgb` |
+| Lab, 16-bit and float | the same |
+| RGB with alpha, gray with alpha | `vips flatten in.tif flatten.v --background 255` |
+| the same two at 16 bits | the same, with `--background 65535` |
+| CMYK with alpha, Lab with alpha | `vips colourspace` as above, then `vips flatten colourspace.v flatten.v --background 255` |
+| RGB with an extra sample, stored with a predictor, 8-bit and 16-bit; the same untiled | `vips extract_band in.tif extract_band.v 0 --n 3` |
+| gray with an extra sample | the same, with `--n 1` |
+| RGB with alpha and an extra sample | `vips extract_band`, with `--n 4`, then `vips flatten` with 255 |
+| CMYK with alpha and an extra sample | `vips extract_band`, with `--n 5`, then `vips colourspace` and `vips flatten` with 255 |
+| JPEG, lossless, a scan to each colour; GIF | none: these are sRGB already |
+
+Four kinds are told to be made 8-bit gray or sRGB first, and the command alone
+leaves them refused, as their message says: float and signed RGB TIFF, planar
+CMYK TIFF, and WebP with alpha. Each opened once that was done: the signed one by
+`vips colourspace … srgb`, the planar one by that after `tiffcp -p contig`, and
+the last by `vips flatten`. The float one held 0 to 255, which it does not say:
+`vips cast … uchar` was right for it, and `vips colourspace` gave another colour.
+A JP2 with a palette (`jp2_palette.jp2`) opened after the command its advice
+gives.

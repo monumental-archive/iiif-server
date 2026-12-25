@@ -27,7 +27,10 @@ use tiff::{
     ColorType, TiffFormatError,
     decoder::ChunkType,
     decoder::{Decoder, DecodingResult},
-    tags::{CompressionMethod, PlanarConfiguration, SampleFormat, Tag},
+    tags::{
+        CompressionMethod, PhotometricInterpretation, PlanarConfiguration, Predictor, SampleFormat,
+        Tag,
+    },
 };
 
 use crate::{
@@ -158,20 +161,17 @@ where
     ))
 }
 
-/// The refusal of a master for `what` it is, with the commands that make a
-/// servable copy of any image libvips reads: in sRGB, over white, as a
-/// pyramid.
-///
-/// `vips tiffsave` alone keeps the samples as they are, so a CMYK master's
-/// copy, or that of one with alpha, would be refused again. A PPM holds no
-/// alpha: `vips ppmsave` flattens what has it, and leaves the rest, where
-/// `vips flatten` takes a colour from an image without.
+/// The refusal of a master for `what` it is, when no one command makes a
+/// servable copy of every such file.
 fn outside_the_matrix(what: impl fmt::Display) -> CodecError {
     CodecError::Unsupported(format!(
-        "{what} \u{2014} convert it with: vips colourspace in rgb.v srgb && vips ppmsave rgb.v \
-        opaque.ppm --background 255 && vips tiffsave opaque.ppm out.tif --tile --pyramid"
+        "{what} \u{2014} {MADE_PLAIN}convert with: vips tiffsave in out.tif --tile --pyramid"
     ))
 }
+
+/// What comes before the command where it is not enough, and nothing says
+/// what is.
+const MADE_PLAIN: &str = "make it 8-bit gray or sRGB first, then ";
 
 /// How blocks lie along one side of an image: `blocks` of them to every
 /// `pixels` pixels, the first of each at the image's edge.
@@ -623,7 +623,9 @@ impl<R: Read + Seek> TiffPyramid<R> {
     #[inline]
     pub fn open(reader: R) -> Result<Self, CodecError> {
         let mut decoder = Decoder::new(reader)?;
-        let mut tilings = vec![tiling_of(&mut decoder, 0)?];
+        let base = Stored::read(&mut decoder)?;
+        let conversion = base.conversion();
+        let mut tilings = vec![tiling_of(&mut decoder, 0, &base, &conversion)?];
         let (width, height) = decoder.dimensions()?;
         let mut ladder = Ladder::new(width, height, []);
         while decoder.more_images() {
@@ -634,13 +636,15 @@ impl<R: Read + Seek> TiffPyramid<R> {
                 .then(|| ladder.level_below(level_width, level_height))
                 .flatten()
             else {
+                let Conversion { first, commands } = conversion;
                 return Err(CodecError::Unsupported(format!(
                     "IFD {ifd} is not marked as a reduced version of the image before it, or \
-                    is not one; a pyramid holds one image and its reductions \u{2014} convert \
-                    the first image with: {TILE_IT}"
+                    is not one; a pyramid holds one image and its reductions \u{2014} \
+                    {first}convert the first image with: {commands}"
                 )));
             };
-            tilings.push(tiling_of(&mut decoder, ifd)?);
+            let stored = Stored::read(&mut decoder)?;
+            tilings.push(tiling_of(&mut decoder, ifd, &stored, &conversion)?);
             ladder.reduced.push(level);
         }
         let current_ifd = ladder.reduced.len();
@@ -753,61 +757,243 @@ impl<R: Read + Seek> TiffPyramid<R> {
     }
 }
 
-/// The command that makes a pyramid of a TIFF whose samples can be served as
-/// they are.
-const TILE_IT: &str = "vips tiffsave in.tif out.tif --tile --pyramid";
+/// What makes a servable copy of a TIFF.
+struct Conversion {
+    /// What has to be done before the commands, if anything: words that lead
+    /// up to them.
+    first: &'static str,
+    /// The commands to run on `in.tif`.
+    commands: String,
+}
 
-/// How the image the decoder points at, IFD number `ifd`, is stored.
-///
-/// Its samples are looked at first: a file refused for another reason has
-/// samples the pyramid made from it may keep.
+/// What the tags of one image of a TIFF say of its samples.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Stored {
+    /// What a pixel's first samples mean.
+    color: PhotometricInterpretation,
+    /// Samples to a pixel.
+    samples: u16,
+    /// What each sample after the colour is: 1 and 2 are alpha
+    /// (`ExtraSamples`; TIFF 6.0, page 31).
+    extra: Vec<u16>,
+    /// Bits to a sample.
+    bits: u16,
+    /// What kind of number a sample is.
+    format: SampleFormat,
+    /// Whether a tile holds whole pixels or one sample of each.
+    planes: PlanarConfiguration,
+}
+
+impl Stored {
+    /// Read the tags of the image the decoder points at.
+    ///
+    /// # Errors
+    ///
+    /// [`CodecError::Corrupt`] when one is malformed.
+    fn read<R>(decoder: &mut Decoder<R>) -> Result<Self, CodecError>
+    where
+        R: Read + Seek,
+    {
+        let first = |values: Option<Vec<u16>>, otherwise| {
+            values
+                .and_then(|numbers| numbers.first().copied())
+                .unwrap_or(otherwise)
+        };
+        let color = decoder.get_tag_unsigned(Tag::PhotometricInterpretation)?;
+        let planes = decoder.find_tag_unsigned(Tag::PlanarConfiguration)?;
+        Ok(Self {
+            color: PhotometricInterpretation::from_u16(color)
+                .ok_or_else(|| outside_the_matrix(format_args!("a TIFF of colour {color}")))?,
+            samples: decoder
+                .find_tag_unsigned(Tag::SamplesPerPixel)?
+                .unwrap_or(1),
+            extra: decoder
+                .find_tag_unsigned_vec(Tag::ExtraSamples)?
+                .unwrap_or_default(),
+            bits: first(decoder.find_tag_unsigned_vec(Tag::BitsPerSample)?, 1),
+            format: SampleFormat::from_u16_exhaustive(first(
+                decoder.find_tag_unsigned_vec(Tag::SampleFormat)?,
+                1,
+            )),
+            planes: planes
+                .and_then(PlanarConfiguration::from_u16)
+                .unwrap_or(PlanarConfiguration::Chunky),
+        })
+    }
+
+    /// How many of a pixel's samples are its colour.
+    fn colour_samples(&self) -> u16 {
+        let is_single = matches!(
+            self.color,
+            PhotometricInterpretation::WhiteIsZero
+                | PhotometricInterpretation::BlackIsZero
+                | PhotometricInterpretation::RGBPalette
+                | PhotometricInterpretation::TransparencyMask
+        );
+        if is_single {
+            1
+        } else if self.color == PhotometricInterpretation::CMYK {
+            4
+        } else {
+            3
+        }
+    }
+
+    /// What to run to make a servable copy: a step for each thing the
+    /// server does not take from such an image, and the pyramid.
+    ///
+    /// `vips tiffsave` alone keeps colour, alpha and extra samples as they
+    /// are, so the copy would be refused again. A step for what is not
+    /// there does harm: `vips flatten` takes a colour from an image that has
+    /// no alpha.
+    fn conversion(&self) -> Conversion {
+        let is_lab = matches!(
+            self.color,
+            PhotometricInterpretation::CIELab
+                | PhotometricInterpretation::IccLab
+                | PhotometricInterpretation::ItuLab
+        );
+        let is_ranged = self.format == SampleFormat::Uint
+            && match self.bits {
+                1 | 2 | 4 => self.samples == 1,
+                8 => true,
+                16 => !matches!(
+                    self.color,
+                    PhotometricInterpretation::YCbCr | PhotometricInterpretation::RGBPalette
+                ),
+                _ => false,
+            };
+        let first = if self.planes == PlanarConfiguration::Planar {
+            // vips reads no tile that holds one plane.
+            "make it 8-bit gray or sRGB first, its planes joined (tiffcp -p contig), then "
+        } else if is_lab || is_ranged {
+            ""
+        } else {
+            // The range of these the file does not state, or vips does not
+            // read.
+            MADE_PLAIN
+        };
+        let steps = if first.is_empty() {
+            self.steps(is_lab)
+        } else {
+            Vec::new()
+        };
+        let mut commands = Vec::new();
+        let mut input = "in.tif".to_owned();
+        for (operation, arguments) in steps {
+            let output = format!("{operation}.v");
+            commands.push(format!("vips {operation} {input} {output} {arguments}"));
+            input = output;
+        }
+        commands.push(format!("vips tiffsave {input} out.tif --tile --pyramid"));
+        Conversion {
+            first,
+            commands: commands.join(" && "),
+        }
+    }
+
+    /// The vips operations that leave only gray or RGB of samples vips
+    /// reads, and the arguments of each after its input and output.
+    fn steps(&self, is_lab: bool) -> Vec<(&'static str, String)> {
+        let colours = self.colour_samples();
+        // A sample more than the colour, of which nothing is said, is read
+        // as alpha by the tiff crate and by vips.
+        let is_alpha = self.samples > colours && matches!(self.extra.first(), None | Some(1 | 2));
+        let kept = colours.saturating_add(is_alpha.into());
+        let is_recoloured = is_lab || self.color == PhotometricInterpretation::CMYK;
+        let white = if self.bits == 16 && !is_recoloured {
+            u16::MAX
+        } else {
+            255
+        };
+        [
+            (self.samples > kept).then(|| ("extract_band", format!("0 --n {kept}"))),
+            is_recoloured.then(|| ("colourspace", "srgb".to_owned())),
+            is_alpha.then(|| ("flatten", format!("--background {white}"))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+}
+
+/// How the image the decoder points at, IFD number `ifd`, is to be decoded.
+/// `conversion` is what a refusal says to run: the first image's, which is
+/// the one vips reads.
 ///
 /// # Errors
 ///
 /// [`CodecError::Unsupported`] when its samples are not in the matrix, it is
-/// not tiled, or its tiles are compressed in a way that is not read.
+/// not tiled, or its tiles are stored in a way that is not read.
 /// [`CodecError::Corrupt`] when a tag is malformed.
-fn tiling_of<R>(decoder: &mut Decoder<R>, ifd: usize) -> Result<Tiling, CodecError>
+fn tiling_of<R>(
+    decoder: &mut Decoder<R>,
+    ifd: usize,
+    stored: &Stored,
+    conversion: &Conversion,
+) -> Result<Tiling, CodecError>
 where
     R: Read + Seek,
 {
+    let refused = |what: fmt::Arguments<'_>| {
+        let Conversion { first, commands } = conversion;
+        CodecError::Unsupported(format!(
+            "IFD {ifd} {what} \u{2014} {first}convert with: {commands}"
+        ))
+    };
     let tile = tile_sides(decoder.chunk_dimensions())?;
-    let color = decoder.colortype()?;
-    let format = decoder.image_chunk_buffer_layout(0)?.sample_format;
-    let planes = decoder
-        .find_tag_unsigned(Tag::PlanarConfiguration)?
-        .and_then(PlanarConfiguration::from_u16)
-        .unwrap_or(PlanarConfiguration::Chunky);
-    let samples = match (format, color, planes) {
+    let samples = match (stored.format, decoder.colortype().ok(), stored.planes) {
         // One plane is the same either way.
-        (SampleFormat::Uint, ColorType::Gray(8 | 16), _) => Samples::Gray,
-        (SampleFormat::Uint, ColorType::RGB(8 | 16), PlanarConfiguration::Chunky) => Samples::Rgb,
-        (SampleFormat::Uint, ColorType::RGB(8 | 16), PlanarConfiguration::Planar) => {
+        (SampleFormat::Uint, Some(ColorType::Gray(8 | 16)), _) => Samples::Gray,
+        (SampleFormat::Uint, Some(ColorType::RGB(8 | 16)), PlanarConfiguration::Chunky) => {
+            Samples::Rgb
+        }
+        (SampleFormat::Uint, Some(ColorType::RGB(8 | 16)), PlanarConfiguration::Planar) => {
             let (width, height) = decoder.dimensions()?;
             let across = Scale::one_to(tile.0).up(width);
             Samples::Planes(across.saturating_mul(Scale::one_to(tile.1).up(height)))
         }
-        (SampleFormat::Uint, ColorType::YCbCr(8), PlanarConfiguration::Chunky) => Samples::YCbCr,
+        (SampleFormat::Uint, Some(ColorType::YCbCr(8)), PlanarConfiguration::Chunky) => {
+            Samples::YCbCr
+        }
         _ => {
-            return Err(outside_the_matrix(format_args!(
-                "IFD {ifd} holds {color:?} samples ({format:?}, {planes:?}), not 8-bit or \
-                16-bit gray or RGB"
+            return Err(refused(format_args!(
+                "is {:?}, {}\u{d7}{}-bit ({:?}, {:?}), where 8-bit and 16-bit gray and RGB are \
+                served",
+                stored.color, stored.samples, stored.bits, stored.format, stored.planes
             )));
         }
     };
-    if decoder.get_chunk_type() != ChunkType::Tile {
-        return Err(CodecError::Unsupported(format!(
-            "IFD {ifd} is not tiled \u{2014} convert with: {TILE_IT}"
+    // Whether the crate can lay these samples out at all: it cannot where
+    // chroma is subsampled outside a JPEG.
+    decoder.image_chunk_buffer_layout(0)?;
+    // tiff 0.11.3 drops the extra samples of a chunky tile before it undoes
+    // the predictor, and then undoes it with the stride of them all
+    // (`decoder/image.rs`, `expand_chunk`): the pixels come out wrong. This
+    // goes when a release of the crate decodes such a tile right.
+    let predictor = decoder
+        .find_tag_unsigned(Tag::Predictor)?
+        .and_then(Predictor::from_u16)
+        .unwrap_or(Predictor::None);
+    if stored.planes == PlanarConfiguration::Chunky
+        && stored.samples > stored.colour_samples()
+        && predictor != Predictor::None
+    {
+        return Err(refused(format_args!(
+            "has {} samples to a pixel of {:?}, stored with a predictor, which is not read",
+            stored.samples, stored.color
         )));
+    }
+    if decoder.get_chunk_type() != ChunkType::Tile {
+        return Err(refused(format_args!("is not tiled")));
     }
     let compression = decoder.find_tag_unsigned(Tag::Compression)?.map_or(
         CompressionMethod::None,
         CompressionMethod::from_u16_exhaustive,
     );
     if !is_read(compression) {
-        return Err(CodecError::Unsupported(format!(
-            "IFD {ifd} is compressed with {compression:?}, which is not read \u{2014} convert \
-            with: {TILE_IT}"
+        return Err(refused(format_args!(
+            "is compressed with {compression:?}, which is not read"
         )));
     }
     Ok(Tiling { tile, samples })

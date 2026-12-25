@@ -271,7 +271,7 @@ audit.
   master, prints its size, tiles and scale factors, and rejects one that does
   not open; one outside the source-format matrix is rejected with the commands
   that convert it. It advises on a large plain JPEG or PNG, which decodes whole,
-  and on a large JP2 served from a single resolution level. Advice on a tiled
+  and on a large JP2 with a palette or a single resolution level. Advice on a tiled
   TIFF without a pyramid, and on transcoding to HTJ2K, is not built ([#393]).
   Converts the incumbent's #1 support burden into setup-time advice. Operator
   tooling, not spec surface.
@@ -300,8 +300,15 @@ palette's indices, which are not colours.
 untiled TIFF · a TIFF of 1-bit or CMYK samples, or with alpha · anything else
 outside the matrix. A master's layout, every level's, is settled when it is
 opened: one outside the matrix fails `check` and has no info.json. A rejected
-master produces one error message, which says what it is and gives the `vips`
-commands that make a servable copy, never a wrong image.
+master produces one error message, never a wrong image. The message says what
+the master is and gives the `vips` commands that make a servable copy, with a
+step for each reason; where the file does not say enough to choose them, it says
+to make the image 8-bit gray or sRGB first.
+
+A TIFF may have a sample past its colour of which it says nothing
+(`ExtraSamples` 0). Its colour is served and that sample dropped, except where
+the tiles hold whole pixels stored with a predictor, which the `tiff` crate
+decodes wrongly: that master is rejected.
 
 ## Quality regime
 

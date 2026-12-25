@@ -9,7 +9,10 @@ use std::io;
 use tiff::{
     TiffResult,
     encoder::TiffEncoder,
-    tags::{CompressionMethod, PhotometricInterpretation, PlanarConfiguration, SampleFormat, Tag},
+    tags::{
+        CompressionMethod, PhotometricInterpretation, PlanarConfiguration, Predictor, SampleFormat,
+        Tag,
+    },
 };
 
 /// One image of a TIFF.
@@ -26,7 +29,7 @@ pub(crate) struct TiledImage {
     /// Samples to a pixel.
     pub samples: u16,
     /// What the sample after a pixel's colour is, where there is one:
-    /// `ExtraSamples`, 2 being unassociated alpha.
+    /// `ExtraSamples`, 0 being unspecified and 2 unassociated alpha.
     pub extra: Option<u16>,
     /// Bits to a sample.
     pub bits: u16,
@@ -37,6 +40,8 @@ pub(crate) struct TiledImage {
     /// How the file says the tiles are compressed. They are written as they
     /// are given.
     pub compression: CompressionMethod,
+    /// What the file says was done to the samples before that.
+    pub predictor: Predictor,
     /// Each tile's bytes, padding included, in the order the file numbers
     /// them.
     pub tiles: Vec<Vec<u8>>,
@@ -68,6 +73,7 @@ impl TiledImage {
             format: SampleFormat::Uint,
             planes: PlanarConfiguration::Chunky,
             compression: CompressionMethod::None,
+            predictor: Predictor::None,
             tiles,
         }
     }
@@ -109,6 +115,7 @@ pub(crate) fn tiled_tiff(images: &[TiledImage]) -> TiffResult<Vec<u8>> {
             (Tag::ImageWidth, image.size.0),
             (Tag::ImageLength, image.size.1),
             (Tag::Compression, image.compression.to_u16()),
+            (Tag::Predictor, image.predictor.to_u16()),
             (Tag::PhotometricInterpretation, image.color.to_u16()),
             (Tag::SamplesPerPixel, image.samples),
             (Tag::PlanarConfiguration, image.planes.to_u16()),

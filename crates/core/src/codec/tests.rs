@@ -385,11 +385,136 @@ fn a_file_shorter_than_any_signature_is_unrecognized() {
                 .map_err(|err| err.to_string()),
             Err(
                 "unsupported master: unrecognized master format (supported: \
-                pyramidal TIFF, JP2/HTJ2K, JPEG, PNG) \u{2014} convert it with: vips \
-                colourspace in rgb.v srgb && vips ppmsave rgb.v opaque.ppm --background 255 \
-                && vips tiffsave opaque.ppm out.tif --tile --pyramid"
+                pyramidal TIFF, JP2/HTJ2K, JPEG, PNG) \u{2014} make it 8-bit gray or sRGB \
+                first, then convert with: vips tiffsave in out.tif --tile --pyramid"
                     .to_owned()
             )
+        );
+    }
+}
+
+/// The words and the commands for a chunky image of unsigned samples.
+fn conversion(
+    color: PhotometricInterpretation,
+    (samples, bits): (u16, u16),
+    extra: &[u16],
+) -> (&'static str, String) {
+    let Conversion { first, commands } = Stored {
+        color,
+        samples,
+        extra: extra.to_vec(),
+        bits,
+        format: SampleFormat::Uint,
+        planes: PlanarConfiguration::Chunky,
+    }
+    .conversion();
+    (first, commands)
+}
+
+#[test]
+fn a_conversion_has_a_step_for_each_reason_and_no_other() {
+    use PhotometricInterpretation::{BlackIsZero, CMYK, IccLab, ItuLab, RGB, RGBPalette};
+    let onto_white = "vips flatten in.tif flatten.v --background";
+    for (color, stored, extra, steps, last) in [
+        (BlackIsZero, (1, 2), &[][..], String::new(), "in.tif"),
+        (RGBPalette, (1, 4), &[], String::new(), "in.tif"),
+        // White is the largest value of the depth.
+        (
+            RGB,
+            (4, 8),
+            &[1],
+            format!("{onto_white} 255 && "),
+            "flatten.v",
+        ),
+        (
+            RGB,
+            (4, 16),
+            &[2],
+            format!("{onto_white} 65535 && "),
+            "flatten.v",
+        ),
+        (
+            BlackIsZero,
+            (2, 8),
+            &[],
+            format!("{onto_white} 255 && "),
+            "flatten.v",
+        ),
+        // An alpha and a sample past it.
+        (
+            RGB,
+            (5, 8),
+            &[2, 0],
+            "vips extract_band in.tif extract_band.v 0 --n 4 && vips flatten extract_band.v \
+            flatten.v --background 255 && "
+                .to_owned(),
+            "flatten.v",
+        ),
+        // Another colour, and an alpha: sRGB is 8-bit.
+        (
+            CMYK,
+            (5, 16),
+            &[1],
+            "vips colourspace in.tif colourspace.v srgb && vips flatten colourspace.v \
+            flatten.v --background 255 && "
+                .to_owned(),
+            "flatten.v",
+        ),
+        (
+            CMYK,
+            (5, 8),
+            &[0],
+            "vips extract_band in.tif extract_band.v 0 --n 4 && vips colourspace \
+            extract_band.v colourspace.v srgb && "
+                .to_owned(),
+            "colourspace.v",
+        ),
+        (
+            IccLab,
+            (3, 16),
+            &[],
+            "vips colourspace in.tif colourspace.v srgb && ".to_owned(),
+            "colourspace.v",
+        ),
+        (
+            ItuLab,
+            (3, 32),
+            &[],
+            "vips colourspace in.tif colourspace.v srgb && ".to_owned(),
+            "colourspace.v",
+        ),
+    ] {
+        assert_eq!(
+            conversion(color, stored, extra),
+            (
+                "",
+                format!("{steps}vips tiffsave {last} out.tif --tile --pyramid")
+            ),
+            "{color:?}, {stored:?}, {extra:?}"
+        );
+    }
+}
+
+#[test]
+fn samples_vips_may_not_read_are_made_plain_first() {
+    use PhotometricInterpretation::{BlackIsZero, RGB, RGBPalette, YCbCr};
+    for (color, stored, first) in [
+        (BlackIsZero, (1, 1), ""),
+        (BlackIsZero, (1, 16), ""),
+        (RGB, (3, 16), ""),
+        (YCbCr, (3, 8), ""),
+        (BlackIsZero, (1, 12), MADE_PLAIN),
+        (RGB, (3, 4), MADE_PLAIN),
+        (YCbCr, (3, 16), MADE_PLAIN),
+        (RGBPalette, (1, 16), MADE_PLAIN),
+    ] {
+        assert_eq!(
+            conversion(color, stored, &[]),
+            (
+                first,
+                "vips tiffsave in.tif out.tif --tile --pyramid".to_owned()
+            ),
+            "{color:?}, {stored:?}"
         );
     }
 }

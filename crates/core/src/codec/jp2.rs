@@ -47,6 +47,8 @@ pub struct Jp2Master {
     /// The decoder's output format, and the raster layout it fills: gray
     /// for a file of one channel, RGB for one of three.
     output: (PixelFormat, Layout),
+    /// Whether its colours are a palette's.
+    has_palette: bool,
     /// Tile dimensions, or [`DEFAULT_TILE`] squared when untiled.
     tile: (u32, u32),
     /// How far one decode may spread over the cores; follows live pool
@@ -60,6 +62,7 @@ impl fmt::Debug for Jp2Master {
         f.debug_struct("Jp2Master")
             .field("ladder", &self.ladder)
             .field("output", &self.output)
+            .field("has_palette", &self.has_palette)
             .field("tile", &self.tile)
             .field("parallelism", &self.parallelism)
             .finish_non_exhaustive()
@@ -124,6 +127,7 @@ impl Jp2Master {
             bytes,
             ladder,
             output,
+            has_palette: mapped.is_some(),
             tile,
             parallelism: CpuDecodeParallelism::Serial,
         })
@@ -181,17 +185,19 @@ impl Master for Jp2Master {
 
     #[inline]
     fn advisories(&self) -> Vec<String> {
-        let mut notes = Vec::new();
         let (width, height) = self.dimensions();
-        if self.ladder.reduced.is_empty() && pixel_count(width, height) > 4_000_000 {
-            notes.push(
-                "large JP2 served from a single resolution level: zoomed-out requests \
-                decode the full image; convert to a pyramidal format for fast deep zoom: \
-                vips tiffsave in.jp2 out.tif --tile --pyramid"
-                    .to_owned(),
-            );
+        if !self.ladder.reduced.is_empty() || pixel_count(width, height) <= 4_000_000 {
+            return Vec::new();
         }
-        notes
+        let advice = if self.has_palette {
+            // More resolution levels would be no use to it.
+            "large JP2 with a palette: zoomed-out requests decode the full image. Convert \
+            with: vips tiffsave in.jp2 out.tif --tile --pyramid"
+        } else {
+            "large JP2 with a single resolution level: zoomed-out requests decode the \
+            full image. Re-encode with resolution levels, e.g.: opj_compress -n 6"
+        };
+        vec![advice.to_owned()]
     }
 
     #[inline]
