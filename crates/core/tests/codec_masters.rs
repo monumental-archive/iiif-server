@@ -22,13 +22,13 @@ pub mod tiled_tiff;
 use core::error::Error;
 use std::io;
 
-use iiif_core::{codec::open_master, eval::evaluate, grammar::ImageRequest, pipeline};
+use iiif_core::codec::{Master, open_master};
 use tiff::tags::{PhotometricInterpretation, PlanarConfiguration};
 
 use crate::{
     pattern::{assert_every_pixel, expected_pixel, pixel_at},
     png_image::decode_png,
-    serving::{fixture, limits, serve},
+    serving::{fixture, serve, serve_from},
     tiled_tiff::{TiledImage, tiled_tiff},
 };
 
@@ -48,7 +48,25 @@ struct Crop {
 /// not a PNG.
 fn crop_via_pipeline(name: &str, path: &str) -> Result<Crop, Box<dyn Error>> {
     let master = open_master(fixture(name)?)?.dimensions();
-    let (info, samples) = decode_png(io::Cursor::new(serve(name, path)?))?;
+    decoded(master, serve(name, path)?)
+}
+
+/// Serve a crop of an opened master as PNG.
+///
+/// # Errors
+///
+/// The request is not served, or the answer is not a PNG.
+fn crop_of(master: &mut dyn Master, path: &str) -> Result<Crop, Box<dyn Error>> {
+    decoded(master.dimensions(), serve_from(master, path)?)
+}
+
+/// The crop a PNG answer holds, of a master of these dimensions.
+///
+/// # Errors
+///
+/// The answer is not a PNG.
+fn decoded(master: (u32, u32), png: Vec<u8>) -> Result<Crop, Box<dyn Error>> {
+    let (info, samples) = decode_png(io::Cursor::new(png))?;
     Ok(Crop {
         master,
         size: (info.width, info.height),
@@ -177,6 +195,7 @@ fn declared_dimension_bomb_is_rejected_before_allocating() {
 fn a_tile_shorter_than_its_layout_is_refused() {
     // One plane is a third of the samples an RGB tile needs.
     let file = tiled_tiff(&[TiledImage {
+        kind: None,
         size: (16, 16),
         tile: (16, 16),
         color: PhotometricInterpretation::RGB,
@@ -186,10 +205,104 @@ fn a_tile_shorter_than_its_layout_is_refused() {
     }])
     .expect("the TIFF encodes");
     let mut master = open_master(io::Cursor::new(file)).expect("the master opens");
-    let request = ImageRequest::parse("full/max/0/default.png").expect("the request parses");
-    let plan = evaluate(&request, 16, 16, limits().expect("no limit is zero"))
-        .expect("the request evaluates");
-    let refusal =
-        pipeline::execute(master.as_mut(), &plan).expect_err("a short tile must be refused");
+    let refusal = serve_from(master.as_mut(), "full/max/0/default.png")
+        .expect_err("a short tile must be refused");
     assert_eq!(refusal.to_string(), "corrupt master: short tile data");
+}
+
+/// Open the TIFF file of `images`.
+///
+/// # Errors
+///
+/// The TIFF does not encode, or is refused as a master.
+fn open_tiff(images: &[TiledImage]) -> Result<Box<dyn Master>, Box<dyn Error>> {
+    Ok(open_master(io::Cursor::new(tiled_tiff(images)?))?)
+}
+
+/// What a TIFF is told whose second image is not a level.
+const NOT_A_LEVEL: &str = "unsupported master: IFD 1 is not marked as a reduced version of the \
+    image before it, or is not one; a pyramid holds one image and its reductions \u{2014} \
+    convert the first image with: vips tiffsave in.tif out.tif --tile --pyramid";
+
+#[test]
+fn a_level_that_is_not_a_whole_fraction_serves_its_own_pixels() {
+    let images = [
+        TiledImage::gray((48, 48), |_, _| 10),
+        TiledImage {
+            kind: Some(1),
+            ..TiledImage::gray((32, 32), |x, _| if x < 16 { 50 } else { 200 })
+        },
+    ];
+    let mut master = open_tiff(&images).expect("the master opens");
+    let half =
+        crop_of(master.as_mut(), "24,0,24,48/12,/0/default.png").expect("the half is served");
+    assert_eq!(half.size, (12, 24));
+    assert_eq!(half.samples, [200; 12 * 24]);
+}
+
+#[test]
+fn a_second_image_that_is_not_marked_reduced_is_no_level() {
+    // No mark, a mark that says nothing, a page of several, and a mask.
+    for kind in [None, Some(0), Some(2), Some(4)] {
+        let pages = [
+            TiledImage::gray((48, 48), |_, _| 10),
+            TiledImage {
+                kind,
+                ..TiledImage::gray((32, 32), |_, _| 200)
+            },
+        ];
+        assert_eq!(
+            open_tiff(&pages)
+                .map(|master| master.dimensions())
+                .map_err(|err| err.to_string()),
+            Err(NOT_A_LEVEL.to_owned()),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn a_marked_level_of_another_shape_is_refused() {
+    let images = [
+        TiledImage::gray((48, 48), |_, _| 10),
+        TiledImage::reduced((32, 16), 200),
+    ];
+    assert_eq!(
+        open_tiff(&images)
+            .map(|master| master.dimensions())
+            .map_err(|err| err.to_string()),
+        Err(NOT_A_LEVEL.to_owned())
+    );
+}
+
+#[test]
+fn a_stretched_size_is_drawn_from_a_level_with_enough_rows() {
+    let striped = |_, y: u16| if y.is_multiple_of(2) { 0 } else { 255 };
+    let images = [
+        TiledImage::gray((1024, 768), striped),
+        TiledImage::reduced((512, 384), 128),
+        TiledImage::reduced((256, 192), 128),
+    ];
+    let mut master = open_tiff(&images).expect("the master opens");
+    let narrow = crop_of(master.as_mut(), "full/64,768/0/default.png").expect("the size is served");
+    let rows: Vec<u8> = [[0; 64], [255; 64]].concat().repeat(384);
+    assert_eq!(narrow.size, (64, 768));
+    assert_eq!(narrow.samples, rows);
+}
+
+#[test]
+fn a_listed_size_and_an_edge_tile_are_the_levels_own_pixels() {
+    let images = [
+        TiledImage::gray((1025, 768), |_, _| 10),
+        TiledImage::reduced((513, 384), 200),
+    ];
+    let mut master = open_tiff(&images).expect("the master opens");
+    for (path, size) in [
+        ("full/513,/0/default.png", (513, 384)),
+        ("1024,0,1,768/1,384/0/default.png", (1, 384)),
+    ] {
+        let answer = crop_of(master.as_mut(), path).expect("the image is served");
+        assert_eq!(answer.size, size, "{path}");
+        assert!(answer.samples.iter().all(|sample| *sample == 200), "{path}");
+    }
 }

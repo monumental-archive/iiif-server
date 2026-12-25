@@ -12,6 +12,8 @@ use core::num::NonZero;
 
 use serde::Serialize;
 
+use crate::image::pixel_count;
+
 /// The v3 `@context` URI.
 pub const CONTEXT: &str = "http://iiif.io/api/image/3/context.json";
 /// The protocol URI, fixed by the spec.
@@ -87,6 +89,13 @@ impl Limits {
     pub const fn area(self) -> u64 {
         self.area.get()
     }
+
+    /// Whether an image `width` × `height` is inside every limit.
+    fn admit(self, width: u32, height: u32) -> bool {
+        width <= self.width()
+            && height <= self.height()
+            && pixel_count(width, height) <= self.area()
+    }
 }
 
 /// Everything the info.json needs about one image.
@@ -106,6 +115,21 @@ pub struct ImageDescription {
     pub tiles: Vec<TileSet>,
     /// Complete scaled sizes derived from the pyramid levels.
     pub sizes: Vec<SizeEntry>,
+}
+
+impl ImageDescription {
+    /// The part of the description a server with these `limits` publishes:
+    /// no size or tile it would refuse to serve (Image API 3.0 §5.2).
+    pub(crate) fn within(&self, limits: Limits) -> Self {
+        let mut published = self.clone();
+        published
+            .sizes
+            .retain(|size| limits.admit(size.width, size.height));
+        published
+            .tiles
+            .retain(|tile| limits.admit(tile.width, tile.height.unwrap_or(tile.width)));
+        published
+    }
 }
 
 /// The serialized info.json document.
@@ -173,11 +197,12 @@ pub const EXTRA_FORMATS: &[&str] = &["gif", "jp2", "pdf", "tif", "webp"];
 /// Feature names beyond the level-2 set that this binary supports today,
 /// from the v3 feature-name table. Grows as milestones land; never lies.
 pub const EXTRA_FEATURES: &[&str] = &[
+    "canonicalLinkHeader",
     "mirroring",
+    "profileLinkHeader",
     "regionSquare",
     "rotationArbitrary",
     "sizeByConfinedWh",
-    "sizeByDistortedWh",
     "sizeByWh",
     "sizeUpscaling",
 ];
@@ -188,19 +213,25 @@ impl Info {
     #[must_use]
     #[inline]
     pub fn new(id: String, image: &ImageDescription, limits: Limits) -> Self {
+        let ImageDescription {
+            width,
+            height,
+            tiles,
+            sizes,
+        } = image.within(limits);
         Self {
             context: CONTEXT,
             id,
             type_: "ImageService3",
             protocol: PROTOCOL,
             profile: "level2",
-            width: image.width,
-            height: image.height,
+            width,
+            height,
             max_width: limits.width(),
             max_height: limits.height(),
             max_area: limits.area(),
-            sizes: image.sizes.clone(),
-            tiles: image.tiles.clone(),
+            sizes,
+            tiles,
             extra_qualities: EXTRA_QUALITIES,
             extra_formats: EXTRA_FORMATS,
             extra_features: EXTRA_FEATURES,
@@ -222,5 +253,93 @@ impl Info {
             reason = "map-free static shape: to_string cannot fail"
         )]
         serde_json::to_string(self).expect("info.json serialization is infallible")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::missing_panics_doc,
+        reason = "a test's panic is its failure signal"
+    )]
+
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const WIDTH: NonZero<u32> = NonZero::new(100).expect("not zero");
+    const HEIGHT: NonZero<u32> = NonZero::new(80).expect("not zero");
+    const AREA: NonZero<u64> = NonZero::new(6000).expect("not zero");
+
+    /// The document of a master with these levels and tiles, on a server
+    /// with these limits: 100 pixels wide, 80 high, 6,000 in all.
+    fn document(sizes: Vec<SizeEntry>, tiles: Vec<TileSet>) -> Value {
+        let image = ImageDescription {
+            width: 1024,
+            height: 768,
+            tiles,
+            sizes,
+        };
+        let info = Info::new(
+            "https://x/iiif/3/a".to_owned(),
+            &image,
+            Limits::new(WIDTH, HEIGHT, AREA),
+        );
+        serde_json::from_str(&info.to_json()).expect("info.json is JSON")
+    }
+
+    #[test]
+    fn sizes_and_tiles_stay_inside_the_limits() {
+        // Each limit met, and passed by a pixel.
+        let sizes = [(1, 80), (1, 81), (100, 60), (100, 61), (101, 1)]
+            .map(|(width, height)| SizeEntry { width, height });
+        let tiles = [
+            (75, None),
+            (78, None),
+            (81, None),
+            (100, Some(60)),
+            (101, Some(1)),
+        ]
+        .map(|(width, height)| TileSet {
+            width,
+            height,
+            scale_factors: vec![1],
+        });
+        let published = document(sizes.to_vec(), tiles.to_vec());
+        assert_eq!(
+            published.get("sizes"),
+            Some(&json!([
+                { "width": 1_i32, "height": 80_i32 },
+                { "width": 100_i32, "height": 60_i32 },
+            ]))
+        );
+        assert_eq!(
+            published.get("tiles"),
+            Some(&json!([
+                { "width": 75_i32, "scaleFactors": [1_i32] },
+                { "width": 100_i32, "height": 60_i32, "scaleFactors": [1_i32] },
+            ]))
+        );
+
+        let [.., past_width] = tiles;
+        let untiled = document(Vec::new(), vec![past_width]);
+        assert_eq!(untiled.get("tiles"), None);
+    }
+
+    #[test]
+    fn the_extra_features_are_3_0_names() {
+        assert_eq!(
+            document(Vec::new(), Vec::new()).get("extraFeatures"),
+            Some(&json!([
+                "canonicalLinkHeader",
+                "mirroring",
+                "profileLinkHeader",
+                "regionSquare",
+                "rotationArbitrary",
+                "sizeByConfinedWh",
+                "sizeByWh",
+                "sizeUpscaling",
+            ]))
+        );
     }
 }
