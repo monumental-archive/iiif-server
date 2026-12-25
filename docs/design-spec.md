@@ -243,8 +243,8 @@ audit.
   ceiling on plain JPEG and PNG, which decode whole, and the TIFF and JP2
   decoders' own allocation limits. `j2k` may use its internal threads while a
   worker is free and runs serially when the pool is full. An info.json request
-  runs outside the pool, and for a plain JPEG or PNG it decodes the image
-  ([#383]).
+  runs outside the pool: it opens the master, which reads its header and decodes
+  no pixel.
 - **Threat model, explicit:** source masters are operator-curated (semi-trusted;
   a malicious master is an availability problem, not RCE, because every decoder
   is memory-safe Rust) · request URLs are hostile (fuzzed grammar + identifier
@@ -498,7 +498,6 @@ rest on these versions: `j2k`/`j2k-native` 0.7.5 · `hayro-jpeg2000` 0.4.0 ·
 [#342]: https://github.com/monumental-archive/iiif-server/issues/342
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
 [#382]: https://github.com/monumental-archive/iiif-server/issues/382
-[#383]: https://github.com/monumental-archive/iiif-server/issues/383
 [#391]: https://github.com/monumental-archive/iiif-server/issues/391
 [#392]: https://github.com/monumental-archive/iiif-server/issues/392
 [#393]: https://github.com/monumental-archive/iiif-server/issues/393

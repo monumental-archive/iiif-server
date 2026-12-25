@@ -151,10 +151,10 @@ where
         return Ok(Box::new(jp2::Jp2Master::new(bytes)?));
     }
     if magic.starts_with(b"\xFF\xD8") {
-        return Ok(Box::new(simple::SimpleMaster::from_jpeg(&bytes)?));
+        return Ok(Box::new(simple::SimpleMaster::from_jpeg(bytes)?));
     }
     if magic.starts_with(b"\x89PNG") {
-        return Ok(Box::new(simple::SimpleMaster::from_png(&bytes)?));
+        return Ok(Box::new(simple::SimpleMaster::from_png(bytes)?));
     }
     Err(outside_the_matrix(
         "unrecognized master format (supported: pyramidal TIFF, JP2/HTJ2K, JPEG, PNG)",

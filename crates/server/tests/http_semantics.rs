@@ -220,7 +220,8 @@ async fn a_box_larger_than_the_image_returns_it_at_its_own_size() {
     .await
     .expect("a valid request");
     assert_eq!(response.status(), StatusCode::OK);
-    let image = SimpleMaster::from_jpeg(&body_of(response).await).expect("the body is a JPEG");
+    let image =
+        SimpleMaster::from_jpeg(body_of(response).await.into()).expect("the body is a JPEG");
     assert_eq!(image.dimensions(), (1024, 768));
 }
 
@@ -717,6 +718,39 @@ async fn a_replaced_master_has_a_new_etag() {
     }
     let distinct: BTreeSet<&String> = tags.iter().collect();
     assert_eq!(distinct.len(), 6, "{tags:?}");
+}
+
+#[tokio::test]
+async fn an_info_json_decodes_no_plain_master() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("an_info_json_decodes_no_plain_master");
+    fs::create_dir_all(&root).expect("the scratch root is writable");
+    let app = Arc::new(App {
+        root: SourceRoot::Local(LocalRoot::new(&root).expect("the scratch root opens")),
+        ..unshared_app().expect("the fixture root opens")
+    });
+    // Two masters whose header is whole and whose image data is cut off. The
+    // JPEG is lossless: of any other kind, the decoder fills in what is
+    // missing.
+    let mut png = fs::read(repository("tests/fixtures/rgb_plain.png")).expect("it is readable");
+    png.truncate(1000);
+    let jpeg = b"\xFF\xD8\
+        \xFF\xC4\0\x15\0\x01\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\
+        \xFF\xC3\0\x0B\x08\0\x10\0\x10\x01\x01\x11\0\
+        \xFF\xDA\0\x08\x01\x01\0\x01\0\0";
+    for (name, bytes, width) in [("cut.png", png, 512_u32), ("cut.jpg", jpeg.to_vec(), 16)] {
+        fs::write(root.join(name), bytes).expect("the scratch root is writable");
+        let info = get(&app, &format!("/iiif/3/{name}/info.json"))
+            .await
+            .expect("a valid request");
+        assert_eq!(info.status(), StatusCode::OK, "{name}");
+        let document: Value =
+            serde_json::from_slice(&body_of(info).await).expect("info.json is JSON");
+        assert_eq!(document.get("width"), Some(&json!(width)), "{name}");
+        let image = get(&app, &format!("/iiif/3/{name}/full/max/0/default.jpg"))
+            .await
+            .expect("a valid request");
+        assert_eq!(image.status(), StatusCode::INTERNAL_SERVER_ERROR, "{name}");
+    }
 }
 
 /// The requests are answered on a thread of their own: one that blocks its

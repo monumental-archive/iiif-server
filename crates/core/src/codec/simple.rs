@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Plain JPEG and PNG masters: decoded whole (they have no pyramid or tiles to
-//! exploit), served by cropping the resident raster.
+//! Plain JPEG and PNG masters. Opening one reads its header. They have no
+//! pyramid or tiles to exploit, so the first crop decodes the whole image, and
+//! every crop is cut from it.
 //!
 //! `check` advises converting large ones to pyramids; small images are fine
 //! here.
@@ -22,7 +23,7 @@ use crate::{
     info::ImageDescription,
 };
 
-/// A fully decoded single-resolution master.
+/// A single-resolution master: its header, and its pixels once asked for.
 #[derive(Debug)]
 #[expect(
     clippy::module_name_repetitions,
@@ -32,91 +33,174 @@ use crate::{
           the interface."
 )]
 pub struct SimpleMaster {
-    /// The whole image, decoded once at open time — these formats carry
-    /// no pyramid to decode a region from.
-    raster: Raster,
+    /// Width in pixels, by the header.
+    width: u32,
+    /// Height in pixels, by the header.
+    height: u32,
+    /// The file.
+    encoded: Encoded,
+    /// The whole image, from the first crop on: these formats carry no
+    /// pyramid to decode a region from.
+    raster: Option<Raster>,
+}
+
+/// A file whose header was read and accepted.
+#[derive(Debug)]
+enum Encoded {
+    /// A plain JPEG.
+    Jpeg(Vec<u8>),
+    /// A PNG.
+    Png(Vec<u8>),
+}
+
+impl Encoded {
+    /// Decode the whole image, `width` × `height` pixels by its header.
+    ///
+    /// # Errors
+    ///
+    /// [`CodecError::Corrupt`] when the image data does not decode to that
+    /// many pixels.
+    fn decode(&self, width: u32, height: u32) -> Result<Raster, CodecError> {
+        match self {
+            Self::Jpeg(bytes) => {
+                let pixels = jpeg_decoder(bytes)
+                    .decode()
+                    .map_err(|err| jpeg_refusal(&err, "decode"))?;
+                Ok(Raster::new(width, height, Layout::Rgb8, pixels)?)
+            }
+            Self::Png(bytes) => decode_png(bytes, width, height),
+        }
+    }
 }
 
 impl SimpleMaster {
-    /// Decode a plain JPEG master (incl. CMYK/YCCK via zune-jpeg's
-    /// conversion to RGB).
+    /// Open a plain JPEG master by its header (incl. CMYK/YCCK, which
+    /// zune-jpeg converts to RGB).
     ///
     /// # Errors
     ///
-    /// [`CodecError::Corrupt`] when the stream does not decode;
+    /// [`CodecError::Corrupt`] when the header is malformed;
     /// [`CodecError::Unsupported`] for a kind of JPEG that is not read;
     /// [`CodecError::LimitExceeded`] when it declares too many pixels.
     #[inline]
-    pub fn from_jpeg(bytes: &[u8]) -> Result<Self, CodecError> {
-        let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
-        let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
-        // Headers first: dimensions must clear the bomb ceiling before
-        // any pixel buffer is allocated.
-        decoder
-            .decode_headers()
-            .map_err(|err| jpeg_refusal(&err, "headers"))?;
-        let (declared_width, declared_height) = jpeg_dimensions(&decoder)?;
-        guard_resident_pixels(declared_width, declared_height)?;
-        let pixels = decoder
-            .decode()
-            .map_err(|err| jpeg_refusal(&err, "decode"))?;
-        // Read again: a header may leave the height to a marker after the
-        // first scan (DNL, ITU-T T.81 B.2.5).
-        let (width, height) = jpeg_dimensions(&decoder)?;
-        Ok(Self {
-            raster: Raster::new(width, height, Layout::Rgb8, pixels)?,
-        })
+    pub fn from_jpeg(bytes: Vec<u8>) -> Result<Self, CodecError> {
+        let mut decoder = jpeg_decoder(&bytes);
+        // `decode_headers` accepts kinds of JPEG that `decode` then refuses.
+        // Decoding into no buffer reads the headers, refuses those kinds, and
+        // ends at the size of the buffer, before any sample.
+        if let Err(err) = decoder.decode_into(&mut [])
+            && !matches!(err, DecodeErrors::TooSmallOutput(..))
+        {
+            return Err(jpeg_refusal(&err, "headers"));
+        }
+        let info = decoder
+            .info()
+            .ok_or_else(|| CodecError::Corrupt("JPEG has no dimensions".to_owned()))?;
+        // Gray, YCbCr or RGB, and CMYK or YCCK: no colour has two components.
+        if info.components == 2 {
+            return Err(outside_the_matrix(
+                "a JPEG that is not read: it has 2 components",
+            ));
+        }
+        Self::opened(info.width.into(), info.height.into(), Encoded::Jpeg(bytes))
     }
 
-    /// Decode a PNG master of any colour type and depth: a palette is
-    /// applied, a 16-bit sample is its high byte, and alpha is composited
-    /// over white.
+    /// Open a PNG master of any colour type and depth by its header: a
+    /// palette is applied, a 16-bit sample is its high byte, and alpha is
+    /// composited over white.
     ///
     /// # Errors
     ///
-    /// [`CodecError::Corrupt`] when the stream does not decode;
-    /// [`CodecError::LimitExceeded`] when it declares too many pixels.
+    /// [`CodecError::Corrupt`] when what comes before the image data is
+    /// malformed; [`CodecError::LimitExceeded`] when it declares too many
+    /// pixels.
     #[inline]
-    pub fn from_png(bytes: &[u8]) -> Result<Self, CodecError> {
-        let mut decoder = png::Decoder::new(io::Cursor::new(bytes));
-        decoder.set_transformations(png::Transformations::normalize_to_color8());
-        let mut reader = decoder
-            .read_info()
-            .map_err(|err| CodecError::Corrupt(format!("PNG decode: {err}")))?;
-        // Header dimensions are known here. Guard before the frame buffer is
-        // allocated.
-        {
+    pub fn from_png(bytes: Vec<u8>) -> Result<Self, CodecError> {
+        let (width, height) = {
+            let reader = png_reader(&bytes)?;
             let info = reader.info();
-            guard_resident_pixels(info.width, info.height)?;
-        }
-        let mut buf = vec![
-            0_u8;
-            reader
-                .output_buffer_size()
-                .ok_or_else(|| CodecError::Corrupt("PNG size overflow".to_owned()))?
-        ];
-        let info = reader
-            .next_frame(&mut buf)
-            .map_err(|err| CodecError::Corrupt(format!("PNG decode: {err}")))?;
-        buf.truncate(info.buffer_size());
-        let (width, height) = (info.width, info.height);
-        // IIIF output formats are opaque (jpg) or would just carry the
-        // flattening anyway.
-        let over_white = |layout, samples| {
-            AlphaRaster::new(width, height, layout, samples)
-                .map(|picture| picture.flatten_over_white())
-        };
-        let raster = match info.color_type {
-            png::ColorType::Grayscale => Raster::new(width, height, Layout::Gray8, buf),
-            png::ColorType::Rgb => Raster::new(width, height, Layout::Rgb8, buf),
-            png::ColorType::GrayscaleAlpha => over_white(Layout::Gray8, buf),
-            png::ColorType::Rgba => over_white(Layout::Rgb8, buf),
-            png::ColorType::Indexed => {
-                return Err(CodecError::Corrupt("PNG palette not applied".to_owned()));
+            if info.color_type == png::ColorType::Indexed && info.palette.is_none() {
+                return Err(CodecError::Corrupt(
+                    "PNG headers: an indexed image has no palette".to_owned(),
+                ));
             }
-        }?;
-        Ok(Self { raster })
+            info.size()
+        };
+        Self::opened(width, height, Encoded::Png(bytes))
     }
+
+    /// The master of a file whose header declares `width` × `height` pixels.
+    ///
+    /// # Errors
+    ///
+    /// [`CodecError::LimitExceeded`] when they are too many to decode whole.
+    fn opened(width: u32, height: u32, encoded: Encoded) -> Result<Self, CodecError> {
+        guard_resident_pixels(width, height)?;
+        Ok(Self {
+            width,
+            height,
+            encoded,
+            raster: None,
+        })
+    }
+}
+
+/// A PNG read up to its image data, whose samples decode to 8 bits, any
+/// palette applied.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] when what comes before the image data is malformed.
+fn png_reader(bytes: &[u8]) -> Result<png::Reader<io::Cursor<&[u8]>>, CodecError> {
+    let mut decoder = png::Decoder::new(io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    decoder.read_info().map_err(|err| png_refusal(&err))
+}
+
+/// Why the decoder does not read a PNG: it is malformed.
+fn png_refusal(err: &png::DecodingError) -> CodecError {
+    CodecError::Corrupt(format!("PNG decode: {err}"))
+}
+
+/// Decode a whole PNG, `width` × `height` pixels by its header.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] when the image data does not decode to that many
+/// pixels.
+fn decode_png(bytes: &[u8], width: u32, height: u32) -> Result<Raster, CodecError> {
+    let mut reader = png_reader(bytes)?;
+    let mut buf = vec![
+        0_u8;
+        reader
+            .output_buffer_size()
+            .ok_or_else(|| CodecError::Corrupt("PNG size overflow".to_owned()))?
+    ];
+    let info = reader
+        .next_frame(&mut buf)
+        .map_err(|err| png_refusal(&err))?;
+    buf.truncate(info.buffer_size());
+    // IIIF output formats are opaque (jpg) or would just carry the
+    // flattening anyway.
+    let over_white = |layout, samples| {
+        AlphaRaster::new(width, height, layout, samples).map(|picture| picture.flatten_over_white())
+    };
+    let raster = match info.color_type {
+        png::ColorType::Grayscale => Raster::new(width, height, Layout::Gray8, buf),
+        png::ColorType::Rgb => Raster::new(width, height, Layout::Rgb8, buf),
+        png::ColorType::GrayscaleAlpha => over_white(Layout::Gray8, buf),
+        png::ColorType::Rgba => over_white(Layout::Rgb8, buf),
+        png::ColorType::Indexed => {
+            return Err(CodecError::Corrupt("PNG palette not applied".to_owned()));
+        }
+    }?;
+    Ok(raster)
+}
+
+/// The decoder of a JPEG, to RGB whatever its own colour is.
+fn jpeg_decoder(bytes: &[u8]) -> JpegDecoder<ZCursor<&[u8]>> {
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
+    JpegDecoder::new_with_options(ZCursor::new(bytes), options)
 }
 
 /// Why the decoder does not read a JPEG, at this `step`: it is of a kind
@@ -129,45 +213,31 @@ fn jpeg_refusal(err: &DecodeErrors, step: &str) -> CodecError {
     }
 }
 
-/// The width and height a JPEG decoder has read so far.
-///
-/// # Errors
-///
-/// [`CodecError::Corrupt`] when it has read no frame header.
-fn jpeg_dimensions(decoder: &JpegDecoder<ZCursor<&[u8]>>) -> Result<(u32, u32), CodecError> {
-    decoder
-        .info()
-        .map(|info| (u32::from(info.width), u32::from(info.height)))
-        .ok_or_else(|| CodecError::Corrupt("JPEG has no dimensions".to_owned()))
-}
-
 impl Master for SimpleMaster {
-    /// No-op: these formats decode whole at open time and run no
-    /// internal thread pool.
+    /// No-op: these decoders run no internal thread pool.
     #[inline]
     fn set_internal_parallelism(&mut self, _allow: bool) {}
 
     #[inline]
     fn dimensions(&self) -> (u32, u32) {
-        (self.raster.width(), self.raster.height())
+        (self.width, self.height)
     }
 
     #[inline]
     fn describe(&self) -> ImageDescription {
         // No pyramid, no tiles: sizes lists the one complete size. Honest
         // structure — viewers fall back to whole-image requests.
-        Ladder::new(self.raster.width(), self.raster.height(), []).describe(None)
+        Ladder::new(self.width, self.height, []).describe(None)
     }
 
     #[inline]
     fn advisories(&self) -> Vec<String> {
-        if pixel_count(self.raster.width(), self.raster.height()) > 4_000_000 {
+        if pixel_count(self.width, self.height) > 4_000_000 {
             vec![format!(
                 "untiled {}×{} master decodes whole on every request; convert to a \
                 pyramidal format for fast deep zoom: vips tiffsave in out.tif --tile \
                 --pyramid --compression jpeg",
-                self.raster.width(),
-                self.raster.height()
+                self.width, self.height
             )]
         } else {
             Vec::new()
@@ -176,9 +246,15 @@ impl Master for SimpleMaster {
 
     #[inline]
     fn decode_crop(&mut self, crop: CropRect, _output: (u32, u32)) -> Result<Raster, CodecError> {
-        let mut out = self.raster.zeroed_like(crop.width, crop.height)?;
+        let raster = match &self.raster {
+            Some(raster) => raster,
+            None => self
+                .raster
+                .insert(self.encoded.decode(self.width, self.height)?),
+        };
+        let mut out = raster.zeroed_like(crop.width, crop.height)?;
         out.blit(
-            &self.raster,
+            raster,
             CopyRect {
                 src_x: crop.x,
                 src_y: crop.y,

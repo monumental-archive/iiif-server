@@ -40,8 +40,8 @@ the environment ([#382]), GCS and Azure ([#391]), more than one root
 **Correctness of what is served.** The rounding of `w,` and `,h` ([#390]). A
 robustness corpus mined from the incumbent's bug history ([#73]).
 
-**Operating it.** Memory taken by info.json requests ([#383]), and what
-follows from the deprecation of the TLS crypto provider ([#381]).
+**Operating it.** What follows from the deprecation of the TLS crypto
+provider ([#381]).
 
 **Speed.** Deep zoom-outs on very large masters, which is a codec-level
 follow-up ([#41]).
@@ -118,7 +118,6 @@ to move. If the two ever disagree, the design spec wins.
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
 [#381]: https://github.com/monumental-archive/iiif-server/issues/381
 [#382]: https://github.com/monumental-archive/iiif-server/issues/382
-[#383]: https://github.com/monumental-archive/iiif-server/issues/383
 [#390]: https://github.com/monumental-archive/iiif-server/issues/390
 [#391]: https://github.com/monumental-archive/iiif-server/issues/391
 [#392]: https://github.com/monumental-archive/iiif-server/issues/392

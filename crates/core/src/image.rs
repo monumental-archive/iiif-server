@@ -120,7 +120,7 @@ pub struct Raster {
 /// nothing else.
 ///
 /// It has two producers. A PNG master may carry alpha, and is flattened
-/// over white as it is opened. Arbitrary rotation leaves the corners of its
+/// over white as it is decoded. Arbitrary rotation leaves the corners of its
 /// canvas transparent, per the spec's recommendation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlphaRaster {
