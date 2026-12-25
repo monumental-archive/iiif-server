@@ -18,6 +18,7 @@ use std::{
 };
 
 use iiif_harness::{
+    health,
     local::{spawn, start},
     output, repository,
 };
@@ -27,7 +28,7 @@ use crate::server::serve;
 #[test]
 fn the_start_line_names_the_port_the_server_got() {
     let mut command = serve(repository("tests/fixtures"));
-    let server = start(&spawn, &mut command).expect("the built server starts");
+    let server = start(&spawn, &mut command, health::LIMIT).expect("the built server starts");
     let address = server.address();
     assert_ne!(address.port(), 0);
     // `healthcheck` succeeds only when `/healthz` answers 200.
@@ -49,7 +50,9 @@ fn a_log_that_is_not_a_terminal_has_no_colour_codes() {
             first.borrow_mut().clone_from(&line);
             Ok((process, Cursor::new(line).chain(log)))
         },
-        &mut serve(repository("tests/fixtures")),
+        // In the caller's environment it would hide the codes.
+        serve(repository("tests/fixtures")).env_remove("NO_COLOR"),
+        health::LIMIT,
     )
     .expect("the built server starts");
     let line = first.into_inner();

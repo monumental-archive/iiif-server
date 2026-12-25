@@ -4,11 +4,13 @@
 //! A server binary running on this machine, for as long as some work needs
 //! it.
 
-use core::net::SocketAddr;
+use core::{net::SocketAddr, time::Duration};
 use std::{
-    io::{self, BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, Read, Write},
     process::{Child, ChildStdout, Command, Stdio},
+    sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     thread,
+    time::Instant,
 };
 
 /// A server that answers, stopped when it is dropped.
@@ -69,14 +71,19 @@ pub fn spawn(command: &mut Command) -> Result<(Process, ChildStdout), String> {
 }
 
 /// Start `command`, a server's `serve`, on a port the system picks, and
-/// read from its log where it listens. The rest of its log goes to this
-/// process's standard error.
+/// wait up to `limit` until its log says where it listens. The rest of its
+/// log goes to this process's standard error.
 ///
 /// # Errors
 ///
-/// The server does not start, or its log does not say where it listens.
+/// The server does not start, or its log does not say within `limit` where
+/// it listens.
 #[inline]
-pub fn start<P, O>(spawn: Spawn<'_, P, O>, command: &mut Command) -> Result<Server<P>, String>
+pub fn start<P, O>(
+    spawn: Spawn<'_, P, O>,
+    command: &mut Command,
+    limit: Duration,
+) -> Result<Server<P>, String>
 where
     O: Read + Send + 'static,
 {
@@ -86,39 +93,74 @@ where
         .args(["--bind", "127.0.0.1:0"])
         .env("RUST_LOG", "info");
     let (process, output) = spawn(command)?;
-    let mut log = BufReader::new(output);
-    let address = listening(&mut log)
+    let (lines, log) = channel();
+    // For as long as the server runs: one whose log nobody reads stops at
+    // a full pipe.
+    thread::spawn(move || pass_on(BufReader::new(output), lines, &mut io::stderr()));
+    let address = listening(&log, limit)
         .map_err(|failure| format!("{}: {failure}", command.get_program().to_string_lossy()))?;
-    // A server whose log nobody reads stops at a full pipe.
-    thread::spawn(move || io::copy(&mut log, &mut io::stderr()));
     Ok(Server {
         address,
         _process: process,
     })
 }
 
-/// Read `log` up to the start line, and return the address in it.
+/// The address that `line` of a log states, where it is the start line.
+fn stated(line: &str) -> Option<&str> {
+    let (_, after) = line.split_once("listening on http://")?;
+    let (address, _) = after.split_once(',')?;
+    Some(address)
+}
+
+/// Send the lines of `log` to `lines`, up to the start line or one that
+/// cannot be read, and copy what follows to `rest`.
 ///
 /// # Errors
 ///
-/// The log ends before that line or cannot be read, or what the line holds
-/// is not an address.
-fn listening(log: &mut impl BufRead) -> Result<SocketAddr, String> {
-    let mut before = Vec::new();
-    for read in log.lines() {
-        let line = read.map_err(|err| format!("its log: {err}"))?;
-        if let Some((address, _)) = line
-            .split_once("listening on http://")
-            .and_then(|(_, stated)| stated.split_once(','))
-        {
-            return address.parse().map_err(|err| format!("{line}: {err}"));
+/// What follows cannot be copied.
+fn pass_on(
+    mut log: impl BufRead,
+    lines: Sender<io::Result<String>>,
+    rest: &mut impl Write,
+) -> io::Result<u64> {
+    for read in log.by_ref().lines() {
+        let last = read.as_ref().map_or(true, |line| stated(line).is_some());
+        if lines.send(read).is_err() || last {
+            break;
         }
-        before.push(line);
     }
-    Err(format!(
-        "ended before it was listening: {}",
-        before.join("\n")
-    ))
+    drop(lines);
+    io::copy(&mut log, rest)
+}
+
+/// Wait up to `limit` for the start line in `log`, and return the address
+/// it states.
+///
+/// # Errors
+///
+/// The log ends or the time is up before that line, or the log cannot be
+/// read, or what the line states is not an address.
+fn listening(log: &Receiver<io::Result<String>>, limit: Duration) -> Result<SocketAddr, String> {
+    let started = Instant::now();
+    let mut before = Vec::new();
+    let failure = loop {
+        match log.recv_timeout(limit.saturating_sub(started.elapsed())) {
+            Ok(read) => {
+                let line = read.map_err(|err| format!("its log: {err}"))?;
+                if let Some(address) = stated(&line) {
+                    return address.parse().map_err(|err| format!("{line}: {err}"));
+                }
+                before.push(line);
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                break "ended before it was listening".to_owned();
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                break format!("not listening after {} s", limit.as_secs_f32());
+            }
+        }
+    };
+    Err(format!("{failure}: {}", before.join("\n")))
 }
 
 #[cfg(test)]
@@ -129,10 +171,10 @@ mod tests {
     )]
 
     use core::cell::Cell;
-    use std::{ffi::OsStr, io::Write as _};
+    use std::ffi::OsStr;
 
     use super::*;
-    use crate::{line, output, value};
+    use crate::{health::LIMIT, line, output, value};
 
     /// A program that only records that it was stopped.
     struct Recorded<'stopped>(&'stopped Cell<bool>);
@@ -150,6 +192,7 @@ mod tests {
         let server = start(
             &|_| Ok((Recorded(&stopped), log)),
             Command::new("iiif-server").arg("serve"),
+            LIMIT,
         );
         let stopped_by_then = stopped.get();
         (server.map(|running| running.address()), stopped_by_then)
@@ -214,10 +257,65 @@ mod tests {
         let server = start(
             &|_| spawned.take().ok_or_else(|| "started twice".to_owned()),
             &mut Command::new("iiif-server"),
+            LIMIT,
         );
         assert!(server.is_ok(), "{server:?}");
         // A pipe whose reader is gone refuses this.
         written.write_all(b"another line\n").expect("it is read");
+    }
+
+    #[test]
+    fn a_server_that_does_not_say_where_it_listens_is_stopped_at_the_limit() {
+        let stopped = Cell::new(false);
+        let (log, written) = io::pipe().expect("a pipe");
+        let spawned = Cell::new(Some((Recorded(&stopped), log)));
+        let failure = start(
+            &|_| spawned.take().ok_or_else(|| "started twice".to_owned()),
+            &mut Command::new("iiif-server"),
+            Duration::ZERO,
+        )
+        .map(|server| server.address());
+        assert_eq!(
+            failure,
+            Err("iiif-server: not listening after 0 s: ".to_owned())
+        );
+        assert!(stopped.get());
+        // Open until here: the log did not end.
+        drop(written);
+    }
+
+    #[test]
+    fn the_lines_read_by_the_limit_are_in_the_error() {
+        let (lines, log) = channel();
+        for line in ["one line", "serving x on http://127.0.0.1:0"] {
+            lines.send(Ok(line.to_owned())).expect("the log is open");
+        }
+        assert_eq!(
+            listening(&log, Duration::ZERO),
+            Err("not listening after 0 s: one line\nserving x on http://127.0.0.1:0".to_owned())
+        );
+        drop(lines);
+    }
+
+    #[test]
+    fn what_follows_the_start_line_is_copied() {
+        let (lines, log) = channel();
+        let start_line = "listening on http://127.0.0.1:40123, serving x";
+        let written = format!("one line\n{start_line}\nanother\nthe last\n");
+        let mut rest = Vec::new();
+        pass_on(written.as_bytes(), lines, &mut rest).expect("the rest is copied");
+        let sent: Vec<_> = log.iter().map(|read| read.expect("a line")).collect();
+        assert_eq!(sent, ["one line", start_line]);
+        assert_eq!(rest, b"another\nthe last\n");
+    }
+
+    #[test]
+    fn the_log_is_copied_when_nobody_waits_for_its_start_line() {
+        let (lines, log) = channel();
+        drop(log);
+        let mut rest = Vec::new();
+        pass_on(&b"one line\nanother\n"[..], lines, &mut rest).expect("the rest is copied");
+        assert_eq!(rest, b"another\n");
     }
 
     /// The caller's own filter may leave the start line out.
@@ -225,8 +323,9 @@ mod tests {
     fn the_server_picks_its_port_and_logs_its_start() {
         let mut command = Command::new("iiif-server");
         command.arg("serve").env("RUST_LOG", "warn");
-        let refused = start::<Process, &[u8]>(&|_| Err("not started".to_owned()), &mut command)
-            .map(|server| server.address());
+        let refused =
+            start::<Process, &[u8]>(&|_| Err("not started".to_owned()), &mut command, LIMIT)
+                .map(|server| server.address());
         assert_eq!(refused, Err("not started".to_owned()));
         assert_eq!(line(&command), "iiif-server serve --bind 127.0.0.1:0");
         assert_eq!(

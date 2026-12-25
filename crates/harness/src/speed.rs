@@ -24,7 +24,7 @@ use std::{
 use toml::Table;
 
 use crate::{
-    Run,
+    Run, health,
     local::{self, Spawn},
     repository, value,
 };
@@ -149,6 +149,7 @@ where
             Command::new(tree.join("target/release/iiif-server"))
                 .arg("serve")
                 .arg(repository("tests/fixtures")),
+            health::LIMIT,
         )
     };
     let release = serve(&exported)?;
