@@ -460,14 +460,20 @@ fn vet(path: &Path) -> Result<Box<dyn Master>, Box<dyn Error>> {
 ///
 /// # Errors
 ///
-/// The directory cannot be read.
+/// The directory cannot be read, or its listing fails part-way.
 fn children(path: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut children: Vec<_> = fs::read_dir(path)?
-        .flatten()
-        .map(|child| child.path())
-        .collect();
-    children.sort_unstable();
-    Ok(children)
+    in_name_order(fs::read_dir(path)?.map(|listed| listed.map(|entry| entry.path())))
+}
+
+/// The paths `entries` lists, sorted. A listing is whole, or it is a failure.
+///
+/// # Errors
+///
+/// The first entry that could not be read.
+fn in_name_order(entries: impl Iterator<Item = io::Result<PathBuf>>) -> io::Result<Vec<PathBuf>> {
+    let mut paths = entries.collect::<io::Result<Vec<_>>>()?;
+    paths.sort_unstable();
+    Ok(paths)
 }
 
 /// Inspect `path`, or every file under it, writing a verdict for each to
@@ -1352,6 +1358,19 @@ mod tests {
                 "checked 3 file(s), 0 rejected".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn a_listing_that_fails_part_way_is_a_failure() {
+        let failure = io::Error::other("the disk stopped answering");
+        let cause = in_name_order([Ok("c".into()), Err(failure), Ok("a".into())].into_iter())
+            .expect_err("the listing is not whole");
+        assert_eq!(cause.kind(), io::ErrorKind::Other);
+        assert_eq!(cause.to_string(), "the disk stopped answering");
+
+        let paths = in_name_order([Ok("c".into()), Ok("a".into())].into_iter())
+            .expect("the listing is whole");
+        assert_eq!(paths, [PathBuf::from("a"), PathBuf::from("c")]);
     }
 
     /// Nothing writes to the pipe, so an open that waited for a writer would
