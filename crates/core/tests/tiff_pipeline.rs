@@ -29,7 +29,6 @@ use iiif_core::{
     grammar::ImageRequest,
     image::Layout,
     info::Info,
-    pipeline,
 };
 use num_traits::cast::ToPrimitive as _;
 use png::ColorType;
@@ -40,7 +39,7 @@ use zune_jpeg::JpegDecoder;
 use crate::{
     pattern::{assert_every_pixel, expected_pixel, pixel_at},
     png_image::decode_png,
-    serving::{fixture, limits, serve},
+    serving::{fixture, limits, serve, serve_from},
     tiled_tiff::{TiledImage, tiled_tiff},
 };
 
@@ -53,19 +52,6 @@ fn pyramid() -> Result<TiffPyramid<File>, Box<dyn Error>> {
     Ok(TiffPyramid::open(fixture(MASTER)?)?)
 }
 
-/// A gray image in 16 px tiles, every sample `value`.
-fn flat_gray((width, height): (u16, u16), value: u8) -> TiledImage {
-    let tiles = usize::from(width.div_ceil(16)).saturating_mul(usize::from(height.div_ceil(16)));
-    TiledImage {
-        size: (width, height),
-        tile: (16, 16),
-        color: PhotometricInterpretation::BlackIsZero,
-        samples: 1,
-        planes: PlanarConfiguration::Chunky,
-        tiles: vec![vec![value; 256]; tiles],
-    }
-}
-
 /// Open a pyramid of `images`, largest first.
 ///
 /// # Errors
@@ -75,27 +61,6 @@ fn built_pyramid(
     images: &[TiledImage],
 ) -> Result<TiffPyramid<io::Cursor<Vec<u8>>>, Box<dyn Error>> {
     Ok(TiffPyramid::open(io::Cursor::new(tiled_tiff(images)?))?)
-}
-
-#[test]
-fn pyramid_structure_is_surveyed() {
-    let tiff = pyramid().expect("the pyramid opens");
-    assert_eq!(tiff.dimensions(), (1024, 768));
-    let scale_factors: Vec<_> = tiff
-        .levels()
-        .iter()
-        .map(|level| level.scale_factor)
-        .collect();
-    assert_eq!(
-        scale_factors,
-        [1, 2, 4],
-        "vips halves 1024\u{2192}512\u{2192}256"
-    );
-    let tile = tiff
-        .levels()
-        .first()
-        .map(|level| (level.tile_width, level.tile_height));
-    assert_eq!(tile, Some((256, 256)));
 }
 
 #[test]
@@ -131,11 +96,12 @@ fn info_json_derives_from_actual_pyramid() {
             "extraQualities": ["color", "gray", "bitonal"],
             "extraFormats": ["gif", "jp2", "pdf", "tif", "webp"],
             "extraFeatures": [
+                "canonicalLinkHeader",
                 "mirroring",
+                "profileLinkHeader",
                 "regionSquare",
                 "rotationArbitrary",
                 "sizeByConfinedWh",
-                "sizeByDistortedWh",
                 "sizeByWh",
                 "sizeUpscaling"
             ]
@@ -231,18 +197,6 @@ fn quality_and_rotation_transforms() {
 }
 
 #[test]
-fn level_selection_uses_pyramid() {
-    let tiff = pyramid().expect("the pyramid opens");
-    // Full image at 256 wide → downscale factor 4 → deepest level.
-    assert_eq!(tiff.level_for_scale(4.0).scale_factor, 4);
-    // Factor 3 → level 2 (enough detail), not level 4.
-    assert_eq!(tiff.level_for_scale(3.0).scale_factor, 2);
-    assert_eq!(tiff.level_for_scale(1.0).scale_factor, 1);
-    // Upscales still read level 1.
-    assert_eq!(tiff.level_for_scale(0.5).scale_factor, 1);
-}
-
-#[test]
 fn mirroring_reverses_rows() {
     let bytes =
         serve(MASTER, "0,0,256,256/256,/!0/default.png").expect("the mirror image is served");
@@ -264,18 +218,15 @@ fn mirroring_reverses_rows() {
 fn a_request_reads_the_level_its_scale_needs() {
     // Each level is one gray of its own, so an answer names its level.
     let mut tiff = built_pyramid(&[
-        flat_gray((64, 64), 10),
-        flat_gray((32, 32), 20),
-        flat_gray((16, 16), 30),
+        TiledImage::gray((64, 64), |_, _| 10),
+        TiledImage::reduced((32, 32), 20),
+        TiledImage::reduced((16, 16), 30),
     ])
     .expect("the pyramid opens");
     // At 24 px the second level is resampled: the third is too small.
     for (size, gray) in [(64, 10), (32, 20), (24, 20), (16, 30), (8, 30)] {
-        let request = ImageRequest::parse(&format!("full/{size},/0/default.png"))
-            .expect("the request parses");
-        let plan = evaluate(&request, 64, 64, limits().expect("no limit is zero"))
-            .expect("the request evaluates");
-        let png = pipeline::execute(&mut tiff, &plan).expect("the image is served");
+        let png = serve_from(&mut tiff, &format!("full/{size},/0/default.png"))
+            .expect("the image is served");
         let (info, samples) = decode_png(io::Cursor::new(&png)).expect("the answer is a PNG");
         assert_eq!((info.width, info.height), (size, size));
         assert_eq!(info.color_type, ColorType::Grayscale);
@@ -309,12 +260,17 @@ fn a_size_that_changes_one_side_is_resampled() {
 fn a_second_image_that_shrinks_one_side_only_is_not_a_level() {
     for second in [(16, 32), (32, 16)] {
         assert_eq!(
-            built_pyramid(&[flat_gray((32, 32), 0), flat_gray(second, 0)])
-                .map(|tiff| tiff.dimensions())
-                .map_err(|err| err.to_string()),
+            built_pyramid(&[
+                TiledImage::gray((32, 32), |_, _| 0),
+                TiledImage::reduced(second, 0)
+            ])
+            .map(|tiff| tiff.dimensions())
+            .map_err(|err| err.to_string()),
             Err(
-                "unsupported master: multiple full-size images (multi-page TIFF?), \
-                not a pyramid"
+                "unsupported master: IFD 1 is not marked as a reduced version of the \
+                image before it, or is not one; a pyramid holds one image and its \
+                reductions \u{2014} convert the first image with: vips tiffsave in.tif \
+                out.tif --tile --pyramid"
                     .to_owned()
             ),
             "second image {second:?}"
@@ -329,6 +285,7 @@ fn ycbcr_samples_become_rgb() {
     //   G = 100 + 0.344136 * 38 - 0.714136 * 72 =  61.659
     //   B = 100 - 1.772 * 38                    =  32.664
     let mut tiff = built_pyramid(&[TiledImage {
+        kind: None,
         size: (16, 16),
         tile: (16, 16),
         color: PhotometricInterpretation::YCbCr,
@@ -349,7 +306,7 @@ fn a_pyramid_states_its_oblong_tiles_and_warns_of_nothing() {
     let tiff = built_pyramid(&[TiledImage {
         tile: (16, 32),
         tiles: vec![vec![0; 512]],
-        ..flat_gray((16, 16), 0)
+        ..TiledImage::gray((16, 16), |_, _| 0)
     }])
     .expect("the pyramid opens");
     let tiles: Vec<_> = tiff

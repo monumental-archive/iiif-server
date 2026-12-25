@@ -68,7 +68,7 @@ fn compare_variant(variant: &str) -> Result<Comparison, Box<dyn Error>> {
     }
     Ok(Comparison {
         dimensions: tiff.dimensions(),
-        levels: tiff.levels().len(),
+        levels: tiff.describe().sizes.len(),
         regions,
     })
 }

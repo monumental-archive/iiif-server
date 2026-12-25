@@ -14,6 +14,9 @@ use tiff::{
 
 /// One image of a TIFF, eight bits to a sample.
 pub(crate) struct TiledImage {
+    /// What the file says the image is, if it says: `NewSubfileType`, whose
+    /// bit 0 marks a reduced-resolution version of another image.
+    pub kind: Option<u32>,
     /// Width and height in pixels.
     pub size: (u16, u16),
     /// A tile's width and height in pixels, each a multiple of 16.
@@ -27,6 +30,42 @@ pub(crate) struct TiledImage {
     /// Each tile's bytes, padding included, in the order the file numbers
     /// them.
     pub tiles: Vec<Vec<u8>>,
+}
+
+impl TiledImage {
+    /// A gray image in 16 px tiles, `sample` giving the value at each column
+    /// and row. The file does not say what it is.
+    pub(crate) fn gray((width, height): (u16, u16), sample: impl Fn(u16, u16) -> u8) -> Self {
+        let tiles = (0..height)
+            .step_by(16)
+            .flat_map(|top| (0..width).step_by(16).map(move |left| (left, top)))
+            .map(|(left, top)| {
+                (top..)
+                    .take(16)
+                    .flat_map(|y| (left..).take(16).map(move |x| (x, y)))
+                    .map(|(x, y)| sample(x, y))
+                    .collect()
+            })
+            .collect();
+        Self {
+            kind: None,
+            size: (width, height),
+            tile: (16, 16),
+            color: PhotometricInterpretation::BlackIsZero,
+            samples: 1,
+            planes: PlanarConfiguration::Chunky,
+            tiles,
+        }
+    }
+
+    /// A gray image, every sample `value`, marked as a reduced version of
+    /// the image before it.
+    pub(crate) fn reduced(size: (u16, u16), value: u8) -> Self {
+        Self {
+            kind: Some(1),
+            ..Self::gray(size, |_, _| value)
+        }
+    }
 }
 
 /// A TIFF file of `images`, chained in the order given.
@@ -45,6 +84,9 @@ pub(crate) fn tiled_tiff(images: &[TiledImage]) -> TiffResult<Vec<u8>> {
             let offset = directory.write_data(tile.as_slice())?;
             offsets.push(u32::try_from(offset)?);
             lengths.push(u32::try_from(tile.len())?);
+        }
+        if let Some(kind) = image.kind {
+            directory.write_tag(Tag::NewSubfileType, kind)?;
         }
         for (tag, value) in [
             (Tag::ImageWidth, image.size.0),

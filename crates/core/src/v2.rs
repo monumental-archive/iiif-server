@@ -125,6 +125,7 @@ pub const QUALITIES: &[&str] = &["default", "color", "gray", "bitonal"];
 #[must_use]
 #[inline]
 pub fn info_json(id: &str, image: &ImageDescription, limits: Limits) -> String {
+    let published = image.within(limits);
     let mut document = serde_json::Map::from_iter([
         ("@context".to_owned(), json!(CONTEXT)),
         ("@id".to_owned(), json!(id)),
@@ -146,11 +147,11 @@ pub fn info_json(id: &str, image: &ImageDescription, limits: Limits) -> String {
             ]),
         ),
     ]);
-    if !image.sizes.is_empty() {
-        document.insert("sizes".to_owned(), json!(image.sizes));
+    if !published.sizes.is_empty() {
+        document.insert("sizes".to_owned(), json!(published.sizes));
     }
-    if !image.tiles.is_empty() {
-        document.insert("tiles".to_owned(), json!(image.tiles));
+    if !published.tiles.is_empty() {
+        document.insert("tiles".to_owned(), json!(published.tiles));
     }
     #[expect(
         clippy::expect_used,
@@ -293,6 +294,34 @@ mod tests {
         assert_eq!(
             json.get("sizes"),
             Some(&json!([{ "width": 1024_i32, "height": 768_i32 }]))
+        );
+    }
+
+    #[test]
+    fn sizes_and_tiles_stay_inside_the_limits() {
+        // The limits are 4,000 a side and 16,000,000 pixels in all.
+        let description = ImageDescription {
+            width: 8000,
+            height: 8000,
+            tiles: vec![TileSet {
+                width: 4001,
+                height: Some(1),
+                scale_factors: vec![1],
+            }],
+            sizes: [4000, 4001]
+                .map(|side| SizeEntry {
+                    width: side,
+                    height: side,
+                })
+                .to_vec(),
+        };
+        let json: Value =
+            serde_json::from_str(&info_json("https://x/iiif/2/a", &description, LIMITS))
+                .expect("info.json is JSON");
+        assert_eq!(json.get("tiles"), None);
+        assert_eq!(
+            json.get("sizes"),
+            Some(&json!([{ "width": 4000_i32, "height": 4000_i32 }]))
         );
     }
 

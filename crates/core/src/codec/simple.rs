@@ -9,7 +9,7 @@
 
 use std::io;
 
-use super::{CodecError, Master, guard_resident_pixels};
+use super::{CodecError, Ladder, Master, guard_resident_pixels};
 use zune_jpeg::{
     JpegDecoder,
     zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
@@ -18,7 +18,7 @@ use zune_jpeg::{
 use crate::{
     eval::CropRect,
     image::{AlphaRaster, CopyRect, Layout, Raster, pixel_count},
-    info::{ImageDescription, SizeEntry},
+    info::ImageDescription,
 };
 
 /// A fully decoded single-resolution master.
@@ -144,15 +144,7 @@ impl Master for SimpleMaster {
     fn describe(&self) -> ImageDescription {
         // No pyramid, no tiles: sizes lists the one complete size. Honest
         // structure — viewers fall back to whole-image requests.
-        ImageDescription {
-            width: self.raster.width(),
-            height: self.raster.height(),
-            tiles: Vec::new(),
-            sizes: vec![SizeEntry {
-                width: self.raster.width(),
-                height: self.raster.height(),
-            }],
-        }
+        Ladder::new(self.raster.width(), self.raster.height(), []).describe(None)
     }
 
     #[inline]
@@ -171,7 +163,7 @@ impl Master for SimpleMaster {
     }
 
     #[inline]
-    fn decode_crop(&mut self, crop: CropRect, _needed: f64) -> Result<Raster, CodecError> {
+    fn decode_crop(&mut self, crop: CropRect, _output: (u32, u32)) -> Result<Raster, CodecError> {
         let mut out = self.raster.zeroed_like(crop.width, crop.height)?;
         out.blit(
             &self.raster,

@@ -7,7 +7,11 @@ use core::{error::Error, num::NonZero};
 use std::{fs::File, io, path::Path};
 
 use iiif_core::{
-    codec::open_master, eval::evaluate, grammar::ImageRequest, info::Limits, pipeline,
+    codec::{Master, open_master},
+    eval::evaluate,
+    grammar::ImageRequest,
+    info::Limits,
+    pipeline,
 };
 
 /// The limits every request here is evaluated under; none is zero.
@@ -36,9 +40,17 @@ pub(crate) fn fixture(name: &str) -> io::Result<File> {
 /// The fixture does not open, or the request does not parse, evaluate or
 /// execute against it.
 pub(crate) fn serve(name: &str, path: &str) -> Result<Vec<u8>, Box<dyn Error>> {
-    let mut master = open_master(fixture(name)?)?;
+    serve_from(open_master(fixture(name)?)?.as_mut(), path)
+}
+
+/// The response body to the image request `path` on an opened master.
+///
+/// # Errors
+///
+/// The request does not parse, evaluate or execute against it.
+pub(crate) fn serve_from(master: &mut dyn Master, path: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     let (width, height) = master.dimensions();
     let within = limits().ok_or("a limit is zero")?;
     let plan = evaluate(&ImageRequest::parse(path)?, width, height, within)?;
-    Ok(pipeline::execute(master.as_mut(), &plan)?)
+    Ok(pipeline::execute(master, &plan)?)
 }

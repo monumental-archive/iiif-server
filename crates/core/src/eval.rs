@@ -195,7 +195,7 @@ pub fn evaluate(
     if out_w == 0 || out_h == 0 {
         return Err(EvalError::BelowOnePixel);
     }
-    if out_w > bounds.width || out_h > bounds.height || pixel_count(out_w, out_h) > bounds.area {
+    if !limits.admit(out_w, out_h) {
         return Err(EvalError::ExceedsLimits);
     }
     Ok(Plan {

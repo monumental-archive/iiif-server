@@ -98,15 +98,13 @@ impl From<RasterError> for PipelineError {
 )]
 #[expect(
     clippy::float_arithmetic,
-    reason = "Image API 3.0 §4.2, Size, and §4.3, Rotation: the scale from region \
-              to output is a ratio, and degrees are a floating point number."
+    reason = "Image API 3.0 §4.3, Rotation: degrees are a floating point number."
 )]
 pub fn execute(source: &mut dyn Master, plan: &Plan) -> Result<Vec<u8>, PipelineError> {
-    // 1. Decode the crop with enough detail for the output scale; the codec picks
+    // 1. Decode the crop with enough detail for the output's size; the codec picks
     //    its own cheapest path (pyramid level, reduced- resolution wavelet decode,
     //    or resident raster).
-    let needed = f64::from(plan.crop.width) / f64::from(plan.out_w.max(1));
-    let decoded = source.decode_crop(plan.crop, needed)?;
+    let decoded = source.decode_crop(plan.crop, (plan.out_w, plan.out_h))?;
 
     // 2. Resample to the output size.
     let resized = resize(decoded, plan.out_w, plan.out_h)?;
