@@ -379,11 +379,11 @@ was then set to 0. The last command of each row is
 Four kinds are told to be made 8-bit gray or sRGB first, and the command alone
 leaves them refused, as their message says: float and signed RGB TIFF, planar
 CMYK TIFF, and WebP with alpha. Each opened once that was done: the signed one by
-`vips colourspace … srgb`, the planar one by that after `tiffcp -m 0 -p contig`, and
-the last by `vips flatten`. The float one held 0 to 255, which it does not say:
-`vips cast … uchar` was right for it, and `vips colourspace` gave another colour.
-A JP2 with a palette (`jp2_palette.jp2`) opened after the command its advice
-gives.
+`vips colourspace … srgb`, the planar one by that after
+`tiffcp -m 0 -p contig`, and the last by `vips flatten`. The float one held 0 to
+255, which it does not say: `vips cast … uchar` was right for it, and
+`vips colourspace` gave another colour. A JP2 with a palette
+(`jp2_palette.jp2`) opened after the command its advice gives.
 
 vips reads no tile as large as the server's limit, so a master with one is told
 to cut its tiles first: `tiffcp -m 0 -t -w 256 -l 256`. That was run, and the
