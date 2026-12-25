@@ -61,8 +61,7 @@ fn what_the_decoder_will_not_decode_is_refused_when_opened() {
         (LOSSLESS, outside_the_matrix(planes).to_string()),
         (
             &twelve_bit,
-            "corrupt master: JPEG headers: \"12-bit JPEG pixel decoding is not supported\""
-                .to_owned(),
+            outside_the_matrix("a JPEG of 12-bit samples").to_string(),
         ),
     ] {
         assert_eq!(opened(jpeg), Err(refusal));
@@ -94,25 +93,26 @@ fn a_malformed_jpeg_is_corrupt() {
     );
 }
 
+/// A 512×384 PNG whose image data is cut off.
+const CUT_PNG: &[u8] = include_bytes!("../../../../../tests/fixtures/cut_rgb.png");
+
+/// A 16×16 lossless JPEG that ends where its image data would start. In a
+/// JPEG of any other kind, the decoder fills in what is missing.
+const CUT_JPEG: &[u8] = include_bytes!("../../../../../tests/fixtures/cut_lossless_gray.jpg");
+
 /// A 512×384 PNG.
 const PNG: &[u8] = include_bytes!("../../../../../tests/fixtures/rgb_plain.png");
 
 #[test]
 fn opening_reads_the_header_and_no_pixel() {
-    // Of any other kind of JPEG, the decoder fills in what is missing.
-    let lossless = header(
-        b"\xFF\xC3\0\x0B\x08\0\x10\0\x10\x01\x01\x11\0",
-        b"\xFF\xDA\0\x08\x01\x01\0\x01\0\0",
-    );
-    let png = PNG.get(..1000).expect("the fixture is longer").to_vec();
     for (opened, (width, height), refusal) in [
         (
-            SimpleMaster::from_png(png),
+            SimpleMaster::from_png(CUT_PNG.to_vec()),
             (512, 384),
             "corrupt master: PNG decode: unexpected end of file",
         ),
         (
-            SimpleMaster::from_jpeg(lossless),
+            SimpleMaster::from_jpeg(CUT_JPEG.to_vec()),
             (16, 16),
             "corrupt master: JPEG decode: I/O errors Not enough bytes, expected 1 but found 0\n",
         ),
@@ -162,7 +162,7 @@ fn a_jpeg_of_two_components_is_refused_when_opened() {
         b"\xFF\xC0\0\x0E\x08\0\x10\0\x10\x02\x01\x11\0\x02\x11\0",
         b"\xFF\xDA\0\x0A\x02\x01\0\x02\0\0\x3F\0",
     );
-    let what = "a JPEG that is not read: it has 2 components";
+    let what = "a JPEG of 2 components";
     assert_eq!(opened(&jpeg), Err(outside_the_matrix(what).to_string()));
 }
 

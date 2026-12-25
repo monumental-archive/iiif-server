@@ -722,23 +722,9 @@ async fn a_replaced_master_has_a_new_etag() {
 
 #[tokio::test]
 async fn an_info_json_decodes_no_plain_master() {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("an_info_json_decodes_no_plain_master");
-    fs::create_dir_all(&root).expect("the scratch root is writable");
-    let app = Arc::new(App {
-        root: SourceRoot::Local(LocalRoot::new(&root).expect("the scratch root opens")),
-        ..unshared_app().expect("the fixture root opens")
-    });
-    // Two masters whose header is whole and whose image data is cut off. The
-    // JPEG is lossless: of any other kind, the decoder fills in what is
-    // missing.
-    let mut png = fs::read(repository("tests/fixtures/rgb_plain.png")).expect("it is readable");
-    png.truncate(1000);
-    let jpeg = b"\xFF\xD8\
-        \xFF\xC4\0\x15\0\x01\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\
-        \xFF\xC3\0\x0B\x08\0\x10\0\x10\x01\x01\x11\0\
-        \xFF\xDA\0\x08\x01\x01\0\x01\0\0";
-    for (name, bytes, width) in [("cut.png", png, 512_u32), ("cut.jpg", jpeg.to_vec(), 16)] {
-        fs::write(root.join(name), bytes).expect("the scratch root is writable");
+    let app = app().expect("the fixture root opens");
+    // The header of each is whole, and its image data is cut off.
+    for (name, width) in [("cut_rgb.png", 512_u32), ("cut_lossless_gray.jpg", 16)] {
         let info = get(&app, &format!("/iiif/3/{name}/info.json"))
             .await
             .expect("a valid request");

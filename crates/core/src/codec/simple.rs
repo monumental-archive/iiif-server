@@ -12,7 +12,7 @@ use std::io;
 
 use super::{CodecError, Ladder, Master, guard_resident_pixels, outside_the_matrix};
 use zune_jpeg::{
-    JpegDecoder,
+    ImageInfo, JpegDecoder,
     errors::DecodeErrors,
     zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
 };
@@ -91,14 +91,10 @@ impl SimpleMaster {
         // only then finds the buffer too small, before any sample. No other
         // outcome says that the kind is read.
         let outcome = decoder.decode_into(&mut []);
-        // The height may be left to a marker after the first scan (DNL, ITU-T
-        // T.81 B.2.5). libvips does not read such a file either.
-        if decoder.info().is_some_and(|info| info.height == 0) {
-            return Err(CodecError::Unsupported(
-                "a JPEG whose height is not in its header but after its image data (DNL) \
-                \u{2014} export it again from its source"
-                    .to_owned(),
-            ));
+        // The header's own facts come first: the decoder calls some of these
+        // malformed, or finds them only as it decodes.
+        if let Some(info) = decoder.info() {
+            refuse_unread(&info)?;
         }
         let info = match outcome {
             Err(DecodeErrors::TooSmallOutput(..)) => decoder.info(),
@@ -106,12 +102,6 @@ impl SimpleMaster {
             Ok(()) => None,
         }
         .ok_or_else(|| CodecError::Corrupt("JPEG has no dimensions".to_owned()))?;
-        // Gray, YCbCr or RGB, and CMYK or YCCK: no colour has two components.
-        if info.components == 2 {
-            return Err(outside_the_matrix(
-                "a JPEG that is not read: it has 2 components",
-            ));
-        }
         Self::opened(info.width.into(), info.height.into(), Encoded::Jpeg(bytes))
     }
 
@@ -211,6 +201,34 @@ fn decode_png(bytes: &[u8], width: u32, height: u32) -> Result<Raster, CodecErro
 fn jpeg_decoder(bytes: &[u8]) -> JpegDecoder<ZCursor<&[u8]>> {
     let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
     JpegDecoder::new_with_options(ZCursor::new(bytes), options)
+}
+
+/// Refuse a JPEG whose header alone says that it is not read.
+///
+/// # Errors
+///
+/// [`CodecError::Unsupported`] when the header gives no height, samples that
+/// are not of 8 bits, or two components, which are no colour.
+fn refuse_unread(info: &ImageInfo) -> Result<(), CodecError> {
+    // The height is left to a marker after the first scan (DNL, ITU-T T.81
+    // B.2.5). libvips does not read such a file either.
+    if info.height == 0 {
+        return Err(CodecError::Unsupported(
+            "a JPEG whose height is not in its header but after its image data (DNL) \
+            \u{2014} export it again from its source"
+                .to_owned(),
+        ));
+    }
+    if info.pixel_density != 8 {
+        return Err(outside_the_matrix(format_args!(
+            "a JPEG of {}-bit samples",
+            info.pixel_density
+        )));
+    }
+    if info.components == 2 {
+        return Err(outside_the_matrix("a JPEG of 2 components"));
+    }
+    Ok(())
 }
 
 /// Why the decoder does not read a JPEG, at this `step`: it is of a kind
