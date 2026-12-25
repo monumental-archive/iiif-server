@@ -322,8 +322,11 @@ it: the decoder does not tell the two apart.
 
 A TIFF may have a sample past its colour of which it says nothing
 (`ExtraSamples` 0). Its colour is served and that sample dropped, except where
-the tiles hold whole pixels stored with a predictor, which the `tiff` crate
-decodes wrongly: that master is rejected.
+the tiles hold whole pixels and are stored with a predictor or compressed with
+LZW. The `tiff` crate decodes the first wrongly and fails on some tiles of the
+second, so such a master is rejected. So is one with a tile past the crate's
+limit for a decoded chunk, 256 MiB, counted at the tile's whole width whatever
+the image's.
 
 ## Quality regime
 

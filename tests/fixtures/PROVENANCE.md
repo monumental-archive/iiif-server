@@ -231,6 +231,11 @@ twin are read by `crates/core/tests/codec_masters.rs`, and
   vips tiffsave $tmp/part.v layout_packbits.tif \
     --tile --tile-width 48 --tile-height 48 --pyramid --compression packbits
 
+  vips extract_band rgb_plain.png $tmp/green.v 1
+  vips tiffsave $tmp/green.v layout_lzw.tif \
+    --tile --tile-width 144 --tile-height 144 --pyramid --compression lzw
+  vips pngsave $tmp/green.v layout_lzw_twin.png $small
+
   vips rot rgb_plain.png $tmp/turned.v d90
   vips crop $tmp/turned.v $tmp/alpha_rgb.v 0 0 384 384
   vips extract_band $tmp/alpha_rgb.v $tmp/alpha.v 0
@@ -477,6 +482,7 @@ was then set to 0. The last command of each row is
 | the same two at 16 bits | the same, with `--background 65535` |
 | CMYK with alpha, Lab with alpha | `vips colourspace` as above, then `vips flatten colourspace.v flatten.v --background 255` |
 | RGB with an extra sample, stored with a predictor, 8-bit and 16-bit; the same untiled | `vips extract_band in.tif extract_band.v 0 --n 3` |
+| RGB with an extra sample, compressed with LZW | the same |
 | gray with an extra sample | the same, with `--n 1` |
 | RGB with alpha and an extra sample | `vips extract_band`, with `--n 4`, then `vips flatten` with 255 |
 | CMYK with alpha and an extra sample | `vips extract_band`, with `--n 5`, then `vips colourspace` and `vips flatten` with 255 |
@@ -485,11 +491,17 @@ was then set to 0. The last command of each row is
 Four kinds are told to be made 8-bit gray or sRGB first, and the command alone
 leaves them refused, as their message says: float and signed RGB TIFF, planar
 CMYK TIFF, and WebP with alpha. Each opened once that was done: the signed one by
-`vips colourspace … srgb`, the planar one by that after `tiffcp -p contig`, and
-the last by `vips flatten`. The float one held 0 to 255, which it does not say:
-`vips cast … uchar` was right for it, and `vips colourspace` gave another colour.
-A JP2 with a palette (`jp2_palette.jp2`) opened after the command its advice
-gives.
+`vips colourspace … srgb`, the planar one by that after
+`tiffcp -m 0 -p contig`, and the last by `vips flatten`. The float one held 0 to
+255, which it does not say: `vips cast … uchar` was right for it, and
+`vips colourspace` gave another colour. A JP2 with a palette
+(`jp2_palette.jp2`) opened after the command its advice gives.
+
+vips reads no tile as large as the server's limit, so a master with one is told
+to cut its tiles first: `tiffcp -m 0 -t -w 256 -l 256`. That was run, and the
+command after it, on 100×3000 RGB in tiles of 32768×3008, whose copy equalled
+its source, and on 16500×16400 planar RGB in tiles of 16400×16400, its planes
+then joined as its message says. `-m 0` lifts the 256 MiB `tiffcp` allows itself.
 
 A JP2 whose first row or column comes before a subsampled component's first
 sample (`jp2_subsampled_corner_1_1.jp2`) is told to go through OpenJPEG 2.5.4
