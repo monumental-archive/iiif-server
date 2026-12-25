@@ -80,8 +80,8 @@ impl SimpleMaster {
     /// # Errors
     ///
     /// [`CodecError::Corrupt`] when the header is malformed;
-    /// [`CodecError::Unsupported`] for a kind of JPEG that is not read;
-    /// [`CodecError::LimitExceeded`] when it declares too many pixels.
+    /// [`CodecError::Unsupported`] for a kind of JPEG that is not read, or one
+    /// whose height is not in its header; [`CodecError::LimitExceeded`] when it declares too many pixels.
     #[inline]
     pub fn from_jpeg(bytes: Vec<u8>) -> Result<Self, CodecError> {
         let mut decoder = jpeg_decoder(&bytes);
@@ -90,7 +90,17 @@ impl SimpleMaster {
         // buffer runs its own: it reads the headers, refuses those kinds, and
         // only then finds the buffer too small, before any sample. No other
         // outcome says that the kind is read.
-        let info = match decoder.decode_into(&mut []) {
+        let outcome = decoder.decode_into(&mut []);
+        // The height may be left to a marker after the first scan (DNL, ITU-T
+        // T.81 B.2.5). libvips does not read such a file either.
+        if decoder.info().is_some_and(|info| info.height == 0) {
+            return Err(CodecError::Unsupported(
+                "a JPEG whose height is not in its header but after its image data (DNL) \
+                \u{2014} export it again from its source"
+                    .to_owned(),
+            ));
+        }
+        let info = match outcome {
             Err(DecodeErrors::TooSmallOutput(..)) => decoder.info(),
             Err(err) => return Err(jpeg_refusal(&err, "headers")),
             Ok(()) => None,

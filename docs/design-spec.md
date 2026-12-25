@@ -269,10 +269,10 @@ audit.
   path of `max` does not hold. Cheap, correct, no state.
 - **`<binary> check` subcommand:** offline master inspection. It opens each
   master, prints its size, tiles and scale factors, and rejects one that does
-  not open; one outside the source-format matrix is rejected with the commands
-  that convert it. It advises on a large plain JPEG or PNG, which decodes whole,
-  and on a large JP2 with a palette or a single resolution level. Advice on a tiled
-  TIFF without a pyramid, and on transcoding to HTJ2K, is not built ([#393]).
+  not open; one outside the source-format matrix is rejected with its remedy. It
+  advises on a large plain JPEG or PNG, which decodes whole, and on a large JP2
+  with a palette or a single resolution level. Advice on a tiled TIFF without a
+  pyramid, and on transcoding to HTJ2K, is not built ([#393]).
   Converts the incumbent's #1 support burden into setup-time advice. Operator
   tooling, not spec surface.
 
@@ -297,13 +297,15 @@ palette's indices, which are not colours.
 
 **Rejected, cleanly, with `check`-time advice:** old-style JPEG-in-TIFF (tag 6)
 · a TIFF of several pages, whose images are not one picture's levels · an
-untiled TIFF · a TIFF of 1-bit or CMYK samples, or with alpha · anything else
+untiled TIFF · a TIFF of 1-bit or CMYK samples, or with alpha · a JPEG whose
+height is not in its header but after its image data (DNL) · anything else
 outside the matrix. A master's layout, every level's, is settled when it is
 opened: one outside the matrix fails `check` and has no info.json. A rejected
 master produces one error message, never a wrong image. The message says what
 the master is and gives the `vips` commands that make a servable copy, with a
 step for each reason; where the file does not say enough to choose them, it says
-to make the image 8-bit gray or sRGB first.
+to make the image 8-bit gray or sRGB first. `vips` does not read the DNL JPEG
+either, so its message says to export it again from its source.
 
 A TIFF may have a sample past its colour of which it says nothing
 (`ExtraSamples` 0). Its colour is served and that sample dropped, except where

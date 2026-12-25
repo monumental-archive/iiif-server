@@ -42,11 +42,48 @@ fn opened(bytes: &[u8]) -> Result<(u32, u32), String> {
         .map_err(|err| err.to_string())
 }
 
+/// A JPEG that ends where its image data would start: a Huffman table, then
+/// the segments `frame` and `scan`.
+fn header(frame: &[u8], scan: &[u8]) -> Vec<u8> {
+    let table = b"\xFF\xC4\0\x15\0\x01\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01";
+    [b"\xFF\xD8", table.as_slice(), frame, scan].concat()
+}
+
+/// The one scan of a gray JPEG that is not lossless.
+const GRAY_SCAN: &[u8] = b"\xFF\xDA\0\x08\x01\x01\0\0\x3F\0";
+
 #[test]
-fn a_jpeg_that_is_not_read_is_refused_with_its_remedy() {
-    let what = "a JPEG that is not read: Unsupported lossless Huffman JPEG configuration: only \
+fn what_the_decoder_will_not_decode_is_refused_when_opened() {
+    let planes = "a JPEG that is not read: Unsupported lossless Huffman JPEG configuration: only \
         8-bit grayscale or full-resolution interleaved YCbCr/RGB is supported";
-    assert_eq!(opened(LOSSLESS), Err(outside_the_matrix(what).to_string()));
+    let twelve_bit = header(b"\xFF\xC1\0\x0B\x0C\0\x10\0\x10\x01\x01\x11\0", GRAY_SCAN);
+    for (jpeg, refusal) in [
+        (LOSSLESS, outside_the_matrix(planes).to_string()),
+        (
+            &twelve_bit,
+            "corrupt master: JPEG headers: \"12-bit JPEG pixel decoding is not supported\""
+                .to_owned(),
+        ),
+    ] {
+        assert_eq!(opened(jpeg), Err(refusal));
+    }
+}
+
+#[test]
+fn a_jpeg_with_no_height_in_its_header_is_refused() {
+    // Baseline, which the decoder reads, and progressive, which it does not.
+    for (kind, scan) in [(0xC0, GRAY_SCAN), (0xC2, b"\xFF\xDA\0\x08\x01\x01\0\0\0\0")] {
+        let frame = [0xFF, kind, 0, 0x0B, 8, 0, 0, 0, 0x10, 1, 1, 0x11, 0];
+        assert_eq!(
+            opened(&header(&frame, scan)),
+            Err(
+                "unsupported master: a JPEG whose height is not in its header but after its \
+                image data (DNL) \u{2014} export it again from its source"
+                    .to_owned()
+            ),
+            "{kind:#X}"
+        );
+    }
 }
 
 #[test]
@@ -57,19 +94,16 @@ fn a_malformed_jpeg_is_corrupt() {
     );
 }
 
-/// The header of a 16×16 gray lossless JPEG, whole, and none of its image
-/// data. Cut from a JPEG of any other kind, the decoder fills in what is
-/// missing.
-const JPEG_HEADER: &[u8] = b"\xFF\xD8\
-    \xFF\xC4\0\x15\0\x01\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\
-    \xFF\xC3\0\x0B\x08\0\x10\0\x10\x01\x01\x11\0\
-    \xFF\xDA\0\x08\x01\x01\0\x01\0\0";
-
 /// A 512×384 PNG.
 const PNG: &[u8] = include_bytes!("../../../../../tests/fixtures/rgb_plain.png");
 
 #[test]
 fn opening_reads_the_header_and_no_pixel() {
+    // Of any other kind of JPEG, the decoder fills in what is missing.
+    let lossless = header(
+        b"\xFF\xC3\0\x0B\x08\0\x10\0\x10\x01\x01\x11\0",
+        b"\xFF\xDA\0\x08\x01\x01\0\x01\0\0",
+    );
     let png = PNG.get(..1000).expect("the fixture is longer").to_vec();
     for (opened, (width, height), refusal) in [
         (
@@ -78,7 +112,7 @@ fn opening_reads_the_header_and_no_pixel() {
             "corrupt master: PNG decode: unexpected end of file",
         ),
         (
-            SimpleMaster::from_jpeg(JPEG_HEADER.to_vec()),
+            SimpleMaster::from_jpeg(lossless),
             (16, 16),
             "corrupt master: JPEG decode: I/O errors Not enough bytes, expected 1 but found 0\n",
         ),
@@ -124,12 +158,12 @@ fn every_crop_is_cut_from_one_decode() {
 
 #[test]
 fn a_jpeg_of_two_components_is_refused_when_opened() {
-    let header = b"\xFF\xD8\
-        \xFF\xC4\0\x15\0\x01\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\
-        \xFF\xC0\0\x0E\x08\0\x10\0\x10\x02\x01\x11\0\x02\x11\0\
-        \xFF\xDA\0\x0A\x02\x01\0\x02\0\0\x3F\0";
+    let jpeg = header(
+        b"\xFF\xC0\0\x0E\x08\0\x10\0\x10\x02\x01\x11\0\x02\x11\0",
+        b"\xFF\xDA\0\x0A\x02\x01\0\x02\0\0\x3F\0",
+    );
     let what = "a JPEG that is not read: it has 2 components";
-    assert_eq!(opened(header), Err(outside_the_matrix(what).to_string()));
+    assert_eq!(opened(&jpeg), Err(outside_the_matrix(what).to_string()));
 }
 
 #[test]
