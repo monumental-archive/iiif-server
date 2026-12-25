@@ -208,9 +208,10 @@ const fn between(from: u64, to: u64, distance: u64) -> u64 {
 }
 
 /// One channel sampled between four neighbouring pixels: top left, top
-/// right, bottom left, bottom right. `fx` and `fy` are how far the sample
-/// lies towards the right and the bottom, each a count of 1/65536 of a
-/// pixel.
+/// right, bottom left, bottom right.
+///
+/// `fx` and `fy` are how far the sample lies towards the right and the
+/// bottom, each a count of 1/65536 of a pixel.
 #[inline]
 fn bilinear(corners: [u8; 4], fx: u64, fy: u64) -> u8 {
     let [top_left, top_right, bottom_left, bottom_right] = corners.map(u64::from);
