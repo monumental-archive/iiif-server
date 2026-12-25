@@ -40,7 +40,6 @@ jobs:
   analyze:
     name: Scorecard analysis
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
     permissions:
       contents: read
       security-events: write # upload the SARIF to code scanning
@@ -66,20 +65,21 @@ jobs:
   # Every scheduled workflow ends here (#1887), with one issue per red
   # job (#1966): for each red job of a run on the default branch, one
   # issue titled "red: <job> (<workflow>)" and labelled red-check holds
-  # its findings and each red leg's log tail; the next run with every
-  # leg green or skipped closes it. belt/standing_issue.py has the
-  # outcomes. Only `needs:` names the jobs above, so it grows with them.
+  # its findings and each red leg's log tail; the next run that finds
+  # the job green closes it, and a run that went wrong closes nothing
+  # it did not judge. belt/standing_issue.py has the outcomes. Only
+  # `needs:` names the jobs above, so it grows with them.
   report:
     name: Report red jobs
     needs:
       - analyze
     if: ${{ always() }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
     permissions:
       contents: read # the checkout
       issues: write # each red job's red-check issue
       actions: read # the run's job list and each red job's log
+      checks: read # a cancelled leg's annotations
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -92,12 +92,14 @@ jobs:
       # both on one SHA, moved with every other stub pin
       # (lint:template-pins).
       - name: Resolve the canon tree and the belt's Python
-        uses: monumental-archive/.github/.github/actions/canon@24012d8c956d47ce1de2051ebe1a2274703c76fe # v3.1.0
+        uses: monumental-archive/.github/.github/actions/canon@270e711d0a53f1bc9e019fbdcc575401a3a13fc1 # v4.0.0
 
-      # A cancelled run changes nothing: the job still runs (always()),
-      # this step does not. The canon action writes the issues (#2224),
-      # pinned at the SHA of the canon pin above.
+      # `!cancelled()` stops this step when the cancel lands while it
+      # runs. A run cancelled earlier is read by belt/standing_issue.py:
+      # a leg that ran out of time is red, and one a person stopped is
+      # said in its job's open issue (#3167). The canon action writes
+      # the issues (#2224), pinned at the SHA of the canon pin above.
       - name: Keep the red-check issue
         if: ${{ !cancelled() }}
-        uses: monumental-archive/.github/.github/actions/standing-issue@24012d8c956d47ce1de2051ebe1a2274703c76fe # v3.1.0
+        uses: monumental-archive/.github/.github/actions/standing-issue@270e711d0a53f1bc9e019fbdcc575401a3a13fc1 # v4.0.0
 ...
