@@ -156,7 +156,7 @@ impl Master for SimpleMaster {
     fn describe(&self) -> ImageDescription {
         // No pyramid, no tiles: sizes lists the one complete size. Honest
         // structure — viewers fall back to whole-image requests.
-        Ladder::new(self.raster.width(), self.raster.height(), []).describe(None)
+        Ladder::new(self.raster.width(), self.raster.height()).describe(None)
     }
 
     #[inline]

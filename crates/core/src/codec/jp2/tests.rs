@@ -9,12 +9,20 @@
     reason = "a test's panic is its failure signal"
 )]
 
+use core::iter;
+
 use super::*;
 use crate::{encode::encode, grammar::Format, image::Picture};
 
 /// The committed JP2 master: 1024×768 RGB in 512 px tiles, at four
 /// resolution levels.
 const PYRAMID: &[u8] = include_bytes!("../../../../../tests/fixtures/rgb_pyramid.jp2");
+
+/// The ladder of an image of this `size`, its first pixel at `origin`, whose
+/// codestream has so many `resolution_levels`, each read right.
+fn ladder_of(origin: (u32, u32), size: (u32, u32), resolution_levels: u8) -> Ladder {
+    Ladder::on_grid(origin, size, halvings(resolution_levels))
+}
 
 /// # Errors
 ///
@@ -119,11 +127,127 @@ fn a_ladder_ends_with_the_codestream_the_image_or_the_last_factor() {
         ((u32::MAX, 1), 33, 31),
     ] {
         assert_eq!(
-            ladder_of(width, height, resolution_levels).reduced.len(),
+            ladder_of((0, 0), (width, height), resolution_levels)
+                .reduced
+                .len(),
             reduced,
             "{width}\u{d7}{height}, {resolution_levels} levels"
         );
     }
+}
+
+/// A side of the grid from `start` to `end`, sampled at every `sampling`th
+/// point.
+fn side(start: u32, end: u32, sampling: u8) -> Side {
+    Side {
+        start,
+        end,
+        sampling: points_of(sampling),
+    }
+}
+
+/// The size of each level of an image whose columns and rows are these
+/// sides, in a codestream of the most levels there can be, the largest
+/// first.
+fn sizes(columns: Side, rows: Side) -> Vec<(u32, u32)> {
+    let ((left, width), (top, height)) = (columns.samples(), rows.samples());
+    let ladder = ladder_of((left, top), (width, height), 33);
+    iter::once(&ladder.base)
+        .chain(&ladder.reduced)
+        .map(|level| (level.width, level.height))
+        .collect()
+}
+
+#[test]
+fn a_levels_size_is_the_grids() {
+    let widths = |start, end| -> Vec<u32> {
+        sizes(side(start, end, 1), side(0, 256, 1))
+            .into_iter()
+            .map(|(width, _)| width)
+            .collect()
+    };
+    assert_eq!(widths(0, 256), [256, 128, 64, 32, 16, 8, 4, 2, 1]);
+    assert_eq!(widths(1, 256), [255, 127, 63, 31, 15, 7, 3, 1]);
+    assert_eq!(widths(5, 261), [256, 128, 64, 32, 16, 8, 4, 2, 1]);
+}
+
+#[test]
+fn a_ladder_ends_before_a_level_with_no_pixel() {
+    // Columns 5 and 6: halved, the grid has column 3 there, and halved
+    // again none.
+    assert_eq!(sizes(side(5, 7, 1), side(0, 8, 1)), [(2, 8), (1, 4)]);
+    assert_eq!(sizes(side(0, 8, 1), side(5, 7, 1)), [(8, 2), (4, 1)]);
+}
+
+#[test]
+fn an_images_pixels_are_the_areas_at_its_sampling() {
+    for (side, samples) in [
+        (side(0, 255, 1), (0, 255)),
+        (side(0, 255, 2), (0, 128)),
+        (side(1, 255, 2), (1, 127)),
+        (side(2, 256, 2), (1, 127)),
+        (side(1, 257, 2), (1, 128)),
+    ] {
+        assert_eq!(side.samples(), samples, "{side:?}");
+    }
+}
+
+#[test]
+fn a_levels_pixels_are_asked_for_by_their_grid_points() {
+    let factor = |value| NonZeroU32::new(value).expect("the factor is not zero");
+    for (side, reduction, pixels, points) in [
+        // At the origin, the points are the pixels times the factor.
+        (side(0, 256, 1), 1, (3, 5), (3, 5)),
+        (side(0, 256, 1), 4, (3, 5), (12, 20)),
+        // The last pixel of a level ends with the area.
+        (side(0, 255, 1), 2, (127, 1), (254, 1)),
+        // Points 1 to 255: the half level's first pixel is at 2, and the
+        // points are counted from 1.
+        (side(1, 256, 1), 1, (0, 1), (0, 1)),
+        (side(1, 256, 1), 1, (254, 1), (254, 1)),
+        (side(1, 256, 1), 2, (0, 1), (1, 2)),
+        (side(1, 256, 1), 2, (126, 1), (253, 2)),
+        (side(1, 256, 1), 2, (0, 127), (1, 254)),
+        // A pixel to every second point, and at half size every fourth.
+        (side(0, 255, 2), 1, (0, 128), (0, 255)),
+        (side(0, 255, 2), 1, (5, 1), (10, 2)),
+        (side(0, 255, 2), 2, (5, 1), (20, 4)),
+        (side(3, 255, 2), 2, (0, 1), (1, 4)),
+    ] {
+        assert_eq!(
+            side.points(factor(reduction), pixels),
+            points,
+            "{side:?} by {reduction}, {pixels:?}"
+        );
+    }
+}
+
+#[test]
+fn a_component_starts_late_where_a_pixel_comes_before_its_first_sample() {
+    // The levels, by how many times they halve the image, at which a
+    // component sampled at every second point starts late: as `j2k` decodes
+    // 4:2:0 masters with their corners there.
+    for (start, late) in [
+        (0, vec![]),
+        (1, vec![0, 1, 2]),
+        (2, vec![1, 2]),
+        (3, vec![0, 2]),
+        (4, vec![2]),
+        (6, vec![1]),
+        (8, vec![]),
+    ] {
+        let side = side(start, 5000, 1);
+        let found: Vec<u32> = (0..3)
+            .filter(|level| {
+                NonZeroU32::new(2_u32.pow(*level))
+                    .is_some_and(|factor| side.starts_before(2, factor))
+            })
+            .collect();
+        assert_eq!(found, late, "from {start}");
+        assert!(!side.starts_before(1, NonZeroU32::MIN), "its own sampling");
+    }
+    // Every component subsampled alike has a sample at each pixel.
+    assert!(!side(1, 5000, 2).starts_before(2, NonZeroU32::MIN));
 }
 
 #[test]
@@ -178,6 +302,33 @@ fn patched(file: &[u8], mark: &[u8], with: &[u8]) -> Vec<u8> {
     .concat()
 }
 
+/// The committed master, its components rewritten to be sampled at every
+/// `across`th column and `down`th row (ITU-T T.800, A.5.1).
+fn sampled(across: u8, down: u8) -> Vec<u8> {
+    let component = [7, across, down];
+    patched(PYRAMID, &[0, 0, 0, 0, 0, 3], &component.repeat(3))
+}
+
+#[test]
+fn a_tile_is_published_in_samples() {
+    for (bytes, size, tile) in [
+        (sampled(1, 1), (1024, 768), (512, None)),
+        (sampled(2, 2), (512, 384), (256, None)),
+        (sampled(2, 1), (512, 768), (256, Some(512))),
+        // Rounded up.
+        (sampled(3, 3), (342, 256), (171, None)),
+    ] {
+        let described = Jp2Master::new(bytes).expect("the header parses").describe();
+        assert_eq!((described.width, described.height), size);
+        let tiles: Vec<_> = described
+            .tiles
+            .iter()
+            .map(|tiles| (tiles.width, tiles.height))
+            .collect();
+        assert_eq!(tiles, [tile], "{size:?}");
+    }
+}
+
 #[test]
 fn a_two_component_master_is_unsupported() {
     let samples = j2k::J2kLosslessSamples {
@@ -203,7 +354,7 @@ fn the_output_is_chosen_from_the_channels_the_palette_makes() {
         Ok((PixelFormat::Rgb8, Layout::Rgb8))
     );
     let mut master = Jp2Master::new(PALETTE.to_vec()).expect("the master opens");
-    assert_eq!(master.ladder, Ladder::new(128, 96, []));
+    assert_eq!(master.ladder, ladder_of((0, 0), (128, 96), 1));
     // Index 200, by the palette's own rule: 73i, 255 - i and 151i.
     let corner = CropRect {
         x: 0,
@@ -251,10 +402,12 @@ fn debug_shows_everything_but_the_bytes() {
         assert_eq!(
             format!("{master:?}"),
             format!(
-                "Jp2Master {{ ladder: {:?}, output: (Rgb8, Rgb8), has_palette: false, \
-                tile: (512, 512), \
+                "Jp2Master {{ ladder: {:?}, output: (Rgb8, Rgb8), full_size_only: None, \
+                sides: ({:?}, {:?}), tile: (512, 512), \
                 parallelism: {parallelism}, .. }}",
-                ladder_of(1024, 768, 4)
+                ladder_of((0, 0), (1024, 768), 4),
+                side(0, 1024, 1),
+                side(0, 768, 1)
             )
         );
     }
@@ -271,7 +424,7 @@ fn only_a_large_master_without_a_pyramid_is_advised_to_grow_one() {
         (2001, 2, vec![]),
     ] {
         let mut master = pyramid().expect("the master opens");
-        master.ladder = ladder_of(width, 2000, resolution_levels);
+        master.ladder = ladder_of((0, 0), (width, 2000), resolution_levels);
         assert_eq!(
             master.advisories(),
             expected,
@@ -281,15 +434,100 @@ fn only_a_large_master_without_a_pyramid_is_advised_to_grow_one() {
 }
 
 #[test]
-fn a_large_master_with_a_palette_is_not_advised_to_grow_levels() {
-    let mut master = Jp2Master::new(PALETTE.to_vec()).expect("the master opens");
-    assert_eq!(master.advisories(), Vec::<String>::new());
-    master.ladder = Ladder::new(2001, 2000, []);
-    assert_eq!(
-        master.advisories(),
-        [
+fn a_large_master_served_from_its_full_size_alone_is_told_why() {
+    for (why, advice) in [
+        (
+            FullSizeOnly::Palette,
             "large JP2 with a palette: zoomed-out requests decode the full image. Convert \
-            with: vips tiffsave in.jp2 out.tif --tile --pyramid"
-        ]
-    );
+            with: vips tiffsave in.jp2 out.tif --tile --pyramid",
+        ),
+        (
+            FullSizeOnly::LateSamples,
+            "large JP2 whose reduced levels are not read right: zoomed-out requests decode \
+            the full image. Convert with: opj_decompress -i in.jp2 -o plain.ppm && vips \
+            tiffsave plain.ppm out.tif --tile --pyramid",
+        ),
+    ] {
+        let mut master = pyramid().expect("the master opens");
+        master.full_size_only = Some(why);
+        for (width, expected) in [(2000, vec![]), (2001, vec![advice.to_owned()])] {
+            master.ladder = ladder_of((0, 0), (width, 2000), 1);
+            assert_eq!(master.advisories(), expected, "{why:?}, {width}\u{d7}2000");
+        }
+    }
+}
+
+/// The 4:2:0 masters whose corners are at 1,1, at 2,2 and at 8,8 of the grid,
+/// each 256 × 192 at three resolution levels.
+const CORNERS: [&[u8]; 3] = [
+    include_bytes!("../../../../../tests/fixtures/jp2_subsampled_corner_1_1.jp2"),
+    include_bytes!("../../../../../tests/fixtures/jp2_subsampled_corner_2_2.jp2"),
+    include_bytes!("../../../../../tests/fixtures/jp2_subsampled_corner_8_8.jp2"),
+];
+
+#[test]
+fn a_ladder_ends_before_the_first_level_read_wrong() {
+    let [_, at_2_2, at_8_8] = CORNERS;
+    for (bytes, origin, levels, why) in [
+        (at_2_2, (2, 2), 1, Some(FullSizeOnly::LateSamples)),
+        (at_8_8, (8, 8), 3, None),
+        // Wrong at half size and right again at a quarter, across and down.
+        (
+            &moved(at_8_8, 6, 0),
+            (6, 0),
+            1,
+            Some(FullSizeOnly::LateSamples),
+        ),
+        (
+            &moved(at_8_8, 0, 6),
+            (0, 6),
+            1,
+            Some(FullSizeOnly::LateSamples),
+        ),
+        // Wrong at a quarter alone.
+        (&moved(at_8_8, 4, 0), (4, 0), 2, None),
+    ] {
+        let master = Jp2Master::new(bytes.to_vec()).expect("full size is read right");
+        assert_eq!(master.ladder, ladder_of(origin, (256, 192), levels));
+        assert_eq!(master.full_size_only, why, "from {origin:?}");
+    }
+}
+
+/// A 256 × 192 master whose corner is at 8,8, its header rewritten to put it
+/// at `left`, `top` (ITU-T T.800, A.5.1).
+fn moved(master: &[u8], left: u32, top: u32) -> Vec<u8> {
+    let area = [left.saturating_add(256), top.saturating_add(192), left, top].map(u32::to_be_bytes);
+    patched(master, &[0xFF, 0x51, 0, 47, 0, 0], area.as_flattened())
+}
+
+#[test]
+fn a_component_that_starts_late_at_full_size_is_refused() {
+    let [at_1_1, _, at_8_8] = CORNERS;
+    let refused = "unsupported master: a JP2 whose first row or column comes before a \
+        subsampled component's first sample \u{2014} convert with: opj_decompress -i in.jp2 \
+        -o plain.ppm && vips tiffsave plain.ppm out.tif --tile --pyramid (opj_decompress is \
+        not exact along that row and column either)";
+    for bytes in [at_1_1, &moved(at_8_8, 1, 0), &moved(at_8_8, 0, 1)] {
+        assert_eq!(opened(bytes.to_vec()), Err(refused.to_owned()));
+    }
+}
+
+#[test]
+fn a_header_that_hides_the_samplings_is_refused_off_the_origin() {
+    // One more than the coding style's length (COD, ITU-T T.800, A.6.1):
+    // the decoder reads the segment by its content, and the inspection that
+    // states the samplings goes by its length.
+    let longer = |bytes: &[u8]| patched(bytes, &[0xFF, 0x52, 0], &[13]);
+    let [_, _, at_8_8] = CORNERS;
+    let refused = "corrupt master: JP2 parse: a header segment is not as long as it says, so \
+        where the components of an image off its grid's origin lie is not known";
+    for (left, top) in [(8, 8), (8, 0), (0, 8)] {
+        assert_eq!(
+            opened(longer(&moved(at_8_8, left, top))),
+            Err(refused.to_owned()),
+            "from {left},{top}"
+        );
+    }
+    let rgb = (PixelFormat::Rgb8, Layout::Rgb8);
+    assert_eq!(opened(longer(&moved(at_8_8, 0, 0))), Ok(rgb));
 }

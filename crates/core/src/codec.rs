@@ -254,13 +254,19 @@ struct LevelInfo {
 }
 
 impl LevelInfo {
-    /// The level `width` × `height` reduces to when each side is divided by
-    /// `factor` and rounded up.
-    fn divided(width: u32, height: u32, factor: NonZeroU32) -> Self {
+    /// The level an image `width` × `height` whose first pixel is at
+    /// `origin` reduces to when its grid is divided by `factor`: the pixels
+    /// of the smaller grid from the first inside the image on.
+    fn divided(origin: (u32, u32), (width, height): (u32, u32), factor: NonZeroU32) -> Self {
         let scale = Scale::one_to(factor);
+        let side = |first: u32, length: u32| {
+            scale
+                .up(first.saturating_add(length))
+                .saturating_sub(scale.up(first))
+        };
         Self {
-            width: scale.up(width),
-            height: scale.up(height),
+            width: side(origin.0, width),
+            height: side(origin.1, height),
             relation: Relation::Whole(factor),
         }
     }
@@ -309,11 +315,11 @@ impl LevelInfo {
     }
 
     /// The pixels of this level that `crop`, a region of the
-    /// full-resolution image, touches.
-    fn region(&self, crop: CropRect) -> CropRect {
+    /// full-resolution image whose first pixel is at `origin`, touches.
+    fn region(&self, origin: (u32, u32), crop: CropRect) -> CropRect {
         let (across, down) = self.scales();
-        let columns = clipped(across.covering(crop.x, crop.width), self.width);
-        let rows = clipped(down.covering(crop.y, crop.height), self.height);
+        let columns = touched(across, origin.0, (crop.x, crop.width), self.width);
+        let rows = touched(down, origin.1, (crop.y, crop.height), self.height);
         CropRect {
             x: columns.start,
             y: rows.start,
@@ -323,11 +329,22 @@ impl LevelInfo {
     }
 }
 
-/// `run` cut at `side`, the length of the side it lies along. A level whose
-/// sides were rounded down has no pixel for the base's last ones, and its
-/// own last one stands for them.
-fn clipped(run: Range<u32>, side: u32) -> Range<u32> {
-    run.start.min(side.saturating_sub(1))..run.end.min(side)
+/// The pixels of a level, along a side of `side` of them, that a run of
+/// `length` pixels from `start` touches, in an image whose first pixel is at
+/// `origin`.
+///
+/// There is always one. A level whose sides were rounded down has no pixel
+/// for the image's last ones, and one whose grid starts inside the image has
+/// none for its first ones: the level's own last or first stands for them.
+fn touched(scale: Scale, origin: u32, (start, length): (u32, u32), side: u32) -> Range<u32> {
+    let outside = scale.up(origin);
+    let run = scale.covering(origin.saturating_add(start), length);
+    let first = run
+        .start
+        .saturating_sub(outside)
+        .min(side.saturating_sub(1));
+    let end = run.end.saturating_sub(outside).min(side);
+    first..end.max(first.saturating_add(1))
 }
 
 /// The whole numbers that divide `side` into `quotient`, rounded down or
@@ -368,6 +385,9 @@ fn nearest_multiple(
 /// A master's resolution levels, stated once, when it is opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Ladder {
+    /// Where the image's first pixel is on the grid its levels divide: 0, 0
+    /// but for a JPEG 2000 image that lies elsewhere on it.
+    origin: (u32, u32),
     /// The full-resolution level, which every master has.
     base: LevelInfo,
     /// The reduced levels, each smaller than the one before.
@@ -375,13 +395,40 @@ struct Ladder {
 }
 
 impl Ladder {
-    /// The ladder of a master `width` × `height` whose reduced levels are
-    /// it divided by each of `factors`, which grow.
-    fn new(width: u32, height: u32, factors: impl IntoIterator<Item = NonZeroU32>) -> Self {
-        let level = |factor| LevelInfo::divided(width, height, factor);
+    /// The ladder of a master `width` × `height` with no reduced level yet,
+    /// its first pixel at 0, 0.
+    fn new(width: u32, height: u32) -> Self {
+        Self::on_grid((0, 0), (width, height), [])
+    }
+
+    /// The ladder of a master of this `size` whose first pixel is at
+    /// `origin`, and whose reduced levels are its grid divided by each of
+    /// `factors`, which grow.
+    ///
+    /// It ends at a level of one pixel, which no factor makes smaller, or
+    /// before one that has none: a grid can be divided until no pixel of it
+    /// is inside the image.
+    fn on_grid(
+        origin: (u32, u32),
+        size: (u32, u32),
+        factors: impl IntoIterator<Item = NonZeroU32>,
+    ) -> Self {
+        let base = LevelInfo::divided(origin, size, NonZeroU32::MIN);
+        let mut reduced = Vec::new();
+        let mut last = base;
+        for factor in factors {
+            let level = LevelInfo::divided(origin, size, factor);
+            let is_last_one_pixel = pixel_count(last.width, last.height) == 1;
+            if is_last_one_pixel || level.width == 0 || level.height == 0 {
+                break;
+            }
+            reduced.push(level);
+            last = level;
+        }
         Self {
-            base: level(NonZeroU32::MIN),
-            reduced: factors.into_iter().map(level).collect(),
+            origin,
+            base,
+            reduced,
         }
     }
 
@@ -448,7 +495,7 @@ impl Ladder {
             .rev()
             .find(|(_, level)| level.serves(crop, output))
             .map_or((0, crop), |(above, level)| {
-                (above.saturating_add(1), level.region(crop))
+                (above.saturating_add(1), level.region(self.origin, crop))
             })
     }
 
@@ -627,7 +674,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
         let conversion = base.conversion();
         let mut tilings = vec![tiling_of(&mut decoder, 0, &base, &conversion)?];
         let (width, height) = decoder.dimensions()?;
-        let mut ladder = Ladder::new(width, height, []);
+        let mut ladder = Ladder::new(width, height);
         while decoder.more_images() {
             decoder.next_image()?;
             let ifd = tilings.len();
