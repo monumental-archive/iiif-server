@@ -436,9 +436,9 @@ impl Resolved {
     reason = "the application's own wiring, built exactly once by this \
               crate's binary from parsed CLI flags. `#[non_exhaustive]` \
               would buy nothing — there is no external constructor to \
-              protect — and would cost an eight-parameter constructor in \
-              place of a struct literal whose field names are the \
-              documentation."
+              protect — and would cost a constructor of unnamed \
+              arguments in place of a struct literal whose field names are \
+              the documentation."
 )]
 #[derive(Debug)]
 pub struct App {
