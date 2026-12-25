@@ -19,8 +19,8 @@ use hyper::{
     Method, Request, Response, StatusCode,
     header::HOST,
     header::{
-        ACCEPT, ALLOW, CACHE_CONTROL, CONTENT_TYPE, ETAG, HeaderValue, IF_NONE_MATCH, LINK,
-        LOCATION, RETRY_AFTER, VARY,
+        ACCEPT, ALLOW, CACHE_CONTROL, CONTENT_TYPE, ETAG, HeaderName, HeaderValue, IF_NONE_MATCH,
+        LINK, LOCATION, RETRY_AFTER, VARY,
     },
     http::{Result as HttpResult, response::Builder},
 };
@@ -199,12 +199,12 @@ impl MediaType {
     }
 }
 
-/// The request's `Accept` header, its lines joined into the one list they
-/// stand for; empty where there is none.
-fn accept_of<B>(req: &Request<B>) -> String {
+/// A list-valued header of the request, its lines joined into the one list
+/// they stand for; empty where there is none.
+fn list_of<B>(req: &Request<B>, name: &HeaderName) -> String {
     let lines: Vec<&str> = req
         .headers()
-        .get_all(ACCEPT)
+        .get_all(name)
         .iter()
         .filter_map(|line| line.to_str().ok())
         .collect();
@@ -279,11 +279,6 @@ fn negotiated(accept: &str, preferred: MediaType, other: MediaType) -> MediaType
     } else {
         preferred
     }
-}
-
-/// The request's `If-None-Match` value, where it has one as text.
-fn if_none_match<B>(req: &Request<B>) -> Option<&str> {
-    req.headers().get(IF_NONE_MATCH)?.to_str().ok()
 }
 
 /// Whether a worker is free beside those already decoding.
@@ -571,7 +566,7 @@ impl App {
             Ok(source) => source,
             Err(err) => return source_error(&err),
         };
-        let media_type = version.media_type(&accept_of(req));
+        let media_type = version.media_type(&list_of(req, &ACCEPT));
         let base = self.base_uri(req);
         // Validators first: a revalidation hit never opens the master.
         let validators = Validators::of(&Document::Info(InfoInputs {
@@ -582,7 +577,7 @@ impl App {
             limits: self.limits,
             base: &base,
         }));
-        if if_none_match(req).is_some_and(|candidates| validators.named_by(candidates)) {
+        if validators.named_by(&list_of(req, &IF_NONE_MATCH)) {
             return validators.not_modified();
         }
         let opened =
@@ -644,7 +639,7 @@ impl App {
         let spare_worker = worker_is_free(&self.decode_permits);
         let source_version = source.source_version();
         let base = self.base_uri(req);
-        let revalidating = if_none_match(req).map(str::to_owned);
+        let candidates = list_of(req, &IF_NONE_MATCH);
         task::spawn_blocking(move || {
             let _permit = permit; // held for the duration of the decode
             let _admission = admission;
@@ -666,7 +661,7 @@ impl App {
                 width: plan.out_w,
                 height: plan.out_h,
             }));
-            if revalidating.is_some_and(|candidates| validators.named_by(&candidates)) {
+            if validators.named_by(&candidates) {
                 return Ok(validators.not_modified());
             }
             let bytes =

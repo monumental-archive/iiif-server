@@ -680,6 +680,33 @@ async fn if_none_match_reads_a_list_of_tags() {
 }
 
 #[tokio::test]
+async fn if_none_match_reads_every_header_line() {
+    let app = app().expect("the fixture root opens");
+    for path in [
+        "/iiif/3/rgb_pyramid.tif/info.json",
+        "/iiif/3/rgb_pyramid.tif/full/64,/0/default.jpg",
+    ] {
+        let fresh = get(&app, path).await.expect("a valid request");
+        let etag = header(&fresh, "etag").expect("an etag header");
+        for (first, second, status) in [
+            ("\"other\"", etag, StatusCode::NOT_MODIFIED),
+            (etag, "\"other\"", StatusCode::NOT_MODIFIED),
+            ("\"other\"", "\"another\"", StatusCode::OK),
+        ] {
+            let response = send(
+                &app,
+                Request::get(path)
+                    .header("if-none-match", first)
+                    .header("if-none-match", second),
+            )
+            .await
+            .expect("a valid request");
+            assert_eq!(response.status(), status, "{path}: {first} then {second}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_replaced_master_has_a_new_etag() {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a_replaced_master_has_a_new_etag");
     fs::create_dir_all(&root).expect("the scratch root is writable");
