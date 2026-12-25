@@ -9,9 +9,10 @@
 
 use std::io;
 
-use super::{CodecError, Ladder, Master, guard_resident_pixels};
+use super::{CodecError, Ladder, Master, guard_resident_pixels, outside_the_matrix};
 use zune_jpeg::{
     JpegDecoder,
+    errors::DecodeErrors,
     zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
 };
 
@@ -43,7 +44,8 @@ impl SimpleMaster {
     /// # Errors
     ///
     /// [`CodecError::Corrupt`] when the stream does not decode;
-    /// [`CodecError::Unsupported`] for sample layouts outside the matrix.
+    /// [`CodecError::Unsupported`] for a kind of JPEG that is not read;
+    /// [`CodecError::LimitExceeded`] when it declares too many pixels.
     #[inline]
     pub fn from_jpeg(bytes: &[u8]) -> Result<Self, CodecError> {
         let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
@@ -52,12 +54,12 @@ impl SimpleMaster {
         // any pixel buffer is allocated.
         decoder
             .decode_headers()
-            .map_err(|err| CodecError::Corrupt(format!("JPEG headers: {err}")))?;
+            .map_err(|err| jpeg_refusal(&err, "headers"))?;
         let (declared_width, declared_height) = jpeg_dimensions(&decoder)?;
         guard_resident_pixels(declared_width, declared_height)?;
         let pixels = decoder
             .decode()
-            .map_err(|err| CodecError::Corrupt(format!("JPEG decode: {err}")))?;
+            .map_err(|err| jpeg_refusal(&err, "decode"))?;
         // Read again: a header may leave the height to a marker after the
         // first scan (DNL, ITU-T T.81 B.2.5).
         let (width, height) = jpeg_dimensions(&decoder)?;
@@ -66,20 +68,23 @@ impl SimpleMaster {
         })
     }
 
-    /// Decode a PNG master (gray, RGB; palette and 16-bit arrive with the
-    /// M2 matrix work; alpha is composited over white).
+    /// Decode a PNG master of any colour type and depth: a palette is
+    /// applied, a 16-bit sample is its high byte, and alpha is composited
+    /// over white.
     ///
     /// # Errors
     ///
-    /// [`CodecError::Corrupt`] / [`CodecError::Unsupported`] as above.
+    /// [`CodecError::Corrupt`] when the stream does not decode;
+    /// [`CodecError::LimitExceeded`] when it declares too many pixels.
     #[inline]
     pub fn from_png(bytes: &[u8]) -> Result<Self, CodecError> {
-        let decoder = png::Decoder::new(io::Cursor::new(bytes));
+        let mut decoder = png::Decoder::new(io::Cursor::new(bytes));
+        decoder.set_transformations(png::Transformations::normalize_to_color8());
         let mut reader = decoder
             .read_info()
             .map_err(|err| CodecError::Corrupt(format!("PNG decode: {err}")))?;
-        // Header dimensions are known here; the frame buffer is not yet
-        // allocated. Guard before it is.
+        // Header dimensions are known here. Guard before the frame buffer is
+        // allocated.
         {
             let info = reader.info();
             guard_resident_pixels(info.width, info.height)?;
@@ -95,25 +100,32 @@ impl SimpleMaster {
             .map_err(|err| CodecError::Corrupt(format!("PNG decode: {err}")))?;
         buf.truncate(info.buffer_size());
         let (width, height) = (info.width, info.height);
-        let raster = match (info.color_type, info.bit_depth) {
-            (png::ColorType::Grayscale, png::BitDepth::Eight) => {
-                Raster::new(width, height, Layout::Gray8, buf)?
-            }
-            (png::ColorType::Rgb, png::BitDepth::Eight) => {
-                Raster::new(width, height, Layout::Rgb8, buf)?
-            }
-            // Composite over white: IIIF output formats are opaque (jpg) or
-            // would just carry the flattening anyway.
-            (png::ColorType::Rgba, png::BitDepth::Eight) => {
-                AlphaRaster::new(width, height, Layout::Rgb8, buf)?.flatten_over_white()
-            }
-            (color, depth) => {
-                return Err(CodecError::Unsupported(format!(
-                    "PNG {color:?}/{depth:?} is not yet in the supported matrix"
-                )));
-            }
+        // IIIF output formats are opaque (jpg) or would just carry the
+        // flattening anyway.
+        let over_white = |layout, samples| {
+            AlphaRaster::new(width, height, layout, samples)
+                .map(|picture| picture.flatten_over_white())
         };
+        let raster = match info.color_type {
+            png::ColorType::Grayscale => Raster::new(width, height, Layout::Gray8, buf),
+            png::ColorType::Rgb => Raster::new(width, height, Layout::Rgb8, buf),
+            png::ColorType::GrayscaleAlpha => over_white(Layout::Gray8, buf),
+            png::ColorType::Rgba => over_white(Layout::Rgb8, buf),
+            png::ColorType::Indexed => {
+                return Err(CodecError::Corrupt("PNG palette not applied".to_owned()));
+            }
+        }?;
         Ok(Self { raster })
+    }
+}
+
+/// Why the decoder does not read a JPEG, at this `step`: it is of a kind
+/// that is not read, or it is malformed.
+fn jpeg_refusal(err: &DecodeErrors, step: &str) -> CodecError {
+    if let DecodeErrors::Unsupported(_) = err {
+        outside_the_matrix(format_args!("a JPEG that is not read: {err}"))
+    } else {
+        CodecError::Corrupt(format!("JPEG {step}: {err}"))
     }
 }
 

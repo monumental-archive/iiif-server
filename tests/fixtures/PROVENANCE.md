@@ -79,7 +79,7 @@ by `crates/core/tests/jpeg_tiff_vs_libjpeg.rs`.
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
-## `jp2_*`
+## `jp2_lossless*`, `jp2_lossy*` and their `jp2_openjpeg_*`
 
 Large tiled JPEG 2000 pyramids, and OpenJPEG's decodes of them. Read by
 `crates/core/tests/jp2_vs_openjpeg.rs`.
@@ -173,6 +173,145 @@ One pattern in each source format.
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
+## `layout_*`
+
+Masters of the TIFF, PNG and JPEG layouts no other fixture has. Those with a
+twin are read by `crates/core/tests/codec_masters.rs`, and
+`layout_lossless_planes.jpg` by `crates/core/src/codec/simple/tests.rs`.
+
+- **Source:** `rgb_plain.png`, and for `layout_flat_twin.png` the picture
+  `layout_gray_alpha.png` makes over white, rounded to nearest, written to
+  `$tmp/over_white.pgm` by:
+
+  ```python
+  import sys
+
+  N = 384
+  rows = bytearray()
+  for y in range(N):
+      for x in range(N):
+          gray, alpha = x % 256, y % 256
+          rows.append((2 * (gray * alpha + 255 * (255 - alpha)) + 255) // 510)
+  with open(sys.argv[1], "wb") as f:
+      f.write(b"P5\n%d %d\n255\n" % (N, N))
+      f.write(rows)
+  ```
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`, with libtiff 4.7.2 for `tiffcp`
+  and libjpeg-turbo 3.2.2 for `cjpeg`) and Python 3.15.3, on macOS arm64, on
+  2026-12-25. A second run wrote the same bytes.
+
+- **Commands:** each 16-bit sample is its 8-bit one times 256, plus 200, so
+  that rounding it gives another value than its high byte. The 144 px tiles
+  divide neither side of any level, and `tiffcp -B` writes big-endian.
+
+  ```bash
+  pyramid="--tile --tile-width 144 --tile-height 144 --pyramid --compression deflate"
+  small="--compression 9 --filter all"
+
+  vips linear rgb_plain.png $tmp/scaled.v 256 200
+  vips cast $tmp/scaled.v $tmp/short.v ushort
+  vips copy $tmp/short.v $tmp/wide.v --interpretation rgb16
+  vips tiffsave $tmp/wide.v layout_rgb16.tif $pyramid
+  vips pngsave $tmp/wide.v layout_rgb16.png $small
+
+  vips extract_band $tmp/short.v $tmp/red.v 0
+  vips copy $tmp/red.v $tmp/gray_wide.v --interpretation grey16
+  vips tiffsave $tmp/gray_wide.v $tmp/gray_16.tif $pyramid
+  tiffcp -B $tmp/gray_16.tif layout_gray16.tif
+  vips extract_band rgb_plain.png $tmp/gray.v 0
+  vips pngsave $tmp/gray.v layout_gray_twin.png $small
+
+  vips tiffsave rgb_plain.png $tmp/chunky.tif $pyramid
+  tiffcp -p separate -c zip:2 $tmp/chunky.tif layout_planar.tif
+  tiffcp -8 -B $tmp/chunky.tif layout_bigtiff_be.tif
+  vips tiffsave rgb_plain.png layout_bigtiff_le.tif $pyramid --bigtiff
+
+  vips crop rgb_plain.png $tmp/part.v 0 0 64 48
+  vips tiffsave $tmp/part.v layout_packbits.tif \
+    --tile --tile-width 48 --tile-height 48 --pyramid --compression packbits
+
+  vips rot rgb_plain.png $tmp/turned.v d90
+  vips crop $tmp/turned.v $tmp/alpha_rgb.v 0 0 384 384
+  vips extract_band $tmp/alpha_rgb.v $tmp/alpha.v 0
+  vips crop $tmp/gray.v $tmp/square.v 0 0 384 384
+  vips bandjoin "$tmp/square.v $tmp/alpha.v" $tmp/gray_alpha.v
+  vips pngsave $tmp/gray_alpha.v layout_gray_alpha.png $small
+  vips pngsave $tmp/over_white.pgm layout_flat_twin.png $small
+
+  vips crop rgb_plain.png $tmp/corner.v 0 0 16 16
+  vips pngsave $tmp/corner.v layout_palette.png --palette
+
+  vips ppmsave $tmp/corner.v $tmp/corner.ppm
+  printf '0: 1-0, 0, 0;\n1: 1-0, 0, 0;\n2: 1-0, 0, 0;\n' > $tmp/scans.txt
+  cjpeg -rgb -lossless 1 -scans $tmp/scans.txt $tmp/corner.ppm \
+    > layout_lossless_planes.jpg
+  ```
+
+- **Licence:** this repository's own: the pattern is its own code's
+  output, and the files hold nothing else.
+
+## `jp2_gray.jp2`, `jp2_rgb16.jp2`, `jp2_subsampled.jp2` and `jp2_palette*`
+
+Small JPEG 2000 masters of the other kinds in the design spec's matrix, and
+OpenJPEG's decode of each, `jp2_openjpeg_*` of the same name. Read by
+`crates/core/tests/jp2_vs_openjpeg.rs`, and the palette's by
+`crates/core/tests/codec_masters.rs` and `crates/core/src/codec/jp2/tests.rs`.
+
+- **Source:** 128×96 pixels of `rgb_plain.png`. The palette is not in order of
+  brightness. It is put into `jp2_gray.jp2`, with its component mapping and an
+  sRGB colour box, by:
+
+  ```python
+  import struct
+  import sys
+
+  entries = [(i * 73 % 256, 255 - i, i * 151 % 256) for i in range(256)]
+  box = lambda kind, body: struct.pack(">I4s", 8 + len(body), kind) + body
+  pclr = box(b"pclr", struct.pack(">HB3B", 256, 3, 7, 7, 7) + b"".join(map(bytes, entries)))
+  cmap = box(b"cmap", b"".join(struct.pack(">HBB", 0, 1, column) for column in range(3)))
+  colr = box(b"colr", struct.pack(">BBBI", 1, 0, 0, 16))
+  data = open(sys.argv[1], "rb").read()
+  start = data.index(b"jp2h") - 4
+  (length,) = struct.unpack_from(">I", data, start)
+  header = data[start + 8 : start + 8 + 22]
+  with open(sys.argv[2], "wb") as f:
+      f.write(data[:start] + box(b"jp2h", header + colr + pclr + cmap) + data[start + length :])
+  ```
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`), OpenJPEG 2.5.4
+  (`conda:openjpeg`) and Python 3.15.3, on macOS arm64, on 2026-12-25. A
+  second run wrote the same bytes.
+
+- **Commands:** `palette.py` is the script above. `jp2_subsampled.jp2` is
+  Y′CbCr, its chroma halved on both sides.
+
+  ```bash
+  vips crop rgb_plain.png $tmp/small.v 200 100 128 96
+  vips extract_band $tmp/small.v $tmp/index.v 0
+  vips ppmsave $tmp/index.v $tmp/index.pgm
+  opj_compress -i $tmp/index.pgm -o jp2_gray.jp2 -n 3
+
+  vips linear $tmp/small.v $tmp/scaled.v 256 200
+  vips cast $tmp/scaled.v $tmp/short.v ushort
+  vips copy $tmp/short.v $tmp/wide.v --interpretation rgb16
+  vips ppmsave $tmp/wide.v $tmp/wide.ppm
+  opj_compress -i $tmp/wide.ppm -o jp2_rgb16.jp2 -n 3
+
+  vips jp2ksave $tmp/small.v jp2_subsampled.jp2 --subsample-mode on --Q 90
+  python3 palette.py jp2_gray.jp2 jp2_palette.jp2
+
+  opj_decompress -i jp2_gray.jp2 -o jp2_openjpeg_gray.pgm
+  opj_decompress -i jp2_rgb16.jp2 -o jp2_openjpeg_rgb16.ppm
+  opj_decompress -i jp2_subsampled.jp2 -o jp2_openjpeg_subsampled.ppm
+  opj_decompress -i jp2_palette.jp2 -o jp2_openjpeg_palette.ppm
+  vips pngsave jp2_openjpeg_palette.ppm jp2_palette_twin.png \
+    --compression 9 --filter all
+  ```
+
+- **Licence:** this repository's own: the pattern is its own code's
+  output, and the files hold nothing else.
+
 ## `rgb_rotated_*.png`
 
 Expected outputs of the rotation sampler. Read by
@@ -203,3 +342,39 @@ A 68-byte PNG whose header declares 512×16777335 pixels.
   found.
 
 - **Licence:** this repository's own.
+
+## What a refused master is told to run
+
+No fixture: a record that each command the server prints was run, on
+2026-12-25, with libvips 8.19.0 (`conda:libvips`), on a master of the kind it
+was printed for. Each copy opened, and one pixel of it was looked at: it was the
+one expected, or near it where the master is lossy or has few levels. The
+masters were made from `rgb_plain.png` with `vips`, `tiffcp`, `tiffmedian` and
+`cjpeg`; an extra sample of no stated meaning is an alpha whose `ExtraSamples`
+was then set to 0. The last command of each row is
+`vips tiffsave <the step before> out.tif --tile --pyramid`.
+
+| Refused master | Steps printed before it |
+| --- | --- |
+| TIFF, untiled: RGB, YCbCr in JPEG strips, 8-bit palette | none |
+| TIFF of 1, 2 or 4 bits, and 1-bit with 0 as white | none |
+| TIFF compressed with WebP, Zstandard or JPEG 2000 | none |
+| CMYK, 8-bit and 16-bit | `vips colourspace in.tif colourspace.v srgb` |
+| Lab, 16-bit and float | the same |
+| RGB with alpha, gray with alpha | `vips flatten in.tif flatten.v --background 255` |
+| the same two at 16 bits | the same, with `--background 65535` |
+| CMYK with alpha, Lab with alpha | `vips colourspace` as above, then `vips flatten colourspace.v flatten.v --background 255` |
+| RGB with an extra sample, stored with a predictor, 8-bit and 16-bit; the same untiled | `vips extract_band in.tif extract_band.v 0 --n 3` |
+| gray with an extra sample | the same, with `--n 1` |
+| RGB with alpha and an extra sample | `vips extract_band`, with `--n 4`, then `vips flatten` with 255 |
+| CMYK with alpha and an extra sample | `vips extract_band`, with `--n 5`, then `vips colourspace` and `vips flatten` with 255 |
+| JPEG, lossless, a scan to each colour; GIF | none: these are sRGB already |
+
+Four kinds are told to be made 8-bit gray or sRGB first, and the command alone
+leaves them refused, as their message says: float and signed RGB TIFF, planar
+CMYK TIFF, and WebP with alpha. Each opened once that was done: the signed one by
+`vips colourspace … srgb`, the planar one by that after `tiffcp -p contig`, and
+the last by `vips flatten`. The float one held 0 to 255, which it does not say:
+`vips cast … uchar` was right for it, and `vips colourspace` gave another colour.
+A JP2 with a palette (`jp2_palette.jp2`) opened after the command its advice
+gives.

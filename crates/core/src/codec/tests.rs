@@ -342,9 +342,13 @@ fn the_whole_decode_ceiling_admits_its_own_size() {
 fn a_pyramid_debugs_as_its_levels_and_not_its_file() {
     let tiff = TiffPyramid::open(Cursor::new(PYRAMID)).expect("the pyramid opens");
     let ladder = ladder((1024, 768), &[(512, 384), (256, 192)]).expect("each is a level");
+    let tilings = [Tiling {
+        tile: (nonzero(256), nonzero(256)),
+        samples: Samples::Rgb,
+    }; 3];
     assert_eq!(
         format!("{tiff:?}"),
-        format!("TiffPyramid {{ ladder: {ladder:?}, tile: (256, 256), current_ifd: 2, .. }}")
+        format!("TiffPyramid {{ ladder: {ladder:?}, tilings: {tilings:?}, current_ifd: 2, .. }}")
     );
 }
 
@@ -381,17 +385,150 @@ fn a_file_shorter_than_any_signature_is_unrecognized() {
                 .map_err(|err| err.to_string()),
             Err(
                 "unsupported master: unrecognized master format (supported: \
-                pyramidal TIFF, JP2/HTJ2K, JPEG, PNG)"
+                pyramidal TIFF, JP2/HTJ2K, JPEG, PNG) \u{2014} make it 8-bit gray or sRGB \
+                first, then convert with: vips tiffsave in out.tif --tile --pyramid"
                     .to_owned()
             )
         );
     }
 }
 
+/// The words and the commands for a chunky image of unsigned samples.
+fn conversion(
+    color: PhotometricInterpretation,
+    (samples, bits): (u16, u16),
+    extra: &[u16],
+) -> (&'static str, String) {
+    let Conversion { first, commands } = Stored {
+        color,
+        samples,
+        extra: extra.to_vec(),
+        bits,
+        format: SampleFormat::Uint,
+        planes: PlanarConfiguration::Chunky,
+    }
+    .conversion();
+    (first, commands)
+}
+
+#[test]
+fn a_conversion_has_a_step_for_each_reason_and_no_other() {
+    use PhotometricInterpretation::{BlackIsZero, CMYK, IccLab, ItuLab, RGB, RGBPalette};
+    let onto_white = "vips flatten in.tif flatten.v --background";
+    for (color, stored, extra, steps, last) in [
+        (BlackIsZero, (1, 2), &[][..], String::new(), "in.tif"),
+        (RGBPalette, (1, 4), &[], String::new(), "in.tif"),
+        // White is the largest value of the depth.
+        (
+            RGB,
+            (4, 8),
+            &[1],
+            format!("{onto_white} 255 && "),
+            "flatten.v",
+        ),
+        (
+            RGB,
+            (4, 16),
+            &[2],
+            format!("{onto_white} 65535 && "),
+            "flatten.v",
+        ),
+        (
+            BlackIsZero,
+            (2, 8),
+            &[],
+            format!("{onto_white} 255 && "),
+            "flatten.v",
+        ),
+        // An alpha and a sample past it.
+        (
+            RGB,
+            (5, 8),
+            &[2, 0],
+            "vips extract_band in.tif extract_band.v 0 --n 4 && vips flatten extract_band.v \
+            flatten.v --background 255 && "
+                .to_owned(),
+            "flatten.v",
+        ),
+        // Another colour, and an alpha: sRGB is 8-bit.
+        (
+            CMYK,
+            (5, 16),
+            &[1],
+            "vips colourspace in.tif colourspace.v srgb && vips flatten colourspace.v \
+            flatten.v --background 255 && "
+                .to_owned(),
+            "flatten.v",
+        ),
+        (
+            CMYK,
+            (5, 8),
+            &[0],
+            "vips extract_band in.tif extract_band.v 0 --n 4 && vips colourspace \
+            extract_band.v colourspace.v srgb && "
+                .to_owned(),
+            "colourspace.v",
+        ),
+        (
+            IccLab,
+            (3, 16),
+            &[],
+            "vips colourspace in.tif colourspace.v srgb && ".to_owned(),
+            "colourspace.v",
+        ),
+        (
+            ItuLab,
+            (3, 32),
+            &[],
+            "vips colourspace in.tif colourspace.v srgb && ".to_owned(),
+            "colourspace.v",
+        ),
+    ] {
+        assert_eq!(
+            conversion(color, stored, extra),
+            (
+                "",
+                format!("{steps}vips tiffsave {last} out.tif --tile --pyramid")
+            ),
+            "{color:?}, {stored:?}, {extra:?}"
+        );
+    }
+}
+
+#[test]
+fn samples_vips_may_not_read_are_made_plain_first() {
+    use PhotometricInterpretation::{BlackIsZero, RGB, RGBPalette, YCbCr};
+    for (color, stored, first) in [
+        (BlackIsZero, (1, 1), ""),
+        (BlackIsZero, (1, 16), ""),
+        (RGB, (3, 16), ""),
+        (YCbCr, (3, 8), ""),
+        (BlackIsZero, (1, 12), MADE_PLAIN),
+        (RGB, (3, 4), MADE_PLAIN),
+        (YCbCr, (3, 16), MADE_PLAIN),
+        (RGBPalette, (1, 16), MADE_PLAIN),
+    ] {
+        assert_eq!(
+            conversion(color, stored, &[]),
+            (
+                first,
+                "vips tiffsave in.tif out.tif --tile --pyramid".to_owned()
+            ),
+            "{color:?}, {stored:?}"
+        );
+    }
+}
+
+#[test]
+fn a_chunk_of_a_depth_opening_refuses_is_corrupt() {
+    assert_eq!(
+        eight_bit(DecodingResult::U32(vec![1])).map_err(|err| err.to_string()),
+        Err("corrupt master: a tile is not of the depth its image was opened with".to_owned())
+    );
+}
+
 #[test]
 fn ycbcr_is_converted_with_libjpegs_weights() {
-    // One tile, whose level is only for a refusal to name.
-    let level = LevelInfo::divided(1, 1, NonZeroU32::MIN);
     // Black, white, each primary at full chroma, a pixel whose red is past
     // 255, then one whose red and blue are below zero and whose green,
     // 65.4994 by the six-digit weights, is 65.5009 by libjpeg's.
@@ -404,9 +541,6 @@ fn ycbcr_is_converted_with_libjpegs_weights() {
         ([255, 128, 255], [255, 164, 255]),
         ([0, 2, 97], [0, 66, 0]),
     ] {
-        let tile = DecodingResult::U8(ycbcr.to_vec());
-        let converted = raster_from_decoded(tile, ColorType::YCbCr(8), 1, 1, level)
-            .expect("the tile holds its one pixel");
-        assert_eq!(converted.data(), rgb, "{ycbcr:?}");
+        assert_eq!(rgb_from_ycbcr(ycbcr.to_vec()), rgb, "{ycbcr:?}");
     }
 }

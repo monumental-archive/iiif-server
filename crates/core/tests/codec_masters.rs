@@ -22,8 +22,15 @@ pub mod tiled_tiff;
 use core::error::Error;
 use std::io;
 
-use iiif_core::codec::{Master, open_master};
-use tiff::tags::{PhotometricInterpretation, PlanarConfiguration};
+use iiif_core::codec::{CodecError, Master, open_master};
+use tiff::{
+    TiffResult,
+    encoder::{TiffEncoder, colortype::Gray8},
+    tags::{
+        CompressionMethod, PhotometricInterpretation, PlanarConfiguration, Predictor, SampleFormat,
+        Tag,
+    },
+};
 
 use crate::{
     pattern::{assert_every_pixel, expected_pixel, pixel_at},
@@ -168,15 +175,6 @@ fn simple_masters_describe_honestly() {
 }
 
 #[test]
-fn unrecognized_master_is_actionable() {
-    let message = open_master(io::Cursor::new(b"not an image at all".to_vec()))
-        .err()
-        .expect("garbage must not open")
-        .to_string();
-    assert!(message.contains("supported"), "got: {message}");
-}
-
-#[test]
 fn declared_dimension_bomb_is_rejected_before_allocating() {
     // Regression: found by fuzzing (fuzz/fuzz_targets/master_open.rs).
     // A 90-byte PNG header claiming 512×16777335 drove a 25 GB
@@ -193,21 +191,395 @@ fn declared_dimension_bomb_is_rejected_before_allocating() {
 
 #[test]
 fn a_tile_shorter_than_its_layout_is_refused() {
-    // One plane is a third of the samples an RGB tile needs.
-    let file = tiled_tiff(&[TiledImage {
-        kind: None,
-        size: (16, 16),
-        tile: (16, 16),
+    // Half of an RGB tile, and a third of a planar one's blue.
+    let colour = |planes, tiles| TiledImage {
         color: PhotometricInterpretation::RGB,
         samples: 3,
+        planes,
+        compression: CompressionMethod::PackBits,
+        tiles,
+        ..TiledImage::gray((16, 16), |_, _| 0)
+    };
+    // PackBits: 129 and a byte are 128 of that byte.
+    let packed = |runs| [129, 7].repeat(runs);
+    for image in [
+        colour(PlanarConfiguration::Chunky, vec![packed(3)]),
+        colour(
+            PlanarConfiguration::Planar,
+            vec![packed(2), packed(2), packed(1)],
+        ),
+    ] {
+        let mut master = open_tiff(&[image]).expect("the master opens");
+        let refusal = serve_from(master.as_mut(), "full/max/0/default.png")
+            .expect_err("a short tile must be refused");
+        assert_eq!(
+            refusal.to_string(),
+            "corrupt master: failed to fill whole buffer"
+        );
+    }
+}
+
+#[test]
+fn each_supported_layout_serves_the_pixels_of_its_8_bit_twin() {
+    for (name, twin, region) in [
+        ("layout_palette.png", "rgb_plain.png", "0,0,16,16"),
+        ("layout_rgb16.png", "rgb_plain.png", "full"),
+        ("layout_gray_alpha.png", "layout_flat_twin.png", "full"),
+        ("layout_gray16.tif", "layout_gray_twin.png", "full"),
+        ("layout_rgb16.tif", "rgb_plain.png", "full"),
+        ("layout_planar.tif", "rgb_plain.png", "full"),
+        ("layout_bigtiff_le.tif", "rgb_plain.png", "full"),
+        ("layout_bigtiff_be.tif", "rgb_plain.png", "full"),
+        ("layout_packbits.tif", "rgb_plain.png", "0,0,64,48"),
+    ] {
+        let served =
+            crop_via_pipeline(name, "full/max/0/default.png").expect("the master is served");
+        let expected = crop_via_pipeline(twin, &format!("{region}/max/0/default.png"))
+            .expect("the twin is served");
+        assert_eq!(served.size, expected.size, "{name}");
+        assert!(
+            served.samples == expected.samples,
+            "{name} differs from {twin}"
+        );
+    }
+}
+
+#[test]
+fn a_palette_jp2_serves_its_colours_from_one_level() {
+    let file = fixture("jp2_palette.jp2").expect("the fixture is committed");
+    let description = open_master(file).expect("the master opens").describe();
+    let sizes: Vec<_> = description
+        .sizes
+        .iter()
+        .map(|size| (size.width, size.height))
+        .collect();
+    assert_eq!(sizes, [(128, 96)]);
+    for path in ["full/max", "full/64,", "30,20,50,40/max"] {
+        let request = format!("{path}/0/default.png");
+        let served = crop_via_pipeline("jp2_palette.jp2", &request).expect("the master is served");
+        let expected =
+            crop_via_pipeline("jp2_palette_twin.png", &request).expect("the twin is served");
+        assert_eq!(served.size, expected.size, "{path}");
+        assert!(
+            served.samples == expected.samples,
+            "{path} differs from the twin"
+        );
+    }
+}
+
+/// What a refusal ends with that names every step to take.
+const CONVERT: &str = "convert with: ";
+/// What a refusal says first when the file does not say all of them.
+const MADE_PLAIN: &str = "make it 8-bit gray or sRGB first, then convert with: ";
+/// The same, of a file whose planes vips does not read.
+const JOINED: &str = "make it 8-bit gray or sRGB first, its planes joined (tiffcp -p contig), then \
+    convert with: ";
+/// The command alone, on a TIFF.
+const TILE_IT: &str = "vips tiffsave in.tif out.tif --tile --pyramid";
+
+/// An image whose layout the matrix does not hold, what its refusal says of
+/// it, and what that says to run: words, then commands.
+type Refused = (TiledImage, &'static str, &'static str, &'static str);
+
+/// One of each layout outside the matrix.
+fn layouts_outside_the_matrix() -> [Refused; 10] {
+    let gray = || TiledImage::gray((16, 16), |_, _| 0);
+    let colour = |color, samples| TiledImage {
+        color,
+        samples,
+        ..gray()
+    };
+    [
+        (
+            TiledImage { bits: 1, ..gray() },
+            "is BlackIsZero, 1\u{d7}1-bit (Uint, Chunky)",
+            CONVERT,
+            TILE_IT,
+        ),
+        (
+            colour(PhotometricInterpretation::CMYK, 4),
+            "is CMYK, 4\u{d7}8-bit (Uint, Chunky)",
+            CONVERT,
+            "vips colourspace in.tif colourspace.v srgb && \
+            vips tiffsave colourspace.v out.tif --tile --pyramid",
+        ),
+        (
+            TiledImage {
+                extra: Some(2),
+                ..colour(PhotometricInterpretation::RGB, 4)
+            },
+            "is RGB, 4\u{d7}8-bit (Uint, Chunky)",
+            CONVERT,
+            "vips flatten in.tif flatten.v --background 255 && \
+            vips tiffsave flatten.v out.tif --tile --pyramid",
+        ),
+        (
+            TiledImage {
+                samples: 2,
+                extra: Some(0),
+                ..gray()
+            },
+            "is BlackIsZero, 2\u{d7}8-bit (Uint, Chunky)",
+            CONVERT,
+            "vips extract_band in.tif extract_band.v 0 --n 1 && \
+            vips tiffsave extract_band.v out.tif --tile --pyramid",
+        ),
+        (
+            colour(PhotometricInterpretation::CIELab, 3),
+            "is CIELab, 3\u{d7}8-bit (Uint, Chunky)",
+            CONVERT,
+            "vips colourspace in.tif colourspace.v srgb && \
+            vips tiffsave colourspace.v out.tif --tile --pyramid",
+        ),
+        (
+            TiledImage { bits: 32, ..gray() },
+            "is BlackIsZero, 1\u{d7}32-bit (Uint, Chunky)",
+            MADE_PLAIN,
+            TILE_IT,
+        ),
+        (
+            TiledImage {
+                format: SampleFormat::Int,
+                ..gray()
+            },
+            "is BlackIsZero, 1\u{d7}8-bit (Int, Chunky)",
+            MADE_PLAIN,
+            TILE_IT,
+        ),
+        (
+            TiledImage {
+                bits: 32,
+                format: SampleFormat::IEEEFP,
+                ..colour(PhotometricInterpretation::RGB, 3)
+            },
+            "is RGB, 3\u{d7}32-bit (IEEEFP, Chunky)",
+            MADE_PLAIN,
+            TILE_IT,
+        ),
+        (
+            TiledImage {
+                bits: 16,
+                ..colour(PhotometricInterpretation::YCbCr, 3)
+            },
+            "is YCbCr, 3\u{d7}16-bit (Uint, Chunky)",
+            MADE_PLAIN,
+            TILE_IT,
+        ),
+        (
+            TiledImage {
+                planes: PlanarConfiguration::Planar,
+                tiles: vec![Vec::new(); 3],
+                ..colour(PhotometricInterpretation::YCbCr, 3)
+            },
+            "is YCbCr, 3\u{d7}8-bit (Uint, Planar)",
+            JOINED,
+            TILE_IT,
+        ),
+    ]
+}
+
+/// An RGB image whose every pixel is 10, 20, 30 and a fourth sample, 40, of
+/// which the file says nothing.
+fn four_samples() -> TiledImage {
+    TiledImage {
+        color: PhotometricInterpretation::RGB,
+        samples: 4,
+        extra: Some(0),
+        tiles: vec![[10, 20, 30, 40].repeat(256)],
+        ..TiledImage::gray((16, 16), |_, _| 0)
+    }
+}
+
+/// The whole of a TIFF of one `image`, as it is served.
+///
+/// # Errors
+///
+/// The TIFF is refused, or the request is not served.
+fn whole_of(image: TiledImage) -> Result<Crop, Box<dyn Error>> {
+    crop_of(open_tiff(&[image])?.as_mut(), "full/max/0/default.png")
+}
+
+#[test]
+fn an_extra_sample_of_no_meaning_is_dropped() {
+    let whole = whole_of(four_samples()).expect("the master is served");
+    assert_eq!(whole.size, (16, 16));
+    assert_eq!(whole.samples, [10, 20, 30].repeat(256));
+}
+
+#[test]
+fn a_plane_of_no_meaning_is_dropped_though_a_predictor_is_used() {
+    // Each tile is one sample to a pixel, which the fault of the predictor
+    // does not reach. A row is its first sample, then no differences.
+    let plane = |value| [vec![value], vec![0; 15]].concat().repeat(16);
+    let whole = whole_of(TiledImage {
         planes: PlanarConfiguration::Planar,
-        tiles: [10, 20, 30].map(|value| vec![value; 256]).to_vec(),
-    }])
-    .expect("the TIFF encodes");
-    let mut master = open_master(io::Cursor::new(file)).expect("the master opens");
-    let refusal = serve_from(master.as_mut(), "full/max/0/default.png")
-        .expect_err("a short tile must be refused");
-    assert_eq!(refusal.to_string(), "corrupt master: short tile data");
+        predictor: Predictor::Horizontal,
+        tiles: [10, 20, 30, 40].map(plane).to_vec(),
+        ..four_samples()
+    })
+    .expect("the master is served");
+    assert_eq!(whole.size, (16, 16));
+    assert_eq!(whole.samples, [10, 20, 30].repeat(256));
+}
+
+/// The refusal `file` is met with when it is opened.
+///
+/// # Errors
+///
+/// It opens: its dimensions.
+fn refusal(file: Vec<u8>) -> Result<CodecError, (u32, u32)> {
+    match open_master(io::Cursor::new(file)) {
+        Ok(master) => Err(master.dimensions()),
+        Err(err) => Ok(err),
+    }
+}
+
+/// An image that is refused for how it is stored, though its samples are in
+/// the matrix.
+fn four_samples_with_a_predictor() -> TiledImage {
+    TiledImage {
+        predictor: Predictor::Horizontal,
+        ..four_samples()
+    }
+}
+
+#[test]
+fn a_layout_outside_the_matrix_is_refused_when_opened() {
+    let images = layouts_outside_the_matrix().map(|(image, ..)| image);
+    for image in images.into_iter().chain([four_samples_with_a_predictor()]) {
+        let file = tiled_tiff(&[image]).expect("the TIFF encodes");
+        let err = refusal(file).expect("the master is refused");
+        assert!(matches!(err, CodecError::Unsupported(_)), "{err}");
+    }
+}
+
+#[test]
+fn a_level_outside_the_matrix_is_refused_when_opened() {
+    // The command converts the first image, which is the one vips reads.
+    let images = [
+        TiledImage::gray((48, 48), |_, _| 10),
+        TiledImage {
+            color: PhotometricInterpretation::CMYK,
+            samples: 4,
+            ..TiledImage::reduced((24, 24), 0)
+        },
+    ];
+    let file = tiled_tiff(&images).expect("the TIFF encodes");
+    assert_eq!(
+        refusal(file).map(|err| err.to_string()),
+        Ok(format!(
+            "unsupported master: IFD 1 is CMYK, 4\u{d7}8-bit (Uint, Chunky), where 8-bit and \
+            16-bit gray and RGB are served \u{2014} {CONVERT}{TILE_IT}"
+        ))
+    );
+}
+
+/// A TIFF that says it holds a 16×16 image, and not where.
+///
+/// # Errors
+///
+/// The TIFF does not encode.
+fn bare_tiff(compression: CompressionMethod) -> TiffResult<Vec<u8>> {
+    let mut file = io::Cursor::new(Vec::new());
+    let mut encoder = TiffEncoder::new(&mut file)?;
+    let mut directory = encoder.image_directory()?;
+    for (tag, value) in [
+        (Tag::ImageWidth, 16),
+        (Tag::ImageLength, 16),
+        (Tag::BitsPerSample, 8),
+        (Tag::Compression, compression.to_u16()),
+        (
+            Tag::PhotometricInterpretation,
+            PhotometricInterpretation::BlackIsZero.to_u16(),
+        ),
+    ] {
+        directory.write_tag(tag, value)?;
+    }
+    directory.finish()?;
+    Ok(file.into_inner())
+}
+
+/// A TIFF of one image in strips.
+///
+/// # Errors
+///
+/// The TIFF does not encode.
+fn untiled_tiff() -> TiffResult<Vec<u8>> {
+    let mut file = io::Cursor::new(Vec::new());
+    TiffEncoder::new(&mut file)?.write_image::<Gray8>(16, 16, &[0; 256])?;
+    Ok(file.into_inner())
+}
+
+#[test]
+fn every_refusal_names_the_conversion() {
+    const ANY: &str = "vips tiffsave in out.tif --tile --pyramid";
+    let compressed = |compression| {
+        tiled_tiff(&[TiledImage {
+            compression,
+            ..TiledImage::gray((16, 16), |_, _| 0)
+        }])
+        .expect("the TIFF encodes")
+    };
+    let mut refused = vec![
+        (
+            b"not an image at all".to_vec(),
+            "unrecognized master format (supported: pyramidal TIFF, JP2/HTJ2K, JPEG, PNG)"
+                .to_owned(),
+            MADE_PLAIN,
+            ANY,
+        ),
+        (
+            untiled_tiff().expect("the TIFF encodes"),
+            "IFD 0 is not tiled".to_owned(),
+            CONVERT,
+            TILE_IT,
+        ),
+        (
+            compressed(CompressionMethod::JPEG),
+            "IFD 0 is compressed with JPEG, which is not read".to_owned(),
+            CONVERT,
+            TILE_IT,
+        ),
+        (
+            compressed(CompressionMethod::ZSTD),
+            "IFD 0 is compressed with ZSTD, which is not read".to_owned(),
+            CONVERT,
+            TILE_IT,
+        ),
+        // Old-style JPEG may be in tags of its own.
+        (
+            bare_tiff(CompressionMethod::JPEG).expect("the TIFF encodes"),
+            "a TIFF whose image is not in strips alone or in tiles alone".to_owned(),
+            MADE_PLAIN,
+            ANY,
+        ),
+        (
+            tiled_tiff(&[four_samples_with_a_predictor()]).expect("the TIFF encodes"),
+            "IFD 0 has 4 samples to a pixel of RGB, stored with a predictor, which is not read"
+                .to_owned(),
+            CONVERT,
+            "vips extract_band in.tif extract_band.v 0 --n 3 && \
+            vips tiffsave extract_band.v out.tif --tile --pyramid",
+        ),
+    ];
+    refused.extend(
+        layouts_outside_the_matrix().map(|(image, layout, words, commands)| {
+            (
+                tiled_tiff(&[image]).expect("the TIFF encodes"),
+                format!("IFD 0 {layout}, where 8-bit and 16-bit gray and RGB are served"),
+                words,
+                commands,
+            )
+        }),
+    );
+    for (file, what, words, commands) in refused {
+        assert_eq!(
+            refusal(file).map(|err| err.to_string()),
+            Ok(format!(
+                "unsupported master: {what} \u{2014} {words}{commands}"
+            ))
+        );
+    }
 }
 
 /// Open the TIFF file of `images`.

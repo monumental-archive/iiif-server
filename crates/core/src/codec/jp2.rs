@@ -7,9 +7,12 @@
 
 use core::{fmt, num::NonZeroU32};
 
-use j2k::{CpuDecodeParallelism, J2kDecoder, J2kScratchPool, PixelFormat, Rect};
+use j2k::{
+    CodecError as _, CpuDecodeParallelism, J2kDecoder, J2kError, J2kScratchPool, J2kView,
+    PixelFormat, Rect,
+};
 
-use super::{CodecError, Ladder, Master};
+use super::{CodecError, Ladder, Master, outside_the_matrix};
 use crate::{
     eval::CropRect,
     image::{Layout, Raster, pixel_count},
@@ -37,12 +40,15 @@ pub struct Jp2Master {
     /// The whole compressed codestream. The `Debug` impl below skips it
     /// deliberately — it is megabytes.
     bytes: Vec<u8>,
-    /// The codestream's resolution levels, each numbered by how many times
-    /// it halves the full image.
+    /// The resolution levels requests are served from, each numbered by how
+    /// many times it halves the full image: the codestream's, or the full
+    /// image alone for a master with a palette.
     ladder: Ladder,
     /// The decoder's output format, and the raster layout it fills: gray
-    /// for a single-component codestream, RGB for a three-component one.
+    /// for a file of one channel, RGB for one of three.
     output: (PixelFormat, Layout),
+    /// Whether its colours are a palette's.
+    has_palette: bool,
     /// Tile dimensions, or [`DEFAULT_TILE`] squared when untiled.
     tile: (u32, u32),
     /// How far one decode may spread over the cores; follows live pool
@@ -56,6 +62,7 @@ impl fmt::Debug for Jp2Master {
         f.debug_struct("Jp2Master")
             .field("ladder", &self.ladder)
             .field("output", &self.output)
+            .field("has_palette", &self.has_palette)
             .field("tile", &self.tile)
             .field("parallelism", &self.parallelism)
             .finish_non_exhaustive()
@@ -68,24 +75,48 @@ impl Jp2Master {
     /// # Errors
     ///
     /// [`CodecError::Corrupt`] when the stream does not parse;
-    /// [`CodecError::Unsupported`] for component layouts outside the
-    /// current matrix.
+    /// [`CodecError::Unsupported`] for a file outside the matrix: neither
+    /// gray nor RGB, or of a kind the decoder does not read.
     #[inline]
     pub fn new(bytes: Vec<u8>) -> Result<Self, CodecError> {
-        let decoder = J2kDecoder::new(&bytes)
-            .map_err(|err| CodecError::Corrupt(format!("JP2 parse: {err}")))?;
-        let info = decoder.info();
+        let view = J2kView::parse(&bytes).map_err(|err| refusal(&err, "parse"))?;
+        // A palette's channels are what the component mapping makes of the
+        // codestream's components (ISO/IEC 15444-1, I.5.3.5).
+        let mapped = view
+            .support_info()
+            .and_then(|support| support.file_metadata.as_ref())
+            .filter(|file| file.has_palette)
+            .map(|file| file.component_mappings.len());
+        let mut decoder = J2kDecoder::from_view(view).map_err(|err| refusal(&err, "parse"))?;
+        let info = decoder.info().clone();
         let (width, height) = info.dimensions;
-        let output = match info.components {
+        let channels = mapped.unwrap_or_else(|| info.components.into());
+        let output = match channels {
             1 => (PixelFormat::Gray8, Layout::Gray8),
             3 => (PixelFormat::Rgb8, Layout::Rgb8),
-            components => {
-                return Err(CodecError::Unsupported(format!(
-                    "{components}-component JP2 is not yet in the supported matrix"
+            _ => {
+                return Err(outside_the_matrix(format_args!(
+                    "a JP2 of {channels} channels, not gray or RGB"
                 )));
             }
         };
-        let ladder = ladder_of(width, height, info.resolution_levels);
+        // The channels may be another colour's than their number says.
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            w: width,
+            h: height,
+        };
+        decoder
+            .region_decode_plan(output.0, whole, 0)
+            .map_err(|err| refusal(&err, "plan"))?;
+        let ladder = if mapped.is_some() {
+            // A reduced level averages the palette's indices, which are not
+            // colours.
+            Ladder::new(width, height, [])
+        } else {
+            ladder_of(width, height, info.resolution_levels)
+        };
         let tile = info
             .tile_layout
             .as_ref()
@@ -96,9 +127,20 @@ impl Jp2Master {
             bytes,
             ladder,
             output,
+            has_palette: mapped.is_some(),
             tile,
             parallelism: CpuDecodeParallelism::Serial,
         })
+    }
+}
+
+/// Why the decoder does not open a file, at this `step`: it is of a kind that
+/// is not read, or it is malformed.
+fn refusal(err: &J2kError, step: &str) -> CodecError {
+    if err.is_unsupported() {
+        outside_the_matrix(format_args!("a JP2 that is not read: {err}"))
+    } else {
+        CodecError::Corrupt(format!("JP2 {step}: {err}"))
     }
 }
 
@@ -143,16 +185,19 @@ impl Master for Jp2Master {
 
     #[inline]
     fn advisories(&self) -> Vec<String> {
-        let mut notes = Vec::new();
         let (width, height) = self.dimensions();
-        if self.ladder.reduced.is_empty() && pixel_count(width, height) > 4_000_000 {
-            notes.push(
-                "large JP2 with a single resolution level: zoomed-out requests decode the \
-                full image. Re-encode with resolution levels, e.g.: opj_compress -n 6"
-                    .to_owned(),
-            );
+        if !self.ladder.reduced.is_empty() || pixel_count(width, height) <= 4_000_000 {
+            return Vec::new();
         }
-        notes
+        let advice = if self.has_palette {
+            // More resolution levels would be no use to it.
+            "large JP2 with a palette: zoomed-out requests decode the full image. Convert \
+            with: vips tiffsave in.jp2 out.tif --tile --pyramid"
+        } else {
+            "large JP2 with a single resolution level: zoomed-out requests decode the \
+            full image. Re-encode with resolution levels, e.g.: opj_compress -n 6"
+        };
+        vec![advice.to_owned()]
     }
 
     #[inline]
