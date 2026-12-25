@@ -221,19 +221,19 @@ fn a_palette_master_is_served_as_openjpeg_decodes_it() {
     assert_eq!(difference(&ours, &golden).map(|(_, max)| max), Some(0));
 }
 
-/// The largest difference of a sample between the answer to a region and
+/// The mean and the largest difference of a sample between the answer to a region and
 /// size, `asked`, of the fixture `name` and the golden decode `golden`.
 ///
 /// # Errors
 ///
 /// The answer or the golden cannot be read, or they are not of one size.
-fn peak_difference(name: &str, asked: &str, golden: &str) -> Result<Option<u8>, Box<dyn Error>> {
+fn compared(name: &str, asked: &str, golden: &str) -> Result<(f64, u8), Box<dyn Error>> {
     let ([width, height], ours) = answered(name, asked)?;
     let (header, samples) = read_ppm(golden)?;
     if header != ["P6", &width.to_string(), &height.to_string(), "255"] {
         return Err(format!("{width} by {height} is served, not {header:?}").into());
     }
-    Ok(difference(&ours, &samples).map(|(_, max)| max))
+    Ok(difference(&ours, &samples).ok_or("an empty answer")?)
 }
 
 #[test]
@@ -242,8 +242,8 @@ fn a_master_subsampled_throughout_is_served_at_its_own_size() {
         ("full/max", "jp2_openjpeg_half_sampled.ppm"),
         ("full/64,48", "jp2_openjpeg_half_sampled_r1.ppm"),
     ] {
-        let peak = peak_difference("jp2_half_sampled.jp2", asked, golden).expect("one size");
-        assert_eq!(peak, Some(0), "{asked}");
+        let (_, max) = compared("jp2_half_sampled.jp2", asked, golden).expect("one size");
+        assert_eq!(max, 0, "{asked}");
     }
 }
 
@@ -254,8 +254,8 @@ fn a_master_off_the_grids_origin_is_served_as_openjpeg_decodes_it() {
         ("full/max", "jp2_openjpeg_corner_1_1.ppm"),
         ("full/127,95", "jp2_openjpeg_corner_1_1_r1.ppm"),
     ] {
-        let peak = peak_difference("jp2_corner_1_1.jp2", asked, golden).expect("one size");
-        assert_eq!(peak, Some(0), "{asked}");
+        let (_, max) = compared("jp2_corner_1_1.jp2", asked, golden).expect("one size");
+        assert_eq!(max, 0, "{asked}");
     }
 }
 
@@ -265,8 +265,8 @@ fn a_corner_that_leaves_the_levels_their_sizes_moves_nothing() {
         ("full/max", "jp2_openjpeg_corner_5_7.ppm"),
         ("full/128,96", "jp2_openjpeg_corner_5_7_r1.ppm"),
     ] {
-        let peak = peak_difference("jp2_corner_5_7.jp2", asked, golden).expect("one size");
-        assert_eq!(peak, Some(0), "{asked}");
+        let (_, max) = compared("jp2_corner_5_7.jp2", asked, golden).expect("one size");
+        assert_eq!(max, 0, "{asked}");
     }
 }
 
@@ -285,6 +285,26 @@ fn a_column_with_no_pixel_at_half_size_is_served_the_first() {
         answered("jp2_corner_1_1.jp2", "0,0,1,191/1,95").expect("the column is served");
     assert_eq!(size, [1, 95]);
     assert_eq!(column, first);
+}
+
+#[test]
+fn a_subsampled_master_whose_corner_is_on_a_sample_is_served_at_every_level() {
+    // The decoders turn Y'CbCr to RGB each in its own arithmetic. They
+    // differ by as much on the same picture with its corner at 0,0.
+    for (asked, golden, max_peak) in [
+        ("full/max", "jp2_openjpeg_subsampled_corner_8_8.ppm", 1),
+        (
+            "full/128,96",
+            "jp2_openjpeg_subsampled_corner_8_8_r1.ppm",
+            6,
+        ),
+        ("full/64,48", "jp2_openjpeg_subsampled_corner_8_8_r2.ppm", 1),
+    ] {
+        let (mean, max) =
+            compared("jp2_subsampled_corner_8_8.jp2", asked, golden).expect("one size");
+        assert!(mean <= 0.5_f64, "{asked}: mean error {mean}");
+        assert!(max <= max_peak, "{asked}: max error {max}");
+    }
 }
 
 #[test]

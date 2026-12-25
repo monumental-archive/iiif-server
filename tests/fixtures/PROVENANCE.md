@@ -316,10 +316,11 @@ OpenJPEG's decode of each, `jp2_openjpeg_*` of the same name. Read by
 
 JPEG 2000 masters that do not lie at the reference grid's origin, or are
 sampled at every second point of it, and OpenJPEG's decodes of them,
-`jp2_openjpeg_*` of the same name and `*_r1.ppm` at half size. Read by
+`jp2_openjpeg_*` of the same name, `*_r1.ppm` at half size and `*_r2.ppm` at a
+quarter. Read by
 `crates/core/tests/jp2_vs_openjpeg.rs`.
 
-- **Source:** crops of `rgb_plain.png`. For `jp2_subsampled_corner_1_1.jp2` one
+- **Source:** crops of `rgb_plain.png`. For the two `jp2_subsampled_*` one
   of them is written as Y′CbCr, its chroma halved on both sides, by:
 
   ```python
@@ -346,9 +347,9 @@ sampled at every second point of it, and OpenJPEG's decodes of them,
   second run wrote the same bytes.
 
 - **Commands:** `yuv.py` is the script above. `-s` samples every component
-  alike, and `-d` is the image's corner on the grid. There is no golden for the
-  last master, which is refused: OpenJPEG gives its first row and part of its
-  first column the wrong colour too.
+  alike, and `-d` is the image's corner on the grid. There is no golden for
+  `jp2_subsampled_corner_1_1.jp2`, which is refused: OpenJPEG gives its first
+  row and part of its first column the wrong colour too.
 
   ```bash
   vips crop rgb_plain.png $tmp/small.v 200 100 128 96
@@ -364,13 +365,18 @@ sampled at every second point of it, and OpenJPEG's decodes of them,
   opj_compress -i $tmp/even.ppm -o jp2_corner_5_7.jp2 -d 5,7 -n 4
 
   python3 yuv.py $tmp/even.ppm $tmp/even.yuv
-  opj_compress -i $tmp/even.yuv -o jp2_subsampled_corner_1_1.jp2 \
-    -F 256,192,3,8,u@1x1:2x2:2x2 -d 1,1 -n 3
+  for corner in 1 8; do
+    opj_compress -i $tmp/even.yuv \
+      -o jp2_subsampled_corner_${corner}_$corner.jp2 \
+      -F 256,192,3,8,u@1x1:2x2:2x2 -d $corner,$corner -n 3
+  done
 
-  for name in half_sampled corner_1_1 corner_5_7; do
+  for name in half_sampled corner_1_1 corner_5_7 subsampled_corner_8_8; do
     opj_decompress -i jp2_$name.jp2 -o jp2_openjpeg_$name.ppm
     opj_decompress -i jp2_$name.jp2 -o jp2_openjpeg_${name}_r1.ppm -r 1
   done
+  opj_decompress -i jp2_subsampled_corner_8_8.jp2 \
+    -o jp2_openjpeg_subsampled_corner_8_8_r2.ppm -r 2
   ```
 
 - **Licence:** this repository's own: the pattern is its own code's
