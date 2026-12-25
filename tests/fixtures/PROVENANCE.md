@@ -312,6 +312,70 @@ OpenJPEG's decode of each, `jp2_openjpeg_*` of the same name. Read by
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
+## `jp2_half_sampled.jp2` and `jp2_*corner_*`
+
+JPEG 2000 masters that do not lie at the reference grid's origin, or are
+sampled at every second point of it, and OpenJPEG's decodes of them,
+`jp2_openjpeg_*` of the same name and `*_r1.ppm` at half size. Read by
+`crates/core/tests/jp2_vs_openjpeg.rs`.
+
+- **Source:** crops of `rgb_plain.png`. For `jp2_subsampled_corner_1_1.jp2` one
+  of them is written as Y′CbCr, its chroma halved on both sides, by:
+
+  ```python
+  import sys
+
+  W, H = 256, 192
+  data = open(sys.argv[1], "rb").read()[-W * H * 3 :]
+  luma, blue, red = bytearray(), bytearray(), bytearray()
+  for y in range(H):
+      for x in range(W):
+          r, g, b = data[(y * W + x) * 3 :][:3]
+          luma.append((299 * r + 587 * g + 114 * b + 500) // 1000)
+          if x % 2 == 0 and y % 2 == 0:
+              cb = (-168736 * r - 331264 * g + 500000 * b + 500000) // 1000000
+              cr = (500000 * r - 418688 * g - 81312 * b + 500000) // 1000000
+              blue.append(min(255, 128 + cb))
+              red.append(min(255, 128 + cr))
+  with open(sys.argv[2], "wb") as f:
+      f.write(luma + blue + red)
+  ```
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`), OpenJPEG 2.5.4
+  (`conda:openjpeg`) and Python 3.15.3, on macOS arm64, on 2026-12-25. A
+  second run wrote the same bytes.
+
+- **Commands:** `yuv.py` is the script above. `-s` samples every component
+  alike, and `-d` is the image's corner on the grid. There is no golden for the
+  last master, which is refused: OpenJPEG gives its first row and part of its
+  first column the wrong colour too.
+
+  ```bash
+  vips crop rgb_plain.png $tmp/small.v 200 100 128 96
+  vips ppmsave $tmp/small.v $tmp/small.ppm
+  opj_compress -i $tmp/small.ppm -o jp2_half_sampled.jp2 -s 2,2 -n 3
+
+  vips crop rgb_plain.png $tmp/odd.v 100 60 255 191
+  vips ppmsave $tmp/odd.v $tmp/odd.ppm
+  opj_compress -i $tmp/odd.ppm -o jp2_corner_1_1.jp2 -d 1,1 -n 3
+
+  vips crop rgb_plain.png $tmp/even.v 100 60 256 192
+  vips ppmsave $tmp/even.v $tmp/even.ppm
+  opj_compress -i $tmp/even.ppm -o jp2_corner_5_7.jp2 -d 5,7 -n 4
+
+  python3 yuv.py $tmp/even.ppm $tmp/even.yuv
+  opj_compress -i $tmp/even.yuv -o jp2_subsampled_corner_1_1.jp2 \
+    -F 256,192,3,8,u@1x1:2x2:2x2 -d 1,1 -n 3
+
+  for name in half_sampled corner_1_1 corner_5_7; do
+    opj_decompress -i jp2_$name.jp2 -o jp2_openjpeg_$name.ppm
+    opj_decompress -i jp2_$name.jp2 -o jp2_openjpeg_${name}_r1.ppm -r 1
+  done
+  ```
+
+- **Licence:** this repository's own: the pattern is its own code's
+  output, and the files hold nothing else.
+
 ## `rgb_rotated_*.png`
 
 Expected outputs of the rotation sampler. Read by

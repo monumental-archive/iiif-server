@@ -163,9 +163,20 @@ fn htj2k_recode_then_decode_matches_golden() {
 ///
 /// The fixture is not served, or the answer is not a PNG.
 fn served(name: &str) -> Result<Vec<u8>, Box<dyn Error>> {
-    let answer = serve(name, "full/max/0/default.png")?;
-    let (_, samples) = decode_png(io::Cursor::new(answer))?;
+    let ([_, _], samples) = answered(name, "full/max")?;
     Ok(samples)
+}
+
+/// The answer to a region and size, `asked`, of the fixture `name`: its
+/// width and height, and its samples.
+///
+/// # Errors
+///
+/// The fixture is not served, or the answer is not a PNG.
+fn answered(name: &str, asked: &str) -> Result<([u32; 2], Vec<u8>), Box<dyn Error>> {
+    let answer = serve(name, &format!("{asked}/0/default.png"))?;
+    let (info, samples) = decode_png(io::Cursor::new(answer))?;
+    Ok(([info.width, info.height], samples))
 }
 
 #[test]
@@ -208,4 +219,81 @@ fn a_palette_master_is_served_as_openjpeg_decodes_it() {
     assert_eq!(header, ["P6", "128", "96", "255"]);
     let ours = served("jp2_palette.jp2").expect("the master is served");
     assert_eq!(difference(&ours, &golden).map(|(_, max)| max), Some(0));
+}
+
+/// The largest difference of a sample between the answer to a region and
+/// size, `asked`, of the fixture `name` and the golden decode `golden`.
+///
+/// # Errors
+///
+/// The answer or the golden cannot be read, or they are not of one size.
+fn peak_difference(name: &str, asked: &str, golden: &str) -> Result<Option<u8>, Box<dyn Error>> {
+    let ([width, height], ours) = answered(name, asked)?;
+    let (header, samples) = read_ppm(golden)?;
+    if header != ["P6", &width.to_string(), &height.to_string(), "255"] {
+        return Err(format!("{width} by {height} is served, not {header:?}").into());
+    }
+    Ok(difference(&ours, &samples).map(|(_, max)| max))
+}
+
+#[test]
+fn a_master_subsampled_throughout_is_served_at_its_own_size() {
+    for (asked, golden) in [
+        ("full/max", "jp2_openjpeg_half_sampled.ppm"),
+        ("full/64,48", "jp2_openjpeg_half_sampled_r1.ppm"),
+    ] {
+        let peak = peak_difference("jp2_half_sampled.jp2", asked, golden).expect("one size");
+        assert_eq!(peak, Some(0), "{asked}");
+    }
+}
+
+#[test]
+fn a_master_off_the_grids_origin_is_served_as_openjpeg_decodes_it() {
+    // The half level is a pixel short of the size halved and rounded up.
+    for (asked, golden) in [
+        ("full/max", "jp2_openjpeg_corner_1_1.ppm"),
+        ("full/127,95", "jp2_openjpeg_corner_1_1_r1.ppm"),
+    ] {
+        let peak = peak_difference("jp2_corner_1_1.jp2", asked, golden).expect("one size");
+        assert_eq!(peak, Some(0), "{asked}");
+    }
+}
+
+#[test]
+fn a_corner_that_leaves_the_levels_their_sizes_moves_nothing() {
+    for (asked, golden) in [
+        ("full/max", "jp2_openjpeg_corner_5_7.ppm"),
+        ("full/128,96", "jp2_openjpeg_corner_5_7_r1.ppm"),
+    ] {
+        let peak = peak_difference("jp2_corner_5_7.jp2", asked, golden).expect("one size");
+        assert_eq!(peak, Some(0), "{asked}");
+    }
+}
+
+#[test]
+fn a_column_with_no_pixel_at_half_size_is_served_the_first() {
+    // The first column is before the half level's first, as its grid lies.
+    let (header, golden) = read_ppm("jp2_openjpeg_corner_1_1_r1.ppm").expect("the golden is a PPM");
+    assert_eq!(header, ["P6", "127", "95", "255"]);
+    let first: Vec<u8> = golden
+        .chunks(127 * 3)
+        .filter_map(|row| row.first_chunk::<3>())
+        .flatten()
+        .copied()
+        .collect();
+    let (size, column) =
+        answered("jp2_corner_1_1.jp2", "0,0,1,191/1,95").expect("the column is served");
+    assert_eq!(size, [1, 95]);
+    assert_eq!(column, first);
+}
+
+#[test]
+fn a_subsampled_master_off_the_grids_origin_is_refused() {
+    let refusal = served("jp2_subsampled_corner_1_1.jp2").expect_err("the master is refused");
+    assert_eq!(
+        refusal.to_string(),
+        "unsupported master: a JP2 whose first pixels come before a subsampled component's \
+        first sample \u{2014} make it 8-bit gray or sRGB first, then convert with: vips \
+        tiffsave in out.tif --tile --pyramid"
+    );
 }

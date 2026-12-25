@@ -281,6 +281,84 @@ fn a_level_of_no_whole_fraction_is_mapped_by_its_sizes() {
     );
 }
 
+/// The region of the half level of an image 255 × 191, its first pixel at
+/// `origin`, that each region of the image touches.
+#[track_caller]
+fn assert_halved(origin: (u32, u32), regions: &[(Area, Area)]) {
+    let ladder = Ladder::on_grid(origin, (255, 191), [nonzero(2)]);
+    let level = ladder.level(1).expect("the half level is there");
+    let crop = |[x, y, width, height]: Area| CropRect {
+        x,
+        y,
+        width,
+        height,
+    };
+    for &(region, mapped) in regions {
+        assert_eq!(
+            level.region(ladder.origin, crop(region)),
+            crop(mapped),
+            "{region:?} from {origin:?}"
+        );
+    }
+}
+
+#[test]
+fn a_region_is_mapped_from_where_the_image_lies() {
+    // Columns 1 to 255 of the grid: the half level's are 1 to 127, and
+    // column 1 is under none of them.
+    assert_halved(
+        (1, 1),
+        &[
+            ([0, 0, 255, 191], [0, 0, 127, 95]),
+            // The first pixel, alone and with its neighbour, then those two.
+            ([0, 0, 1, 1], [0, 0, 1, 1]),
+            ([0, 0, 2, 2], [0, 0, 1, 1]),
+            ([1, 1, 1, 1], [0, 0, 1, 1]),
+            ([1, 1, 3, 3], [0, 0, 2, 2]),
+            // The last pixel, alone and with its neighbour.
+            ([254, 190, 1, 1], [126, 94, 1, 1]),
+            ([253, 189, 2, 2], [126, 94, 1, 1]),
+        ],
+    );
+    // An even origin moves every pixel of the level by its half.
+    assert_halved(
+        (2, 4),
+        &[
+            ([0, 0, 255, 191], [0, 0, 128, 96]),
+            ([0, 0, 1, 1], [0, 0, 1, 1]),
+            ([254, 190, 1, 1], [127, 95, 1, 1]),
+        ],
+    );
+}
+
+#[test]
+fn an_origin_of_zero_is_the_ladder_of_the_size_alone() {
+    let factors = [2, 4, 8].map(nonzero);
+    let ladder = Ladder::new(255, 191, factors);
+    assert_eq!(ladder, Ladder::on_grid((0, 0), (255, 191), factors));
+    let sizes: Vec<_> = ladder
+        .reduced
+        .iter()
+        .map(|level| (level.width, level.height, level.factor()))
+        .collect();
+    assert_eq!(
+        sizes,
+        [
+            (128, 96, Some(nonzero(2))),
+            (64, 48, Some(nonzero(4))),
+            (32, 24, Some(nonzero(8)))
+        ]
+    );
+    assert_halved(
+        (0, 0),
+        &[
+            ([0, 0, 1, 1], [0, 0, 1, 1]),
+            ([1, 1, 2, 2], [0, 0, 2, 2]),
+            ([254, 190, 1, 1], [127, 95, 1, 1]),
+        ],
+    );
+}
+
 #[test]
 fn a_factor_two_levels_share_is_described_once() {
     // A hundred by three is 34 rounded up and 33 rounded down; 99 is no
