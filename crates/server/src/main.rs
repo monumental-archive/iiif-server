@@ -32,7 +32,6 @@ use iiif_server::{
 use iiif_sources::LocalRoot;
 use tokio::{
     net::TcpListener,
-    runtime,
     signal::{
         ctrl_c,
         unix::{SignalKind, signal},
@@ -118,7 +117,7 @@ fn main() -> ExitCode {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
-    let runtime = match runtime::Runtime::new() {
+    let runtime = match config.pool.runtime() {
         Ok(runtime) => runtime,
         Err(err) => {
             error!("runtime startup failed: {err}");
@@ -158,15 +157,14 @@ async fn serve(config: Config) -> Result<(), String> {
                 .map_err(|err| format!("source root {}: {err}", config.root))?,
         )
     };
-    let admission = Arc::new(Semaphore::new(config.admitted()));
+    let admission = Arc::new(Semaphore::new(config.pool.admitted()));
     let app = Arc::new(App {
         root,
         limits: Limits::new(config.max_width, config.max_height, config.max_area),
         public_base: config.public_base,
         admission,
-        decode_permits: Arc::new(Semaphore::new(config.workers)),
-        workers: config.workers,
-        queue_depth: config.queue_depth,
+        decode_permits: Arc::new(Semaphore::new(config.pool.workers())),
+        pool: config.pool,
         metrics: Arc::new(Metrics::default()),
     });
     let listener = TcpListener::bind(config.bind)
@@ -174,7 +172,10 @@ async fn serve(config: Config) -> Result<(), String> {
         .map_err(|err| format!("bind {}: {err}", config.bind))?;
     info!(
         "serving {} on http://{} ({} workers, queue {})",
-        config.root, config.bind, config.workers, config.queue_depth
+        config.root,
+        config.bind,
+        config.pool.workers(),
+        config.pool.queue_depth()
     );
 
     // Shutdown plumbing. `shutdown` fans the stop request out to every live

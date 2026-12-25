@@ -28,7 +28,7 @@ use tiff::tags::{PhotometricInterpretation, PlanarConfiguration};
 use crate::{
     pattern::{assert_every_pixel, expected_pixel, pixel_at},
     png_image::decode_png,
-    serving::{LIMITS, fixture, serve},
+    serving::{fixture, limits, serve},
     tiled_tiff::{TiledImage, tiled_tiff},
 };
 
@@ -187,7 +187,8 @@ fn a_tile_shorter_than_its_layout_is_refused() {
     .expect("the TIFF encodes");
     let mut master = open_master(io::Cursor::new(file)).expect("the master opens");
     let request = ImageRequest::parse("full/max/0/default.png").expect("the request parses");
-    let plan = evaluate(&request, 16, 16, LIMITS).expect("the request evaluates");
+    let plan = evaluate(&request, 16, 16, limits().expect("no limit is zero"))
+        .expect("the request evaluates");
     let refusal =
         pipeline::execute(master.as_mut(), &plan).expect_err("a short tile must be refused");
     assert_eq!(refusal.to_string(), "corrupt master: short tile data");

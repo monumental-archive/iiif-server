@@ -40,7 +40,7 @@ use zune_jpeg::JpegDecoder;
 use crate::{
     pattern::{assert_every_pixel, expected_pixel, pixel_at},
     png_image::decode_png,
-    serving::{LIMITS, fixture, serve},
+    serving::{fixture, limits, serve},
     tiled_tiff::{TiledImage, tiled_tiff},
 };
 
@@ -105,7 +105,7 @@ fn info_json_derives_from_actual_pyramid() {
     let info = Info::new(
         "https://example.org/iiif/3/rgb_pyramid.tif".to_owned(),
         &description,
-        LIMITS,
+        limits().expect("no limit is zero"),
     );
     let document: Value = serde_json::from_str(&info.to_json()).expect("info.json is JSON");
     // Sizes ascend, one per level; tiles are the real pyramid's 256px
@@ -174,7 +174,8 @@ fn one_real_tile_decoded_resized_encoded() {
     // and PNG.
     let path = "256,256,256,256/128,/0/default.png";
     let request = ImageRequest::parse(path).expect("the request parses");
-    let plan = evaluate(&request, 1024, 768, LIMITS).expect("the request evaluates");
+    let plan = evaluate(&request, 1024, 768, limits().expect("no limit is zero"))
+        .expect("the request evaluates");
     assert_eq!((plan.out_w, plan.out_h), (128, 128));
 
     let png = serve(MASTER, path).expect("the tile is served");
@@ -272,7 +273,8 @@ fn a_request_reads_the_level_its_scale_needs() {
     for (size, gray) in [(64, 10), (32, 20), (24, 20), (16, 30), (8, 30)] {
         let request = ImageRequest::parse(&format!("full/{size},/0/default.png"))
             .expect("the request parses");
-        let plan = evaluate(&request, 64, 64, LIMITS).expect("the request evaluates");
+        let plan = evaluate(&request, 64, 64, limits().expect("no limit is zero"))
+            .expect("the request evaluates");
         let png = pipeline::execute(&mut tiff, &plan).expect("the image is served");
         let (info, samples) = decode_png(io::Cursor::new(&png)).expect("the answer is a PNG");
         assert_eq!((info.width, info.height), (size, size));

@@ -190,11 +190,12 @@ pub fn evaluate(
     limits: Limits,
 ) -> Result<Plan, EvalError> {
     let crop = resolve_region(request.region, full_w, full_h)?;
-    let (out_w, out_h, upscales) = resolve_size(request.size, crop.width, crop.height, limits)?;
+    let bounds = Bounds::from(limits);
+    let (out_w, out_h, upscales) = resolve_size(request.size, crop.width, crop.height, bounds)?;
     if out_w == 0 || out_h == 0 {
         return Err(EvalError::BelowOnePixel);
     }
-    if out_w > limits.width || out_h > limits.height || pixel_count(out_w, out_h) > limits.area {
+    if out_w > bounds.width || out_h > bounds.height || pixel_count(out_w, out_h) > bounds.area {
         return Err(EvalError::ExceedsLimits);
     }
     Ok(Plan {
@@ -206,7 +207,7 @@ pub fn evaluate(
         quality: request.quality,
         format: request.format,
         upscales,
-        is_largest: (out_w, out_h) == best_fit(crop.width, crop.height, upscales, limits),
+        is_largest: (out_w, out_h) == best_fit(crop.width, crop.height, upscales, bounds),
         full_w,
         full_h,
     })
@@ -290,15 +291,15 @@ fn resolve_size(
     size: Size,
     region_w: u32,
     region_h: u32,
-    limits: Limits,
+    bounds: Bounds,
 ) -> Result<(u32, u32, bool), EvalError> {
     let (out_w, out_h) = match size.kind {
-        SizeKind::Max => best_fit(region_w, region_h, size.upscale, limits),
+        SizeKind::Max => best_fit(region_w, region_h, size.upscale, bounds),
         SizeKind::Confined(width, height) => best_fit(
             region_w,
             region_h,
             size.upscale,
-            narrowed(limits, width, height),
+            bounds.narrowed(width, height),
         ),
         SizeKind::Width(width) => (width, in_proportion(region_h, region_w, width)),
         SizeKind::Height(height) => (in_proportion(region_w, region_h, height), height),
@@ -312,12 +313,35 @@ fn resolve_size(
     Ok((out_w, out_h, upscales))
 }
 
-/// `limits` with neither side past `width` × `height`.
-fn narrowed(limits: Limits, width: u32, height: u32) -> Limits {
-    Limits {
-        width: limits.width.min(width),
-        height: limits.height.min(height),
-        ..limits
+/// What a size stays inside: the deployment's limits, or less of them.
+#[derive(Clone, Copy)]
+struct Bounds {
+    /// The largest width in pixels.
+    width: u32,
+    /// The largest height in pixels.
+    height: u32,
+    /// The largest area in pixels.
+    area: u64,
+}
+
+impl From<Limits> for Bounds {
+    fn from(limits: Limits) -> Self {
+        Self {
+            width: limits.width(),
+            height: limits.height(),
+            area: limits.area(),
+        }
+    }
+}
+
+impl Bounds {
+    /// These bounds with neither side past `width` × `height`.
+    fn narrowed(self, width: u32, height: u32) -> Self {
+        Self {
+            width: self.width.min(width),
+            height: self.height.min(height),
+            ..self
+        }
     }
 }
 
@@ -333,11 +357,11 @@ fn narrowed(limits: Limits, width: u32, height: u32) -> Limits {
               which is rarely whole, and the area bounds each side by a \
               square root."
 )]
-fn best_fit(region_w: u32, region_h: u32, upscale: bool, bounds: Limits) -> (u32, u32) {
+fn best_fit(region_w: u32, region_h: u32, upscale: bool, bounds: Bounds) -> (u32, u32) {
     let within = if upscale {
         bounds
     } else {
-        narrowed(bounds, region_w, region_h)
+        bounds.narrowed(region_w, region_h)
     };
     let area = within.area.to_f64().unwrap_or(f64::MAX);
     let side = |bound: u32, along: u32, other_bound: u32, across: u32| {
@@ -421,14 +445,21 @@ mod tests {
         reason = "a test's panic is its failure signal"
     )]
 
+    use core::num::NonZero;
+
     use super::*;
     use crate::grammar::{Format, ParseError};
 
-    const LIMITS: Limits = Limits {
-        width: 10_000,
-        height: 10_000,
-        area: 100_000_000,
-    };
+    const LIMITS: Limits = limits_of(10_000, 10_000, 100_000_000);
+
+    /// [`Limits`] of literal numbers, none of them zero.
+    const fn limits_of(width: u32, height: u32, area: u64) -> Limits {
+        Limits::new(
+            NonZero::new(width).expect("a width"),
+            NonZero::new(height).expect("a height"),
+            NonZero::new(area).expect("an area"),
+        )
+    }
 
     /// Evaluate a request path against an image `width` × `height`.
     ///
@@ -462,11 +493,7 @@ mod tests {
     #[test]
     fn max_respects_area_limit() {
         // 20k×20k image: maxArea 100M forces scale sqrt(100e6/400e6)=0.5.
-        let limits = Limits {
-            width: 20_000,
-            height: 20_000,
-            area: 100_000_000,
-        };
+        let limits = limits_of(20_000, 20_000, 100_000_000);
         let request = ImageRequest::parse("full/max/0/default.jpg").expect("the request parses");
         let plan = evaluate(&request, 20_000, 20_000, limits).expect("the request evaluates");
         assert_eq!((plan.out_w, plan.out_h), (10_000, 10_000));
@@ -474,11 +501,7 @@ mod tests {
 
     #[test]
     fn max_respects_the_height_limit() {
-        let limits = Limits {
-            width: 10_000,
-            height: 1000,
-            area: 100_000_000,
-        };
+        let limits = limits_of(10_000, 1000, 100_000_000);
         let request = ImageRequest::parse("full/max/0/default.jpg").expect("the request parses");
         let plan = evaluate(&request, 6000, 4000, limits).expect("the request evaluates");
         assert_eq!((plan.out_w, plan.out_h), (1500, 1000));
@@ -486,11 +509,7 @@ mod tests {
 
     #[test]
     fn a_size_at_a_limit_is_served_and_one_past_it_is_refused() {
-        let limits = Limits {
-            width: 100,
-            height: 80,
-            area: 6000,
-        };
+        let limits = limits_of(100, 80, 6000);
         for (size, expected) in [
             ("100,60", Ok((100, 60))),
             ("75,80", Ok((75, 80))),
@@ -755,11 +774,7 @@ mod tests {
                 (100, 33),
             ),
         ] {
-            let limits = Limits {
-                width,
-                height,
-                area,
-            };
+            let limits = limits_of(width, height, area);
             let request = ImageRequest::parse(&format!("full/{size}/0/default.jpg"))
                 .expect("the request parses");
             assert_eq!(
@@ -794,7 +809,7 @@ mod tests {
 
     #[test]
     fn a_best_fit_may_fill_the_whole_area() {
-        let limits = Limits { area: 12, ..LIMITS };
+        let limits = limits_of(10_000, 10_000, 12);
         let request = ImageRequest::parse("full/max/0/default.jpg").expect("the request parses");
         // 4.40 x 2.73: the nearest pixels are the 12 allowed, one side
         // rounded up.
@@ -811,7 +826,7 @@ mod tests {
             ((1000, 1), 10, "max", (10, 1)),
             ((1, 1000), 10, "max", (1, 10)),
         ] {
-            let limits = Limits { area, ..LIMITS };
+            let limits = limits_of(10_000, 10_000, area);
             let request = ImageRequest::parse(&format!("full/{size}/0/default.jpg"))
                 .expect("the request parses");
             assert_eq!(

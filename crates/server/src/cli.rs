@@ -28,6 +28,7 @@ use std::{
     thread,
 };
 
+use hyper::Uri;
 use iiif_core::codec::{Master, open_master};
 use iiif_sources::LocalFile;
 use tokio::{
@@ -36,6 +37,8 @@ use tokio::{
     runtime,
     time::timeout,
 };
+
+use crate::pool::Pool;
 
 /// The `--help` text, also printed beside a flag error.
 pub const USAGE: &str = "usage: iiif-server serve <root> [--bind ADDR] [--max-width N] \
@@ -54,6 +57,20 @@ still declare a HEALTHCHECK.";
 
 /// Where `serve` listens and `healthcheck` asks, unless told otherwise.
 const DEFAULT_ADDRESS: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 6363));
+
+/// The largest output width and height, unless told otherwise.
+#[expect(
+    clippy::expect_used,
+    reason = "evaluated at compile time: a zero here does not build."
+)]
+const DEFAULT_EDGE: NonZero<u32> = NonZero::new(8192).expect("not zero");
+
+/// The largest output area, unless told otherwise: 32 megapixels.
+#[expect(
+    clippy::expect_used,
+    reason = "evaluated at compile time: a zero here does not build."
+)]
+const DEFAULT_AREA: NonZero<u64> = NonZero::new(32 * 1024 * 1024).expect("not zero");
 
 /// How long the self-probe waits for the whole exchange. Deliberately short:
 /// the orchestrator's own healthcheck timeout is the real budget, and a probe
@@ -94,34 +111,59 @@ pub struct Config {
     /// Listen address.
     pub bind: SocketAddr,
     /// Published and enforced maximum output width.
-    pub max_width: u32,
+    pub max_width: NonZero<u32>,
     /// Published and enforced maximum output height.
-    pub max_height: u32,
+    pub max_height: NonZero<u32>,
     /// Published and enforced maximum output area.
-    pub max_area: u64,
-    /// Concurrent decode bound — the size of the decode pool.
-    pub workers: usize,
-    /// Admitted waiters beyond the workers; overflow answers 503.
-    pub queue_depth: usize,
-    /// Scheme+authority for `id`/`@id`, when the `Host` header is wrong
+    pub max_area: NonZero<u64>,
+    /// The decode pool: its workers, and the requests that wait for them.
+    pub pool: Pool,
+    /// What `id`/`@id` start with, when the `Host` header is wrong
     /// (behind a proxy that does not preserve it).
-    pub public_base: Option<String>,
+    pub public_base: Option<PublicBase>,
     /// S3-compatible endpoint URL, for non-AWS object stores.
     pub endpoint: Option<String>,
 }
 
-impl Config {
-    /// How many image requests are admitted at once, decoding or waiting;
-    /// the next one answers 503.
+/// The address clients reach this server at: `http://` or `https://`, a
+/// host, and the path prefix of a proxy that serves it under one.
+///
+/// It has no slash at its end, so a path that starts with one follows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicBase(String);
+
+impl PublicBase {
+    /// The address `text` gives, less the slashes at its end.
+    ///
+    /// # Errors
+    ///
+    /// `text` is not such an address; the message names the flag.
+    #[inline]
+    pub fn new(text: &str) -> Result<Self, String> {
+        let uri: Uri = parse_value("--public-base", text)?;
+        // The parser refuses such a letter in a host, and lets a path have it.
+        if !uri.path().is_ascii() {
+            return Err("--public-base: invalid uri character".to_owned());
+        }
+        let Some(scheme @ ("http" | "https")) = uri.scheme_str() else {
+            return Err("--public-base needs http:// or https://".to_owned());
+        };
+        // A port alone, as in `http://:80`, is an authority with no host.
+        let Some(authority) = uri.authority().filter(|given| !given.host().is_empty()) else {
+            return Err("--public-base needs a host".to_owned());
+        };
+        if uri.query().is_some() {
+            return Err("--public-base takes no query".to_owned());
+        }
+        let prefix = uri.path().trim_end_matches('/');
+        Ok(Self(format!("{scheme}://{authority}{prefix}")))
+    }
+
+    /// The address as text.
     #[must_use]
     #[inline]
-    #[expect(
-        clippy::arithmetic_side_effects,
-        reason = "two counts from the operator's own command line, not \
-                  from a request."
-    )]
-    pub const fn admitted(&self) -> usize {
-        self.workers + self.queue_depth
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -158,40 +200,41 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
 ///
 /// As [`parse_args`].
 fn parse_serve<'args>(mut rest: impl Iterator<Item = &'args str>) -> Result<Config, String> {
-    let mut config = Config {
-        root: rest.next().ok_or(USAGE)?.to_owned(),
-        bind: DEFAULT_ADDRESS,
-        max_width: 8192,
-        max_height: 8192,
-        #[expect(
-            clippy::decimal_literal_representation,
-            reason = "32 megapixels, and the comment says so. `0x0200_0000` \
-                      would hide the one property a reader checks."
-        )]
-        max_area: 33_554_432, // 32 megapixels
-        workers: thread::available_parallelism().map_or(4, NonZero::get),
-        queue_depth: 64,
-        public_base: None,
-        endpoint: None,
-    };
+    let root = rest.next().ok_or(USAGE)?.to_owned();
+    let mut bind = DEFAULT_ADDRESS;
+    let mut max_width = DEFAULT_EDGE;
+    let mut max_height = DEFAULT_EDGE;
+    let mut max_area = DEFAULT_AREA;
+    let mut workers = thread::available_parallelism().map_or(4, NonZero::get);
+    let mut queue_depth = 64;
+    let mut public_base = None;
+    let mut endpoint = None;
     while let Some(flag) = rest.next() {
         let value = rest.next().ok_or_else(|| format!("{flag} needs a value"))?;
         match flag {
-            "--bind" => config.bind = parse_value(flag, value)?,
-            "--max-width" => config.max_width = parse_value(flag, value)?,
-            "--max-height" => config.max_height = parse_value(flag, value)?,
-            "--max-area" => config.max_area = parse_value(flag, value)?,
-            "--workers" => config.workers = parse_value(flag, value)?,
-            "--queue-depth" => config.queue_depth = parse_value(flag, value)?,
-            "--public-base" => config.public_base = Some(value.to_owned()),
-            "--endpoint" => config.endpoint = Some(value.to_owned()),
+            "--bind" => bind = parse_value(flag, value)?,
+            "--max-width" => max_width = parse_value(flag, value)?,
+            "--max-height" => max_height = parse_value(flag, value)?,
+            "--max-area" => max_area = parse_value(flag, value)?,
+            "--workers" => workers = parse_value(flag, value)?,
+            "--queue-depth" => queue_depth = parse_value(flag, value)?,
+            "--public-base" => public_base = Some(PublicBase::new(value)?),
+            "--endpoint" => endpoint = Some(value.to_owned()),
             other => return Err(format!("unknown flag {other}\n{USAGE}")),
         }
     }
-    if config.workers == 0 {
-        return Err("--workers must be at least 1".to_owned());
-    }
-    Ok(config)
+    // The last of a repeated flag holds, so the pool waits for them all.
+    let some_workers = NonZero::new(workers).ok_or("--workers must be at least 1")?;
+    Ok(Config {
+        root,
+        bind,
+        max_width,
+        max_height,
+        max_area,
+        pool: Pool::new(some_workers, queue_depth)?,
+        public_base,
+        endpoint,
+    })
 }
 
 /// Parse the value of `flag`.
@@ -432,6 +475,7 @@ mod tests {
     use iiif_core::{eval::evaluate, grammar::ImageRequest, info::Limits, pipeline::execute};
     use iiif_harness::{output, repository};
     use tempfile::TempDir;
+    use tokio::sync::Semaphore;
 
     use super::*;
 
@@ -448,16 +492,26 @@ mod tests {
         parse_args(&owned)
     }
 
+    /// A pool the server can run with.
+    fn pool(workers: usize, queue_depth: usize) -> Pool {
+        Pool::new(NonZero::new(workers).expect("not zero"), queue_depth)
+            .expect("within the ceiling")
+    }
+
+    /// The workers of a server that is not told how many.
+    fn default_workers() -> usize {
+        thread::available_parallelism().map_or(4, NonZero::get)
+    }
+
     /// What `serve root` means when no flag is given.
     fn defaults(root: &str) -> Config {
         Config {
             root: root.to_owned(),
             bind: SocketAddr::from(([127, 0, 0, 1], 6363)),
-            max_width: 8192,
-            max_height: 8192,
-            max_area: 32 * 1024 * 1024,
-            workers: thread::available_parallelism().map_or(4, NonZero::get),
-            queue_depth: 64,
+            max_width: NonZero::new(8192).expect("not zero"),
+            max_height: NonZero::new(8192).expect("not zero"),
+            max_area: NonZero::new(32 * 1024 * 1024).expect("not zero"),
+            pool: pool(default_workers(), 64),
             public_base: None,
             endpoint: None,
         }
@@ -587,42 +641,42 @@ mod tests {
             (
                 ["--max-width", "100"],
                 Config {
-                    max_width: 100,
+                    max_width: NonZero::new(100).expect("not zero"),
                     ..defaults("images")
                 },
             ),
             (
                 ["--max-height", "200"],
                 Config {
-                    max_height: 200,
+                    max_height: NonZero::new(200).expect("not zero"),
                     ..defaults("images")
                 },
             ),
             (
                 ["--max-area", "5000000000"],
                 Config {
-                    max_area: 5_000_000_000,
+                    max_area: NonZero::new(5_000_000_000).expect("not zero"),
                     ..defaults("images")
                 },
             ),
             (
                 ["--workers", "1"],
                 Config {
-                    workers: 1,
+                    pool: pool(1, 64),
                     ..defaults("images")
                 },
             ),
             (
                 ["--queue-depth", "0"],
                 Config {
-                    queue_depth: 0,
+                    pool: pool(default_workers(), 0),
                     ..defaults("images")
                 },
             ),
             (
                 ["--public-base", "https://iiif.example.org"],
                 Config {
-                    public_base: Some("https://iiif.example.org".to_owned()),
+                    public_base: Some(PublicBase("https://iiif.example.org".to_owned())),
                     ..defaults("images")
                 },
             ),
@@ -666,8 +720,8 @@ mod tests {
                 "3",
             ]),
             Ok(Command::Serve(Config {
-                max_width: 100,
-                workers: 3,
+                max_width: NonZero::new(100).expect("not zero"),
+                pool: pool(3, 64),
                 ..defaults("images")
             }))
         );
@@ -716,13 +770,86 @@ mod tests {
     }
 
     #[test]
-    fn the_queue_is_admitted_beyond_the_workers() {
-        let config = Config {
-            workers: 3,
-            queue_depth: 5,
-            ..defaults("images")
-        };
-        assert_eq!(config.admitted(), 8);
+    fn a_pool_past_the_semaphore_ceiling_is_refused() {
+        let past = "--workers and --queue-depth together must be at most 2305843009213693951";
+        for flags in [
+            vec!["--queue-depth", "18446744073709551615"],
+            vec!["--queue-depth", "2305843009213693952"],
+            // Either count fits alone.
+            vec!["--workers", "2", "--queue-depth", "2305843009213693950"],
+            vec!["--queue-depth", "2305843009213693950", "--workers", "2"],
+        ] {
+            assert_eq!(
+                parse(&[&["serve", "images"], flags.as_slice()].concat()),
+                Err(past.to_owned()),
+                "{flags:?}"
+            );
+        }
+        assert_eq!(
+            parse(&[
+                "serve",
+                "images",
+                "--workers",
+                "1",
+                "--queue-depth",
+                "2305843009213693950",
+            ]),
+            Ok(Command::Serve(Config {
+                pool: pool(1, Semaphore::MAX_PERMITS - 1),
+                ..defaults("images")
+            })),
+            "the ceiling itself"
+        );
+    }
+
+    #[test]
+    fn a_limit_of_zero_is_refused() {
+        for flag in ["--max-width", "--max-height", "--max-area"] {
+            assert_eq!(
+                parse(&["serve", "images", flag, "0"]),
+                Err(format!("{flag}: number would be zero for non-zero type"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_public_base_is_an_address() {
+        for (text, address) in [
+            ("https://example.org", "https://example.org"),
+            ("https://example.org/", "https://example.org"),
+            ("https://example.org/images/", "https://example.org/images"),
+            ("http://127.0.0.1:8080//", "http://127.0.0.1:8080"),
+        ] {
+            assert_eq!(
+                PublicBase::new(text),
+                Ok(PublicBase(address.to_owned())),
+                "{text}"
+            );
+        }
+        for (text, refusal) in [
+            ("example.org", "--public-base needs http:// or https://"),
+            ("/images", "--public-base needs http:// or https://"),
+            (
+                "ftp://example.org",
+                "--public-base needs http:// or https://",
+            ),
+            ("http://:80", "--public-base needs a host"),
+            ("https://example.org/a?b=c", "--public-base takes no query"),
+            (
+                "https://example.org/a\u{1}b",
+                "--public-base: invalid uri character",
+            ),
+            (
+                "https://example.org/\u{e9}",
+                "--public-base: invalid uri character",
+            ),
+        ] {
+            assert_eq!(
+                parse(&["serve", "images", "--public-base", text]),
+                Err(refusal.to_owned()),
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -844,8 +971,17 @@ mod tests {
         let (width, height) = small.dimensions();
         let request =
             ImageRequest::parse("full/^2001,2000/0/default.png").expect("a valid request");
-        let plan = evaluate(&request, width, height, Limits::new(2001, 2000, 4_002_000))
-            .expect("the size is within the limits");
+        let plan = evaluate(
+            &request,
+            width,
+            height,
+            Limits::new(
+                NonZero::new(2001).expect("not zero"),
+                NonZero::new(2000).expect("not zero"),
+                NonZero::new(4_002_000).expect("not zero"),
+            ),
+        )
+        .expect("the size is within the limits");
         let large = execute(small.as_mut(), &plan).expect("the fixture is enlarged");
         fs::write(&path, large).expect("the file is written");
         let master = open(&path).expect("the PNG is a master");

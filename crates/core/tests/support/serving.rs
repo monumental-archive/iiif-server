@@ -3,15 +3,18 @@
 
 //! A committed fixture served the way the server serves it.
 
-use core::error::Error;
+use core::{error::Error, num::NonZero};
 use std::{fs::File, io, path::Path};
 
 use iiif_core::{
     codec::open_master, eval::evaluate, grammar::ImageRequest, info::Limits, pipeline,
 };
 
-/// The limits every request here is evaluated under.
-pub(crate) const LIMITS: Limits = Limits::new(8192, 8192, 8192 * 8192);
+/// The limits every request here is evaluated under; none is zero.
+pub(crate) fn limits() -> Option<Limits> {
+    let edge = NonZero::new(8192)?;
+    Some(Limits::new(edge, edge, NonZero::new(8192 * 8192)?))
+}
 
 /// Open a file of `tests/fixtures`.
 ///
@@ -35,6 +38,7 @@ pub(crate) fn fixture(name: &str) -> io::Result<File> {
 pub(crate) fn serve(name: &str, path: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     let mut master = open_master(fixture(name)?)?;
     let (width, height) = master.dimensions();
-    let plan = evaluate(&ImageRequest::parse(path)?, width, height, LIMITS)?;
+    let within = limits().ok_or("a limit is zero")?;
+    let plan = evaluate(&ImageRequest::parse(path)?, width, height, within)?;
     Ok(pipeline::execute(master.as_mut(), &plan)?)
 }

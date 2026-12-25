@@ -6,6 +6,7 @@
 //! pipeline (decode → resize → encode).
 #![no_main]
 
+use core::num::NonZero;
 use std::io;
 
 use iiif_core::codec::open_master;
@@ -19,22 +20,21 @@ use libfuzzer_sys::fuzz_target;
 /// mirrors the server's limits.
 const MAX_PIXELS: u64 = 16_000_000;
 
-/// The crop's width and height bound, and the area it implies.
-const MAX_EDGE: u32 = 512;
-
 fuzz_target!(|data: &[u8]| {
     let Ok(mut master) = open_master(io::Cursor::new(data.to_vec())) else {
         return;
     };
     let (width, height) = master.dimensions();
-    let too_big = u64::from(width)
-        .checked_mul(u64::from(height))
-        .is_none_or(|pixels| pixels > MAX_PIXELS);
-    if width == 0 || height == 0 || too_big {
+    let (Some(full_w), Some(full_h)) = (NonZero::new(width), NonZero::new(height)) else {
+        return;
+    };
+    let area = NonZero::<u64>::from(full_w).saturating_mul(full_h.into());
+    if area.get() > MAX_PIXELS {
         return;
     }
     drop(master.describe());
-    let limits = Limits::new(MAX_EDGE, MAX_EDGE, u64::from(MAX_EDGE).pow(2));
+    // The request asks for 64 pixels at most; the limits need only let it.
+    let limits = Limits::new(full_w, full_h, area);
     let Ok(request) = ImageRequest::parse("full/!64,64/90/gray.png") else {
         return;
     };
