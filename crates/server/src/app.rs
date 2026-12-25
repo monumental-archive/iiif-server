@@ -38,7 +38,11 @@ use iiif_core::{
 use iiif_sources::{LocalFile, LocalRoot, ObjectRoot};
 use tokio::{sync::Semaphore, task};
 
-use crate::metrics::{Family, Metrics};
+use crate::{
+    cli::PublicBase,
+    metrics::{Family, Metrics},
+    pool::Pool,
+};
 
 /// JSON-LD media type with the required profile parameter.
 const LD_JSON: &str = "application/ld+json;profile=\"http://iiif.io/api/image/3/context.json\"";
@@ -75,12 +79,8 @@ struct InfoInputs<'request> {
     version: Version,
     /// The media type it is served as.
     media_type: MediaType,
-    /// The published `maxWidth`.
-    max_width: u32,
-    /// The published `maxHeight`.
-    max_height: u32,
-    /// The published `maxArea`.
-    max_area: u64,
+    /// The published limits.
+    limits: Limits,
     /// The base URI its `id` is built from.
     base: &'request str,
 }
@@ -446,19 +446,17 @@ pub struct App {
     pub root: SourceRoot,
     /// Deployment size limits, published in info.json and enforced.
     pub limits: Limits,
-    /// Public `scheme://authority/prefix` used to build `id` values,
-    /// derived from the request Host header when absent.
-    pub public_base: Option<String>,
-    /// Admission permits = workers + queue depth: a failed try-acquire
+    /// What `id` values start with, derived from the request's `Host`
+    /// header when absent.
+    pub public_base: Option<PublicBase>,
+    /// As many permits as the pool admits requests: a failed try-acquire
     /// means the queue is full → 503 with Retry-After.
     pub admission: Arc<Semaphore>,
     /// Execution permits = workers: bounds concurrent pixel work; waiting
     /// here is bounded because admission already capped the waiters.
     pub decode_permits: Arc<Semaphore>,
-    /// Worker-pool sizing, kept for the queue-depth gauges.
-    pub workers: usize,
-    /// Admission queue length beyond the worker pool.
-    pub queue_depth: usize,
+    /// The size of the decode pool, kept for the gauges.
+    pub pool: Pool,
     /// The frozen metric set (design spec, Observability).
     pub metrics: Arc<Metrics>,
 }
@@ -513,23 +511,17 @@ impl App {
                     .header(CONTENT_TYPE, "text/plain")
                     .body(Full::new(Bytes::from_static(b"ok\n"))),
             ),
-            #[expect(
-                clippy::arithmetic_side_effects,
-                clippy::as_conversions,
-                reason = "`workers + queue_depth` is the admission bound this \
-                          server configured and validated at startup, and the \
-                          gauges widen `usize` to `u64` for the Prometheus \
-                          text format — lossless on every target this ships \
-                          to."
-            )]
             Route::Metrics => {
                 let in_flight = self
-                    .workers
+                    .pool
+                    .workers()
                     .saturating_sub(self.decode_permits.available_permits());
-                let admitted = (self.workers + self.queue_depth)
+                let admitted = self
+                    .pool
+                    .admitted()
                     .saturating_sub(self.admission.available_permits());
                 let queued = admitted.saturating_sub(in_flight);
-                let body = self.metrics.render(in_flight as u64, queued as u64);
+                let body = self.metrics.render(in_flight, queued);
                 built(
                     Response::builder()
                         .status(StatusCode::OK)
@@ -587,9 +579,7 @@ impl App {
             source_version: source.source_version(),
             version,
             media_type,
-            max_width: self.limits.width,
-            max_height: self.limits.height,
-            max_area: self.limits.area,
+            limits: self.limits,
             base: &base,
         }));
         if if_none_match(req).is_some_and(|candidates| validators.named_by(candidates)) {
@@ -701,11 +691,11 @@ impl App {
         )
     }
 
-    /// The scheme+authority the response's `id`/`@id` are built from —
+    /// What the response's `id`/`@id` are built from —
     /// `--public-base` when set, otherwise the request's `Host`.
     fn base_uri<B>(&self, req: &Request<B>) -> String {
         if let Some(base) = &self.public_base {
-            return base.clone();
+            return base.as_str().to_owned();
         }
         let host = req
             .headers()

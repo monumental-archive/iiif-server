@@ -9,6 +9,7 @@
 pub mod app;
 pub mod cli;
 pub mod metrics;
+pub mod pool;
 
 /// Release version, from the crate manifest — the single source. Reported by
 /// `--version` and by the `iiif_build_info` metric.

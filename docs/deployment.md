@@ -98,12 +98,15 @@ machinery — `object_store` owns that swamp). The only other knobs:
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--bind` | `127.0.0.1:6363` | listen address |
-| `--public-base` | from Host header | scheme+authority used in `id`/`@id` and canonical links |
-| `--max-width/--max-height` | 8192 | published and enforced size limits |
-| `--max-area` | 33554432 (32 MP) | published and enforced area limit |
-| `--workers` | CPU count | concurrent decode bound |
+| `--public-base` | from Host header | `http://` or `https://`, a host and an optional path prefix: what `id`/`@id` and canonical links start with |
+| `--max-width/--max-height` | 8192 | published and enforced size limits, at least 1 |
+| `--max-area` | 33554432 (32 MP) | published and enforced area limit, at least 1 |
+| `--workers` | CPU count | concurrent decode bound, at least 1; each has a thread |
 | `--queue-depth` | 64 | admitted waiters beyond the workers; overflow → 503 + Retry-After |
 | `--endpoint` | — | S3-compatible endpoint URL |
+
+A value the server cannot run with is refused at start, by a message that
+names its flag.
 
 Endpoints: `/iiif/3/…` (Image API 3.0), `/iiif/2/…` (Image API 2.1),
 `/healthz`, `/metrics` (Prometheus text).

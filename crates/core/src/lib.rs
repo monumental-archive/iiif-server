@@ -11,10 +11,14 @@
 //! server's limits; the resulting plan carries the request's canonical path:
 //!
 //! ```
+//! use core::num::NonZero;
+//!
 //! use iiif_core::{eval::evaluate, grammar::ImageRequest, info::Limits};
 //!
+//! let edge = NonZero::new(8192).ok_or("a limit is not zero")?;
+//! let area = NonZero::new(33_554_432).ok_or("a limit is not zero")?;
 //! let request = ImageRequest::parse("full/300,/0/default.jpg")?;
-//! let plan = evaluate(&request, 6000, 4000, Limits::new(8192, 8192, 33_554_432))?;
+//! let plan = evaluate(&request, 6000, 4000, Limits::new(edge, edge, area))?;
 //! assert_eq!((plan.out_w, plan.out_h), (300, 200));
 //! assert_eq!(plan.canonical_path(), "full/300,200/0/default.jpg");
 //! # Ok::<(), Box<dyn core::error::Error>>(())

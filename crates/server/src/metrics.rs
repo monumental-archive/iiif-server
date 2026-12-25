@@ -113,7 +113,7 @@ impl Metrics {
                   and dropping it is a no-op (`dropping_copy_types`, \
                   measured)."
     )]
-    pub fn render(&self, in_flight: u64, queued: u64) -> String {
+    pub fn render(&self, in_flight: usize, queued: usize) -> String {
         let mut out = String::with_capacity(2048);
         // Build metadata as the conventional info-gauge: identity lives in the
         // labels, the value is always 1.

@@ -8,6 +8,8 @@
 //! limits. Everything else — profile, qualities, formats, features — is a
 //! compile-time fact of the binary, identical for every image.
 
+use core::num::NonZero;
+
 use serde::Serialize;
 
 /// The v3 `@context` URI.
@@ -41,32 +43,49 @@ pub struct TileSet {
 }
 
 /// Deployment-level size limits — the denial-of-service posture. Always
-/// published.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
+/// published. None is zero: a server with such a limit could answer no
+/// image request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Limits {
     /// Maximum output width in pixels.
-    pub width: u32,
+    width: NonZero<u32>,
     /// Maximum output height in pixels.
-    pub height: u32,
+    height: NonZero<u32>,
     /// Maximum output area in pixels (width × height).
-    pub area: u64,
+    area: NonZero<u64>,
 }
 
 impl Limits {
     /// The published ceilings a deployment enforces.
-    ///
-    /// A constructor rather than a struct literal because the type is
-    /// `#[non_exhaustive]`: a future ceiling can be added here without
-    /// breaking every caller, which is the whole point of the attribute.
     #[inline]
     #[must_use]
-    pub const fn new(width: u32, height: u32, area: u64) -> Self {
+    pub const fn new(width: NonZero<u32>, height: NonZero<u32>, area: NonZero<u64>) -> Self {
         Self {
             width,
             height,
             area,
         }
+    }
+
+    /// Maximum output width in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn width(self) -> u32 {
+        self.width.get()
+    }
+
+    /// Maximum output height in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn height(self) -> u32 {
+        self.height.get()
+    }
+
+    /// Maximum output area in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn area(self) -> u64 {
+        self.area.get()
     }
 }
 
@@ -177,9 +196,9 @@ impl Info {
             profile: "level2",
             width: image.width,
             height: image.height,
-            max_width: limits.width,
-            max_height: limits.height,
-            max_area: limits.area,
+            max_width: limits.width(),
+            max_height: limits.height(),
+            max_area: limits.area(),
             sizes: image.sizes.clone(),
             tiles: image.tiles.clone(),
             extra_qualities: EXTRA_QUALITIES,

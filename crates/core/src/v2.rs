@@ -139,9 +139,9 @@ pub fn info_json(id: &str, image: &ImageDescription, limits: Limits) -> String {
                     "formats": FORMATS,
                     "qualities": QUALITIES,
                     "supports": SUPPORTS_BEYOND_LEVEL2,
-                    "maxWidth": limits.width,
-                    "maxHeight": limits.height,
-                    "maxArea": limits.area,
+                    "maxWidth": limits.width(),
+                    "maxHeight": limits.height(),
+                    "maxArea": limits.area(),
                 }
             ]),
         ),
@@ -166,7 +166,7 @@ mod tests {
         reason = "a test's panic is its failure signal"
     )]
 
-    use core::error::Error;
+    use core::{error::Error, num::NonZero};
 
     use serde_json::Value;
 
@@ -176,11 +176,9 @@ mod tests {
         info::{SizeEntry, TileSet},
     };
 
-    const LIMITS: Limits = Limits {
-        width: 4000,
-        height: 4000,
-        area: 16_000_000,
-    };
+    const EDGE: NonZero<u32> = NonZero::new(4000).expect("not zero");
+    const AREA: NonZero<u64> = NonZero::new(16_000_000).expect("not zero");
+    const LIMITS: Limits = Limits::new(EDGE, EDGE, AREA);
 
     /// Parse a request path and evaluate it against an image 1000 × 800.
     ///

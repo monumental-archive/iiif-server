@@ -12,7 +12,7 @@
 extern crate alloc;
 
 use alloc::{collections::BTreeSet, sync::Arc};
-use core::{str, time::Duration};
+use core::{num::NonZero, str, time::Duration};
 use std::{
     fs::{self, File},
     io,
@@ -37,7 +37,9 @@ use iiif_core::{
 use iiif_harness::{output, repository};
 use iiif_server::{
     app::{App, SourceRoot},
+    cli::PublicBase,
     metrics::Metrics,
+    pool::Pool,
 };
 use iiif_sources::LocalRoot;
 use serde_json::{Value, json};
@@ -56,6 +58,20 @@ fn fixture_root() -> io::Result<SourceRoot> {
     Ok(SourceRoot::Local(LocalRoot::new(&root)?))
 }
 
+/// Limits that let an image be `width` wide; `None` where that is zero.
+fn limits(width: u32) -> Option<Limits> {
+    Some(Limits::new(
+        NonZero::new(width)?,
+        NonZero::new(8192)?,
+        NonZero::new(8192 * 8192)?,
+    ))
+}
+
+/// A pool the server can run with; `None` where it could not.
+fn pool(workers: usize, queue_depth: usize) -> Option<Pool> {
+    Pool::new(NonZero::new(workers)?, queue_depth).ok()
+}
+
 /// The application [`app`] shares, for a test that changes a field first.
 ///
 /// # Errors
@@ -64,12 +80,11 @@ fn fixture_root() -> io::Result<SourceRoot> {
 fn unshared_app() -> io::Result<App> {
     Ok(App {
         root: fixture_root()?,
-        limits: Limits::new(8192, 8192, 8192 * 8192),
-        public_base: Some("https://images.example.org".to_owned()),
+        limits: limits(8192).ok_or_else(|| io::Error::other("a limit is zero"))?,
+        public_base: Some(PublicBase::new("https://images.example.org").map_err(io::Error::other)?),
         admission: Arc::new(Semaphore::new(8)),
         decode_permits: Arc::new(Semaphore::new(4)),
-        workers: 4,
-        queue_depth: 4,
+        pool: pool(4, 4).ok_or_else(|| io::Error::other("no such pool"))?,
         metrics: Arc::new(Metrics::default()),
     })
 }
@@ -359,7 +374,7 @@ async fn an_output_past_the_format_ceiling_is_the_clients_error() {
     // JPEG holds 65535 pixels a side. The published limits here allow
     // more, so it is the encoder that refuses, not the evaluation.
     let app = Arc::new(App {
-        limits: Limits::new(100_000, 8192, 8192 * 8192),
+        limits: limits(100_000).expect("no limit is zero"),
         ..unshared_app().expect("the fixture root opens")
     });
     let widest = get(
@@ -383,13 +398,12 @@ async fn an_output_past_the_format_ceiling_is_the_clients_error() {
 async fn saturated_queue_returns_503_with_retry_after() {
     let app = Arc::new(App {
         root: fixture_root().expect("the fixture root opens"),
-        limits: Limits::new(8192, 8192, 8192 * 8192),
+        limits: limits(8192).expect("no limit is zero"),
         public_base: None,
         // Zero admission permits: every image request is over capacity.
         admission: Arc::new(Semaphore::new(0)),
         decode_permits: Arc::new(Semaphore::new(1)),
-        workers: 1,
-        queue_depth: 0,
+        pool: pool(1, 0).expect("one worker"),
         metrics: Arc::new(Metrics::default()),
     });
     let response = get(&app, "/iiif/3/rgb_pyramid.tif/full/max/0/default.jpg")
@@ -605,7 +619,7 @@ async fn each_media_type_of_an_info_json_has_its_own_tag() {
 async fn a_changed_limit_changes_the_tags_it_reaches() {
     let wide = app().expect("the fixture root opens");
     let narrow = Arc::new(App {
-        limits: Limits::new(512, 8192, 8192 * 8192),
+        limits: limits(512).expect("no limit is zero"),
         ..unshared_app().expect("the fixture root opens")
     });
     // The image is 1024 pixels wide.
@@ -626,7 +640,7 @@ async fn a_changed_limit_changes_the_tags_it_reaches() {
 async fn a_changed_public_base_changes_the_info_json_tag() {
     let before = app().expect("the fixture root opens");
     let after = Arc::new(App {
-        public_base: Some("https://moved.example.org".to_owned()),
+        public_base: Some(PublicBase::new("https://moved.example.org").expect("an address")),
         ..unshared_app().expect("the fixture root opens")
     });
     let path = "/iiif/3/rgb_pyramid.tif/info.json";
