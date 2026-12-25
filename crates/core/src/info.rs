@@ -91,7 +91,7 @@ impl Limits {
     }
 
     /// Whether an image `width` × `height` is inside every limit.
-    fn admit(self, width: u32, height: u32) -> bool {
+    pub(crate) fn admit(self, width: u32, height: u32) -> bool {
         width <= self.width()
             && height <= self.height()
             && pixel_count(width, height) <= self.area()
