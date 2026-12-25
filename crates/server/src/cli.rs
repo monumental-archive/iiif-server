@@ -1161,16 +1161,16 @@ mod tests {
     /// [`advice_follows_the_verdict_of_its_master`].
     #[test]
     fn check_accepts_a_sound_plain_master() {
-        for (name, size) in [
-            ("rgb_plain.jpg", "1024×768"),
-            ("rgb_progressive.jpg", "512×384"),
-            ("rgb_plain.png", "512×384"),
+        for (name, width, height) in [
+            ("rgb_plain.jpg", 1024_u32, 768_u32),
+            ("rgb_progressive.jpg", 512_u32, 384_u32),
+            ("rgb_plain.png", 512_u32, 384_u32),
         ] {
             let path = repository("tests/fixtures").join(name);
             assert_eq!(
                 printed(&path),
                 [
-                    format!("{}: OK — {size}, untiled", path.display()),
+                    format!("{}: OK — {width}×{height}, untiled", path.display()),
                     "checked 1 file(s), 0 rejected".to_owned(),
                 ]
             );
