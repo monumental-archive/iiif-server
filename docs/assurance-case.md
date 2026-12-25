@@ -22,8 +22,8 @@ proxy's job, see below). Every byte of the request path — the IIIF
 region/size/rotation/quality/format grammar, the identifier, the v2.1
 translation layer — is attacker-controlled. This is the primary threat and
 receives the most machinery: a typed grammar, property tests over
-round-trips and canonicalization, and three of the four fuzz targets
-(`url_grammar`, `v2_grammar`, `identifier`).
+round-trips and canonicalization, and the fuzz targets `url_grammar`,
+`v2_grammar` and `identifier`.
 
 **Identifier resolution is an escape-target.** An identifier maps to a
 path or object key. Path traversal, absolute-path injection and
@@ -139,14 +139,14 @@ are true.
 | Weakness class | Countermeasure | Evidence |
 | --- | --- | --- |
 | Memory corruption (CWE-119 family) | `unsafe_code = "forbid"` workspace-wide; every decoder is pure Rust including JPEG 2000/HTJ2K | `Cargo.toml`; the dependency doctrine in design-spec.md |
-| Crash, hang or panic on hostile input | Four `cargo-fuzz` targets — `url_grammar`, `v2_grammar`, `identifier`, `master_open` — compile in the gate on every commit (`lint:fuzz-build`, `--locked`) and run under AddressSanitizer on the nightly deep-tests run (`audit:fuzz`) | `fuzz/fuzz_targets/`, `mise.toml`, `ci.yml`, `deep-tests.yml` |
+| Crash, hang or panic on hostile input | The `cargo-fuzz` targets `url_grammar`, `v2_grammar`, `identifier` and `master_open` compile in the gate on every commit (`lint:fuzz-build`, `--locked`) and run under AddressSanitizer on the nightly deep-tests run (`audit:fuzz`) | `fuzz/fuzz_targets/`, `mise.toml`, `ci.yml`, `deep-tests.yml` |
 | Parser differentials between the two API versions | One grammar, one typed request; v2.1 translates rather than re-parses; property tests over round-trip and canonicalization | `grammar.rs`, `v2.rs` |
 | Spec-conformance drift presenting as a security bug | Official IIIF validators (3.0 and 2.1, every level), from a hash-locked project, run in the gate against the server built from every pull request, and on the Monday own-audits run against the published image of the current release (`audit:iiif-validate`); a run passes only when the tests that fail are exactly those listed as broken in the validator itself; they do not run in the publish path | `crates/server/tests/conformance.rs`, `crates/harness/src/validator.rs`, `tools/iiif-validator/uv.lock`, `mise.toml`, `own-audits.yml` |
 | Path traversal / identifier confusion | Dedicated resolution layer with its own fuzz target | `ident.rs`, `fuzz/fuzz_targets/identifier.rs` |
 | Decompression bombs and unbounded work | Published `maxWidth`/`maxHeight`/`maxArea`, bomb guards, bounded decode pool with 503 + `Retry-After` | `info.rs`, `app.rs` |
 | Known-vulnerable dependencies | cargo-deny against the RustSec advisory feed weekly on the Monday dependencies run (`audit:deny`); dependency review on every PR; Renovate for updates; Trivy scans the published image for vulnerabilities, report-only, in the publish path | `deny.toml`, `dependencies.yml`, `dependency-review.yml`, `publish.yml` |
 | Permissive-licence and dependency-substitution risk | cargo-deny licence, bans and sources checks; one committed lockfile for the workspace, the fuzz harness included; gated `--locked` | `deny.toml`, `Cargo.lock` |
-| Undetected code-level defects | clippy at every group including restriction, `-D warnings`, in the gate (`lint:rust`); exceptions carry a written reason — `#[expect]` everywhere, including five reasoned file-level `#![expect]`s for panic and print lints in test and example harnesses, which fail the gate once the lint they excuse stops firing; CodeQL default setup for `rust` and `actions` | `Cargo.toml` lint table, `ci.yml`, CodeQL default setup |
+| Undetected code-level defects | clippy at every group including restriction, `-D warnings`, in the gate (`lint:rust`); the one form of exception is `#[expect]` with a written reason, which fails the gate once the lint it excuses stops firing, and `#[allow]` is itself refused; CodeQL default setup for `rust` and `actions` | `Cargo.toml` lint table, `ci.yml`, CodeQL default setup |
 | Workflow-level attacks (injection, cache poisoning, impostor actions) | zizmor offline at the pedantic persona on every commit (`lint:zizmor`) and online at the auditor persona weekly on the Monday dependencies run (`audit:actions`); every action pinned by SHA | `ci.yml`, `dependencies.yml` |
 | Leaked credentials | gitleaks over the full history in the gate (`lint:gitleaks`), which the pre-push hook also runs, and trivy's secret scanner (`lint:trivy`); no scan runs on staged changes any more | `ci.yml`, `lefthook.yml` |
 | Artifact substitution | org-signer Sigstore attestation, SLSA build provenance, pull-back-and-verify before signing, and a documented consumer verification command | `publish.yml`, `docs/deployment.md` |

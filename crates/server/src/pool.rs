@@ -73,6 +73,12 @@ impl Pool {
         self.workers().saturating_add(self.queue_depth)
     }
 
+    /// The most blocking threads [`Self::runtime`] lets tokio start: one for
+    /// every worker, and those for the work that takes no permit.
+    const fn blocking_threads(self) -> usize {
+        self.workers().saturating_add(UNPERMITTED_THREADS)
+    }
+
     /// The runtime the server runs on, with a blocking thread for every
     /// worker: a decode that holds a permit never waits for one.
     ///
@@ -84,7 +90,7 @@ impl Pool {
     pub fn runtime(self) -> io::Result<runtime::Runtime> {
         runtime::Builder::new_multi_thread()
             .enable_all()
-            .max_blocking_threads(self.workers().saturating_add(UNPERMITTED_THREADS))
+            .max_blocking_threads(self.blocking_threads())
             .build()
     }
 }
@@ -106,15 +112,18 @@ mod tests {
 
     use super::*;
 
-    /// Whether `count` blocking tasks run at once on the runtime of a pool of
-    /// `workers`: each waits until all of them have started.
-    fn run_at_once(workers: usize, count: usize) -> bool {
-        let runtime = NonZero::new(workers)
+    /// A pool of `workers` and no queue.
+    fn unqueued(workers: usize) -> Pool {
+        NonZero::new(workers)
             .ok_or_else(|| "no workers".to_owned())
             .and_then(|some| Pool::new(some, 0))
             .expect("a pool of some workers")
-            .runtime()
-            .expect("the runtime starts");
+    }
+
+    /// Whether `count` blocking tasks run at once on the runtime of a pool of
+    /// `workers`: each waits until all of them have started.
+    fn run_at_once(workers: usize, count: usize) -> bool {
+        let runtime = unqueued(workers).runtime().expect("the runtime starts");
         let barrier = Arc::new(Barrier::new(count));
         let tasks: Vec<_> = iter::repeat_with(|| {
             let shared = Arc::clone(&barrier);
@@ -138,8 +147,11 @@ mod tests {
     }
 
     #[test]
-    fn every_worker_has_a_thread() {
-        assert!(run_at_once(600, 600));
+    fn the_runtime_has_a_thread_for_every_worker_beyond_the_unpermitted() {
+        assert_eq!(
+            [1, 600, Semaphore::MAX_PERMITS].map(|workers| unqueued(workers).blocking_threads()),
+            [513, 1112, Semaphore::MAX_PERMITS + 512]
+        );
     }
 
     #[test]
