@@ -5,7 +5,7 @@
 //! `OpenJPEG`-based incumbent has, validated bit-exact against `OpenJPEG` by
 //! SPIKE 2.
 
-use core::{fmt, iter, num::NonZeroU32};
+use core::{fmt, num::NonZeroU32};
 
 use j2k::{
     CodecError as _, CpuDecodeParallelism, J2kDecoder, J2kError, J2kReferenceGrid, J2kScratchPool,
@@ -18,6 +18,23 @@ use crate::{
     image::{Layout, Raster, pixel_count},
     info::ImageDescription,
 };
+
+/// What converts a master whose components differ in size, which libvips
+/// does not read.
+const THROUGH_A_PPM: &str = "opj_decompress -i in.jp2 -o plain.ppm && vips tiffsave plain.ppm \
+    out.tif --tile --pyramid";
+
+/// Why a master is served from its full size alone, though its codestream
+/// may hold reduced levels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FullSizeOnly {
+    /// Its colours are a palette's. A reduced level averages the palette's
+    /// indices, which are not colours.
+    Palette,
+    /// Its half level has pixels before a component's first sample, which
+    /// the decoder gets wrong.
+    LateSamples,
+}
 
 /// An opened JP2/HTJ2K master.
 ///
@@ -36,14 +53,14 @@ pub struct Jp2Master {
     /// deliberately — it is megabytes.
     bytes: Vec<u8>,
     /// The resolution levels requests are served from, each numbered by how
-    /// many times it halves the full image: the codestream's, or the full
-    /// image alone for a master with a palette.
+    /// many times it halves the full image: the codestream's, as far as the
+    /// decoder reads them right.
     ladder: Ladder,
     /// The decoder's output format, and the raster layout it fills: gray
     /// for a file of one channel, RGB for one of three.
     output: (PixelFormat, Layout),
-    /// Whether its colours are a palette's.
-    has_palette: bool,
+    /// Why it has no reduced level, where the codestream is not the reason.
+    full_size_only: Option<FullSizeOnly>,
     /// How the image's columns and its rows lie on the reference grid.
     sides: (Side, Side),
     /// The width and height of a tile, in the image's pixels.
@@ -59,7 +76,7 @@ impl fmt::Debug for Jp2Master {
         f.debug_struct("Jp2Master")
             .field("ladder", &self.ladder)
             .field("output", &self.output)
-            .field("has_palette", &self.has_palette)
+            .field("full_size_only", &self.full_size_only)
             .field("sides", &self.sides)
             .field("tile", &self.tile)
             .field("parallelism", &self.parallelism)
@@ -74,7 +91,7 @@ impl Jp2Master {
     ///
     /// [`CodecError::Corrupt`] when the stream does not parse;
     /// [`CodecError::Unsupported`] for a file outside the matrix: neither
-    /// gray nor RGB, or of a kind the decoder does not read.
+    /// gray nor RGB, or of a kind the decoder does not read, or reads wrong.
     #[inline]
     pub fn new(bytes: Vec<u8>) -> Result<Self, CodecError> {
         let view = J2kView::parse(&bytes).map_err(|err| refusal(&err, "parse"))?;
@@ -85,12 +102,10 @@ impl Jp2Master {
             .and_then(|support| support.file_metadata.as_ref())
             .filter(|file| file.has_palette)
             .map(|file| file.component_mappings.len());
-        let samplings: Vec<(u8, u8)> = view
-            .support_info()
-            .into_iter()
-            .flat_map(|support| &support.components)
-            .map(|component| (component.x_rsiz, component.y_rsiz))
-            .collect();
+        let samplings: Option<Vec<(u8, u8)>> = view.support_info().map(|support| {
+            let components = support.components.iter();
+            components.map(|each| (each.x_rsiz, each.y_rsiz)).collect()
+        });
         let mut decoder = J2kDecoder::from_view(view).map_err(|err| refusal(&err, "parse"))?;
         let info = decoder.info().clone();
         let grid = decoder.reference_grid();
@@ -109,36 +124,51 @@ impl Jp2Master {
             .region_decode_plan(output.0, Rect::full(grid.image_size), 0)
             .map_err(|err| refusal(&err, "plan"))?;
         let (columns, rows) = sides_of(&grid);
-        let ((left, width), (top, height)) = (columns.samples(), rows.samples());
-        let ladder = if mapped.is_some() {
-            // A reduced level averages the palette's indices, which are not
-            // colours.
-            ladder_of((left, top), (width, height), 1)
-        } else {
-            ladder_of((left, top), (width, height), info.resolution_levels)
-        };
+        // The decoder reads some headers that its inspection does not, and
+        // then nothing says how the components are sampled. At the grid's
+        // origin every component has a sample.
+        if samplings.is_none() && grid.image_origin != (0, 0) {
+            return Err(CodecError::Corrupt(
+                "JP2 parse: a header segment is not as long as it says, so where the \
+                components of an image off its grid's origin lie is not known"
+                    .to_owned(),
+            ));
+        }
         // `j2k` 0.15.0 leaves a component at zero in the pixels before its
         // first sample, which are there when it is subsampled more than
         // another and the image's corner is off its samples: a wrong colour.
-        let starts_late = iter::once(&ladder.base)
-            .chain(&ladder.reduced)
-            .filter_map(LevelInfo::factor)
-            .any(|factor| {
-                samplings.iter().any(|&(across, down)| {
-                    columns.starts_before(across, factor) || rows.starts_before(down, factor)
-                })
-            });
-        if starts_late {
-            return Err(outside_the_matrix(
-                "a JP2 whose first pixels come before a subsampled component's first sample",
-            ));
+        let is_read_right = |factor: NonZeroU32| {
+            samplings.iter().flatten().all(|&(across, down)| {
+                !columns.starts_before(across, factor) && !rows.starts_before(down, factor)
+            })
+        };
+        if !is_read_right(NonZeroU32::MIN) {
+            return Err(CodecError::Unsupported(format!(
+                "a JP2 whose first row or column comes before a subsampled component's first \
+                sample \u{2014} convert with: {THROUGH_A_PPM} (opj_decompress is not exact \
+                along that row and column either)"
+            )));
         }
+        let mut factors = halvings(info.resolution_levels).peekable();
+        let full_size_only = if mapped.is_some() {
+            Some(FullSizeOnly::Palette)
+        } else {
+            factors
+                .peek()
+                .filter(|&&half| !is_read_right(half))
+                .map(|_| FullSizeOnly::LateSamples)
+        };
+        let ((left, width), (top, height)) = (columns.samples(), rows.samples());
+        // A later level may be read right again: the ladder has no gaps.
+        let levels =
+            factors.take_while(|&factor| full_size_only.is_none() && is_read_right(factor));
+        let ladder = Ladder::on_grid((left, top), (width, height), levels);
         let (tile_width, tile_height) = grid.tile_size;
         Ok(Self {
             bytes,
             ladder,
             output,
-            has_palette: mapped.is_some(),
+            full_size_only,
             sides: (columns, rows),
             tile: (
                 Scale::one_to(columns.sampling).up(tile_width),
@@ -159,16 +189,14 @@ fn refusal(err: &J2kError, step: &str) -> CodecError {
     }
 }
 
-/// The ladder of an image of this `size`, its first pixel at `origin`, whose
-/// codestream has so many `resolution_levels`, the full image among them.
+/// The factors of the reduced levels of a codestream with so many
+/// `resolution_levels`, the full image among them.
 ///
 /// Level `k` is the image's grid halved `k` times (ITU-T T.800, B.5). The
 /// codestream may declare 33 levels whatever its size (Table A.15): the last
 /// here is 31, whose factor a `u32` holds.
-fn ladder_of(origin: (u32, u32), size: (u32, u32), resolution_levels: u8) -> Ladder {
-    let halvings = 1..u32::from(resolution_levels).min(32);
-    let factors = halvings.filter_map(|level| NonZeroU32::new(1 << level));
-    Ladder::on_grid(origin, size, factors)
+fn halvings(resolution_levels: u8) -> impl Iterator<Item = NonZeroU32> {
+    (1..u32::from(resolution_levels).min(32)).filter_map(|level| NonZeroU32::new(1 << level))
 }
 
 /// One side of the image area on the reference grid (ITU-T T.800, B.2).
@@ -271,15 +299,22 @@ impl Master for Jp2Master {
         if !self.ladder.reduced.is_empty() || pixel_count(width, height) <= 4_000_000 {
             return Vec::new();
         }
-        let advice = if self.has_palette {
-            // More resolution levels would be no use to it.
-            "large JP2 with a palette: zoomed-out requests decode the full image. Convert \
-            with: vips tiffsave in.jp2 out.tif --tile --pyramid"
-        } else {
-            "large JP2 with a single resolution level: zoomed-out requests decode the \
-            full image. Re-encode with resolution levels, e.g.: opj_compress -n 6"
+        // More resolution levels would be no use to the first two.
+        let advice = match self.full_size_only {
+            Some(FullSizeOnly::Palette) => {
+                "large JP2 with a palette: zoomed-out requests decode the full image. Convert \
+                with: vips tiffsave in.jp2 out.tif --tile --pyramid"
+                    .to_owned()
+            }
+            Some(FullSizeOnly::LateSamples) => format!(
+                "large JP2 whose reduced levels are not read right: zoomed-out requests decode \
+                the full image. Convert with: {THROUGH_A_PPM}"
+            ),
+            None => "large JP2 with a single resolution level: zoomed-out requests decode the \
+                full image. Re-encode with resolution levels, e.g.: opj_compress -n 6"
+                .to_owned(),
         };
-        vec![advice.to_owned()]
+        vec![advice]
     }
 
     #[inline]

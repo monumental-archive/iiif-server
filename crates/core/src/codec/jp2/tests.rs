@@ -9,12 +9,20 @@
     reason = "a test's panic is its failure signal"
 )]
 
+use core::iter;
+
 use super::*;
 use crate::{encode::encode, grammar::Format, image::Picture};
 
 /// The committed JP2 master: 1024×768 RGB in 512 px tiles, at four
 /// resolution levels.
 const PYRAMID: &[u8] = include_bytes!("../../../../../tests/fixtures/rgb_pyramid.jp2");
+
+/// The ladder of an image of this `size`, its first pixel at `origin`, whose
+/// codestream has so many `resolution_levels`, each read right.
+fn ladder_of(origin: (u32, u32), size: (u32, u32), resolution_levels: u8) -> Ladder {
+    Ladder::on_grid(origin, size, halvings(resolution_levels))
+}
 
 /// # Errors
 ///
@@ -394,7 +402,7 @@ fn debug_shows_everything_but_the_bytes() {
         assert_eq!(
             format!("{master:?}"),
             format!(
-                "Jp2Master {{ ladder: {:?}, output: (Rgb8, Rgb8), has_palette: false, \
+                "Jp2Master {{ ladder: {:?}, output: (Rgb8, Rgb8), full_size_only: None, \
                 sides: ({:?}, {:?}), tile: (512, 512), \
                 parallelism: {parallelism}, .. }}",
                 ladder_of((0, 0), (1024, 768), 4),
@@ -426,15 +434,100 @@ fn only_a_large_master_without_a_pyramid_is_advised_to_grow_one() {
 }
 
 #[test]
-fn a_large_master_with_a_palette_is_not_advised_to_grow_levels() {
-    let mut master = Jp2Master::new(PALETTE.to_vec()).expect("the master opens");
-    assert_eq!(master.advisories(), Vec::<String>::new());
-    master.ladder = ladder_of((0, 0), (2001, 2000), 1);
-    assert_eq!(
-        master.advisories(),
-        [
+fn a_large_master_served_from_its_full_size_alone_is_told_why() {
+    for (why, advice) in [
+        (
+            FullSizeOnly::Palette,
             "large JP2 with a palette: zoomed-out requests decode the full image. Convert \
-            with: vips tiffsave in.jp2 out.tif --tile --pyramid"
-        ]
-    );
+            with: vips tiffsave in.jp2 out.tif --tile --pyramid",
+        ),
+        (
+            FullSizeOnly::LateSamples,
+            "large JP2 whose reduced levels are not read right: zoomed-out requests decode \
+            the full image. Convert with: opj_decompress -i in.jp2 -o plain.ppm && vips \
+            tiffsave plain.ppm out.tif --tile --pyramid",
+        ),
+    ] {
+        let mut master = pyramid().expect("the master opens");
+        master.full_size_only = Some(why);
+        for (width, expected) in [(2000, vec![]), (2001, vec![advice.to_owned()])] {
+            master.ladder = ladder_of((0, 0), (width, 2000), 1);
+            assert_eq!(master.advisories(), expected, "{why:?}, {width}\u{d7}2000");
+        }
+    }
+}
+
+/// The 4:2:0 masters whose corners are at 1,1, at 2,2 and at 8,8 of the grid,
+/// each 256 × 192 at three resolution levels.
+const CORNERS: [&[u8]; 3] = [
+    include_bytes!("../../../../../tests/fixtures/jp2_subsampled_corner_1_1.jp2"),
+    include_bytes!("../../../../../tests/fixtures/jp2_subsampled_corner_2_2.jp2"),
+    include_bytes!("../../../../../tests/fixtures/jp2_subsampled_corner_8_8.jp2"),
+];
+
+#[test]
+fn a_ladder_ends_before_the_first_level_read_wrong() {
+    let [_, at_2_2, at_8_8] = CORNERS;
+    for (bytes, origin, levels, why) in [
+        (at_2_2, (2, 2), 1, Some(FullSizeOnly::LateSamples)),
+        (at_8_8, (8, 8), 3, None),
+        // Wrong at half size and right again at a quarter, across and down.
+        (
+            &moved(at_8_8, 6, 0),
+            (6, 0),
+            1,
+            Some(FullSizeOnly::LateSamples),
+        ),
+        (
+            &moved(at_8_8, 0, 6),
+            (0, 6),
+            1,
+            Some(FullSizeOnly::LateSamples),
+        ),
+        // Wrong at a quarter alone.
+        (&moved(at_8_8, 4, 0), (4, 0), 2, None),
+    ] {
+        let master = Jp2Master::new(bytes.to_vec()).expect("full size is read right");
+        assert_eq!(master.ladder, ladder_of(origin, (256, 192), levels));
+        assert_eq!(master.full_size_only, why, "from {origin:?}");
+    }
+}
+
+/// A 256 × 192 master whose corner is at 8,8, its header rewritten to put it
+/// at `left`, `top` (ITU-T T.800, A.5.1).
+fn moved(master: &[u8], left: u32, top: u32) -> Vec<u8> {
+    let area = [left.saturating_add(256), top.saturating_add(192), left, top].map(u32::to_be_bytes);
+    patched(master, &[0xFF, 0x51, 0, 47, 0, 0], area.as_flattened())
+}
+
+#[test]
+fn a_component_that_starts_late_at_full_size_is_refused() {
+    let [at_1_1, _, at_8_8] = CORNERS;
+    let refused = "unsupported master: a JP2 whose first row or column comes before a \
+        subsampled component's first sample \u{2014} convert with: opj_decompress -i in.jp2 \
+        -o plain.ppm && vips tiffsave plain.ppm out.tif --tile --pyramid (opj_decompress is \
+        not exact along that row and column either)";
+    for bytes in [at_1_1, &moved(at_8_8, 1, 0), &moved(at_8_8, 0, 1)] {
+        assert_eq!(opened(bytes.to_vec()), Err(refused.to_owned()));
+    }
+}
+
+#[test]
+fn a_header_that_hides_the_samplings_is_refused_off_the_origin() {
+    // One more than the coding style's length (COD, ITU-T T.800, A.6.1):
+    // the decoder reads the segment by its content, and the inspection that
+    // states the samplings goes by its length.
+    let longer = |bytes: &[u8]| patched(bytes, &[0xFF, 0x52, 0], &[13]);
+    let [_, _, at_8_8] = CORNERS;
+    let refused = "corrupt master: JP2 parse: a header segment is not as long as it says, so \
+        where the components of an image off its grid's origin lie is not known";
+    for (left, top) in [(8, 8), (8, 0), (0, 8)] {
+        assert_eq!(
+            opened(longer(&moved(at_8_8, left, top))),
+            Err(refused.to_owned()),
+            "from {left},{top}"
+        );
+    }
+    let rgb = (PixelFormat::Rgb8, Layout::Rgb8);
+    assert_eq!(opened(longer(&moved(at_8_8, 0, 0))), Ok(rgb));
 }

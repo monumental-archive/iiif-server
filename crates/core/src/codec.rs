@@ -17,7 +17,7 @@ pub mod simple;
 
 use core::{
     error::Error,
-    fmt, iter, mem,
+    fmt, iter,
     num::{NonZeroU32, NonZeroU64},
     ops::{Range, RangeInclusive},
 };
@@ -414,16 +414,17 @@ impl Ladder {
         factors: impl IntoIterator<Item = NonZeroU32>,
     ) -> Self {
         let base = LevelInfo::divided(origin, size, NonZeroU32::MIN);
+        let mut reduced = Vec::new();
         let mut last = base;
-        let reduced = factors
-            .into_iter()
-            .map(|factor| LevelInfo::divided(origin, size, factor))
-            .take_while(|level| {
-                let larger = mem::replace(&mut last, *level);
-                pixel_count(larger.width, larger.height) > 1
-                    && pixel_count(level.width, level.height) > 0
-            })
-            .collect();
+        for factor in factors {
+            let level = LevelInfo::divided(origin, size, factor);
+            let is_last_one_pixel = pixel_count(last.width, last.height) == 1;
+            if is_last_one_pixel || level.width == 0 || level.height == 0 {
+                break;
+            }
+            reduced.push(level);
+            last = level;
+        }
         Self {
             origin,
             base,

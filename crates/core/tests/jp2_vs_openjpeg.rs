@@ -24,6 +24,7 @@ pub mod serving;
 use core::error::Error;
 use std::{fs, io};
 
+use iiif_core::codec::open_master;
 use j2k::{
     Downscale, J2kDecoder, J2kEncodeValidation, J2kScratchPool, J2kToHtj2kOptions, PixelFormat,
     Rect, recode_j2k_to_htj2k_lossless,
@@ -32,7 +33,7 @@ use j2k::{
 use crate::{
     golden::{difference, fixture_path, read_ppm},
     png_image::decode_png,
-    serving::serve,
+    serving::{fixture, serve},
 };
 
 /// # Errors
@@ -288,32 +289,53 @@ fn a_column_with_no_pixel_at_half_size_is_served_the_first() {
 }
 
 #[test]
-fn a_subsampled_master_whose_corner_is_on_a_sample_is_served_at_every_level() {
-    // The decoders turn Y'CbCr to RGB each in its own arithmetic. They
-    // differ by as much on the same picture with its corner at 0,0.
-    for (asked, golden, max_peak) in [
-        ("full/max", "jp2_openjpeg_subsampled_corner_8_8.ppm", 1),
-        (
-            "full/128,96",
-            "jp2_openjpeg_subsampled_corner_8_8_r1.ppm",
-            6,
-        ),
-        ("full/64,48", "jp2_openjpeg_subsampled_corner_8_8_r2.ppm", 1),
+fn a_subsampled_master_is_served_from_the_levels_read_right() {
+    // At 2,2 the chroma's first sample is the image's first pixel at full
+    // size alone, and at 8,8 it is at every level. The decoders turn Y'CbCr
+    // to RGB each in its own arithmetic: they differ by as much on the same
+    // picture with its corner at 0,0.
+    for (master, asked, golden, max_peak) in [
+        ("corner_2_2", "full/max", "corner_2_2", 1),
+        ("corner_8_8", "full/max", "corner_8_8", 1),
+        ("corner_8_8", "full/128,96", "corner_8_8_r1", 6),
+        ("corner_8_8", "full/64,48", "corner_8_8_r2", 1),
     ] {
-        let (mean, max) =
-            compared("jp2_subsampled_corner_8_8.jp2", asked, golden).expect("one size");
-        assert!(mean <= 0.5_f64, "{asked}: mean error {mean}");
-        assert!(max <= max_peak, "{asked}: max error {max}");
+        let (mean, max) = compared(
+            &format!("jp2_subsampled_{master}.jp2"),
+            asked,
+            &format!("jp2_openjpeg_subsampled_{golden}.ppm"),
+        )
+        .expect("one size");
+        assert!(mean <= 0.5_f64, "{golden}: mean error {mean}");
+        assert!(max <= max_peak, "{golden}: max error {max}");
+    }
+    for (master, factors, sizes) in [
+        ("corner_2_2", &[1][..], &[256][..]),
+        ("corner_8_8", &[1, 2, 4], &[64, 128, 256]),
+    ] {
+        let file = fixture(&format!("jp2_subsampled_{master}.jp2")).expect("it is committed");
+        let described = open_master(file).expect("the master opens").describe();
+        let widths: Vec<_> = described.sizes.iter().map(|size| size.width).collect();
+        assert_eq!(widths, sizes, "{master}");
+        let stated: Vec<_> = described
+            .tiles
+            .iter()
+            .map(|tiles| tiles.scale_factors.as_slice())
+            .collect();
+        assert_eq!(stated, [factors], "{master}");
     }
 }
 
 #[test]
-fn a_subsampled_master_off_the_grids_origin_is_refused() {
-    let refusal = served("jp2_subsampled_corner_1_1.jp2").expect_err("the master is refused");
-    assert_eq!(
-        refusal.to_string(),
-        "unsupported master: a JP2 whose first pixels come before a subsampled component's \
-        first sample \u{2014} make it 8-bit gray or sRGB first, then convert with: vips \
-        tiffsave in out.tif --tile --pyramid"
-    );
+fn a_subsampled_master_off_its_samples_is_refused_with_two_commands() {
+    let refusal = served("jp2_subsampled_corner_1_1.jp2")
+        .expect_err("the master is refused")
+        .to_string();
+    assert!(refusal.starts_with("unsupported master: "), "{refusal}");
+    for command in [
+        "opj_decompress -i in.jp2 -o plain.ppm",
+        "vips tiffsave plain.ppm out.tif --tile --pyramid",
+    ] {
+        assert!(refusal.contains(command), "{refusal}");
+    }
 }
