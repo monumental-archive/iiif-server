@@ -586,6 +586,8 @@ struct Tiling {
     tile: (NonZeroU32, NonZeroU32),
     /// What the tiles hold.
     samples: Samples,
+    /// Bytes in one row of a whole tile, as the decoder writes it.
+    row_bytes: usize,
 }
 
 /// An opened pyramidal/tiled TIFF master.
@@ -699,7 +701,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
                 let index = tile_row
                     .saturating_mul(tiles_across)
                     .saturating_add(tile_col);
-                let tile = self.decode_tile(tiling.samples, index)?;
+                let tile = self.decode_tile(tiling, index)?;
                 let out_buf = match &mut out {
                     Some(buf) => buf,
                     None => out.insert(tile.zeroed_like(width, height)?),
@@ -729,36 +731,47 @@ impl<R: Read + Seek> TiffPyramid<R> {
         out.ok_or_else(|| CodecError::Corrupt("empty region decode".to_owned()))
     }
 
-    /// The samples of one chunk of the current level, at eight bits.
+    /// The samples of one chunk of the current level, at eight bits: rows as
+    /// long as a whole tile's, whether or not the image's right edge cuts it.
     ///
     /// # Errors
     ///
     /// [`CodecError::Corrupt`] if the TIFF reader rejects the chunk.
-    fn read_samples(&mut self, index: u32) -> Result<Vec<u8>, CodecError> {
-        eight_bit(self.decoder.read_chunk(index)?)
+    fn read_samples(&mut self, tiling: Tiling, index: u32) -> Result<Vec<u8>, CodecError> {
+        let mut chunk = DecodingResult::U8(Vec::new());
+        // Asked for less than a whole tile's width, tiff 0.11.3 reads row by
+        // row and skips the padding between, and then takes some sound LZW
+        // tiles for cut short (image-rs/image-tiff issue 395).
+        self.decoder
+            .read_chunk_to_buffer(&mut chunk, index, tiling.row_bytes)?;
+        eight_bit(chunk)
     }
 
-    /// Decode one tile of the current level into a raster. The tiff crate
-    /// hands back edge-clipped dimensions for boundary tiles.
+    /// Decode one tile of the current level into a raster: as wide as every
+    /// tile, and as high as what the image has of it.
     ///
     /// # Errors
     ///
     /// [`CodecError::Corrupt`] if the TIFF reader rejects a chunk.
-    fn decode_tile(&mut self, samples: Samples, index: u32) -> Result<Raster, CodecError> {
-        let (width, height) = self.decoder.chunk_data_dimensions(index);
-        let first = self.read_samples(index)?;
-        let (layout, data) = match samples {
+    fn decode_tile(&mut self, tiling: Tiling, index: u32) -> Result<Raster, CodecError> {
+        let (_, height) = self.decoder.chunk_data_dimensions(index);
+        let first = self.read_samples(tiling, index)?;
+        let (layout, data) = match tiling.samples {
             Samples::Gray => (Layout::Gray8, first),
             Samples::Rgb => (Layout::Rgb8, first),
             Samples::YCbCr => (Layout::Rgb8, rgb_from_ycbcr(first)),
             Samples::Planes(apart) => {
                 let green = index.saturating_add(apart);
                 let blue = green.saturating_add(apart);
-                let planes = [first, self.read_samples(green)?, self.read_samples(blue)?];
+                let planes = [
+                    first,
+                    self.read_samples(tiling, green)?,
+                    self.read_samples(tiling, blue)?,
+                ];
                 (Layout::Rgb8, interleaved(planes))
             }
         };
-        Ok(Raster::new(width, height, layout, data)?)
+        Ok(Raster::new(tiling.tile.0.get(), height, layout, data)?)
     }
 }
 
@@ -1001,7 +1014,17 @@ where
             "is compressed with {compression:?}, which is not read"
         )));
     }
-    Ok(Tiling { tile, samples })
+    // A tile of one plane is laid out as gray is.
+    let layout = match samples {
+        Samples::Gray | Samples::Planes(_) => Layout::Gray8,
+        Samples::Rgb | Samples::YCbCr => Layout::Rgb8,
+    };
+    let sample_bytes = usize::from(stored.bits.div_ceil(8));
+    Ok(Tiling {
+        tile,
+        samples,
+        row_bytes: layout.run_len(tile.0.get()).saturating_mul(sample_bytes),
+    })
 }
 
 /// Whether the tiff crate decompresses 8-bit and 16-bit samples stored so,
@@ -1101,9 +1124,9 @@ fn eight_bit(chunk: DecodingResult) -> Result<Vec<u8>, CodecError> {
     Ok(samples)
 }
 
-/// One tile's red, green and blue planes as pixels, as many as red has: the
-/// tiff crate clips the first plane at the image's bottom edge, and leaves
-/// the others their padding.
+/// One tile's red, green and blue planes as pixels, as many as the shortest
+/// has: at the image's bottom edge the tiff crate clips some planes and
+/// leaves others their padding.
 fn interleaved([reds, greens, blues]: [Vec<u8>; 3]) -> Vec<u8> {
     let pixels: Vec<_> = reds
         .into_iter()

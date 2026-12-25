@@ -22,7 +22,7 @@ pub mod tiled_tiff;
 use core::error::Error;
 use std::io;
 
-use iiif_core::codec::{CodecError, Master, open_master};
+use iiif_core::codec::{CodecError, Master, TiffPyramid, open_master};
 use tiff::{
     TiffResult,
     encoder::{TiffEncoder, colortype::Gray8},
@@ -242,6 +242,42 @@ fn each_supported_layout_serves_the_pixels_of_its_8_bit_twin() {
             "{name} differs from {twin}"
         );
     }
+}
+
+#[test]
+fn an_lzw_tile_the_edge_cuts_is_read() {
+    let file = fixture("layout_lzw.tif").expect("the fixture is committed");
+    let mut master = TiffPyramid::open(file).expect("the master opens");
+    let levels = [(512_u32, 384_u32), (256, 192), (128, 96)];
+    let tiles = levels
+        .iter()
+        .enumerate()
+        .flat_map(|(ifd, &(width, height))| {
+            (0..height).step_by(144).flat_map(move |top| {
+                (0..width).step_by(144).map(move |left| {
+                    let across = width.saturating_sub(left).min(144);
+                    let down = height.saturating_sub(top).min(144);
+                    (ifd, left, top, across, down)
+                })
+            })
+        });
+    let refused: Vec<_> = tiles
+        .filter_map(|(ifd, left, top, across, down)| {
+            let err = master.decode_region(ifd, left, top, across, down).err()?;
+            Some((ifd, left, top, err.to_string()))
+        })
+        .collect();
+    assert_eq!(refused, []);
+
+    let served = crop_via_pipeline("layout_lzw.tif", "full/max/0/default.png")
+        .expect("the master is served");
+    let twin = crop_via_pipeline("layout_lzw_twin.png", "full/max/0/default.png")
+        .expect("the twin is served");
+    assert_eq!(served.size, twin.size);
+    assert!(
+        served.samples == twin.samples,
+        "the master differs from its twin"
+    );
 }
 
 #[test]

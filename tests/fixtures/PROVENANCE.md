@@ -231,6 +231,11 @@ twin are read by `crates/core/tests/codec_masters.rs`, and
   vips tiffsave $tmp/part.v layout_packbits.tif \
     --tile --tile-width 48 --tile-height 48 --pyramid --compression packbits
 
+  vips extract_band rgb_plain.png $tmp/green.v 1
+  vips tiffsave $tmp/green.v layout_lzw.tif \
+    --tile --tile-width 144 --tile-height 144 --pyramid --compression lzw
+  vips pngsave $tmp/green.v layout_lzw_twin.png $small
+
   vips rot rgb_plain.png $tmp/turned.v d90
   vips crop $tmp/turned.v $tmp/alpha_rgb.v 0 0 384 384
   vips extract_band $tmp/alpha_rgb.v $tmp/alpha.v 0
