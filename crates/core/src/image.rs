@@ -170,18 +170,15 @@ impl fmt::Display for RasterError {
 )]
 impl Error for RasterError {}
 
-/// BT.601 luma of one RGB pixel.
-#[expect(
-    clippy::float_arithmetic,
-    reason = "Image API 3.0 §4.4, Quality: `gray` is the image in greyscale, and \
-              luma is a weighted sum with fractional weights."
-)]
+/// BT.601 luma of one RGB pixel, by libjpeg's weights: 0.299, 0.587 and
+/// 0.114 as counts of 1/65536, which add up to one.
 fn luma_of(red: u8, green: u8, blue: u8) -> u8 {
-    let luma = 0.114_f64.mul_add(
-        f64::from(blue),
-        0.587_f64.mul_add(f64::from(green), 0.299 * f64::from(red)),
-    );
-    luma.round().to_u8().unwrap_or(255)
+    let weighted = u32::from(red)
+        .saturating_mul(19_595)
+        .saturating_add(u32::from(green).saturating_mul(38_470))
+        .saturating_add(u32::from(blue).saturating_mul(7_471));
+    // Half of one more, so that the shift rounds to nearest.
+    u8::try_from(weighted.saturating_add(0x8000) >> 16_i32).unwrap_or(255)
 }
 
 /// One gray sample at the 50% threshold: black below it, white from it on.
@@ -203,26 +200,25 @@ fn composite_channel(value: u8, alpha: u8) -> u8 {
     u8::try_from(numerator / 255).unwrap_or(255)
 }
 
+/// The value `distance` of the way from `from` to `to`. The distance is a
+/// count of 1/65536, and so is the answer, in the unit the two are in.
+const fn between(from: u64, to: u64, distance: u64) -> u64 {
+    from.saturating_mul(0x1_0000_u64.saturating_sub(distance))
+        .saturating_add(to.saturating_mul(distance))
+}
+
 /// One channel sampled between four neighbouring pixels: top left, top
 /// right, bottom left, bottom right. `fx` and `fy` are how far the sample
-/// lies towards the right and the bottom, `0.0..=1.0`.
-#[expect(
-    clippy::float_arithmetic,
-    reason = "Image API 3.0 §4.3, Rotation: turned by an arbitrary angle, a \
-              pixel falls between those of the source, at a fractional \
-              distance from each."
-)]
+/// lies towards the right and the bottom, each a count of 1/65536 of a
+/// pixel.
 #[inline]
-fn bilinear(corners: [u8; 4], fx: f64, fy: f64) -> u8 {
-    let [top_left, top_right, bottom_left, bottom_right] = corners.map(f64::from);
-    let value = (bottom_right * fx).mul_add(
-        fy,
-        (bottom_left * (1.0 - fx)).mul_add(
-            fy,
-            (top_right * fx).mul_add(1.0 - fy, top_left * (1.0 - fx) * (1.0 - fy)),
-        ),
-    );
-    value.round().to_u8().unwrap_or(255)
+fn bilinear(corners: [u8; 4], fx: u64, fy: u64) -> u8 {
+    let [top_left, top_right, bottom_left, bottom_right] = corners.map(u64::from);
+    let upper = between(top_left, top_right, fx);
+    let lower = between(bottom_left, bottom_right, fx);
+    // Two blends leave 32 fractional bits, rounded to nearest once.
+    let value = between(upper, lower, fy).saturating_add(0x8000_0000) >> 32_i32;
+    u8::try_from(value).unwrap_or(255)
 }
 
 /// The rows of `samples`, `width` pixels each, turned a quarter turn
@@ -563,8 +559,6 @@ impl Raster {
         let canvas_h = out_h.to_u32().unwrap_or(u32::MAX);
         let with_alpha = CHANNELS.saturating_add(1);
         let mut data = vec![0; packed_len(canvas_w, canvas_h, with_alpha)?];
-        let source_center = (src_w / 2.0_f64, src_h / 2.0_f64);
-        let canvas_center = (out_w / 2.0_f64, out_h / 2.0_f64);
         // A pixel's centre is at a whole number, so the source reaches half a
         // pixel past its first and last centres, edges included.
         let across = -0.5_f64..=src_w - 0.5_f64;
@@ -579,11 +573,11 @@ impl Raster {
             if !across.contains(&sx) || !down.contains(&sy) {
                 return None;
             }
-            // Before the first centre there is no pixel to blend with.
-            let (x, y) = (sx.max(0.0), sy.max(0.0));
-            let (fx, fy) = (x.fract(), y.fract());
-            let x0 = x.to_usize().unwrap_or(0);
-            let y0 = y.to_usize().unwrap_or(0);
+            let [(x0, fx), (y0, fy)] = [sx, sy].map(|position| {
+                // Before the first centre there is no pixel to blend with.
+                let steps = (position.max(0.0) * 65_536.0_f64).to_u64().unwrap_or(0);
+                ((steps >> 16_i32).to_usize().unwrap_or(0), steps & 0xFFFF)
+            });
             let x1 = x0.saturating_add(1).min(last_column);
             let y1 = y0.saturating_add(1).min(last_row);
             let mut colour = *pixel(x0, y0)?;
@@ -598,21 +592,27 @@ impl Raster {
             }
             Some(colour)
         };
+        // Inverse map: a canvas pixel's offset from the canvas's centre is
+        // turned back by -θ, and is then its offset from the source's. The
+        // part owed to the first column's offset is the same on every row.
+        let dx = 0.5_f64 - out_w / 2.0_f64;
+        let (across_x, across_y) = (dx * cos, -(dx * sin));
         let canvas_row = (canvas_w as usize).saturating_mul(with_alpha);
         for (oy, row) in (0..canvas_h).zip(data.chunks_exact_mut(canvas_row)) {
-            for (ox, turned) in (0..canvas_w).zip(row.chunks_exact_mut(with_alpha)) {
-                // Inverse map: rotate the output pixel back by -θ around
-                // the canvas center.
-                let dx = f64::from(ox) + 0.5_f64 - canvas_center.0;
-                let dy = f64::from(oy) + 0.5_f64 - canvas_center.1;
-                let sx = dy.mul_add(sin, dx * cos) + source_center.0 - 0.5_f64;
-                let sy = dy.mul_add(cos, -(dx * sin)) + source_center.1 - 0.5_f64;
+            let dy = f64::from(oy) + 0.5_f64 - out_h / 2.0_f64;
+            let (down_x, down_y) = (dy * sin, dy * cos);
+            let mut sx = across_x + down_x + src_w / 2.0_f64 - 0.5_f64;
+            let mut sy = across_y + down_y + src_h / 2.0_f64 - 0.5_f64;
+            for turned in row.chunks_exact_mut(with_alpha) {
                 // Outside the frame the canvas stays transparent.
                 if let Some(colour) = colour_at(sx, sy) {
                     let (colours, alpha) = turned.split_at_mut(CHANNELS);
                     colours.copy_from_slice(&colour);
                     alpha.fill(255);
                 }
+                // One column on is one whole step along the turned row.
+                sx += cos;
+                sy -= sin;
             }
         }
         Ok(AlphaRaster {

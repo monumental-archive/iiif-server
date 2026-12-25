@@ -196,8 +196,10 @@ fn quarter_turn_keeps_each_pixel_whole_in_every_layout() {
 }
 
 #[test]
-fn gray_is_bt601_luma_and_keeps_alpha() {
-    // White, black, each primary alone, and a mix.
+fn gray_uses_libjpegs_weights() {
+    // White, black, each primary alone, a mix, then two colours whose luma
+    // by the three-digit weights is on the other side of a half: 28.5 and
+    // 172.499 by those, 28.4996 and 172.5005 by libjpeg's.
     let colours = [
         ([255, 255, 255], 255),
         ([0, 0, 0], 0),
@@ -205,13 +207,20 @@ fn gray_is_bt601_luma_and_keeps_alpha() {
         ([0, 255, 0], 150),
         ([0, 0, 255], 29),
         ([200, 100, 50], 124),
+        ([0, 0, 250], 28),
+        ([25, 252, 150], 173),
     ];
-    let rgb = colours.iter().flat_map(|&(colour, _)| colour).collect();
-    let gray = colours.iter().map(|&(_, luma)| luma).collect();
-    assert_eq!(
-        raster(6, 1, Layout::Rgb8, rgb).into_gray(),
-        raster(6, 1, Layout::Gray8, gray)
-    );
+    for (colour, luma) in colours {
+        assert_eq!(
+            raster(1, 1, Layout::Rgb8, colour.to_vec()).into_gray(),
+            raster(1, 1, Layout::Gray8, vec![luma]),
+            "{colour:?}"
+        );
+    }
+}
+
+#[test]
+fn gray_keeps_alpha() {
     assert_eq!(
         alpha_raster(1, 1, Layout::Rgb8, vec![255, 0, 0, 9]).into_gray(),
         alpha_raster(1, 1, Layout::Gray8, vec![76, 9])
@@ -311,4 +320,36 @@ fn arbitrary_rotation_covers_a_sample_on_the_frames_edge() {
             standing_turned.concat().concat()
         ))
     );
+}
+
+#[test]
+fn a_sample_between_four_is_blended_in_whole_numbers() {
+    // A 3×3 source turned by 10° has a 4×4 canvas. The canvas pixel right of
+    // and below its centre falls 37960/65536 of the way across and
+    // 26580/65536 of the way down between the source's last four pixels.
+    // The last two rows blend to 143.4994 and 49.4999, just short of the
+    // half that would round them up.
+    for (corners, blended) in [
+        ([255, 255, 255, 255], 255),
+        ([0, 255, 0, 255], 148),
+        ([0, 0, 255, 255], 103),
+        ([0, 250, 130, 150], 143),
+        ([0, 70, 80, 50], 49),
+    ] {
+        let [top_left, top_right, bottom_left, bottom_right] = corners;
+        let source = [
+            [0, 0, 0],
+            [0, top_left, top_right],
+            [0, bottom_left, bottom_right],
+        ];
+        let turned = raster(3, 3, Layout::Gray8, source.concat())
+            .rotate_arbitrary(10.0)
+            .expect("the canvas is small");
+        assert_eq!((turned.width(), turned.height()), (4, 4));
+        assert_eq!(
+            turned.data().as_chunks::<2>().0.get(2 * 4 + 2),
+            Some(&[blended, 255]),
+            "{corners:?}"
+        );
+    }
 }

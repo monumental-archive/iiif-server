@@ -180,9 +180,10 @@ Expected outputs of the rotation sampler. Read by
 
 - **Source:** `rgb_pyramid.tif`.
 
-- **Tool:** this server, on 2026-12-22: each file is its response, saved
-  as served. `rgb_rotated_45.png` was recorded again the same day, when
-  the sampler's arithmetic changed (`39d0b4a`).
+- **Tool:** this server, on 2026-12-25, when the sampler's arithmetic
+  became whole numbers
+  ([issue 310](https://github.com/monumental-archive/iiif-server/issues/310)):
+  each file is its response, saved as served.
 
 - **Requests:**
 
