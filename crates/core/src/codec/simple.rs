@@ -85,17 +85,17 @@ impl SimpleMaster {
     #[inline]
     pub fn from_jpeg(bytes: Vec<u8>) -> Result<Self, CodecError> {
         let mut decoder = jpeg_decoder(&bytes);
-        // `decode_headers` accepts kinds of JPEG that `decode` then refuses.
-        // Decoding into no buffer reads the headers, refuses those kinds, and
-        // ends at the size of the buffer, before any sample.
-        if let Err(err) = decoder.decode_into(&mut [])
-            && !matches!(err, DecodeErrors::TooSmallOutput(..))
-        {
-            return Err(jpeg_refusal(&err, "headers"));
+        // `decode_headers` accepts kinds of JPEG that `decode` then refuses,
+        // and the decoder has no public check for them. Decoding into no
+        // buffer runs its own: it reads the headers, refuses those kinds, and
+        // only then finds the buffer too small, before any sample. No other
+        // outcome says that the kind is read.
+        let info = match decoder.decode_into(&mut []) {
+            Err(DecodeErrors::TooSmallOutput(..)) => decoder.info(),
+            Err(err) => return Err(jpeg_refusal(&err, "headers")),
+            Ok(()) => None,
         }
-        let info = decoder
-            .info()
-            .ok_or_else(|| CodecError::Corrupt("JPEG has no dimensions".to_owned()))?;
+        .ok_or_else(|| CodecError::Corrupt("JPEG has no dimensions".to_owned()))?;
         // Gray, YCbCr or RGB, and CMYK or YCCK: no colour has two components.
         if info.components == 2 {
             return Err(outside_the_matrix(
