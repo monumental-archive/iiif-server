@@ -1,7 +1,7 @@
 # Coverage floor -- DERIVED STATE, not a number to edit (#652).
 #
 # The release machinery re-derives this file at every release. Each leg
-# has a floor of its own (#2143), floor = min(90, measured - band),
+# has a floor of its own (#2143), floor = min(90, measured - 2),
 # and no floor ever falls. A release whose measurement of a leg falls
 # below that leg's floor FAILS, loudly; the resolution is tests, or a
 # conscious reset recorded in place of the leg's derivation (replace
@@ -11,14 +11,13 @@
 # (#1666): a leg it names that a run measures nothing of is red, and a
 # leg leaves it only through a line `dropped: <leg> <why>`.
 #
-# band: 2
-# derived: v0.3.3
+# derived: v0.3.4
 # legs: rust
 #
-# rust measured: 75.6
-rust 73.6
+# rust measured: 94.0
+rust 90
 #
-# rust-branches: measured off the gate and held by the Monday audit
-# (#1359), under the same band and the same law.
+# rust-branches: measured off the gate and held by
+# audit:coverage-branches (#1359), under the same band and the same law.
 # rust-branches measured: 69.0
 rust-branches 67.0

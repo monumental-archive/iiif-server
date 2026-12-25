@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.3"
+version = "0.3.4"
 edition = "2024"
 license = "AGPL-3.0-only"
 publish = false
@@ -18,9 +18,9 @@ publish = false
 # Explicit version alongside path: cargo-deny's wildcard ban applies to
 # path-only deps too, and it is right — versionless deps break the day a
 # crate is consumed outside the workspace.
-iiif-core = { path = "crates/core", version = "0.3.3" }
-iiif-harness = { path = "crates/harness", version = "0.3.3" }
-iiif-sources = { path = "crates/sources", version = "0.3.3" }
+iiif-core = { path = "crates/core", version = "0.3.4" }
+iiif-harness = { path = "crates/harness", version = "0.3.4" }
+iiif-sources = { path = "crates/sources", version = "0.3.4" }
 async-trait = "0.1"
 bytes = "1"
 hyper = "1"
