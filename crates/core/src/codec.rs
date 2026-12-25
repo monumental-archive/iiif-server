@@ -23,10 +23,11 @@ use core::{
 };
 use std::io::{Read, Seek, SeekFrom};
 
+use num_traits::cast::ToPrimitive as _;
 use tiff::{
     ColorType, TiffFormatError,
     decoder::ChunkType,
-    decoder::{Decoder, DecodingResult},
+    decoder::{Decoder, DecodingResult, Limits},
     tags::{
         CompressionMethod, PhotometricInterpretation, PlanarConfiguration, Predictor, SampleFormat,
         Tag,
@@ -624,10 +625,11 @@ impl<R: Read + Seek> TiffPyramid<R> {
     /// malformed files.
     #[inline]
     pub fn open(reader: R) -> Result<Self, CodecError> {
-        let mut decoder = Decoder::new(reader)?;
+        let limits = Limits::default();
+        let mut decoder = Decoder::new(reader)?.with_limits(limits.clone());
         let base = Stored::read(&mut decoder)?;
         let conversion = base.conversion();
-        let mut tilings = vec![tiling_of(&mut decoder, 0, &base, &conversion)?];
+        let mut tilings = vec![tiling_of(&mut decoder, 0, &base, &conversion, &limits)?];
         let (width, height) = decoder.dimensions()?;
         let mut ladder = Ladder::new(width, height, []);
         while decoder.more_images() {
@@ -646,7 +648,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
                 )));
             };
             let stored = Stored::read(&mut decoder)?;
-            tilings.push(tiling_of(&mut decoder, ifd, &stored, &conversion)?);
+            tilings.push(tiling_of(&mut decoder, ifd, &stored, &conversion, &limits)?);
             ladder.reduced.push(level);
         }
         let current_ifd = ladder.reduced.len();
@@ -883,7 +885,7 @@ impl Stored {
             };
         let first = if self.planes == PlanarConfiguration::Planar {
             // vips reads no tile that holds one plane.
-            "make it 8-bit gray or sRGB first, its planes joined (tiffcp -p contig), then "
+            "make it 8-bit gray or sRGB first, its planes joined (tiffcp -m 0 -p contig), then "
         } else if is_lab || is_ranged {
             ""
         } else {
@@ -949,6 +951,7 @@ fn tiling_of<R>(
     ifd: usize,
     stored: &Stored,
     conversion: &Conversion,
+    limits: &Limits,
 ) -> Result<Tiling, CodecError>
 where
     R: Read + Seek,
@@ -985,23 +988,6 @@ where
     // Whether the crate can lay these samples out at all: it cannot where
     // chroma is subsampled outside a JPEG.
     decoder.image_chunk_buffer_layout(0)?;
-    // tiff 0.11.3 drops the extra samples of a chunky tile before it undoes
-    // the predictor, and then undoes it with the stride of them all
-    // (`decoder/image.rs`, `expand_chunk`): the pixels come out wrong. This
-    // goes when a release of the crate decodes such a tile right.
-    let predictor = decoder
-        .find_tag_unsigned(Tag::Predictor)?
-        .and_then(Predictor::from_u16)
-        .unwrap_or(Predictor::None);
-    if stored.planes == PlanarConfiguration::Chunky
-        && stored.samples > stored.colour_samples()
-        && predictor != Predictor::None
-    {
-        return Err(refused(format_args!(
-            "has {} samples to a pixel of {:?}, stored with a predictor, which is not read",
-            stored.samples, stored.color
-        )));
-    }
     if decoder.get_chunk_type() != ChunkType::Tile {
         return Err(refused(format_args!("is not tiled")));
     }
@@ -1020,11 +1006,102 @@ where
         Samples::Rgb | Samples::YCbCr => Layout::Rgb8,
     };
     let sample_bytes = usize::from(stored.bits.div_ceil(8));
-    Ok(Tiling {
+    let tiling = Tiling {
         tile,
         samples,
         row_bytes: layout.run_len(tile.0.get()).saturating_mul(sample_bytes),
-    })
+    };
+    if let Some(fault) = fault_of_the_decoder(decoder, stored, compression, tiling, limits)? {
+        let Conversion { first, commands } = conversion;
+        let Fault { what, before } = fault;
+        return Err(CodecError::Unsupported(format!(
+            "IFD {ifd} {what} \u{2014} {before}{first}convert with: {commands}"
+        )));
+    }
+    Ok(tiling)
+}
+
+/// Something an image has that the tiff crate cannot be relied on to read.
+struct Fault {
+    /// What it is.
+    what: String,
+    /// What has to be done to the file before anything else, if vips does
+    /// not read it either: words that lead up to the rest.
+    before: &'static str,
+}
+
+/// What the image has that tiff 0.11.3 cannot be relied on to read, though
+/// its layout is in the matrix, or `None`.
+///
+/// Every such condition is here, and each goes when a release of the crate
+/// reads such a tile right.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] when a tag is malformed.
+fn fault_of_the_decoder<R>(
+    decoder: &mut Decoder<R>,
+    stored: &Stored,
+    compression: CompressionMethod,
+    tiling: Tiling,
+    limits: &Limits,
+) -> Result<Option<Fault>, CodecError>
+where
+    R: Read + Seek,
+{
+    let predictor = decoder
+        .find_tag_unsigned(Tag::Predictor)?
+        .and_then(Predictor::from_u16)
+        .unwrap_or(Predictor::None);
+    // The decoder drops an extra sample as it reads a chunky tile
+    // (`decoder/image.rs`, the last branch of `expand_chunk`).
+    if stored.planes == PlanarConfiguration::Chunky && stored.samples > stored.colour_samples() {
+        let has = format!(
+            "has {} samples to a pixel of {:?}",
+            stored.samples, stored.color
+        );
+        // It does so before it undoes the predictor, and then undoes it with
+        // the stride of all the samples: the pixels come out wrong.
+        if predictor != Predictor::None {
+            return Ok(Some(Fault {
+                what: format!("{has}, stored with a predictor, which is not read"),
+                before: "",
+            }));
+        }
+        // It does so a row at a time, whatever width is asked for, and LZW
+        // read so takes some sound tiles for cut short (image-rs/image-tiff
+        // issue 395).
+        if compression == CompressionMethod::LZW {
+            return Ok(Some(Fault {
+                what: format!("{has}, compressed with LZW, which is not read"),
+                before: "",
+            }));
+        }
+    }
+    // It refuses to decode a chunk past its limit. The rows are its own
+    // count: it clips the image's bottom edge in the first plane alone.
+    let largest = match tiling.samples {
+        Samples::Planes(apart) => apart,
+        Samples::Gray | Samples::Rgb | Samples::YCbCr => 0,
+    };
+    let (_, rows) = decoder.chunk_data_dimensions(largest);
+    let bytes = rows
+        .to_usize()
+        .unwrap_or(usize::MAX)
+        .saturating_mul(tiling.row_bytes);
+    let limit = limits.decoding_buffer_size;
+    if bytes > limit {
+        return Ok(Some(Fault {
+            what: format!(
+                "has tiles of {}\u{d7}{} pixels, {bytes} bytes to decode, past the limit of \
+                {limit}",
+                tiling.tile.0, tiling.tile.1
+            ),
+            // vips 8.19.0 reads no tile near so large.
+            before: "cut its tiles smaller (tiffcp -m 0 -t -w 256 -l 256), then ",
+        }));
+    }
+    Ok(None)
 }
 
 /// Whether the tiff crate decompresses 8-bit and 16-bit samples stored so,
