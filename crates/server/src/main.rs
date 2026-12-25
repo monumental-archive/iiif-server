@@ -18,7 +18,12 @@ extern crate alloc;
 
 use alloc::sync::Arc;
 use core::{convert::Infallible, future, time::Duration};
-use std::{env, path::Path, process::ExitCode};
+use std::{
+    env,
+    io::{self, IsTerminal as _},
+    path::Path,
+    process::ExitCode,
+};
 
 use hyper::{server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
@@ -111,12 +116,16 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    let log = tracing_subscriber::fmt().with_env_filter(
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+    );
+    if io::stdout().is_terminal() {
+        // In colour, unless `NO_COLOR` is set.
+        log.init();
+    } else {
+        log.with_ansi(false).init();
+    }
     let runtime = match config.pool.runtime() {
         Ok(runtime) => runtime,
         Err(err) => {
@@ -167,13 +176,13 @@ async fn serve(config: Config) -> Result<(), String> {
         pool: config.pool,
         metrics: Arc::new(Metrics::default()),
     });
-    let listener = TcpListener::bind(config.bind)
-        .await
-        .map_err(|err| format!("bind {}: {err}", config.bind))?;
+    let unbound = |err| format!("bind {}: {err}", config.bind);
+    let listener = TcpListener::bind(config.bind).await.map_err(unbound)?;
+    // Whoever asked for port 0 learns the port here.
     info!(
-        "serving {} on http://{} ({} workers, queue {})",
+        "listening on http://{}, serving {} ({} workers, queue {})",
+        listener.local_addr().map_err(unbound)?,
         config.root,
-        config.bind,
         config.pool.workers(),
         config.pool.queue_depth()
     );
