@@ -312,6 +312,79 @@ OpenJPEG's decode of each, `jp2_openjpeg_*` of the same name. Read by
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
+## `jp2_half_sampled.jp2` and `jp2_*corner_*`
+
+JPEG 2000 masters that do not lie at the reference grid's origin, or are
+sampled at every second point of it, and OpenJPEG's decodes of them,
+`jp2_openjpeg_*` of the same name, `*_r1.ppm` at half size and `*_r2.ppm` at a
+quarter. Read by `crates/core/tests/jp2_vs_openjpeg.rs`, and the subsampled ones
+by `crates/core/src/codec/jp2/tests.rs`.
+
+- **Source:** crops of `rgb_plain.png`. For the `jp2_subsampled_*` one of them
+  is written as Y′CbCr, its chroma halved on both sides, by:
+
+  ```python
+  import sys
+
+  W, H = 256, 192
+  data = open(sys.argv[1], "rb").read()[-W * H * 3 :]
+  luma, blue, red = bytearray(), bytearray(), bytearray()
+  for y in range(H):
+      for x in range(W):
+          r, g, b = data[(y * W + x) * 3 :][:3]
+          luma.append((299 * r + 587 * g + 114 * b + 500) // 1000)
+          if x % 2 == 0 and y % 2 == 0:
+              cb = (-168736 * r - 331264 * g + 500000 * b + 500000) // 1000000
+              cr = (500000 * r - 418688 * g - 81312 * b + 500000) // 1000000
+              blue.append(min(255, 128 + cb))
+              red.append(min(255, 128 + cr))
+  with open(sys.argv[2], "wb") as f:
+      f.write(luma + blue + red)
+  ```
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`), OpenJPEG 2.5.4
+  (`conda:openjpeg`) and Python 3.15.3, on macOS arm64, on 2026-12-25. A
+  second run wrote the same bytes.
+
+- **Commands:** `yuv.py` is the script above. `-s` samples every component
+  alike, and `-d` is the image's corner on the grid. There is no golden for
+  `jp2_subsampled_corner_1_1.jp2`, which is refused, nor for the reduced levels
+  of `jp2_subsampled_corner_2_2.jp2`, which are not served: OpenJPEG gives the
+  first row and part of the first column of such an image the wrong colour too.
+
+  ```bash
+  vips crop rgb_plain.png $tmp/small.v 200 100 128 96
+  vips ppmsave $tmp/small.v $tmp/small.ppm
+  opj_compress -i $tmp/small.ppm -o jp2_half_sampled.jp2 -s 2,2 -n 3
+
+  vips crop rgb_plain.png $tmp/odd.v 100 60 255 191
+  vips ppmsave $tmp/odd.v $tmp/odd.ppm
+  opj_compress -i $tmp/odd.ppm -o jp2_corner_1_1.jp2 -d 1,1 -n 3
+
+  vips crop rgb_plain.png $tmp/even.v 100 60 256 192
+  vips ppmsave $tmp/even.v $tmp/even.ppm
+  opj_compress -i $tmp/even.ppm -o jp2_corner_5_7.jp2 -d 5,7 -n 4
+
+  python3 yuv.py $tmp/even.ppm $tmp/even.yuv
+  for corner in 1 2 8; do
+    opj_compress -i $tmp/even.yuv \
+      -o jp2_subsampled_corner_${corner}_$corner.jp2 \
+      -F 256,192,3,8,u@1x1:2x2:2x2 -d $corner,$corner -n 3
+  done
+
+  for name in half_sampled corner_1_1 corner_5_7 subsampled_corner_8_8; do
+    opj_decompress -i jp2_$name.jp2 -o jp2_openjpeg_$name.ppm
+    opj_decompress -i jp2_$name.jp2 -o jp2_openjpeg_${name}_r1.ppm -r 1
+  done
+  opj_decompress -i jp2_subsampled_corner_2_2.jp2 \
+    -o jp2_openjpeg_subsampled_corner_2_2.ppm
+  opj_decompress -i jp2_subsampled_corner_8_8.jp2 \
+    -o jp2_openjpeg_subsampled_corner_8_8_r2.ppm -r 2
+  ```
+
+- **Licence:** this repository's own: the pattern is its own code's
+  output, and the files hold nothing else.
+
 ## `rgb_rotated_*.png`
 
 Expected outputs of the rotation sampler. Read by
@@ -401,3 +474,12 @@ the last by `vips flatten`. The float one held 0 to 255, which it does not say:
 `vips cast … uchar` was right for it, and `vips colourspace` gave another colour.
 A JP2 with a palette (`jp2_palette.jp2`) opened after the command its advice
 gives.
+
+A JP2 whose first row or column comes before a subsampled component's first
+sample (`jp2_subsampled_corner_1_1.jp2`) is told to go through OpenJPEG 2.5.4
+first, `opj_decompress -i in.jp2 -o plain.ppm`, because `vips` refuses it:
+"components differ in geometry". The copy `vips tiffsave plain.ppm out.tif
+--tile --pyramid` then makes opened, and a pixel inside it was right. Its first
+row, and every other pixel of its first column, have the wrong colour that
+OpenJPEG gives them, as the message says. The advice on a large master whose
+reduced levels alone are so gives the same two commands.

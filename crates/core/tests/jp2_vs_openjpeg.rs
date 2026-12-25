@@ -24,6 +24,7 @@ pub mod serving;
 use core::error::Error;
 use std::{fs, io};
 
+use iiif_core::codec::open_master;
 use j2k::{
     Downscale, J2kDecoder, J2kEncodeValidation, J2kScratchPool, J2kToHtj2kOptions, PixelFormat,
     Rect, recode_j2k_to_htj2k_lossless,
@@ -32,7 +33,7 @@ use j2k::{
 use crate::{
     golden::{difference, fixture_path, read_ppm},
     png_image::decode_png,
-    serving::serve,
+    serving::{fixture, serve},
 };
 
 /// # Errors
@@ -163,9 +164,20 @@ fn htj2k_recode_then_decode_matches_golden() {
 ///
 /// The fixture is not served, or the answer is not a PNG.
 fn served(name: &str) -> Result<Vec<u8>, Box<dyn Error>> {
-    let answer = serve(name, "full/max/0/default.png")?;
-    let (_, samples) = decode_png(io::Cursor::new(answer))?;
+    let ([_, _], samples) = answered(name, "full/max")?;
     Ok(samples)
+}
+
+/// The answer to a region and size, `asked`, of the fixture `name`: its
+/// width and height, and its samples.
+///
+/// # Errors
+///
+/// The fixture is not served, or the answer is not a PNG.
+fn answered(name: &str, asked: &str) -> Result<([u32; 2], Vec<u8>), Box<dyn Error>> {
+    let answer = serve(name, &format!("{asked}/0/default.png"))?;
+    let (info, samples) = decode_png(io::Cursor::new(answer))?;
+    Ok(([info.width, info.height], samples))
 }
 
 #[test]
@@ -208,4 +220,123 @@ fn a_palette_master_is_served_as_openjpeg_decodes_it() {
     assert_eq!(header, ["P6", "128", "96", "255"]);
     let ours = served("jp2_palette.jp2").expect("the master is served");
     assert_eq!(difference(&ours, &golden).map(|(_, max)| max), Some(0));
+}
+
+/// The mean and the largest difference of a sample between the answer to a
+/// region and size, `asked`, of the fixture `name` and the golden decode
+/// `golden`.
+///
+/// # Errors
+///
+/// The answer or the golden cannot be read, or they are not of one size.
+fn compared(name: &str, asked: &str, golden: &str) -> Result<(f64, u8), Box<dyn Error>> {
+    let ([width, height], ours) = answered(name, asked)?;
+    let (header, samples) = read_ppm(golden)?;
+    if header != ["P6", &width.to_string(), &height.to_string(), "255"] {
+        return Err(format!("{width} by {height} is served, not {header:?}").into());
+    }
+    Ok(difference(&ours, &samples).ok_or("an empty answer")?)
+}
+
+#[test]
+fn a_master_subsampled_throughout_is_served_at_its_own_size() {
+    for (asked, golden) in [
+        ("full/max", "jp2_openjpeg_half_sampled.ppm"),
+        ("full/64,48", "jp2_openjpeg_half_sampled_r1.ppm"),
+    ] {
+        let (_, max) = compared("jp2_half_sampled.jp2", asked, golden).expect("one size");
+        assert_eq!(max, 0, "{asked}");
+    }
+}
+
+#[test]
+fn a_master_off_the_grids_origin_is_served_as_openjpeg_decodes_it() {
+    // The half level is a pixel short of the size halved and rounded up.
+    for (asked, golden) in [
+        ("full/max", "jp2_openjpeg_corner_1_1.ppm"),
+        ("full/127,95", "jp2_openjpeg_corner_1_1_r1.ppm"),
+    ] {
+        let (_, max) = compared("jp2_corner_1_1.jp2", asked, golden).expect("one size");
+        assert_eq!(max, 0, "{asked}");
+    }
+}
+
+#[test]
+fn a_corner_that_leaves_the_levels_their_sizes_moves_nothing() {
+    for (asked, golden) in [
+        ("full/max", "jp2_openjpeg_corner_5_7.ppm"),
+        ("full/128,96", "jp2_openjpeg_corner_5_7_r1.ppm"),
+    ] {
+        let (_, max) = compared("jp2_corner_5_7.jp2", asked, golden).expect("one size");
+        assert_eq!(max, 0, "{asked}");
+    }
+}
+
+#[test]
+fn a_column_with_no_pixel_at_half_size_is_served_the_first() {
+    // The first column is before the half level's first, as its grid lies.
+    let (header, golden) = read_ppm("jp2_openjpeg_corner_1_1_r1.ppm").expect("the golden is a PPM");
+    assert_eq!(header, ["P6", "127", "95", "255"]);
+    let first: Vec<u8> = golden
+        .chunks(127 * 3)
+        .filter_map(|row| row.first_chunk::<3>())
+        .flatten()
+        .copied()
+        .collect();
+    let (size, column) =
+        answered("jp2_corner_1_1.jp2", "0,0,1,191/1,95").expect("the column is served");
+    assert_eq!(size, [1, 95]);
+    assert_eq!(column, first);
+}
+
+#[test]
+fn a_subsampled_master_is_served_from_the_levels_read_right() {
+    // At 2,2 the chroma's first sample is the image's first pixel at full
+    // size alone, and at 8,8 it is at every level. The decoders turn Y'CbCr
+    // to RGB each in its own arithmetic: they differ by as much on the same
+    // picture with its corner at 0,0.
+    for (master, asked, golden, max_peak) in [
+        ("corner_2_2", "full/max", "corner_2_2", 1),
+        ("corner_8_8", "full/max", "corner_8_8", 1),
+        ("corner_8_8", "full/128,96", "corner_8_8_r1", 6),
+        ("corner_8_8", "full/64,48", "corner_8_8_r2", 1),
+    ] {
+        let (mean, max) = compared(
+            &format!("jp2_subsampled_{master}.jp2"),
+            asked,
+            &format!("jp2_openjpeg_subsampled_{golden}.ppm"),
+        )
+        .expect("one size");
+        assert!(mean <= 0.5_f64, "{golden}: mean error {mean}");
+        assert!(max <= max_peak, "{golden}: max error {max}");
+    }
+    for (master, factors, sizes) in [
+        ("corner_2_2", &[1][..], &[256][..]),
+        ("corner_8_8", &[1, 2, 4], &[64, 128, 256]),
+    ] {
+        let file = fixture(&format!("jp2_subsampled_{master}.jp2")).expect("it is committed");
+        let described = open_master(file).expect("the master opens").describe();
+        let widths: Vec<_> = described.sizes.iter().map(|size| size.width).collect();
+        assert_eq!(widths, sizes, "{master}");
+        let stated: Vec<_> = described
+            .tiles
+            .iter()
+            .map(|tiles| tiles.scale_factors.as_slice())
+            .collect();
+        assert_eq!(stated, [factors], "{master}");
+    }
+}
+
+#[test]
+fn a_subsampled_master_off_its_samples_is_refused_with_two_commands() {
+    let refusal = served("jp2_subsampled_corner_1_1.jp2")
+        .expect_err("the master is refused")
+        .to_string();
+    assert!(refusal.starts_with("unsupported master: "), "{refusal}");
+    for command in [
+        "opj_decompress -i in.jp2 -o plain.ppm",
+        "vips tiffsave plain.ppm out.tif --tile --pyramid",
+    ] {
+        assert!(refusal.contains(command), "{refusal}");
+    }
 }

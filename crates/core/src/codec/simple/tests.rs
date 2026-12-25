@@ -119,10 +119,7 @@ fn opening_reads_the_header_and_no_pixel() {
     ] {
         let mut master = opened.expect("the header is whole");
         assert_eq!(master.dimensions(), (width, height));
-        assert_eq!(
-            master.describe(),
-            Ladder::new(width, height, []).describe(None)
-        );
+        assert_eq!(master.describe(), Ladder::new(width, height).describe(None));
         let whole = CropRect {
             x: 0,
             y: 0,
