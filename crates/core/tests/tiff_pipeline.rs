@@ -33,7 +33,7 @@ use iiif_core::{
 use num_traits::cast::ToPrimitive as _;
 use png::ColorType;
 use serde_json::Value;
-use tiff::tags::{PhotometricInterpretation, PlanarConfiguration};
+use tiff::tags::PhotometricInterpretation;
 use zune_jpeg::JpegDecoder;
 
 use crate::{
@@ -285,13 +285,10 @@ fn ycbcr_samples_become_rgb() {
     //   G = 100 + 0.344136 * 38 - 0.714136 * 72 =  61.659
     //   B = 100 - 1.772 * 38                    =  32.664
     let mut tiff = built_pyramid(&[TiledImage {
-        kind: None,
-        size: (16, 16),
-        tile: (16, 16),
         color: PhotometricInterpretation::YCbCr,
         samples: 3,
-        planes: PlanarConfiguration::Chunky,
         tiles: vec![[100, 90, 200].repeat(256)],
+        ..TiledImage::gray((16, 16), |_, _| 0)
     }])
     .expect("the pyramid opens");
     let raster = tiff

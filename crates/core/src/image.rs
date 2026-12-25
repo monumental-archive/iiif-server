@@ -3,9 +3,9 @@
 
 //! The in-memory raster model and the pure-compute transforms.
 //!
-//! M0 ships 8-bit gray and RGB; the M2 source-format matrix widens input
-//! handling (16-bit, planar, subsampled YCbCr) at the decoder layer, which
-//! normalizes to these working rasters.
+//! A raster is 8-bit gray or RGB. Every other layout a master may have
+//! (16-bit, planar, a palette, subsampled YCbCr) becomes one of the two as
+//! the decoder layer reads it.
 
 use core::{error::Error, fmt};
 

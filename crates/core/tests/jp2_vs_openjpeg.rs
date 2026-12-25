@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Large tiled pyramidal JP2s, decoded by `j2k` and compared with
-//! `OpenJPEG` golden decodes of the same files, and the pyramid structure
-//! `info.json` is built from.
+//! `OpenJPEG` golden decodes of the same files, the pyramid structure
+//! `info.json` is built from, and the other kinds of JP2 in the design
+//! spec's matrix, as the server answers with them.
 //!
 //! `tests/fixtures/PROVENANCE.md` records how the masters and goldens
 //! were made.
@@ -15,6 +16,10 @@
 
 #[path = "support/golden.rs"]
 pub mod golden;
+#[path = "support/png_image.rs"]
+pub mod png_image;
+#[path = "support/serving.rs"]
+pub mod serving;
 
 use core::error::Error;
 use std::{fs, io};
@@ -24,7 +29,11 @@ use j2k::{
     Rect, recode_j2k_to_htj2k_lossless,
 };
 
-use crate::golden::{difference, fixture_path, read_ppm};
+use crate::{
+    golden::{difference, fixture_path, read_ppm},
+    png_image::decode_png,
+    serving::serve,
+};
 
 /// # Errors
 ///
@@ -146,4 +155,57 @@ fn htj2k_recode_then_decode_matches_golden() {
     assert_eq!(header, ["P6", "512", "512", "255"]);
     let (_, max) = difference(&ours, &golden).expect("the region has samples");
     assert_eq!(max, 0, "lossless HT recode must stay bit-exact");
+}
+
+/// Every pixel of the fixture `name`, as the server answers with them.
+///
+/// # Errors
+///
+/// The fixture is not served, or the answer is not a PNG.
+fn served(name: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    let answer = serve(name, "full/max/0/default.png")?;
+    let (_, samples) = decode_png(io::Cursor::new(answer))?;
+    Ok(samples)
+}
+
+#[test]
+fn a_gray_master_is_served_as_openjpeg_decodes_it() {
+    let (header, golden) = read_ppm("jp2_openjpeg_gray.pgm").expect("the golden is a PGM");
+    assert_eq!(header, ["P5", "128", "96", "255"]);
+    let ours = served("jp2_gray.jp2").expect("the master is served");
+    assert_eq!(difference(&ours, &golden).map(|(_, max)| max), Some(0));
+}
+
+#[test]
+fn a_16_bit_master_is_served_as_openjpegs_decode_rounded_to_8() {
+    let (header, golden) = read_ppm("jp2_openjpeg_rgb16.ppm").expect("the golden is a PPM");
+    assert_eq!(header, ["P6", "128", "96", "65535"]);
+    let (samples, _) = golden.as_chunks();
+    // 65535 is 257 times 255, and half of 257 rounds to nearest.
+    let rounded: Vec<u8> = samples
+        .iter()
+        .map(|sample| u32::from(u16::from_be_bytes(*sample)).saturating_add(128))
+        .filter_map(|sample| sample.checked_div(257)?.try_into().ok())
+        .collect();
+    let ours = served("jp2_rgb16.jp2").expect("the master is served");
+    assert_eq!(difference(&ours, &rounded).map(|(_, max)| max), Some(0));
+}
+
+#[test]
+fn a_subsampled_master_is_served_as_openjpeg_decodes_it() {
+    let (header, golden) = read_ppm("jp2_openjpeg_subsampled.ppm").expect("the golden is a PPM");
+    assert_eq!(header, ["P6", "128", "96", "255"]);
+    let ours = served("jp2_subsampled.jp2").expect("the master is served");
+    let (mean, max) = difference(&ours, &golden).expect("the image has samples");
+    // Irreversible, as the lossy masters above are.
+    assert!(mean <= 0.5_f64, "mean error {mean}");
+    assert!(max <= 1, "max error {max}");
+}
+
+#[test]
+fn a_palette_master_is_served_as_openjpeg_decodes_it() {
+    let (header, golden) = read_ppm("jp2_openjpeg_palette.ppm").expect("the golden is a PPM");
+    assert_eq!(header, ["P6", "128", "96", "255"]);
+    let ours = served("jp2_palette.jp2").expect("the master is served");
+    assert_eq!(difference(&ours, &golden).map(|(_, max)| max), Some(0));
 }

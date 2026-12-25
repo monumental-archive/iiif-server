@@ -342,9 +342,13 @@ fn the_whole_decode_ceiling_admits_its_own_size() {
 fn a_pyramid_debugs_as_its_levels_and_not_its_file() {
     let tiff = TiffPyramid::open(Cursor::new(PYRAMID)).expect("the pyramid opens");
     let ladder = ladder((1024, 768), &[(512, 384), (256, 192)]).expect("each is a level");
+    let tilings = [Tiling {
+        tile: (nonzero(256), nonzero(256)),
+        samples: Samples::Rgb,
+    }; 3];
     assert_eq!(
         format!("{tiff:?}"),
-        format!("TiffPyramid {{ ladder: {ladder:?}, tile: (256, 256), current_ifd: 2, .. }}")
+        format!("TiffPyramid {{ ladder: {ladder:?}, tilings: {tilings:?}, current_ifd: 2, .. }}")
     );
 }
 
@@ -381,7 +385,9 @@ fn a_file_shorter_than_any_signature_is_unrecognized() {
                 .map_err(|err| err.to_string()),
             Err(
                 "unsupported master: unrecognized master format (supported: \
-                pyramidal TIFF, JP2/HTJ2K, JPEG, PNG)"
+                pyramidal TIFF, JP2/HTJ2K, JPEG, PNG) \u{2014} convert it with: vips \
+                colourspace in rgb.v srgb && vips ppmsave rgb.v opaque.ppm --background 255 \
+                && vips tiffsave opaque.ppm out.tif --tile --pyramid"
                     .to_owned()
             )
         );
@@ -389,9 +395,15 @@ fn a_file_shorter_than_any_signature_is_unrecognized() {
 }
 
 #[test]
+fn a_chunk_of_a_depth_opening_refuses_is_corrupt() {
+    assert_eq!(
+        eight_bit(DecodingResult::U32(vec![1])).map_err(|err| err.to_string()),
+        Err("corrupt master: a tile is not of the depth its image was opened with".to_owned())
+    );
+}
+
+#[test]
 fn ycbcr_is_converted_with_libjpegs_weights() {
-    // One tile, whose level is only for a refusal to name.
-    let level = LevelInfo::divided(1, 1, NonZeroU32::MIN);
     // Black, white, each primary at full chroma, a pixel whose red is past
     // 255, then one whose red and blue are below zero and whose green,
     // 65.4994 by the six-digit weights, is 65.5009 by libjpeg's.
@@ -404,9 +416,6 @@ fn ycbcr_is_converted_with_libjpegs_weights() {
         ([255, 128, 255], [255, 164, 255]),
         ([0, 2, 97], [0, 66, 0]),
     ] {
-        let tile = DecodingResult::U8(ycbcr.to_vec());
-        let converted = raster_from_decoded(tile, ColorType::YCbCr(8), 1, 1, level)
-            .expect("the tile holds its one pixel");
-        assert_eq!(converted.data(), rgb, "{ycbcr:?}");
+        assert_eq!(rgb_from_ycbcr(ycbcr.to_vec()), rgb, "{ycbcr:?}");
     }
 }

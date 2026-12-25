@@ -24,10 +24,10 @@ use core::{
 use std::io::{Read, Seek, SeekFrom};
 
 use tiff::{
-    ColorType,
+    ColorType, TiffFormatError,
     decoder::ChunkType,
     decoder::{Decoder, DecodingResult},
-    tags::Tag,
+    tags::{CompressionMethod, PlanarConfiguration, SampleFormat, Tag},
 };
 
 use crate::{
@@ -131,7 +131,11 @@ where
     reader
         .seek(SeekFrom::Start(0))
         .map_err(|err| CodecError::Corrupt(format!("cannot rewind: {err}")))?;
-    if magic.starts_with(b"II*\0") || magic.starts_with(b"MM\0*") {
+    // Classic TIFF in its two byte orders, then BigTIFF in the same two.
+    if [b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"]
+        .iter()
+        .any(|signature| magic.starts_with(*signature))
+    {
         return Ok(Box::new(TiffPyramid::open(reader)?));
     }
     let mut bytes = Vec::new();
@@ -149,8 +153,23 @@ where
     if magic.starts_with(b"\x89PNG") {
         return Ok(Box::new(simple::SimpleMaster::from_png(&bytes)?));
     }
-    Err(CodecError::Unsupported(
-        "unrecognized master format (supported: pyramidal TIFF, JP2/HTJ2K, JPEG, PNG)".to_owned(),
+    Err(outside_the_matrix(
+        "unrecognized master format (supported: pyramidal TIFF, JP2/HTJ2K, JPEG, PNG)",
+    ))
+}
+
+/// The refusal of a master for `what` it is, with the commands that make a
+/// servable copy of any image libvips reads: in sRGB, over white, as a
+/// pyramid.
+///
+/// `vips tiffsave` alone keeps the samples as they are, so a CMYK master's
+/// copy, or that of one with alpha, would be refused again. A PPM holds no
+/// alpha: `vips ppmsave` flattens what has it, and leaves the rest, where
+/// `vips flatten` takes a colour from an image without.
+fn outside_the_matrix(what: impl fmt::Display) -> CodecError {
+    CodecError::Unsupported(format!(
+        "{what} \u{2014} convert it with: vips colourspace in rgb.v srgb && vips ppmsave rgb.v \
+        opaque.ppm --background 255 && vips tiffsave opaque.ppm out.tif --tile --pyramid"
     ))
 }
 
@@ -537,10 +556,36 @@ impl From<tiff::TiffError> for CodecError {
     )]
     fn from(err: tiff::TiffError) -> Self {
         match err {
-            tiff::TiffError::UnsupportedError(inner) => Self::Unsupported(inner.to_string()),
+            tiff::TiffError::UnsupportedError(inner) => outside_the_matrix(inner),
+            // Old-style JPEG may have an image in neither.
+            tiff::TiffError::FormatError(TiffFormatError::StripTileTagConflict) => {
+                outside_the_matrix("a TIFF whose image is not in strips alone or in tiles alone")
+            }
             other => Self::Corrupt(other.to_string()),
         }
     }
+}
+
+/// How the samples of one image of a TIFF become a raster's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Samples {
+    /// Each pixel is one gray sample.
+    Gray,
+    /// A tile holds each pixel's red, green and blue together.
+    Rgb,
+    /// A tile holds each pixel's luma and its two chroma samples together.
+    YCbCr,
+    /// Red, green and blue have a tile each, numbered this many apart.
+    Planes(u32),
+}
+
+/// What it takes to decode one image of a TIFF, settled when it is opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Tiling {
+    /// A tile's width and height.
+    tile: (NonZeroU32, NonZeroU32),
+    /// What the tiles hold.
+    samples: Samples,
 }
 
 /// An opened pyramidal/tiled TIFF master.
@@ -549,8 +594,8 @@ pub struct TiffPyramid<R: Read + Seek> {
     decoder: Decoder<R>,
     /// The levels, each numbered as its IFD is.
     ladder: Ladder,
-    /// The full-resolution level's tile, width and height.
-    tile: (NonZeroU32, NonZeroU32),
+    /// How each level is stored, in the ladder's order.
+    tilings: Vec<Tiling>,
     /// IFD index the decoder currently points at, to avoid useless seeks.
     current_ifd: usize,
 }
@@ -560,49 +605,49 @@ impl<R: Read + Seek> fmt::Debug for TiffPyramid<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TiffPyramid")
             .field("ladder", &self.ladder)
-            .field("tile", &self.tile)
+            .field("tilings", &self.tilings)
             .field("current_ifd", &self.current_ifd)
             .finish_non_exhaustive()
     }
 }
 
 impl<R: Read + Seek> TiffPyramid<R> {
-    /// Open a TIFF and state its levels.
+    /// Open a TIFF and state its levels, and how each is stored.
     ///
     /// # Errors
     ///
     /// [`CodecError::Unsupported`] for masters outside the supported
-    /// matrix (untiled, or holding an image that is not a level);
-    /// [`CodecError::Corrupt`] for malformed files.
+    /// matrix (untiled, of other samples than 8-bit or 16-bit gray and RGB,
+    /// or holding an image that is not a level); [`CodecError::Corrupt`] for
+    /// malformed files.
     #[inline]
     pub fn open(reader: R) -> Result<Self, CodecError> {
         let mut decoder = Decoder::new(reader)?;
-        let mut current_ifd = 0_usize;
-        let tile = tile_of(&decoder, current_ifd)?;
+        let mut tilings = vec![tiling_of(&mut decoder, 0)?];
         let (width, height) = decoder.dimensions()?;
         let mut ladder = Ladder::new(width, height, []);
         while decoder.more_images() {
             decoder.next_image()?;
-            current_ifd = current_ifd.saturating_add(1);
+            let ifd = tilings.len();
             let (level_width, level_height) = decoder.dimensions()?;
             let Some(level) = is_marked_reduced(&mut decoder)?
                 .then(|| ladder.level_below(level_width, level_height))
                 .flatten()
             else {
                 return Err(CodecError::Unsupported(format!(
-                    "IFD {current_ifd} is not marked as a reduced version of the image \
-                    before it, or is not one; a pyramid holds one image and its \
-                    reductions — convert the first image with: vips tiffsave in.tif \
-                    out.tif --tile --pyramid"
+                    "IFD {ifd} is not marked as a reduced version of the image before it, or \
+                    is not one; a pyramid holds one image and its reductions \u{2014} convert \
+                    the first image with: {TILE_IT}"
                 )));
             };
-            tile_of(&decoder, current_ifd)?;
+            tilings.push(tiling_of(&mut decoder, ifd)?);
             ladder.reduced.push(level);
         }
+        let current_ifd = ladder.reduced.len();
         Ok(Self {
             decoder,
             ladder,
-            tile,
+            tilings,
             current_ifd,
         })
     }
@@ -624,9 +669,10 @@ impl<R: Read + Seek> TiffPyramid<R> {
         width: u32,
         height: u32,
     ) -> Result<Raster, CodecError> {
-        let level = self
+        let (level, tiling) = self
             .ladder
             .level(level_ifd)
+            .zip(self.tilings.get(level_ifd).copied())
             .ok_or_else(|| CodecError::Corrupt(format!("no level with IFD {level_ifd}")))?;
         let (Some(right), Some(bottom)) = (
             edge_within(x, width, level.width),
@@ -640,7 +686,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
             self.decoder.seek_to_image(level_ifd)?;
             self.current_ifd = level_ifd;
         }
-        let (tile_width, tile_height) = tile_of(&self.decoder, level_ifd)?;
+        let (tile_width, tile_height) = tiling.tile;
         let tiles_across = level.width.div_ceil(tile_width.get());
 
         let mut out: Option<Raster> = None;
@@ -649,7 +695,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
                 let index = tile_row
                     .saturating_mul(tiles_across)
                     .saturating_add(tile_col);
-                let tile = self.decode_tile(level, index)?;
+                let tile = self.decode_tile(tiling.samples, index)?;
                 let out_buf = match &mut out {
                     Some(buf) => buf,
                     None => out.insert(tile.zeroed_like(width, height)?),
@@ -679,40 +725,106 @@ impl<R: Read + Seek> TiffPyramid<R> {
         out.ok_or_else(|| CodecError::Corrupt("empty region decode".to_owned()))
     }
 
-    /// Decode one tile of one pyramid level into a raster. The tiff crate
+    /// Decode one tile of the current level into a raster. The tiff crate
     /// hands back edge-clipped dimensions for boundary tiles.
     ///
     /// # Errors
     ///
-    /// [`CodecError::Corrupt`] if the TIFF reader rejects the chunk, and
-    /// [`CodecError::Unsupported`] for a colour type this crate does not
-    /// carry.
-    fn decode_tile(&mut self, level: LevelInfo, index: u32) -> Result<Raster, CodecError> {
-        let (data_w, data_h) = self.decoder.chunk_data_dimensions(index);
-        let colortype = self.decoder.colortype()?;
-        let result = self.decoder.read_chunk(index)?;
-        raster_from_decoded(result, colortype, data_w, data_h, level)
+    /// [`CodecError::Corrupt`] if the TIFF reader rejects a chunk.
+    fn decode_tile(&mut self, samples: Samples, index: u32) -> Result<Raster, CodecError> {
+        let (width, height) = self.decoder.chunk_data_dimensions(index);
+        let first = eight_bit(self.decoder.read_chunk(index)?)?;
+        let (layout, data) = match samples {
+            Samples::Gray => (Layout::Gray8, first),
+            Samples::Rgb => (Layout::Rgb8, first),
+            Samples::YCbCr => (Layout::Rgb8, rgb_from_ycbcr(first)),
+            Samples::Planes(apart) => {
+                let green = index.saturating_add(apart);
+                let blue = green.saturating_add(apart);
+                let planes = [
+                    first,
+                    eight_bit(self.decoder.read_chunk(green)?)?,
+                    eight_bit(self.decoder.read_chunk(blue)?)?,
+                ];
+                (Layout::Rgb8, interleaved(planes))
+            }
+        };
+        Ok(Raster::new(width, height, layout, data)?)
     }
 }
 
-/// The width and height of a tile of the image the decoder points at, IFD
-/// number `ifd`.
+/// The command that makes a pyramid of a TIFF whose samples can be served as
+/// they are.
+const TILE_IT: &str = "vips tiffsave in.tif out.tif --tile --pyramid";
+
+/// How the image the decoder points at, IFD number `ifd`, is stored.
+///
+/// Its samples are looked at first: a file refused for another reason has
+/// samples the pyramid made from it may keep.
 ///
 /// # Errors
 ///
-/// [`CodecError::Unsupported`] when the image is not tiled, and
-/// [`CodecError::Corrupt`] when a tile is empty.
-fn tile_of<R>(decoder: &Decoder<R>, ifd: usize) -> Result<(NonZeroU32, NonZeroU32), CodecError>
+/// [`CodecError::Unsupported`] when its samples are not in the matrix, it is
+/// not tiled, or its tiles are compressed in a way that is not read.
+/// [`CodecError::Corrupt`] when a tag is malformed.
+fn tiling_of<R>(decoder: &mut Decoder<R>, ifd: usize) -> Result<Tiling, CodecError>
 where
     R: Read + Seek,
 {
+    let tile = tile_sides(decoder.chunk_dimensions())?;
+    let color = decoder.colortype()?;
+    let format = decoder.image_chunk_buffer_layout(0)?.sample_format;
+    let planes = decoder
+        .find_tag_unsigned(Tag::PlanarConfiguration)?
+        .and_then(PlanarConfiguration::from_u16)
+        .unwrap_or(PlanarConfiguration::Chunky);
+    let samples = match (format, color, planes) {
+        // One plane is the same either way.
+        (SampleFormat::Uint, ColorType::Gray(8 | 16), _) => Samples::Gray,
+        (SampleFormat::Uint, ColorType::RGB(8 | 16), PlanarConfiguration::Chunky) => Samples::Rgb,
+        (SampleFormat::Uint, ColorType::RGB(8 | 16), PlanarConfiguration::Planar) => {
+            let (width, height) = decoder.dimensions()?;
+            let across = Scale::one_to(tile.0).up(width);
+            Samples::Planes(across.saturating_mul(Scale::one_to(tile.1).up(height)))
+        }
+        (SampleFormat::Uint, ColorType::YCbCr(8), PlanarConfiguration::Chunky) => Samples::YCbCr,
+        _ => {
+            return Err(outside_the_matrix(format_args!(
+                "IFD {ifd} holds {color:?} samples ({format:?}, {planes:?}), not 8-bit or \
+                16-bit gray or RGB"
+            )));
+        }
+    };
     if decoder.get_chunk_type() != ChunkType::Tile {
         return Err(CodecError::Unsupported(format!(
-            "IFD {ifd} is not tiled; this master will serve slowly — \
-            convert with: vips tiffsave in.tif out.tif --tile --pyramid"
+            "IFD {ifd} is not tiled \u{2014} convert with: {TILE_IT}"
         )));
     }
-    tile_sides(decoder.chunk_dimensions())
+    let compression = decoder.find_tag_unsigned(Tag::Compression)?.map_or(
+        CompressionMethod::None,
+        CompressionMethod::from_u16_exhaustive,
+    );
+    if !is_read(compression) {
+        return Err(CodecError::Unsupported(format!(
+            "IFD {ifd} is compressed with {compression:?}, which is not read \u{2014} convert \
+            with: {TILE_IT}"
+        )));
+    }
+    Ok(Tiling { tile, samples })
+}
+
+/// Whether the tiff crate decompresses 8-bit and 16-bit samples stored so,
+/// with the features it is built with here.
+const fn is_read(compression: CompressionMethod) -> bool {
+    matches!(
+        compression,
+        CompressionMethod::None
+            | CompressionMethod::LZW
+            | CompressionMethod::Deflate
+            | CompressionMethod::OldDeflate
+            | CompressionMethod::PackBits
+            | CompressionMethod::ModernJPEG
+    )
 }
 
 /// A tile's `width` and `height`, neither of them zero.
@@ -761,63 +873,54 @@ fn rgb_of([luma, blue_chroma, red_chroma]: [u8; 3]) -> [u8; 3] {
     })
 }
 
-/// Turn one decoded TIFF chunk into a [`Raster`], converting `YCbCr`
-/// samples to RGB.
+/// Interleaved Y′CbCr samples as RGB.
 ///
-/// M0 supports 8-bit gray and RGB; the M2 matrix widens this.
+/// For JPEG-compressed tiles the tiff crate keeps the JPEG decoder's *input*
+/// colorspace, so a chunk holds interleaved, already-upsampled Y′CbCr and
+/// the conversion is ours. SPIKE 1 caught exactly this: treating these
+/// samples as RGB produced a mean channel error of 89/255 against the
+/// libjpeg golden.
+fn rgb_from_ycbcr(mut samples: Vec<u8>) -> Vec<u8> {
+    for pixel in samples.as_chunks_mut::<3>().0 {
+        *pixel = rgb_of(*pixel);
+    }
+    samples
+}
+
+/// A decoded chunk's samples at eight bits. A 16-bit sample is its high
+/// byte, as the `png` crate has it, so that an image is served the same
+/// from either format.
 ///
 /// # Errors
 ///
-/// [`CodecError::Unsupported`] for a bit depth or colour type outside
-/// the supported matrix, and [`CodecError::Corrupt`] when the decoded
-/// buffer is shorter than the declared dimensions require.
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "matches an upstream `#[non_exhaustive]` enum, so the wildcard \
-              is REQUIRED rather than chosen — measured: deleting it \
-              gives `error[E0004]: non-exhaustive patterns: `_` not \
-              covered`. The lint asks for something the compiler refuses."
-)]
-fn raster_from_decoded(
-    result: DecodingResult,
-    colortype: ColorType,
-    width: u32,
-    height: u32,
-    level: LevelInfo,
-) -> Result<Raster, CodecError> {
-    let DecodingResult::U8(mut data) = result else {
-        return Err(CodecError::Unsupported(format!(
-            "sample format {colortype:?} not yet in the supported matrix"
-        )));
-    };
-    let layout = match colortype {
-        ColorType::Gray(8) => Layout::Gray8,
-        ColorType::RGB(8) | ColorType::YCbCr(8) => Layout::Rgb8,
-        other => {
-            return Err(CodecError::Unsupported(format!(
-                "color type {other:?} not yet in the supported matrix \
-                (level {}×{})",
-                level.width, level.height
-            )));
-        }
-    };
-    let samples = layout.buffer_len(width, height)?;
-    if data.len() < samples {
-        return Err(CodecError::Corrupt("short tile data".to_owned()));
+/// [`CodecError::Corrupt`] for samples of a depth that opening refuses.
+fn eight_bit(chunk: DecodingResult) -> Result<Vec<u8>, CodecError> {
+    if let DecodingResult::U16(samples) = chunk {
+        let high = |sample: u16| {
+            let [high, _] = sample.to_be_bytes();
+            high
+        };
+        return Ok(samples.into_iter().map(high).collect());
     }
-    data.truncate(samples);
-    if colortype == ColorType::YCbCr(8) {
-        // For JPEG-compressed tiles the tiff crate keeps the JPEG
-        // decoder's *input* colorspace, so the buffer holds
-        // interleaved, already-upsampled Y′CbCr samples — the
-        // conversion to RGB is ours (JPEG full-range BT.601). SPIKE 1
-        // caught exactly this: treating these samples as RGB produced
-        // a mean channel error of 89/255 against the libjpeg golden.
-        for px in data.as_chunks_mut::<3>().0 {
-            *px = rgb_of(*px);
-        }
-    }
-    Ok(Raster::new(width, height, layout, data)?)
+    let DecodingResult::U8(samples) = chunk else {
+        return Err(CodecError::Corrupt(
+            "a tile is not of the depth its image was opened with".to_owned(),
+        ));
+    };
+    Ok(samples)
+}
+
+/// One tile's red, green and blue planes as pixels, as many as red has: the
+/// tiff crate clips the first plane at the image's bottom edge, and leaves
+/// the others their padding.
+fn interleaved([reds, greens, blues]: [Vec<u8>; 3]) -> Vec<u8> {
+    let pixels: Vec<_> = reds
+        .into_iter()
+        .zip(greens)
+        .zip(blues)
+        .map(|((red, green), blue)| [red, green, blue])
+        .collect();
+    pixels.into_flattened()
 }
 
 impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
@@ -844,8 +947,9 @@ impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
     /// (ascending), so viewers request only natively-cheap tiles.
     #[inline]
     fn describe(&self) -> ImageDescription {
-        let (width, height) = self.tile;
-        self.ladder.describe(Some((width.get(), height.get())))
+        let tile = self.tilings.first().map(|tiling| tiling.tile);
+        self.ladder
+            .describe(tile.map(|(width, height)| (width.get(), height.get())))
     }
 
     #[inline]

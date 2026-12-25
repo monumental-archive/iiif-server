@@ -13,9 +13,9 @@ depend on catching the maintainer in a particular mood.
 Milestones M0 through M7 are built: the full IIIF Image API 3.0 and 2.1
 level-2 compliance tables plus the entire optional feature surface,
 object-store sources, HTTP caching semantics, the completionist output
-sweep, and hardening. Three parts of M2 are not built: some formats of
-the source-format matrix ([#328]), ICC colour management ([#45]), and the
-third implementation of the differential JP2 rig ([#46]). Three parts of
+sweep, and hardening. Two parts of M2 are not built: ICC colour
+management ([#45]), and the third implementation of the differential JP2
+rig ([#46]). Three parts of
 M4 are not built: the source-metadata cache ([#3]), and GCS and Azure and
 a test against a hosted object store (both [#391]). The official
 validators gate every pull request and run again every week against the
@@ -31,8 +31,7 @@ Each item is an issue in the
 [tracker](https://github.com/monumental-archive/iiif-server/issues), which
 says where it stands.
 
-**The rest of the design.** The source formats the design lists and the
-server refuses ([#328]), ICC colour management ([#45]), and a third
+**The rest of the design.** ICC colour management ([#45]), and a third
 decoder in the JP2 comparison ([#46]). Five items are still to be decided:
 what to cache or read by range from an object store ([#3]), settings from
 the environment ([#382]), GCS and Azure ([#391]), more than one root
@@ -115,7 +114,6 @@ to move. If the two ever disagree, the design spec wins.
 [#70]: https://github.com/monumental-archive/iiif-server/issues/70
 [#73]: https://github.com/monumental-archive/iiif-server/issues/73
 [#220]: https://github.com/monumental-archive/iiif-server/issues/220
-[#328]: https://github.com/monumental-archive/iiif-server/issues/328
 [#342]: https://github.com/monumental-archive/iiif-server/issues/342
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
 [#381]: https://github.com/monumental-archive/iiif-server/issues/381

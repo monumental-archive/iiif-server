@@ -143,6 +143,41 @@ fn a_gray_master_decodes_to_gray() {
     );
 }
 
+/// A palette master: 128×96, one component at three resolution levels, and
+/// a palette of three columns.
+const PALETTE: &[u8] = include_bytes!("../../../../../tests/fixtures/jp2_palette.jp2");
+
+/// The output that `bytes` open to as a JP2.
+///
+/// # Errors
+///
+/// The words they are refused with.
+fn opened(bytes: Vec<u8>) -> Result<(PixelFormat, Layout), String> {
+    Jp2Master::new(bytes)
+        .map(|master| master.output)
+        .map_err(|err| err.to_string())
+}
+
+/// The words a JP2 is refused with for `what` it is.
+fn refusal_of(what: &str) -> String {
+    outside_the_matrix(what).to_string()
+}
+
+/// `file` with the bytes after its first `mark` replaced by `with`.
+fn patched(file: &[u8], mark: &[u8], with: &[u8]) -> Vec<u8> {
+    let start = file
+        .windows(mark.len())
+        .position(|run| run == mark)
+        .expect("the file holds the mark");
+    let (before, after) = file.split_at(start.saturating_add(mark.len()));
+    [
+        before,
+        with,
+        after.get(with.len()..).expect("bytes to replace"),
+    ]
+    .concat()
+}
+
 #[test]
 fn a_two_component_master_is_unsupported() {
     let samples = j2k::J2kLosslessSamples {
@@ -156,10 +191,55 @@ fn a_two_component_master_is_unsupported() {
     let encoded = j2k::encode_j2k_lossless(samples, &j2k::J2kLosslessEncodeOptions::default())
         .expect("the samples encode");
     assert_eq!(
-        Jp2Master::new(encoded.codestream)
-            .map(|master| master.dimensions())
-            .map_err(|err| err.to_string()),
-        Err("unsupported master: 2-component JP2 is not yet in the supported matrix".to_owned())
+        opened(encoded.codestream),
+        Err(refusal_of("a JP2 of 2 channels, not gray or RGB"))
+    );
+}
+
+#[test]
+fn the_output_is_chosen_from_the_channels_the_palette_makes() {
+    assert_eq!(
+        opened(PALETTE.to_vec()),
+        Ok((PixelFormat::Rgb8, Layout::Rgb8))
+    );
+    let mut master = Jp2Master::new(PALETTE.to_vec()).expect("the master opens");
+    assert_eq!(master.ladder, Ladder::new(128, 96, []));
+    // Index 200, by the palette's own rule: 73i, 255 - i and 151i.
+    let corner = CropRect {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+    };
+    let pixel = master
+        .decode_crop(corner, (1, 1))
+        .expect("the pixel decodes");
+    assert_eq!(pixel.data(), [8, 55, 248]);
+}
+
+#[test]
+fn a_colour_its_channels_cannot_be_is_refused_when_opened() {
+    // The colour box of three components, rewritten to say greyscale
+    // (ISO/IEC 15444-1, Table I.10).
+    let colr = b"colr\x01\0\0";
+    assert_eq!(
+        opened(patched(PYRAMID, colr, &17_u32.to_be_bytes())),
+        Err(refusal_of(
+            "a JP2 that is not read: unsupported: backend color space cannot be mapped to \
+            requested pixel format"
+        ))
+    );
+}
+
+#[test]
+fn a_file_that_is_no_jp2_is_corrupt() {
+    let cut = PYRAMID.get(..15000).expect("the fixture is longer");
+    assert_eq!(
+        opened(cut.to_vec()),
+        Err(
+            "corrupt master: JP2 parse: input truncated at offset 85 while reading box payload"
+                .to_owned()
+        )
     );
 }
 
@@ -181,11 +261,12 @@ fn debug_shows_everything_but_the_bytes() {
 
 #[test]
 fn only_a_large_master_without_a_pyramid_is_advised_to_grow_one() {
-    let advice = "large JP2 with a single resolution level: zoomed-out requests decode the \
-        full image. Re-encode with resolution levels, e.g.: opj_compress -n 6";
+    let advice = "large JP2 served from a single resolution level: zoomed-out requests decode \
+        the full image; convert to a pyramidal format for fast deep zoom: vips tiffsave in.jp2 \
+        out.tif --tile --pyramid";
     for (width, resolution_levels, expected) in [
         (2001, 1, vec![advice.to_owned()]),
-        // Four million pixels exactly are not yet large.
+        // Four million pixels exactly are not large.
         (2000, 1, vec![]),
         (2001, 2, vec![]),
     ] {

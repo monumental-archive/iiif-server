@@ -71,7 +71,7 @@ the spec and compliance documents as pulled 2026-07-26.
 | Rotation | Arbitrary floating-point degrees + mirroring (`!n`) | 90° steps and mirroring came with the core milestones, arbitrary rotation with the completionist sweep (M6): pure computation, zero new deps |
 | Quality | `default`, `color`, `gray`, `bitonal` | Complete |
 | Output formats | `jpg`, `png` (core, the L2 requirement), then `tif`, `jp2`, `gif`, `pdf`, `webp` in M6 | tif: `tiff` crate already present · jp2: `j2k` encode path · gif: a small pure-Rust crate · pdf: hand-rolled single-image wrapper · **webp: lossless-only via `image-webp`** — the single asterisk: valid `image/webp`, larger files, documented in one README sentence. No lossy webp because that requires C libwebp |
-| Source formats | Pyramidal/tiled TIFF, JP2 + HTJ2K, plain JPEG, PNG | What real collections hold; working JP2 is the differentiator vs incumbents — and HTJ2K arrives free with `j2k`, a capability no OpenJPEG-based incumbent has. Full matrix, and what of it is not built, in "Source-format matrix" below |
+| Source formats | Pyramidal/tiled TIFF, JP2 + HTJ2K, plain JPEG, PNG | What real collections hold; working JP2 is the differentiator vs incumbents — and HTJ2K arrives free with `j2k`, a capability no OpenJPEG-based incumbent has. Full matrix in "Source-format matrix" below |
 | HTTP (required at L2) | CORS + OPTIONS preflight · JSON-LD content negotiation for info.json (with `Vary`) · base-URI → info.json redirect | Conformance items, not polish — they belong to M1 |
 | HTTP (optional) | HEAD · canonical `Link rel="canonical"` · profile `Link` header · float-formatting canonicalization rules | All cheap, all shipped |
 | info.json | All required props · `tiles` and `sizes` **derived from the actual pyramid structure**, less what the limits refuse · `maxWidth`/`maxHeight`/`maxArea` always published | Accurate tiles/sizes make viewers request only natively-cheap tiles — an underrated performance feature incumbents fumble |
@@ -269,14 +269,12 @@ audit.
   path of `max` does not hold. Cheap, correct, no state.
 - **`<binary> check` subcommand:** offline master inspection. It opens each
   master, prints its size, tiles and scale factors, and rejects one that does
-  not open; an untiled TIFF, and one with an image after the first that is not
-  marked as a reduced version of it, are rejected with the one-line conversion
-  command. It advises on a large plain JPEG or PNG, which decodes whole, and on
-  a large JP2 with a single resolution level. Rejecting old-style JPEG-in-TIFF
-  (tag 6, a pre-1995 format) is not built ([#328]): it passes `check` and fails
-  when an image is asked for. Advice on a tiled TIFF without a pyramid, and on
-  transcoding to HTJ2K, is not built ([#393]). Converts the incumbent's #1
-  support burden into setup-time advice. Operator tooling, not spec surface.
+  not open; one outside the source-format matrix is rejected with the commands
+  that convert it. It advises on a large plain JPEG or PNG, which decodes whole,
+  and on a large JP2 served from a single resolution level. Advice on a tiled
+  TIFF without a pyramid, and on transcoding to HTJ2K, is not built ([#393]).
+  Converts the incumbent's #1 support burden into setup-time advice. Operator
+  tooling, not spec surface.
 
 ## Source-format matrix (M2 acceptance criteria)
 
@@ -285,20 +283,25 @@ matrix is stated and closed:
 
 **Supported:** tiled/pyramidal TIFF — none/deflate/LZW/ModernJPEG(tag 7)
 compression, shared `JPEGTables` (the JPEG path delegates to the zune-jpeg we
-ship anyway — zero added deps), 8-bit gray and RGB, chunky, YCbCr incl.
-subsampled · JP2 and HTJ2K via `j2k`, one or three components, incl. 16-bit
-(served at 8) and subsampled components · plain JPEG incl. CMYK/YCCK (zune-jpeg)
-· PNG 8-bit gray, RGB and RGBA.
+ship anyway — zero added deps), 8-bit and 16-bit gray and RGB, chunky and
+planar, chunky 8-bit YCbCr incl. subsampled · BigTIFF: supported, as TIFF is ·
+JP2 and HTJ2K via `j2k`, one or three channels, incl. 16-bit, subsampled
+components and a palette · plain JPEG incl. CMYK/YCCK (zune-jpeg) · PNG of every
+colour type and depth.
 
-**In the matrix and not built ([#328]):** TIFF 16-bit and planar · BigTIFF · PNG
-palette, 16-bit and gray+alpha · JP2 palette.
+Every master is served at 8 bits. A 16-bit TIFF or PNG sample is its high byte,
+so one image is served the same from either; the JPEG 2000 decoder rounds to the
+nearest. Alpha, which only a PNG may have, is flattened over white. A JP2 with a
+palette is served from its full size alone, because a reduced level averages the
+palette's indices, which are not colours.
 
 **Rejected, cleanly, with `check`-time advice:** old-style JPEG-in-TIFF (tag 6)
-· a TIFF of several pages, whose images are not one picture's levels · anything
-outside the matrix. A rejected master produces one actionable error message,
-never a wrong image. For a layout that is seen only when a tile is
-decoded, this is not built ([#328]): the master passes `check`, and each image
-request answers 500.
+· a TIFF of several pages, whose images are not one picture's levels · an
+untiled TIFF · a TIFF of 1-bit or CMYK samples, or with alpha · anything else
+outside the matrix. A master's layout, every level's, is settled when it is
+opened: one outside the matrix fails `check` and has no info.json. A rejected
+master produces one error message, which says what it is and gives the `vips`
+commands that make a servable copy, never a wrong image.
 
 ## Quality regime
 
@@ -418,10 +421,10 @@ the stillness is intentional.
   Plan B; cheap reversal at this stage only).
 - **M1 — v3 level-2 conformance, one source format.** Full grammar, canonical
   URIs, CORS/conneg/base-redirect, error semantics. Validator green.
-- **M2 — source-format matrix.** The full matrix above (in part not built,
-  [#328]); ICC via moxcms (not built, [#45]); golden corpus + differential JP2
-  rig established (third implementation not built, [#46]); libvips bench against
-  the gate [its record](bench/libvips-gate.md) states.
+- **M2 — source-format matrix.** The full matrix above; ICC via moxcms (not
+  built, [#45]); golden corpus + differential JP2 rig established (third
+  implementation not built, [#46]); libvips bench against the gate
+  [its record](bench/libvips-gate.md) states.
 - **M3 — v2.1 endpoint.** Translation layer; all 18 features; v2 validator
   green.
 - **M4 — object_store sources.** S3-compatible custom endpoint (Hetzner) as a
@@ -485,7 +488,6 @@ rest on these versions: `j2k`/`j2k-native` 0.7.5 · `hayro-jpeg2000` 0.4.0 ·
 [#3]: https://github.com/monumental-archive/iiif-server/issues/3
 [#45]: https://github.com/monumental-archive/iiif-server/issues/45
 [#46]: https://github.com/monumental-archive/iiif-server/issues/46
-[#328]: https://github.com/monumental-archive/iiif-server/issues/328
 [#342]: https://github.com/monumental-archive/iiif-server/issues/342
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
 [#382]: https://github.com/monumental-archive/iiif-server/issues/382
