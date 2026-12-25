@@ -24,7 +24,7 @@ fn nonzero(value: u32) -> NonZeroU32 {
 /// The ladder of a base and the images after it, each a width and a height,
 /// or `None` when one of them is not a level.
 fn ladder((width, height): (u32, u32), reduced: &[(u32, u32)]) -> Option<Ladder> {
-    let mut ladder = Ladder::new(width, height, []);
+    let mut ladder = Ladder::new(width, height);
     for &(level_width, level_height) in reduced {
         let level = ladder.level_below(level_width, level_height)?;
         ladder.reduced.push(level);
@@ -333,9 +333,7 @@ fn a_region_is_mapped_from_where_the_image_lies() {
 
 #[test]
 fn an_origin_of_zero_is_the_ladder_of_the_size_alone() {
-    let factors = [2, 4, 8].map(nonzero);
-    let ladder = Ladder::new(255, 191, factors);
-    assert_eq!(ladder, Ladder::on_grid((0, 0), (255, 191), factors));
+    let ladder = Ladder::on_grid((0, 0), (255, 191), [2, 4, 8].map(nonzero));
     let sizes: Vec<_> = ladder
         .reduced
         .iter()

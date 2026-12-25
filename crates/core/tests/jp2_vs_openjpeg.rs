@@ -222,8 +222,9 @@ fn a_palette_master_is_served_as_openjpeg_decodes_it() {
     assert_eq!(difference(&ours, &golden).map(|(_, max)| max), Some(0));
 }
 
-/// The mean and the largest difference of a sample between the answer to a region and
-/// size, `asked`, of the fixture `name` and the golden decode `golden`.
+/// The mean and the largest difference of a sample between the answer to a
+/// region and size, `asked`, of the fixture `name` and the golden decode
+/// `golden`.
 ///
 /// # Errors
 ///

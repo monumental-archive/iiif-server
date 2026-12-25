@@ -395,10 +395,10 @@ struct Ladder {
 }
 
 impl Ladder {
-    /// The ladder of a master `width` × `height` whose reduced levels are
-    /// it divided by each of `factors`, which grow.
-    fn new(width: u32, height: u32, factors: impl IntoIterator<Item = NonZeroU32>) -> Self {
-        Self::on_grid((0, 0), (width, height), factors)
+    /// The ladder of a master `width` × `height` with no reduced level yet,
+    /// its first pixel at 0, 0.
+    fn new(width: u32, height: u32) -> Self {
+        Self::on_grid((0, 0), (width, height), [])
     }
 
     /// The ladder of a master of this `size` whose first pixel is at
@@ -674,7 +674,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
         let conversion = base.conversion();
         let mut tilings = vec![tiling_of(&mut decoder, 0, &base, &conversion)?];
         let (width, height) = decoder.dimensions()?;
-        let mut ladder = Ladder::new(width, height, []);
+        let mut ladder = Ladder::new(width, height);
         while decoder.more_images() {
             decoder.next_image()?;
             let ifd = tilings.len();

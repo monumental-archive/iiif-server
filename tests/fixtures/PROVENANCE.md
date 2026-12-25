@@ -317,12 +317,11 @@ OpenJPEG's decode of each, `jp2_openjpeg_*` of the same name. Read by
 JPEG 2000 masters that do not lie at the reference grid's origin, or are
 sampled at every second point of it, and OpenJPEG's decodes of them,
 `jp2_openjpeg_*` of the same name, `*_r1.ppm` at half size and `*_r2.ppm` at a
-quarter. Read by
-`crates/core/tests/jp2_vs_openjpeg.rs`, and the subsampled ones by
-`crates/core/src/codec/jp2/tests.rs`.
+quarter. Read by `crates/core/tests/jp2_vs_openjpeg.rs`, and the subsampled ones
+by `crates/core/src/codec/jp2/tests.rs`.
 
-- **Source:** crops of `rgb_plain.png`. For the `jp2_subsampled_*` one
-  of them is written as Y′CbCr, its chroma halved on both sides, by:
+- **Source:** crops of `rgb_plain.png`. For the `jp2_subsampled_*` one of them
+  is written as Y′CbCr, its chroma halved on both sides, by:
 
   ```python
   import sys
