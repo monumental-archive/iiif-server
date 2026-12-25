@@ -421,6 +421,22 @@ A 68-byte PNG whose header declares 512×16777335 pixels.
 
 - **Licence:** this repository's own.
 
+## `rgb_progressive.jpg`
+
+A 512×384 progressive JPEG. Read by `crates/core/src/codec/simple/tests.rs`.
+
+- **Source:** `rgb_plain.png`.
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`), on macOS arm64, on 2026-12-25.
+
+- **Command,** from this directory:
+
+  ```bash
+  vips jpegsave rgb_plain.png rgb_progressive.jpg --interlace
+  ```
+
+- **Licence:** this repository's own.
+
 ## `cut_rgb.png` and `cut_lossless_gray.jpg`
 
 Masters whose header is whole and whose image data is cut off: a 512×384 PNG,
@@ -495,3 +511,19 @@ first, `opj_decompress -i in.jp2 -o plain.ppm`, because `vips` refuses it:
 row, and every other pixel of its first column, have the wrong colour that
 OpenJPEG gives them, as the message says. The advice on a large master whose
 reduced levels alone are so gives the same two commands.
+
+A plain JPEG whose image data ends early is told something else: to be copied
+again from its source, and only if its picture has been looked at and is whole,
+to be written anew by `jpegtran -copy all in.jpg > out.jpg`. That was run on
+2026-12-25 with libjpeg-turbo 3.2.0's `jpegtran`, on `rgb_plain.jpg` and
+`rgb_progressive.jpg`. Each time it said "Premature end of JPEG file", exited
+with 2 and wrote a file that `check` accepts:
+
+| File given | What was written |
+| --- | --- |
+| `rgb_plain.jpg` without its end marker | the whole file, byte for byte |
+| `rgb_progressive.jpg` without its end marker | a baseline file with the same pixels |
+| either, cut to half its bytes | a file that looks whole, with wrong pixels |
+
+Neither the command nor its exit status tells a cut file from a whole one, which
+is why the message puts its condition first.

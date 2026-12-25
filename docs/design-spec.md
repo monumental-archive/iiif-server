@@ -269,10 +269,12 @@ audit.
   path of `max` does not hold. Cheap, correct, no state.
 - **`<binary> check` subcommand:** offline master inspection. It opens each
   master, prints its size, tiles and scale factors, and rejects one that does
-  not open; one outside the source-format matrix is rejected with its remedy. It
-  advises on a large plain JPEG or PNG, which decodes whole, and on a large JP2
-  with a palette or a single resolution level. Advice on a tiled TIFF without a
-  pyramid, and on transcoding to HTJ2K, is not built ([#393]).
+  not open; one outside the source-format matrix is rejected with its remedy. A
+  plain JPEG or PNG, which any request decodes whole, is decoded once, so one
+  that is cut short is rejected too; a pyramid's tiles are not decoded. It
+  advises on a large plain JPEG or PNG, and on a large JP2 with a palette or a
+  single resolution level. Advice on a tiled TIFF without a pyramid, and on
+  transcoding to HTJ2K, is not built ([#393]).
   Converts the incumbent's #1 support burden into setup-time advice. Operator
   tooling, not spec surface.
 
@@ -312,6 +314,11 @@ the master is and gives the `vips` commands that make a servable copy, with a
 step for each reason; where the file does not say enough to choose them, it says
 to make the image 8-bit gray or sRGB first. `vips` does not read the DNL JPEG
 either, so its message says to export it again from its source.
+
+A plain JPEG or PNG whose image data is cut short opens, because its header is
+whole, and every image request for it is an error, never a picture with the
+missing part filled in. A JPEG that lacks only its end marker is refused with
+it: the decoder does not tell the two apart.
 
 A TIFF may have a sample past its colour of which it says nothing
 (`ExtraSamples` 0). Its colour is served and that sample dropped, except where

@@ -26,7 +26,13 @@ use std::{
 };
 
 use hyper::Uri;
-use iiif_core::codec::{Master, open_master};
+use iiif_core::{
+    codec::{Master, open_master},
+    eval::evaluate,
+    grammar::ImageRequest,
+    info::Limits,
+    pipeline::execute,
+};
 use iiif_sources::LocalFile;
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
@@ -426,6 +432,30 @@ fn open(path: &Path) -> Result<Box<dyn Master>, Box<dyn Error>> {
     Ok(open_master(file)?)
 }
 
+/// Open the master at `path`, and decode it where any request would decode it
+/// whole.
+///
+/// # Errors
+///
+/// As [`open`], or the image data does not decode.
+fn vet(path: &Path) -> Result<Box<dyn Master>, Box<dyn Error>> {
+    let mut master = open(path)?;
+    // A master that describes no tiles is a plain JPEG or PNG, which any request
+    // decodes whole: the smallest, one pixel, finds what every other would.
+    if master.describe().tiles.is_empty() {
+        let request = ImageRequest::parse("0,0,1,1/max/0/default.png")?;
+        let limits = Limits::new(
+            NonZero::<u32>::MIN,
+            NonZero::<u32>::MIN,
+            NonZero::<u64>::MIN,
+        );
+        let (width, height) = master.dimensions();
+        let plan = evaluate(&request, width, height, limits)?;
+        execute(master.as_mut(), &plan)?;
+    }
+    Ok(master)
+}
+
 /// The entries of the directory at `path`, in name order.
 ///
 /// # Errors
@@ -482,7 +512,7 @@ where
             }
         }
         tally.checked += 1;
-        match resolved.map_err(Into::into).and_then(|real| open(&real)) {
+        match resolved.map_err(Into::into).and_then(|real| vet(&real)) {
             Ok(master) => {
                 let (width, height) = master.dimensions();
                 let structure = master.describe().tiles.first().map_or_else(
@@ -527,7 +557,6 @@ mod tests {
         process,
     };
 
-    use iiif_core::{eval::evaluate, grammar::ImageRequest, info::Limits, pipeline::execute};
     use iiif_harness::{output, repository};
     use tempfile::TempDir;
     use tokio::sync::Semaphore;
@@ -1125,6 +1154,83 @@ mod tests {
                 rejected(&path.join("notes.txt"), &refusal),
                 "checked 4 file(s), 2 rejected".to_owned(),
             ]
+        );
+    }
+
+    /// They are too small to be advised on; one that is not is in
+    /// [`advice_follows_the_verdict_of_its_master`].
+    #[test]
+    fn check_accepts_a_sound_plain_master() {
+        for (name, width, height) in [
+            ("rgb_plain.jpg", 1024_u32, 768_u32),
+            ("rgb_progressive.jpg", 512_u32, 384_u32),
+            ("rgb_plain.png", 512_u32, 384_u32),
+        ] {
+            let path = repository("tests/fixtures").join(name);
+            assert_eq!(
+                printed(&path),
+                [
+                    format!("{}: OK — {width}×{height}, untiled", path.display()),
+                    "checked 1 file(s), 0 rejected".to_owned(),
+                ]
+            );
+        }
+    }
+
+    /// Each opens, for its header is whole.
+    #[test]
+    fn check_rejects_a_plain_master_whose_pixels_are_cut() {
+        for (name, why) in [
+            (
+                "cut_rgb.png",
+                "corrupt master: PNG decode: unexpected end of file",
+            ),
+            (
+                "cut_lossless_gray.jpg",
+                "corrupt master: the JPEG's image data ends before the file says it does, so the \
+                file may be cut short \u{2014} copy it again from its source; only if you have \
+                looked at the picture and it is whole, this writes the missing end without \
+                loss: jpegtran -copy all in.jpg > out.jpg",
+            ),
+        ] {
+            let path = repository("tests/fixtures").join(name);
+            assert_eq!(
+                printed(&path),
+                [
+                    rejected(&path, why),
+                    "checked 1 file(s), 1 rejected".to_owned(),
+                ]
+            );
+        }
+    }
+
+    /// A pyramid is not decoded: a tile that is not sound is found by the
+    /// request that needs it.
+    #[test]
+    fn check_reads_no_tile_of_a_pyramid() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("damaged.tif");
+        let mut damaged = fs::read(repository(MASTER)).expect("the fixture is read");
+        // The first tile's data, right after the header of the file.
+        damaged
+            .get_mut(8..)
+            .and_then(|rest| rest.first_chunk_mut())
+            .map(|bytes| *bytes = [0; 1000])
+            .expect("the fixture is longer");
+        fs::write(&path, damaged).expect("the file is written");
+        assert_eq!(
+            printed(&path),
+            [accepted(&path), "checked 1 file(s), 0 rejected".to_owned()]
+        );
+        let mut master = open(&path).expect("the master opens");
+        let (width, height) = master.dimensions();
+        let tile = ImageRequest::parse("0,0,256,256/max/0/default.png").expect("a valid request");
+        let config = defaults("masters");
+        let limits = Limits::new(config.max_width, config.max_height, config.max_area);
+        let plan = evaluate(&tile, width, height, limits).expect("within the limits");
+        assert!(
+            execute(master.as_mut(), &plan).is_err(),
+            "the tile is damaged"
         );
     }
 
