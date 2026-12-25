@@ -258,9 +258,9 @@ audit.
   s3://bucket/prefix --endpoint https://…` just works. Every setting is a flag;
   overriding one from the environment is not built ([#382]). The environment
   gives only the object-store client its credentials and region, and the log its
-  filter (`RUST_LOG`). One server serves one root; a **prefix→root map whose
-  default size is one** is not built ([#392]). Anti-pattern on record:
-  Cantaloupe's ~200-key properties file.
+  filter (`RUST_LOG`) and, at a terminal, no colour (`NO_COLOR`). One server
+  serves one root; a **prefix→root map whose default size is one** is not built
+  ([#392]). Anti-pattern on record: Cantaloupe's ~200-key properties file.
 - **ETag definition (M5):** hash of everything the bytes depend on. For every
   document: identifier, source version (store ETag or mtime, and size), binary
   version. For info.json also: API version, the media type chosen, the three

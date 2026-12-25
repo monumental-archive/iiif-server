@@ -1,0 +1,61 @@
+// SPDX-FileCopyrightText: 2026 Carl Allen
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The line the built server writes when it starts.
+
+#![expect(
+    clippy::missing_panics_doc,
+    reason = "a test's panic is its failure signal"
+)]
+
+#[path = "support/server.rs"]
+pub mod server;
+
+use core::cell::RefCell;
+use std::{
+    io::{BufRead as _, BufReader, Cursor, Read as _},
+    process::Command,
+};
+
+use iiif_harness::{
+    health,
+    local::{spawn, start},
+    output, repository,
+};
+
+use crate::server::serve;
+
+#[test]
+fn the_start_line_names_the_port_the_server_got() {
+    let mut command = serve(repository("tests/fixtures"));
+    let server = start(&spawn, &mut command, health::LIMIT).expect("the built server starts");
+    let address = server.address();
+    assert_ne!(address.port(), 0);
+    // `healthcheck` succeeds only when `/healthz` answers 200.
+    let mut probe = Command::new(command.get_program());
+    probe.args(["healthcheck", &address.to_string()]);
+    let probed = output(&mut probe).expect("the built server runs");
+    assert!(probed.status.success(), "{probed:?}");
+}
+
+#[test]
+fn a_log_that_is_not_a_terminal_has_no_colour_codes() {
+    let first = RefCell::new(String::new());
+    start(
+        &|command| {
+            let (process, piped) = spawn(command)?;
+            let mut log = BufReader::new(piped);
+            let mut line = String::new();
+            log.read_line(&mut line).map_err(|err| err.to_string())?;
+            first.borrow_mut().clone_from(&line);
+            Ok((process, Cursor::new(line).chain(log)))
+        },
+        // In the caller's environment it would hide the codes.
+        serve(repository("tests/fixtures")).env_remove("NO_COLOR"),
+        health::LIMIT,
+    )
+    .expect("the built server starts");
+    let line = first.into_inner();
+    assert!(line.contains("listening on http://"), "{line:?}");
+    assert!(!line.contains('\x1b'), "{line:?}");
+}

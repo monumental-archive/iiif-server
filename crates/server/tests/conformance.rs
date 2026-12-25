@@ -27,7 +27,6 @@ const SEED: u32 = 0;
 #[test]
 fn the_official_validators_find_only_the_expected_failures() {
     let server = start(
-        &output,
         &spawn,
         &mut serve(repository("tests/fixtures")),
         health::LIMIT,

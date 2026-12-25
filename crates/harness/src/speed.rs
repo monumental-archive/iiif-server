@@ -16,7 +16,7 @@ use core::{
 };
 use std::{
     fs::{self, File},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::Path,
     process::Command,
 };
@@ -122,12 +122,15 @@ impl Display for Timing {
 /// The release has no tag, either server cannot be built, started or
 /// reached, or a request is not answered with an image.
 #[inline]
-pub fn compare<P>(
+pub fn compare<P, O>(
     run: Run<'_>,
-    spawn: Spawn<'_, P>,
+    spawn: Spawn<'_, P, O>,
     version: &str,
     scratch: &Path,
-) -> Result<Vec<Timing>, String> {
+) -> Result<Vec<Timing>, String>
+where
+    O: Read + Send + 'static,
+{
     export(run, version, scratch)?;
     let exported = scratch.join("release");
     let manifest = exported.join("mise.toml");
@@ -142,7 +145,6 @@ pub fn compare<P>(
     )?;
     let serve = |tree: &Path| {
         local::start(
-            run,
             spawn,
             Command::new(tree.join("target/release/iiif-server"))
                 .arg("serve")
@@ -350,6 +352,12 @@ mod tests {
         ]
     "#;
 
+    /// What the release's server writes when it starts.
+    const RELEASE_LOG: &str = "listening on http://127.0.0.1:40001, serving x\n";
+
+    /// What this tree's server writes when it starts.
+    const TREE_LOG: &str = "listening on http://127.0.0.1:40002, serving x\n";
+
     /// A server that only records its start and its stop.
     struct Recorded<'log> {
         log: &'log RefCell<Vec<String>>,
@@ -391,10 +399,17 @@ mod tests {
             },
             &|command| {
                 log.borrow_mut().push(line(command));
-                Ok(Recorded {
+                let binary = command.get_program();
+                let written = if Path::new(binary).starts_with(scratch) {
+                    RELEASE_LOG
+                } else {
+                    TREE_LOG
+                };
+                let server = Recorded {
                     log: &log,
-                    binary: command.get_program().to_string_lossy().into_owned(),
-                })
+                    binary: binary.to_string_lossy().into_owned(),
+                };
+                Ok((server, written.as_bytes()))
             },
             "0.3.3",
             scratch,
@@ -417,14 +432,6 @@ mod tests {
             release: Duration::from_micros(release),
             tree: Duration::from_micros(tree),
         }
-    }
-
-    /// The address a started server was told to bind.
-    fn bound(started: &str) -> &str {
-        started
-            .rsplit_once(" --bind ")
-            .expect("a server is told its address")
-            .1
     }
 
     #[test]
@@ -465,17 +472,12 @@ mod tests {
                 "curl ended with exit status: 1: curl: (7) refused",
             ),
         ] {
-            let (failure, ran) = refusal("full/512,/0/default.jpg", &answer);
-            let release = ran
-                .iter()
-                .find(|asked| asked.contains(" serve "))
-                .expect("the release's server is started");
+            let (failure, _) = refusal("full/512,/0/default.jpg", &answer);
             assert_eq!(
                 failure,
                 format!(
-                    "TIFF full to 512: http://{}/iiif/3/jpeg_tiff_ycbcr420.tif/full/512,/0/default.jpg: \
-                     {said}",
-                    bound(release)
+                    "TIFF full to 512: http://127.0.0.1:40001/iiif/3/jpeg_tiff_ycbcr420.tif/full/512,/0/default.jpg: \
+                     {said}"
                 )
             );
         }
@@ -607,12 +609,6 @@ mod tests {
         let tree = repository("target/release/iiif-server")
             .display()
             .to_string();
-        let addresses: Vec<_> = ran
-            .iter()
-            .filter(|asked| asked.contains(" serve "))
-            .map(|started| bound(started))
-            .collect();
-        assert_eq!(addresses.len(), 2);
         let mut expected = vec![
             "git fetch --no-tags origin tag v0.3.3".to_owned(),
             format!("git archive --prefix=release/ --output {at}/release.tar v0.3.3"),
@@ -624,15 +620,14 @@ mod tests {
             ),
             "cargo build --release --locked -p iiif-server".to_owned(),
         ];
-        for (binary, address) in [&release, &tree].into_iter().zip(&addresses) {
+        for binary in [&release, &tree] {
             expected.push(format!(
-                "{binary} serve {} --bind {address}",
+                "{binary} serve {} --bind 127.0.0.1:0",
                 fixtures.display()
             ));
-            expected.push(format!("{binary} healthcheck {address}"));
         }
         for case in &CASES {
-            for address in &addresses {
+            for address in ["127.0.0.1:40001", "127.0.0.1:40002"] {
                 for _ in 0..=SAMPLES {
                     expected.push(format!(
                         "curl --silent --show-error --output /dev/null --write-out \
