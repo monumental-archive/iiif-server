@@ -417,3 +417,19 @@ the last by `vips flatten`. The float one held 0 to 255, which it does not say:
 `vips cast … uchar` was right for it, and `vips colourspace` gave another colour.
 A JP2 with a palette (`jp2_palette.jp2`) opened after the command its advice
 gives.
+
+A plain JPEG whose image data ends early is told something else: to be copied
+again from its source, and only if its picture has been looked at and is whole,
+to be written anew by `jpegtran -copy all in.jpg > out.jpg`. That was run on
+2026-12-25 with libjpeg-turbo 3.2.0's `jpegtran`, on `rgb_plain.jpg` and
+`rgb_progressive.jpg`. Each time it said "Premature end of JPEG file", exited
+with 2 and wrote a file that `check` accepts:
+
+| File given | What was written |
+| --- | --- |
+| `rgb_plain.jpg` without its end marker | the whole file, byte for byte |
+| `rgb_progressive.jpg` without its end marker | a baseline file with the same pixels |
+| either, cut to half its bytes | a file that looks whole, with wrong pixels |
+
+Neither the command nor its exit status tells a cut file from a whole one, which
+is why the message puts its condition first.
