@@ -7,17 +7,10 @@
 //! Near-zero config: `iiif-server serve ./images` just works. The only
 //! deployment-varying values are the numeric limits and pool sizing.
 
-#![expect(
-    clippy::print_stdout,
-    clippy::print_stderr,
-    reason = "`--version` and `--help` are answers, printed to stdout; a \
-              refused command line goes to stderr"
-)]
-
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::{convert::Infallible, future, time::Duration};
+use core::{convert::Infallible, future, ops::ControlFlow, time::Duration};
 use std::{
     env,
     io::{self, IsTerminal as _},
@@ -29,9 +22,8 @@ use hyper::{server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
 use iiif_core::info::Limits;
 use iiif_server::{
-    REVISION,
     app::{App, SourceRoot},
-    cli::{Command, Config, USAGE, parse_args, run_check, run_healthcheck, version_line},
+    cli::{self, Config},
     metrics::Metrics,
 };
 use iiif_sources::LocalRoot;
@@ -99,22 +91,9 @@ async fn shutdown_signal() {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    let config = match parse_args(&args) {
-        Ok(Command::Serve(config)) => config,
-        Ok(Command::Check(target)) => return run_check(&target),
-        Ok(Command::Healthcheck(addr)) => return run_healthcheck(addr),
-        Ok(Command::Version) => {
-            println!("{}", version_line(REVISION));
-            return ExitCode::SUCCESS;
-        }
-        Ok(Command::Help) => {
-            println!("{USAGE}");
-            return ExitCode::SUCCESS;
-        }
-        Err(message) => {
-            eprintln!("{message}");
-            return ExitCode::FAILURE;
-        }
+    let config = match cli::run(&args, io::stdout().lock(), io::stderr().lock()) {
+        ControlFlow::Continue(config) => config,
+        ControlFlow::Break(code) => return code,
     };
     let log = tracing_subscriber::fmt().with_env_filter(
         tracing_subscriber::EnvFilter::try_from_default_env()

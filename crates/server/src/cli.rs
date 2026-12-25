@@ -1,21 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The command line: what the arguments ask for, and the two commands
-//! that end by themselves, `check` and `healthcheck`.
+//! The command line: what the arguments ask for, and every command but
+//! `serve`, which `main.rs` runs.
 //!
-//! `main.rs` owns the process and the server.
-
-#![expect(
-    clippy::print_stderr,
-    reason = "a command's result is its stdout, and its diagnostics are stderr"
-)]
+//! A command's result goes to the output it is given, and its diagnostics
+//! to the error stream.
 
 use core::{
     error::Error,
     fmt::{self, Display},
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     num::NonZero,
+    ops::ControlFlow,
     str::FromStr,
     time::Duration,
 };
@@ -38,10 +35,10 @@ use tokio::{
     time::timeout,
 };
 
-use crate::pool::Pool;
+use crate::{REVISION, pool::Pool};
 
 /// The `--help` text, also printed beside a flag error.
-pub const USAGE: &str = "usage: iiif-server serve <root> [--bind ADDR] [--max-width N] \
+const USAGE: &str = "usage: iiif-server serve <root> [--bind ADDR] [--max-width N] \
 [--max-height N] [--max-area N] [--workers N] [--queue-depth N] [--public-base URL] \
 [--endpoint URL]
     iiif-server check <file-or-directory>
@@ -82,13 +79,7 @@ const STATUS_LINE_LIMIT: u64 = 128;
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "the binary answers every command, and a new one it does not \
-              answer must fail to compile. `#[non_exhaustive]` would ask it \
-              for a wildcard arm that hides exactly that."
-)]
-pub enum Command {
+enum Command {
     /// `serve <root> [flags]`: run the server.
     Serve(Config),
     /// `check <file-or-directory>`: inspect masters offline.
@@ -167,13 +158,62 @@ impl PublicBase {
     }
 }
 
+/// Do what the arguments after the program name ask for: break with the
+/// exit code of a command that has ended, or continue with the server to
+/// run.
+///
+/// The streams are taken whole, so a lock handed in is released on return
+/// and the server cannot run under it. Its log is written by other threads.
+#[inline]
+pub fn run<O, E>(args: &[String], mut out: O, mut err: E) -> ControlFlow<ExitCode, Config>
+where
+    O: Write,
+    E: Write,
+{
+    // Whoever was reading has gone, so there is nobody to tell why.
+    answer(args, &mut out, &mut err).unwrap_or(ControlFlow::Break(ExitCode::FAILURE))
+}
+
+/// [`run`], before a stream that fails is made an exit code.
+///
+/// # Errors
+///
+/// `out` or `err` refuses a line.
+fn answer<O, E>(
+    args: &[String],
+    out: &mut O,
+    err: &mut E,
+) -> io::Result<ControlFlow<ExitCode, Config>>
+where
+    O: Write,
+    E: Write,
+{
+    let code = match parse_args(args) {
+        Ok(Command::Serve(config)) => return Ok(ControlFlow::Continue(config)),
+        Ok(Command::Check(target)) => run_check(&target, out, err)?,
+        Ok(Command::Healthcheck(addr)) => run_healthcheck(addr, err)?,
+        Ok(Command::Version) => {
+            writeln!(out, "{}", version_line(REVISION))?;
+            ExitCode::SUCCESS
+        }
+        Ok(Command::Help) => {
+            writeln!(out, "{USAGE}")?;
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            writeln!(err, "{message}")?;
+            ExitCode::FAILURE
+        }
+    };
+    Ok(ControlFlow::Break(code))
+}
+
 /// Parse the arguments after the program name.
 ///
 /// # Errors
 ///
 /// A message ready to print: the offending argument, or [`USAGE`].
-#[inline]
-pub fn parse_args(args: &[String]) -> Result<Command, String> {
+fn parse_args(args: &[String]) -> Result<Command, String> {
     let mut rest = args.iter().map(String::as_str);
     match rest.next() {
         Some("--version" | "-V") => Ok(Command::Version),
@@ -251,9 +291,7 @@ where
 
 /// `iiif-server --version`: the version, plus the build revision when the
 /// release pipeline injected one.
-#[must_use]
-#[inline]
-pub fn version_line(revision: &str) -> String {
+fn version_line(revision: &str) -> String {
     if revision == "unknown" {
         format!("iiif-server {}", crate::VERSION)
     } else {
@@ -262,36 +300,43 @@ pub fn version_line(revision: &str) -> String {
 }
 
 /// `iiif-server healthcheck [ADDR]`: exit 0 when the server at `addr`
-/// answers `/healthz` with 200 within three seconds.
-#[expect(
-    clippy::use_debug,
-    reason = "`Duration` has no `Display`; `{:?}` is how a timeout is \
-              rendered for a human on stderr."
-)]
-#[inline]
-pub fn run_healthcheck(addr: SocketAddr) -> ExitCode {
-    // A current-thread runtime: one socket, one request, no pool.
-    let runtime = match runtime::Builder::new_current_thread().enable_all().build() {
-        Ok(runtime) => runtime,
-        Err(err) => {
-            eprintln!("healthcheck: runtime startup failed: {err}");
-            return ExitCode::FAILURE;
+/// answers `/healthz` with 200 within three seconds. Why it did not is
+/// written to `err`.
+///
+/// # Errors
+///
+/// `err` refuses the line.
+fn run_healthcheck<E>(addr: SocketAddr, err: &mut E) -> io::Result<ExitCode>
+where
+    E: Write,
+{
+    match await_health(addr) {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(message) => {
+            writeln!(err, "healthcheck: {message}")?;
+            Ok(ExitCode::FAILURE)
         }
-    };
+    }
+}
+
+/// Run [`probe_health`] to its end, or to [`HEALTHCHECK_TIMEOUT`].
+///
+/// # Errors
+///
+/// As [`probe_health`], or a message that no answer came in time or that
+/// the runtime did not start.
+fn await_health(addr: SocketAddr) -> Result<(), String> {
+    // A current-thread runtime: one socket, one request, no pool.
+    let runtime = runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("runtime startup failed: {err}"))?;
     // The timer has to be constructed inside the runtime, not handed to
     // block_on ready-made — `Sleep::new` needs the reactor to exist.
     let probe = async move { timeout(HEALTHCHECK_TIMEOUT, probe_health(addr)).await };
-    match runtime.block_on(probe) {
-        Ok(Ok(())) => ExitCode::SUCCESS,
-        Ok(Err(message)) => {
-            eprintln!("healthcheck: {message}");
-            ExitCode::FAILURE
-        }
-        Err(_) => {
-            eprintln!("healthcheck: no answer from {addr} within {HEALTHCHECK_TIMEOUT:?}");
-            ExitCode::FAILURE
-        }
-    }
+    runtime
+        .block_on(probe)
+        .map_err(|_elapsed| format!("no answer from {addr} within {HEALTHCHECK_TIMEOUT:?}"))?
 }
 
 /// One HTTP/1.1 GET of `/healthz` over a raw socket, no client dependency.
@@ -335,13 +380,21 @@ async fn probe_health(addr: SocketAddr) -> Result<(), String> {
 
 /// `iiif-server check <path>`: offline master inspection — the operator
 /// tool that turns serving-time surprises into setup-time advice.
-#[inline]
-pub fn run_check(path: &Path) -> ExitCode {
-    if inspect(path, &mut io::stdout().lock()).is_ok_and(|tally| tally.failures == 0) {
+///
+/// # Errors
+///
+/// As [`inspect`].
+fn run_check<O, E>(path: &Path, out: &mut O, err: &mut E) -> io::Result<ExitCode>
+where
+    O: Write,
+    E: Write,
+{
+    let tally = inspect(path, out, err)?;
+    Ok(if tally.failures == 0 {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
-    }
+    })
 }
 
 /// What `check` counted; its display is the command's last line.
@@ -388,7 +441,8 @@ fn children(path: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 /// Inspect `path`, or every file under it, writing a verdict for each to
-/// `out`, and then the tally.
+/// `out`, and then the tally. A directory that cannot be read is written to
+/// `err`.
 ///
 /// The walk is depth first and in name order. It follows links, so what it
 /// walks is a graph: a real path is taken once, under the name it is first
@@ -396,14 +450,15 @@ fn children(path: &Path) -> io::Result<Vec<PathBuf>> {
 ///
 /// # Errors
 ///
-/// `out` refuses a line.
+/// `out` or `err` refuses a line.
 #[expect(
     clippy::arithmetic_side_effects,
     reason = "counters over a directory listing."
 )]
-fn inspect<W>(path: &Path, out: &mut W) -> io::Result<Tally>
+fn inspect<O, E>(path: &Path, out: &mut O, err: &mut E) -> io::Result<Tally>
 where
-    W: Write,
+    O: Write,
+    E: Write,
 {
     let mut tally = Tally::default();
     let mut taken = HashSet::new();
@@ -418,8 +473,8 @@ where
                 match children(&entry) {
                     // The last one pushed is the next one walked.
                     Ok(children) => walk.extend(children.into_iter().rev()),
-                    Err(err) => {
-                        eprintln!("{}: unreadable directory: {err}", entry.display());
+                    Err(cause) => {
+                        writeln!(err, "{}: unreadable directory: {cause}", entry.display())?;
                         tally.failures += 1;
                     }
                 }
@@ -448,8 +503,8 @@ where
                     writeln!(out, "  advice: {advisory}")?;
                 }
             }
-            Err(err) => {
-                writeln!(out, "{}: REJECTED — {err}", entry.display())?;
+            Err(cause) => {
+                writeln!(out, "{}: REJECTED — {cause}", entry.display())?;
                 tally.failures += 1;
             }
         }
@@ -467,7 +522,7 @@ mod tests {
 
     use std::{
         io::Read as _,
-        net::TcpListener,
+        net::{self, TcpListener},
         os::unix::fs::{PermissionsExt as _, symlink},
         process,
     };
@@ -482,14 +537,38 @@ mod tests {
     /// A master `check` accepts, as a path in the repository.
     const MASTER: &str = "tests/fixtures/rgb_pyramid.tif";
 
+    /// The arguments of a literal command line.
+    fn owned(args: &[&str]) -> Vec<String> {
+        args.iter().map(|&arg| arg.to_owned()).collect()
+    }
+
     /// [`parse_args`] of a literal command line.
     ///
     /// # Errors
     ///
     /// As [`parse_args`].
     fn parse(args: &[&str]) -> Result<Command, String> {
-        let owned: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
-        parse_args(&owned)
+        parse_args(&owned(args))
+    }
+
+    /// How [`run`] ends for a literal command line, and what it writes to
+    /// the output and to the error stream.
+    fn ran(args: &[&str]) -> (ControlFlow<ExitCode, Config>, String, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let end = run(&owned(args), &mut out, &mut err);
+        let [printed, reported] =
+            [out, err].map(|bytes| String::from_utf8(bytes).expect("the lines are UTF-8"));
+        (end, printed, reported)
+    }
+
+    /// [`ran`] of `healthcheck` against `addr`.
+    fn probed(addr: SocketAddr) -> (ControlFlow<ExitCode, Config>, String, String) {
+        ran(&["healthcheck", &addr.to_string()])
+    }
+
+    /// [`ran`] of `check` for `path`.
+    fn checked(path: &Path) -> (ControlFlow<ExitCode, Config>, String, String) {
+        ran(&["check", path.to_str().expect("a UTF-8 path")])
     }
 
     /// A pool the server can run with.
@@ -545,15 +624,11 @@ mod tests {
         TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()
     }
 
-    /// The lines `check` writes for `path`.
+    /// The lines `check` writes for `path`, which are all on the output.
     fn printed(path: &Path) -> Vec<String> {
-        let mut out = Vec::new();
-        inspect(path, &mut out).expect("memory takes every line");
-        String::from_utf8(out)
-            .expect("the lines are UTF-8")
-            .lines()
-            .map(str::to_owned)
-            .collect()
+        let (_, out, err) = checked(path);
+        assert_eq!(err, "");
+        out.lines().map(str::to_owned).collect()
     }
 
     /// The line of a copy of [`MASTER`] at `path`.
@@ -865,18 +940,94 @@ mod tests {
     }
 
     #[test]
-    fn healthcheck_succeeds_on_200() {
+    fn version_and_help_are_written_to_the_output() {
+        assert_eq!(
+            ran(&["--version"]),
+            (
+                ControlFlow::Break(ExitCode::SUCCESS),
+                format!("{}\n", version_line(REVISION)),
+                String::new()
+            )
+        );
+        assert_eq!(
+            ran(&["--help"]),
+            (
+                ControlFlow::Break(ExitCode::SUCCESS),
+                format!("{USAGE}\n"),
+                String::new()
+            )
+        );
+    }
+
+    #[test]
+    fn a_refused_command_line_is_written_to_the_error_stream() {
+        assert_eq!(
+            ran(&["serve", "images", "--unknown", "1"]),
+            (
+                ControlFlow::Break(ExitCode::FAILURE),
+                String::new(),
+                format!("unknown flag --unknown\n{USAGE}\n")
+            )
+        );
+    }
+
+    #[test]
+    fn a_server_to_run_is_handed_on_with_nothing_written() {
+        assert_eq!(
+            ran(&["serve", "images"]),
+            (
+                ControlFlow::Continue(defaults("images")),
+                String::new(),
+                String::new()
+            )
+        );
+    }
+
+    #[test]
+    fn an_output_that_cannot_be_written_fails_the_command() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().to_str().expect("a UTF-8 path");
+        for args in [&["--version"][..], &["--help"], &["check", path]] {
+            let mut full: &mut [u8] = &mut [];
+            let mut err = Vec::new();
+            assert_eq!(
+                run(&owned(args), &mut full, &mut err),
+                ControlFlow::Break(ExitCode::FAILURE),
+                "{args:?}"
+            );
+            assert_eq!(err, b"", "{args:?}");
+        }
+    }
+
+    #[test]
+    fn healthcheck_succeeds_on_200_and_writes_nothing() {
         let addr = canned_response("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nok\n")
             .expect("bind ephemeral port");
-        assert_eq!(run_healthcheck(addr), ExitCode::SUCCESS);
+        assert_eq!(
+            probed(addr),
+            (
+                ControlFlow::Break(ExitCode::SUCCESS),
+                String::new(),
+                String::new()
+            )
+        );
     }
 
     /// Nothing listening is the ordinary "still starting up" case, and it must
-    /// fail rather than hang.
+    /// fail rather than hang. The system's number for the refusal differs from
+    /// one platform to the next.
     #[test]
-    fn healthcheck_fails_on_a_closed_port() {
+    fn a_failed_probe_says_why_on_the_error_stream() {
         let addr = closed_port().expect("bind ephemeral port");
-        assert_eq!(run_healthcheck(addr), ExitCode::FAILURE);
+        let refusal = net::TcpStream::connect(addr).expect_err("nothing listens");
+        assert_eq!(
+            probed(addr),
+            (
+                ControlFlow::Break(ExitCode::FAILURE),
+                String::new(),
+                format!("healthcheck: connect {addr}: {refusal}\n")
+            )
+        );
     }
 
     /// A server that accepts and never answers is as unhealthy as none.
@@ -884,7 +1035,14 @@ mod tests {
     fn healthcheck_fails_when_no_answer_comes() {
         let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind ephemeral port");
         let addr = silent.local_addr().expect("local addr");
-        assert_eq!(run_healthcheck(addr), ExitCode::FAILURE);
+        assert_eq!(
+            probed(addr),
+            (
+                ControlFlow::Break(ExitCode::FAILURE),
+                String::new(),
+                format!("healthcheck: no answer from {addr} within 3s\n")
+            )
+        );
     }
 
     /// A saturated server answers 503 on the image routes but /healthz stays
@@ -918,19 +1076,28 @@ mod tests {
         let root = TempDir::new().expect("a scratch directory");
         fs::copy(repository(MASTER), root.path().join("master.tif"))
             .expect("the fixture is copied");
-        assert_eq!(run_check(root.path()), ExitCode::SUCCESS);
+        assert_eq!(
+            checked(root.path()).0,
+            ControlFlow::Break(ExitCode::SUCCESS)
+        );
     }
 
     #[test]
     fn check_accepts_an_empty_directory() {
         let root = TempDir::new().expect("a scratch directory");
-        assert_eq!(run_check(root.path()), ExitCode::SUCCESS);
+        assert_eq!(
+            checked(root.path()).0,
+            ControlFlow::Break(ExitCode::SUCCESS)
+        );
     }
 
     #[test]
     fn check_fails_on_a_path_that_does_not_exist() {
         let root = TempDir::new().expect("a scratch directory");
-        assert_eq!(run_check(&root.path().join("absent")), ExitCode::FAILURE);
+        assert_eq!(
+            checked(&root.path().join("absent")).0,
+            ControlFlow::Break(ExitCode::FAILURE)
+        );
     }
 
     /// Two masters, one of them in a subdirectory, and two files that are
@@ -1081,14 +1248,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_output_that_refuses_a_line_ends_the_walk() {
-        let root = TempDir::new().expect("a scratch directory");
-        let mut full: &mut [u8] = &mut [];
-        let err = inspect(root.path(), &mut full).expect_err("the output holds nothing");
-        assert_eq!(err.kind(), io::ErrorKind::WriteZero);
-    }
-
     /// Nothing writes to the pipe, so an open that waited for a writer would
     /// never end.
     #[test]
@@ -1114,11 +1273,27 @@ mod tests {
     #[test]
     fn an_unreadable_directory_is_a_failure() {
         let root = TempDir::new().expect("a scratch directory");
-        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o000))
-            .expect("a mode of none");
-        let lines = printed(root.path());
-        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))
-            .expect("the mode restored");
-        assert_eq!(lines, ["checked 0 file(s), 1 rejected"]);
+        let path = root.path();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).expect("a mode of none");
+        let told = checked(path);
+        let mut out = Vec::new();
+        let mut full: &mut [u8] = &mut [];
+        let args = owned(&["check", path.to_str().expect("a UTF-8 path")]);
+        let untold = run(&args, &mut out, &mut full);
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("the mode restored");
+        assert_eq!(
+            told,
+            (
+                ControlFlow::Break(ExitCode::FAILURE),
+                "checked 0 file(s), 1 rejected\n".to_owned(),
+                format!(
+                    "{}: unreadable directory: Permission denied (os error 13)\n",
+                    path.display()
+                )
+            )
+        );
+        // An error stream that refuses the line ends the walk.
+        assert_eq!(untold, ControlFlow::Break(ExitCode::FAILURE));
+        assert_eq!(out, b"");
     }
 }
