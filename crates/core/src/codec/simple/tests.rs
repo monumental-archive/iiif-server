@@ -111,7 +111,7 @@ const PROGRESSIVE: &[u8] = include_bytes!("../../../../../tests/fixtures/rgb_pro
 /// The refusal of a JPEG whose image data ends early.
 const CUT_SHORT: &str = "corrupt master: the JPEG's image data ends before the file says it does, \
     so the file may be cut short \u{2014} copy it again from its source; only if you have looked \
-    at the picture and it is whole, this writes the missing end without re-encoding: jpegtran \
+    at the picture and it is whole, this writes the missing end without loss: jpegtran \
     -copy all in.jpg > out.jpg";
 
 /// The whole image of an opened master.

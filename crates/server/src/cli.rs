@@ -1190,7 +1190,7 @@ mod tests {
                 "corrupt master: the JPEG's image data ends before the file says it does, so the \
                 file may be cut short \u{2014} copy it again from its source; only if you have \
                 looked at the picture and it is whole, this writes the missing end without \
-                re-encoding: jpegtran -copy all in.jpg > out.jpg",
+                loss: jpegtran -copy all in.jpg > out.jpg",
             ),
         ] {
             let path = repository("tests/fixtures").join(name);
