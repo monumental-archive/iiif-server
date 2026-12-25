@@ -389,27 +389,31 @@ fn four_samples() -> TiledImage {
     }
 }
 
+/// `image`, whose colour is 10, 20, 30 everywhere, is served as that.
+#[track_caller]
+fn assert_serves_the_colour(image: TiledImage) {
+    let mut master = open_tiff(&[image]).expect("the master opens");
+    let whole = crop_of(master.as_mut(), "full/max/0/default.png").expect("it is served");
+    assert_eq!(whole.size, (16, 16));
+    assert_eq!(whole.samples, [10, 20, 30].repeat(256));
+}
+
 #[test]
 fn an_extra_sample_of_no_meaning_is_dropped() {
-    // A row through the horizontal predictor: its first sample, then no
-    // differences.
+    assert_serves_the_colour(four_samples());
+}
+
+#[test]
+fn a_plane_of_no_meaning_is_dropped_though_a_predictor_is_used() {
+    // Each tile is one sample to a pixel, which the fault of the predictor
+    // does not reach. A row is its first sample, then no differences.
     let plane = |value| [vec![value], vec![0; 15]].concat().repeat(16);
-    for image in [
-        four_samples(),
-        // Each plane is one sample, which the predictor's fault does not
-        // reach.
-        TiledImage {
-            planes: PlanarConfiguration::Planar,
-            predictor: Predictor::Horizontal,
-            tiles: [10, 20, 30, 40].map(plane).to_vec(),
-            ..four_samples()
-        },
-    ] {
-        let mut master = open_tiff(&[image]).expect("the master opens");
-        let whole = crop_of(master.as_mut(), "full/max/0/default.png").expect("it is served");
-        assert_eq!(whole.size, (16, 16));
-        assert_eq!(whole.samples, [10, 20, 30].repeat(256));
-    }
+    assert_serves_the_colour(TiledImage {
+        planes: PlanarConfiguration::Planar,
+        predictor: Predictor::Horizontal,
+        tiles: [10, 20, 30, 40].map(plane).to_vec(),
+        ..four_samples()
+    });
 }
 
 /// The refusal `file` is met with when it is opened.
