@@ -102,7 +102,8 @@ fn ycbcr_is_converted_with_libjpegs_weights() {
         tile_height: 1,
         scale_factor: 1,
     };
-    // Black, white, each primary at full chroma, then a pixel whose green,
+    // Black, white, each primary at full chroma, a pixel whose red is past
+    // 255, then one whose red and blue are below zero and whose green,
     // 65.4994 by the six-digit weights, is 65.5009 by libjpeg's.
     for (ycbcr, rgb) in [
         ([0, 128, 128], [0, 0, 0]),
@@ -110,6 +111,7 @@ fn ycbcr_is_converted_with_libjpegs_weights() {
         ([76, 85, 255], [254, 0, 0]),
         ([150, 44, 21], [0, 255, 1]),
         ([29, 255, 107], [0, 0, 254]),
+        ([255, 128, 255], [255, 164, 255]),
         ([0, 2, 97], [0, 66, 0]),
     ] {
         let tile = DecodingResult::U8(ycbcr.to_vec());
