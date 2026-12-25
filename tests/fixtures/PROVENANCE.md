@@ -343,6 +343,22 @@ A 68-byte PNG whose header declares 512×16777335 pixels.
 
 - **Licence:** this repository's own.
 
+## `rgb_progressive.jpg`
+
+A 512×384 progressive JPEG. Read by `crates/core/src/codec/simple/tests.rs`.
+
+- **Source:** `rgb_plain.png`.
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`), on macOS arm64, on 2026-12-25.
+
+- **Command,** from this directory:
+
+  ```bash
+  vips jpegsave rgb_plain.png rgb_progressive.jpg --interlace
+  ```
+
+- **Licence:** this repository's own.
+
 ## `cut_rgb.png` and `cut_lossless_gray.jpg`
 
 Masters whose header is whole and whose image data is cut off: a 512×384 PNG,

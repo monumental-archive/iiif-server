@@ -59,13 +59,11 @@ impl Encoded {
     /// # Errors
     ///
     /// [`CodecError::Corrupt`] when the image data does not decode to that
-    /// many pixels.
+    /// many pixels, or is cut short.
     fn decode(&self, width: u32, height: u32) -> Result<Raster, CodecError> {
         match self {
             Self::Jpeg(bytes) => {
-                let pixels = jpeg_decoder(bytes)
-                    .decode()
-                    .map_err(|err| jpeg_refusal(&err, "decode"))?;
+                let pixels = decode_jpeg(bytes).map_err(|err| undecoded_jpeg(&err))?;
                 Ok(Raster::new(width, height, Layout::Rgb8, pixels)?)
             }
             Self::Png(bytes) => decode_png(bytes, width, height),
@@ -202,6 +200,42 @@ fn decode_png(bytes: &[u8], width: u32, height: u32) -> Result<Raster, CodecErro
 fn jpeg_decoder(bytes: &[u8]) -> JpegDecoder<ZCursor<&[u8]>> {
     let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
     JpegDecoder::new_with_options(ZCursor::new(bytes), options)
+}
+
+/// Decode a whole JPEG to RGB.
+///
+/// The decoder fills in what is missing from the image data, and says
+/// nothing, unless it is strict. A strict one also refuses stray bytes between
+/// the segments of the header, which are read past without harm, so it is made
+/// strict after the header.
+///
+/// # Errors
+///
+/// What the decoder finds wrong, image data that ends early included.
+fn decode_jpeg(bytes: &[u8]) -> Result<Vec<u8>, DecodeErrors> {
+    let mut decoder = jpeg_decoder(bytes);
+    decoder.decode_headers()?;
+    let strict = decoder.options().set_strict_mode(true);
+    decoder.set_options(strict);
+    decoder.decode()
+}
+
+/// Why the image data of a JPEG does not decode.
+///
+/// The decoder says the same of a file cut short and of one that lacks only
+/// its end marker, so they are refused in the same words.
+fn undecoded_jpeg(err: &DecodeErrors) -> CodecError {
+    if err.is_recoverable_eof() {
+        CodecError::Corrupt(
+            "the JPEG's image data ends before the file says it does, so the file may be cut \
+            short \u{2014} copy it again from its source; only if you have looked at the picture \
+            and it is whole, this writes the missing end without re-encoding: \
+            jpegtran -copy all in.jpg > out.jpg"
+                .to_owned(),
+        )
+    } else {
+        jpeg_refusal(err, "decode")
+    }
 }
 
 /// Refuse a JPEG whose header alone says that it is not read.

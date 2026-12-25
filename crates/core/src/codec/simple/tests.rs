@@ -96,12 +96,113 @@ fn a_malformed_jpeg_is_corrupt() {
 /// A 512×384 PNG whose image data is cut off.
 const CUT_PNG: &[u8] = include_bytes!("../../../../../tests/fixtures/cut_rgb.png");
 
-/// A 16×16 lossless JPEG that ends where its image data would start. In a
-/// JPEG of any other kind, the decoder fills in what is missing.
+/// A 16×16 lossless JPEG that ends where its image data would start.
 const CUT_JPEG: &[u8] = include_bytes!("../../../../../tests/fixtures/cut_lossless_gray.jpg");
 
 /// A 512×384 PNG.
 const PNG: &[u8] = include_bytes!("../../../../../tests/fixtures/rgb_plain.png");
+
+/// A 1024×768 baseline JPEG.
+const JPEG: &[u8] = include_bytes!("../../../../../tests/fixtures/rgb_plain.jpg");
+
+/// A 512×384 progressive JPEG.
+const PROGRESSIVE: &[u8] = include_bytes!("../../../../../tests/fixtures/rgb_progressive.jpg");
+
+/// The refusal of a JPEG whose image data ends early.
+const CUT_SHORT: &str = "corrupt master: the JPEG's image data ends before the file says it does, \
+    so the file may be cut short \u{2014} copy it again from its source; only if you have looked \
+    at the picture and it is whole, this writes the missing end without re-encoding: jpegtran \
+    -copy all in.jpg > out.jpg";
+
+/// The whole image of an opened master.
+///
+/// # Errors
+///
+/// The words its decoding is refused with.
+fn decoded(mut master: SimpleMaster) -> Result<Raster, String> {
+    let (width, height) = master.dimensions();
+    let whole = CropRect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    master
+        .decode_crop(whole, (width, height))
+        .map_err(|err| err.to_string())
+}
+
+/// The master of a JPEG whose header is whole.
+fn jpeg(bytes: &[u8]) -> SimpleMaster {
+    SimpleMaster::from_jpeg(bytes.to_vec()).expect("the header is whole")
+}
+
+#[test]
+fn a_jpeg_cut_short_is_an_error_and_never_a_picture() {
+    assert_eq!((JPEG.len(), PROGRESSIVE.len()), (97_465, 7_788));
+    for (whole, kept) in [
+        (JPEG, 24_366),
+        (JPEG, 48_732),
+        (JPEG, 73_098),
+        (PROGRESSIVE, 3_894),
+    ] {
+        let cut = whole.get(..kept).expect("the fixture is longer");
+        assert_eq!(
+            decoded(jpeg(cut)),
+            Err(CUT_SHORT.to_owned()),
+            "{kept} bytes"
+        );
+    }
+}
+
+#[test]
+fn a_jpeg_without_its_end_marker_is_refused_like_a_cut_one() {
+    for file in [JPEG, PROGRESSIVE] {
+        let endless = file.strip_suffix(b"\xFF\xD9").expect("an end marker");
+        assert_eq!(decoded(jpeg(endless)), Err(CUT_SHORT.to_owned()));
+    }
+}
+
+#[test]
+fn stray_bytes_between_header_segments_are_read_past() {
+    for file in [JPEG, PROGRESSIVE] {
+        let whole = decoded(jpeg(file)).expect("the fixture is whole");
+        // The first segment follows the start marker.
+        let segments = file.strip_prefix(b"\xFF\xD8").expect("a start marker");
+        let comment = b"\xFF\xD8\xFF\xFE\0\x02\0\0\0";
+        let stray = [comment.as_slice(), segments].concat();
+        assert_eq!(decoded(jpeg(&stray)), Ok(whole));
+    }
+}
+
+#[test]
+fn a_jpeg_with_damaged_image_data_is_corrupt() {
+    // A frame marker in the middle of the image data.
+    let mut damaged = JPEG.to_vec();
+    damaged
+        .get_mut(48_732..)
+        .and_then(|rest| rest.first_chunk_mut())
+        .map(|bytes| *bytes = *b"\xFF\xC0")
+        .expect("the fixture is longer");
+    assert_eq!(
+        decoded(jpeg(&damaged)),
+        Err("corrupt master: JPEG decode: \"Premature marker in JPEG scan\"".to_owned())
+    );
+}
+
+#[test]
+fn a_png_cut_short_is_an_error() {
+    assert_eq!(PNG.len(), 422_154);
+    for kept in [105_538, 211_077, 316_615] {
+        let cut = PNG.get(..kept).expect("the fixture is longer").to_vec();
+        let master = SimpleMaster::from_png(cut).expect("the header is whole");
+        assert_eq!(
+            decoded(master),
+            Err("corrupt master: PNG decode: unexpected end of file".to_owned()),
+            "{kept} bytes"
+        );
+    }
+}
 
 #[test]
 fn opening_reads_the_header_and_no_pixel() {
@@ -114,25 +215,16 @@ fn opening_reads_the_header_and_no_pixel() {
         (
             SimpleMaster::from_jpeg(CUT_JPEG.to_vec()),
             (16, 16),
-            "corrupt master: JPEG decode: I/O errors Not enough bytes, expected 1 but found 0\n",
+            CUT_SHORT,
         ),
     ] {
-        let mut master = opened.expect("the header is whole");
+        let master = opened.expect("the header is whole");
         assert_eq!(master.dimensions(), (width, height));
         assert_eq!(
             master.describe(),
             Ladder::new(width, height, []).describe(None)
         );
-        let whole = CropRect {
-            x: 0,
-            y: 0,
-            width,
-            height,
-        };
-        let err = master
-            .decode_crop(whole, (width, height))
-            .expect_err("the image data is cut off");
-        assert_eq!(err.to_string(), refusal);
+        assert_eq!(decoded(master), Err(refusal.to_owned()));
     }
 }
 
