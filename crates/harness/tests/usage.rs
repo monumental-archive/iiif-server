@@ -4,11 +4,6 @@
 //! Each program refuses a command line it does not take: one image, or
 //! nothing for `compare-speed`.
 
-#![expect(
-    clippy::missing_panics_doc,
-    reason = "a test's panic is its failure signal"
-)]
-
 use std::process::Command;
 
 use iiif_harness::output;

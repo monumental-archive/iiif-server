@@ -3,11 +3,6 @@
 
 //! The local-filesystem backend, against files on disk.
 
-#![expect(
-    clippy::missing_panics_doc,
-    reason = "a test's panic is its failure signal"
-)]
-
 use core::{error::Error, time::Duration};
 use std::{
     fs::{self, File},

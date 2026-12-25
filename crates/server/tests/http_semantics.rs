@@ -4,11 +4,6 @@
 //! HTTP-layer conformance semantics, tested against the real handler with
 //! the committed fixture — no sockets, exact header assertions.
 
-#![expect(
-    clippy::missing_panics_doc,
-    reason = "a test's panic is its failure signal"
-)]
-
 extern crate alloc;
 
 use alloc::{collections::BTreeSet, sync::Arc};

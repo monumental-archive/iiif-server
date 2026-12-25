@@ -235,11 +235,6 @@ fn summary(line: &str) -> Option<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
-    #![expect(
-        clippy::missing_panics_doc,
-        reason = "a test's panic is its failure signal"
-    )]
-
     use core::net::{IpAddr, Ipv4Addr};
 
     use super::*;

@@ -4,11 +4,6 @@
 //! The built server serving masters from an S3 endpoint: the endpoint and
 //! the credentials it is started with, and an object's way to the decoder.
 
-#![expect(
-    clippy::missing_panics_doc,
-    reason = "a test's panic is its failure signal"
-)]
-
 #[path = "../../sources/tests/support/s3_endpoint.rs"]
 pub mod s3_endpoint;
 #[path = "support/server.rs"]

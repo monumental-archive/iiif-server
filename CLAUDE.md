@@ -90,10 +90,12 @@ changed.
 - **No lint exemptions, ever — and the exception mechanism is
   `#[expect(..., reason = "...")]` and nothing else.** The org runs
   clippy at every group including `restriction`, minus the canon's named
-  mechanical contradictions (counted and justified in the canon's
+  exclusions (counted and justified in the canon's
   `docs/tooling-verdicts.md`), with `-D warnings`. A crate-level
   `#![allow(clippy::<group>)]` is a hard error in the gate: it would
-  silence every level the task sets and still exit 0.
+  silence every level the task sets and still exit 0. An expectation
+  stands on the one item it is for: `lint:rust` refuses one on a file,
+  a module or a crate, and one of a lint the canon excludes.
 - **Main is protected; all changes land by PR.** No direct pushes. The PR
   title becomes the permanent squash subject and is held to the commit
   canon — conventional, imperative, lowercase, 72 columns.

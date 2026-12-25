@@ -5,11 +5,6 @@
 //! decodable ones round-trip with correct pixels against the committed
 //! deterministic fixture.
 
-#![expect(
-    clippy::missing_panics_doc,
-    reason = "a test's panic is its failure signal"
-)]
-
 #[path = "support/pattern.rs"]
 pub mod pattern;
 #[path = "support/serving.rs"]

@@ -165,11 +165,6 @@ fn listening(log: &Receiver<io::Result<String>>, limit: Duration) -> Result<Sock
 
 #[cfg(test)]
 mod tests {
-    #![expect(
-        clippy::missing_panics_doc,
-        reason = "a test's panic is its failure signal"
-    )]
-
     use core::cell::Cell;
     use std::ffi::OsStr;
 

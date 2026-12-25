@@ -202,15 +202,6 @@ impl fmt::Display for ParseError {
     }
 }
 
-#[expect(
-    clippy::missing_trait_methods,
-    reason = "unsatisfiable on stable, measured with rustc rather than argued: \
-              `provide` is E0658 `error_generic_member_access`, and \
-              `type_id` is E0658 `error_type_id` — \"this is memory-unsafe \
-              to override in user code\". `source` is implemented where \
-              this type has one; `description` and `cause` are deprecated \
-              and are left to the standard library's own implementations."
-)]
 impl Error for ParseError {}
 
 /// One or more ASCII digits, nothing else.
@@ -470,16 +461,6 @@ impl Rotation {
     /// rotation.
     #[must_use]
     #[inline]
-    #[expect(
-        clippy::modulo_arithmetic,
-        reason = "the question IS whether the angle is a multiple of 90, \
-                  and degrees are `0..=360` by construction."
-    )]
-    #[expect(
-        clippy::float_arithmetic,
-        reason = "Image API 3.0 §4.3, Rotation: degrees are a floating point \
-                  number."
-    )]
     pub fn is_quarter_turn(&self) -> bool {
         self.degrees % 90.0 == 0.0
     }
@@ -668,11 +649,6 @@ impl fmt::Display for ImageRequest {
 
 #[cfg(test)]
 mod tests {
-    #![expect(
-        clippy::missing_panics_doc,
-        reason = "a test's panic is its failure signal"
-    )]
-
     use super::*;
 
     #[test]

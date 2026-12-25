@@ -159,15 +159,6 @@ impl fmt::Display for RasterError {
     }
 }
 
-#[expect(
-    clippy::missing_trait_methods,
-    reason = "unsatisfiable on stable, measured with rustc rather than argued: \
-              `provide` is E0658 `error_generic_member_access`, and \
-              `type_id` is E0658 `error_type_id` — \"this is memory-unsafe \
-              to override in user code\". `source` is implemented where \
-              this type has one; `description` and `cause` are deprecated \
-              and are left to the standard library's own implementations."
-)]
 impl Error for RasterError {}
 
 /// BT.601 luma of one RGB pixel, by libjpeg's weights: 0.299, 0.587 and
@@ -187,12 +178,6 @@ const fn black_or_white(gray: u8) -> u8 {
 }
 
 /// One channel of source-over-white compositing.
-#[expect(
-    clippy::integer_division,
-    clippy::integer_division_remainder_used,
-    reason = "the 8-bit composite divide: rounding is carried \
-              in the numerator and the truncation completes it."
-)]
 fn composite_channel(value: u8, alpha: u8) -> u8 {
     let covered = u16::from(value).saturating_mul(u16::from(alpha));
     let white = 255_u16.saturating_mul(u16::from(u8::MAX.saturating_sub(alpha)));
@@ -429,12 +414,6 @@ impl Raster {
     /// Rotate clockwise by the given number of quarter turns (0–3).
     #[must_use]
     #[inline]
-    #[expect(
-        clippy::integer_division_remainder_used,
-        reason = "`quarters % 4` normalises a turn count; the operand is \
-                  unsigned, so the sign question this lint guards cannot \
-                  arise."
-    )]
     pub fn rotate_quarters(self, quarters: u8) -> Self {
         match quarters % 4 {
             1 => self.rotated_90(),
@@ -543,12 +522,6 @@ impl Raster {
               this same lint set forbids, so it trades one enabled \
               restriction for another and adds an error path that cannot \
               be reached."
-    )]
-    #[expect(
-        clippy::float_arithmetic,
-        reason = "Image API 3.0 §4.3, Rotation: the angle is any floating point \
-                  number from 0 to 360, so the canvas and the source position \
-                  of each of its pixels are trigonometry."
     )]
     fn turned_by<const CHANNELS: usize>(&self, degrees: f64) -> Result<AlphaRaster, RasterError> {
         let (sin, cos) = degrees.to_radians().sin_cos();

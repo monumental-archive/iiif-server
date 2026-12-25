@@ -5,11 +5,6 @@
 //! served from pyramidal TIFF, lossless JP2, plain JPEG, and plain PNG —
 //! all through `open_master` and the shared pipeline.
 
-#![expect(
-    clippy::missing_panics_doc,
-    reason = "a test's panic is its failure signal"
-)]
-
 #[path = "support/pattern.rs"]
 pub mod pattern;
 #[path = "support/png_image.rs"]

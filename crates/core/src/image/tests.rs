@@ -7,11 +7,6 @@
 //! In the crate because [`CopyRect`] cannot be built, nor a buffer size
 //! asked for, outside it.
 
-#![expect(
-    clippy::missing_panics_doc,
-    reason = "a test's panic is its failure signal"
-)]
-
 use super::*;
 
 /// The right-hand pixel of a 2×1 raster.

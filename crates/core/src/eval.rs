@@ -31,11 +31,6 @@ fn floor_u32(value: f64) -> u32 {
 }
 
 /// `percent` of `length` pixels, to the nearest pixel.
-#[expect(
-    clippy::float_arithmetic,
-    reason = "Image API 3.0 §4.1, Region, and §4.2, Size: the values of `pct:` \
-              are percentages, written as floating point numbers."
-)]
 fn percent_of(percent: f64, length: u32) -> u32 {
     round_u32(percent / 100.0_f64 * f64::from(length))
 }
@@ -63,10 +58,9 @@ impl Rounding {
     /// [`round_u32`] does.
     #[expect(
         clippy::arithmetic_side_effects,
-        clippy::integer_division,
-        clippy::integer_division_remainder_used,
-        reason = "the product of two `u32` fits a `u64`, `from` is a side of a \
-                  region, which is never empty, and the remainder is what rounds."
+        reason = "the product of two `u32` fits a `u64` with room for one more, \
+                  `from` is a side of a region, which is never empty, and a \
+                  remainder is less than its divisor."
     )]
     fn scaled(self, length: u32, from: u32, to: u32) -> u32 {
         let product = u64::from(length) * u64::from(to);
@@ -189,15 +183,6 @@ impl fmt::Display for EvalError {
     }
 }
 
-#[expect(
-    clippy::missing_trait_methods,
-    reason = "unsatisfiable on stable, measured with rustc rather than argued: \
-              `provide` is E0658 `error_generic_member_access`, and \
-              `type_id` is E0658 `error_type_id` — \"this is memory-unsafe \
-              to override in user code\". `source` is implemented where \
-              this type has one; `description` and `cause` are deprecated \
-              and are left to the standard library's own implementations."
-)]
 impl Error for EvalError {}
 
 /// Evaluate a request against an image's full dimensions and the
@@ -212,17 +197,6 @@ impl Error for EvalError {}
 /// It may, when `full_w` or `full_h` is zero. No master has such a side: a
 /// file whose header declares one does not open.
 #[inline]
-#[expect(
-    clippy::modulo_arithmetic,
-    reason = "rotation normalisation: degrees are `0..=360` by the \
-              grammar, so `% 360.0` folds the single wrap-around value \
-              and cannot see a negative operand."
-)]
-#[expect(
-    clippy::float_arithmetic,
-    reason = "Image API 3.0 §4.3, Rotation: degrees are a floating point \
-              number, and 360 is the same turn as 0."
-)]
 pub fn evaluate(
     request: &ImageRequest,
     full_w: u32,
@@ -261,13 +235,6 @@ pub fn evaluate(
 /// [`EvalError::RegionOutOfBounds`] when the region lies entirely
 /// outside the image, or rounds to no pixels, which is a 400 rather than
 /// an empty result.
-#[expect(
-    clippy::integer_division,
-    clippy::integer_division_remainder_used,
-    reason = "`square` centres the crop: an odd leftover pixel has to go \
-              to one side, and the spec does not say which, so truncation \
-              picks and stays consistent."
-)]
 fn resolve_region(region: Region, full_w: u32, full_h: u32) -> Result<CropRect, EvalError> {
     let clip_region = |x: u32, y: u32, width: u32, height: u32| {
         clipped(x, width, full_w)
@@ -391,11 +358,6 @@ impl Bounds {
 /// Each side goes to the nearest pixel, or both go down where the nearest
 /// ones pass the area. Neither is less than one pixel, so neither is longer
 /// than the area.
-#[expect(
-    clippy::float_arithmetic,
-    reason = "the area bounds each side by a square root, which is rarely \
-              whole."
-)]
 fn best_fit(region_w: u32, region_h: u32, upscale: bool, bounds: Bounds) -> (u32, u32) {
     let within = if upscale {
         bounds
@@ -482,11 +444,6 @@ impl Plan {
 
 #[cfg(test)]
 mod tests {
-    #![expect(
-        clippy::missing_panics_doc,
-        reason = "a test's panic is its failure signal"
-    )]
-
     use core::num::NonZero;
 
     use super::*;

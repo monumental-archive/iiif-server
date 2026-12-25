@@ -4,11 +4,6 @@
 //! The object-store backend, against an S3 endpoint served in this
 //! process.
 
-#![expect(
-    clippy::missing_panics_doc,
-    reason = "a test's panic is its failure signal"
-)]
-
 #[path = "support/s3_endpoint.rs"]
 pub mod s3_endpoint;
 

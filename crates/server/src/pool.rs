@@ -97,11 +97,6 @@ impl Pool {
 
 #[cfg(test)]
 mod tests {
-    #![expect(
-        clippy::missing_panics_doc,
-        reason = "a test's panic is its failure signal"
-    )]
-
     extern crate alloc;
 
     use alloc::sync::Arc;

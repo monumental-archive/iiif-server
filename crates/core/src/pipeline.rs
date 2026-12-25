@@ -53,15 +53,6 @@ impl fmt::Display for PipelineError {
     }
 }
 
-#[expect(
-    clippy::missing_trait_methods,
-    reason = "unsatisfiable on stable, measured with rustc rather than argued: \
-              `provide` is E0658 `error_generic_member_access`, and \
-              `type_id` is E0658 `error_type_id` — \"this is memory-unsafe \
-              to override in user code\". `source` is implemented where \
-              this type has one; `description` and `cause` are deprecated \
-              and are left to the standard library's own implementations."
-)]
 impl Error for PipelineError {}
 
 impl From<CodecError> for PipelineError {
@@ -91,15 +82,6 @@ impl From<RasterError> for PipelineError {
 ///
 /// See [`PipelineError`].
 #[inline]
-#[expect(
-    clippy::modulo_arithmetic,
-    reason = "selects the quarter-turn fast path; degrees are `0..=360` \
-              by the grammar, so the operand cannot be negative."
-)]
-#[expect(
-    clippy::float_arithmetic,
-    reason = "Image API 3.0 §4.3, Rotation: degrees are a floating point number."
-)]
 pub fn execute(source: &mut dyn Master, plan: &Plan) -> Result<Vec<u8>, PipelineError> {
     // 1. Decode the crop with enough detail for the output's size; the codec picks
     //    its own cheapest path (pyramid level, reduced- resolution wavelet decode,

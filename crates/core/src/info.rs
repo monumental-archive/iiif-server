@@ -258,11 +258,6 @@ impl Info {
 
 #[cfg(test)]
 mod tests {
-    #![expect(
-        clippy::missing_panics_doc,
-        reason = "a test's panic is its failure signal"
-    )]
-
     use serde_json::{Value, json};
 
     use super::*;
