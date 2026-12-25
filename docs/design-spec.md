@@ -295,6 +295,12 @@ nearest. Alpha, which only a PNG may have, is flattened over white. A JP2 with a
 palette is served from its full size alone, because a reduced level averages the
 palette's indices, which are not colours.
 
+A JP2 is read where it lies on its reference grid, at any corner and sampling.
+Where one component is subsampled more than another and the image's corner is
+off its samples, `j2k` gives the first row or column the wrong colour: the
+levels stop before the first one it does that to, and a master it does it to at
+full size is rejected.
+
 **Rejected, cleanly, with `check`-time advice:** old-style JPEG-in-TIFF (tag 6)
 · a TIFF of several pages, whose images are not one picture's levels · an
 untiled TIFF · a TIFF of 1-bit or CMYK samples, or with alpha · anything else
