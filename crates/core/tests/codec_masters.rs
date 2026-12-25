@@ -230,6 +230,7 @@ fn each_supported_layout_serves_the_pixels_of_its_8_bit_twin() {
         ("layout_planar.tif", "rgb_plain.png", "full"),
         ("layout_bigtiff_le.tif", "rgb_plain.png", "full"),
         ("layout_bigtiff_be.tif", "rgb_plain.png", "full"),
+        ("layout_packbits.tif", "rgb_plain.png", "0,0,64,48"),
     ] {
         let served =
             crop_via_pipeline(name, "full/max/0/default.png").expect("the master is served");

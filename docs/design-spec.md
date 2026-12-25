@@ -281,7 +281,7 @@ audit.
 "Complete" implementations die by unstated pixel-format edge cases, so the
 matrix is stated and closed:
 
-**Supported:** tiled/pyramidal TIFF — none/deflate/LZW/ModernJPEG(tag 7)
+**Supported:** tiled/pyramidal TIFF — none/deflate/LZW/PackBits/ModernJPEG(tag 7)
 compression, shared `JPEGTables` (the JPEG path delegates to the zune-jpeg we
 ship anyway — zero added deps), 8-bit and 16-bit gray and RGB, chunky and
 planar, chunky 8-bit YCbCr incl. subsampled · BigTIFF: supported, as TIFF is ·

@@ -227,6 +227,10 @@ twin are read by `crates/core/tests/codec_masters.rs`, and
   tiffcp -8 -B $tmp/chunky.tif layout_bigtiff_be.tif
   vips tiffsave rgb_plain.png layout_bigtiff_le.tif $pyramid --bigtiff
 
+  vips crop rgb_plain.png $tmp/part.v 0 0 64 48
+  vips tiffsave $tmp/part.v layout_packbits.tif \
+    --tile --tile-width 48 --tile-height 48 --pyramid --compression packbits
+
   vips rot rgb_plain.png $tmp/turned.v d90
   vips crop $tmp/turned.v $tmp/alpha_rgb.v 0 0 384 384
   vips extract_band $tmp/alpha_rgb.v $tmp/alpha.v 0

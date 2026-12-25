@@ -729,6 +729,15 @@ impl<R: Read + Seek> TiffPyramid<R> {
         out.ok_or_else(|| CodecError::Corrupt("empty region decode".to_owned()))
     }
 
+    /// The samples of one chunk of the current level, at eight bits.
+    ///
+    /// # Errors
+    ///
+    /// [`CodecError::Corrupt`] if the TIFF reader rejects the chunk.
+    fn read_samples(&mut self, index: u32) -> Result<Vec<u8>, CodecError> {
+        eight_bit(self.decoder.read_chunk(index)?)
+    }
+
     /// Decode one tile of the current level into a raster. The tiff crate
     /// hands back edge-clipped dimensions for boundary tiles.
     ///
@@ -737,7 +746,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
     /// [`CodecError::Corrupt`] if the TIFF reader rejects a chunk.
     fn decode_tile(&mut self, samples: Samples, index: u32) -> Result<Raster, CodecError> {
         let (width, height) = self.decoder.chunk_data_dimensions(index);
-        let first = eight_bit(self.decoder.read_chunk(index)?)?;
+        let first = self.read_samples(index)?;
         let (layout, data) = match samples {
             Samples::Gray => (Layout::Gray8, first),
             Samples::Rgb => (Layout::Rgb8, first),
@@ -745,11 +754,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
             Samples::Planes(apart) => {
                 let green = index.saturating_add(apart);
                 let blue = green.saturating_add(apart);
-                let planes = [
-                    first,
-                    eight_bit(self.decoder.read_chunk(green)?)?,
-                    eight_bit(self.decoder.read_chunk(blue)?)?,
-                ];
+                let planes = [first, self.read_samples(green)?, self.read_samples(blue)?];
                 (Layout::Rgb8, interleaved(planes))
             }
         };
