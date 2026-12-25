@@ -487,6 +487,26 @@ where
     })
 }
 
+/// The RGB of one Y′CbCr pixel: ITU-T T.871 (JFIF), full-range BT.601, by
+/// libjpeg's weights (`jdcolor.c`).
+///
+/// Chroma is stored with 128 as its zero. The weights are 1.402, 0.344136,
+/// 0.714136 and 1.772 as counts of 1/65536.
+fn rgb_of([luma, blue_chroma, red_chroma]: [u8; 3]) -> [u8; 3] {
+    let [cb, cr] = [blue_chroma, red_chroma].map(|chroma| i32::from(chroma).saturating_sub(128));
+    let red = cr.saturating_mul(91_881);
+    let green = cb
+        .saturating_mul(-22_554)
+        .saturating_add(cr.saturating_mul(-46_802));
+    let blue = cb.saturating_mul(116_130);
+    [red, green, blue].map(|weighted| {
+        // Half of one more, so that the shift rounds to nearest.
+        let offset = weighted.saturating_add(0x8000) >> 16_i32;
+        let value = i32::from(luma).saturating_add(offset);
+        u8::try_from(value.max(0_i32)).unwrap_or(255)
+    })
+}
+
 /// Turn one decoded TIFF chunk into a [`Raster`], converting `YCbCr`
 /// samples to RGB.
 ///
@@ -503,12 +523,6 @@ where
               is REQUIRED rather than chosen — measured: deleting it \
               gives `error[E0004]: non-exhaustive patterns: `_` not \
               covered`. The lint asks for something the compiler refuses."
-)]
-#[expect(
-    clippy::float_arithmetic,
-    reason = "ITU-T T.871 (JFIF), the full-range BT.601 conversion of YCbCr to \
-              RGB: chroma is stored with 128 as its zero, and its weights \
-              are fractions."
 )]
 fn raster_from_decoded(
     result: DecodingResult,
@@ -546,13 +560,7 @@ fn raster_from_decoded(
         // caught exactly this: treating these samples as RGB produced
         // a mean channel error of 89/255 against the libjpeg golden.
         for px in data.as_chunks_mut::<3>().0 {
-            let [y, cb, cr] = px.map(f64::from);
-            let red = 1.402_f64.mul_add(cr - 128.0, y);
-            let green =
-                0.714_136_f64.mul_add(-(cr - 128.0), 0.344_136_f64.mul_add(-(cb - 128.0), y));
-            let blue = 1.772_f64.mul_add(cb - 128.0, y);
-            *px = [red, green, blue]
-                .map(|value| value.round().clamp(0.0, 255.0).to_u8().unwrap_or(0));
+            *px = rgb_of(*px);
         }
     }
     Ok(Raster::new(width, height, layout, data)?)

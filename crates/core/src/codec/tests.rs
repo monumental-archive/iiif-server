@@ -90,3 +90,33 @@ fn a_file_shorter_than_any_signature_is_unrecognized() {
         );
     }
 }
+
+#[test]
+fn ycbcr_is_converted_with_libjpegs_weights() {
+    // One tile, whose level is only for a refusal to name.
+    let level = LevelInfo {
+        ifd: 0,
+        width: 1,
+        height: 1,
+        tile_width: 1,
+        tile_height: 1,
+        scale_factor: 1,
+    };
+    // Black, white, each primary at full chroma, a pixel whose red is past
+    // 255, then one whose red and blue are below zero and whose green,
+    // 65.4994 by the six-digit weights, is 65.5009 by libjpeg's.
+    for (ycbcr, rgb) in [
+        ([0, 128, 128], [0, 0, 0]),
+        ([255, 128, 128], [255, 255, 255]),
+        ([76, 85, 255], [254, 0, 0]),
+        ([150, 44, 21], [0, 255, 1]),
+        ([29, 255, 107], [0, 0, 254]),
+        ([255, 128, 255], [255, 164, 255]),
+        ([0, 2, 97], [0, 66, 0]),
+    ] {
+        let tile = DecodingResult::U8(ycbcr.to_vec());
+        let converted = raster_from_decoded(tile, ColorType::YCbCr(8), 1, 1, level)
+            .expect("the tile holds its one pixel");
+        assert_eq!(converted.data(), rgb, "{ycbcr:?}");
+    }
+}

@@ -47,8 +47,8 @@ taken by info.json requests ([#383]), the start line in the log ([#327]),
 the command line's output ([#329]), and what follows from the deprecation of
 the TLS crypto provider ([#381]).
 
-**Speed.** Whole-number arithmetic per sample ([#310]), and deep zoom-outs on
-very large masters, which is a codec-level follow-up ([#41]).
+**Speed.** Deep zoom-outs on very large masters, which is a codec-level
+follow-up ([#41]).
 
 **Tests.** The mutants that survive the weekly run ([#220]), the decoder
 fuzz target on the nightly run ([#342]), and the validator tests expected
@@ -118,7 +118,6 @@ to move. If the two ever disagree, the design spec wins.
 [#70]: https://github.com/monumental-archive/iiif-server/issues/70
 [#73]: https://github.com/monumental-archive/iiif-server/issues/73
 [#220]: https://github.com/monumental-archive/iiif-server/issues/220
-[#310]: https://github.com/monumental-archive/iiif-server/issues/310
 [#327]: https://github.com/monumental-archive/iiif-server/issues/327
 [#328]: https://github.com/monumental-archive/iiif-server/issues/328
 [#329]: https://github.com/monumental-archive/iiif-server/issues/329
