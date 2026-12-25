@@ -4,11 +4,6 @@
 //! The ladder every codec states its levels in, and what the codecs do
 //! with a master no fixture is.
 
-#![expect(
-    clippy::missing_panics_doc,
-    reason = "a test's panic is its failure signal"
-)]
-
 use std::io::Cursor;
 
 use super::*;

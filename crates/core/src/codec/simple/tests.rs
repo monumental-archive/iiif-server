@@ -4,11 +4,6 @@
 //! What opening a master that is decoded whole reads, the advice it carries,
 //! and the refusals of one that is not read.
 
-#![expect(
-    clippy::missing_panics_doc,
-    reason = "a test's panic is its failure signal"
-)]
-
 use super::*;
 
 #[test]

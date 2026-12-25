@@ -162,11 +162,6 @@ pub fn info_json(id: &str, image: &ImageDescription, limits: Limits) -> String {
 
 #[cfg(test)]
 mod tests {
-    #![expect(
-        clippy::missing_panics_doc,
-        reason = "a test's panic is its failure signal"
-    )]
-
     use core::{error::Error, num::NonZero};
 
     use serde_json::Value;

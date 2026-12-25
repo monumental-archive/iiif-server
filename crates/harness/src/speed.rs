@@ -329,11 +329,6 @@ fn time(run: Run<'_>, server: SocketAddr, case: &Case) -> Result<Duration, Strin
 
 #[cfg(test)]
 mod tests {
-    #![expect(
-        clippy::missing_panics_doc,
-        reason = "a test's panic is its failure signal"
-    )]
-
     use core::cell::{Cell, RefCell};
     use std::process::Output;
 

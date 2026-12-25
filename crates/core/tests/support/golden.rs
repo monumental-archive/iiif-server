@@ -53,10 +53,6 @@ fn split_field(data: &[u8]) -> Option<(&str, &[u8])> {
 /// The mean and the largest absolute difference between two decodes'
 /// samples; `None` when they are empty.
 #[must_use]
-#[expect(
-    clippy::float_arithmetic,
-    reason = "the mean of integer differences is a fraction"
-)]
 pub(crate) fn difference(ours: &[u8], golden: &[u8]) -> Option<(f64, u8)> {
     assert_eq!(ours.len(), golden.len(), "sample count mismatch");
     let deltas = ours

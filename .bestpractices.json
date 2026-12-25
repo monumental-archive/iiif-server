@@ -381,6 +381,6 @@
   "warnings_fixed_status": "Met",
   "warnings_justification": "rustc lints are configured in Cargo.toml [workspace.lints]; clippy runs at every group including restriction with -D warnings in lint:rust, and lint:docs builds rustdoc with RUSTDOCFLAGS=-D warnings. https://github.com/monumental-archive/iiif-server/blob/main/Cargo.toml",
   "warnings_status": "Met",
-  "warnings_strict_justification": "Maximally strict: lint:rust runs clippy with -D warnings at every group including restriction (minus the canon's named mechanical contradictions), which denies rustc's warn-by-default lints too; exceptions are only #[expect(..., reason)]. https://github.com/monumental-archive/iiif-server/blob/main/CLAUDE.md",
+  "warnings_strict_justification": "Maximally strict: lint:rust runs clippy with -D warnings at every group including restriction (minus the canon's named exclusions), which denies rustc's warn-by-default lints too; exceptions are only #[expect(..., reason)]. https://github.com/monumental-archive/iiif-server/blob/main/CLAUDE.md",
   "warnings_strict_status": "Met"
 }

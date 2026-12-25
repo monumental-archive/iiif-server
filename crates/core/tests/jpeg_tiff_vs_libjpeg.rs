@@ -7,11 +7,6 @@
 //! `tests/fixtures/PROVENANCE.md` records how the masters and goldens
 //! were made.
 
-#![expect(
-    clippy::missing_panics_doc,
-    reason = "a test's panic is its failure signal"
-)]
-
 #[path = "support/golden.rs"]
 pub mod golden;
 

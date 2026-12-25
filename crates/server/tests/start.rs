@@ -3,11 +3,6 @@
 
 //! The line the built server writes when it starts.
 
-#![expect(
-    clippy::missing_panics_doc,
-    reason = "a test's panic is its failure signal"
-)]
-
 #[path = "support/server.rs"]
 pub mod server;
 

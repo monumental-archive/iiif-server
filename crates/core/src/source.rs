@@ -83,15 +83,6 @@ impl fmt::Display for SourceError {
     }
 }
 
-#[expect(
-    clippy::missing_trait_methods,
-    reason = "unsatisfiable on stable, measured with rustc rather than argued: \
-              `provide` is E0658 `error_generic_member_access`, and \
-              `type_id` is E0658 `error_type_id` — \"this is memory-unsafe \
-              to override in user code\". `source` is implemented where \
-              this type has one; `description` and `cause` are deprecated \
-              and are left to the standard library's own implementations."
-)]
 impl Error for SourceError {
     #[inline]
     fn source(&self) -> Option<&(dyn Error + 'static)> {
@@ -116,11 +107,6 @@ impl From<io::Error> for SourceError {
 
 #[cfg(test)]
 mod tests {
-    #![expect(
-        clippy::missing_panics_doc,
-        reason = "a test's panic is its failure signal"
-    )]
-
     use super::*;
 
     #[test]

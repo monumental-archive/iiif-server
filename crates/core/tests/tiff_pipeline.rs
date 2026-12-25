@@ -6,11 +6,6 @@
 //! decode a region, resize, transform, encode — and verify actual pixel
 //! values (the fixture pattern encodes each pixel's coordinates).
 
-#![expect(
-    clippy::missing_panics_doc,
-    reason = "a test's panic is its failure signal"
-)]
-
 #[path = "support/pattern.rs"]
 pub mod pattern;
 #[path = "support/png_image.rs"]

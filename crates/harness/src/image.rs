@@ -287,11 +287,6 @@ fn size(image: &str, exported: usize) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    #![expect(
-        clippy::missing_panics_doc,
-        reason = "a test's panic is its failure signal"
-    )]
-
     use core::cell::RefCell;
     use std::process::Output;
 

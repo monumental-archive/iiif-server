@@ -3,11 +3,6 @@
 
 //! Identifier decoding: the security component gets its own test file.
 
-#![expect(
-    clippy::missing_panics_doc,
-    reason = "a test's panic is its failure signal"
-)]
-
 use iiif_core::ident::{Identifier, IdentifierError};
 use proptest::prelude::*;
 

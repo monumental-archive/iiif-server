@@ -4,11 +4,6 @@
 //! What a JP2 master decides from its header: the decoder's output, the
 //! resolution level a request is decoded at, and its advice.
 
-#![expect(
-    clippy::missing_panics_doc,
-    reason = "a test's panic is its failure signal"
-)]
-
 use core::iter;
 
 use super::*;

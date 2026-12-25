@@ -49,12 +49,6 @@ pub(crate) type Objects = HashMap<(&'static str, &'static str), Object>;
 
 struct Store(Objects);
 
-#[expect(
-    clippy::missing_trait_methods,
-    reason = "this store answers the one S3 operation `iiif-sources` \
-              sends. The trait has a method for each of the others, and its \
-              own default is the answer wanted here: `NotImplemented`."
-)]
 #[async_trait::async_trait]
 impl S3 for Store {
     async fn get_object(

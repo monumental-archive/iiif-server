@@ -194,11 +194,6 @@ impl Scale {
     }
 
     /// The whole blocks in `length` pixels.
-    #[expect(
-        clippy::integer_division,
-        reason = "the truncation is the answer: it IS how many whole blocks \
-                  the pixels make."
-    )]
     fn down(self, length: u32) -> u32 {
         let blocks = pixel_count(length, self.blocks) / NonZeroU64::from(self.pixels);
         u32::try_from(blocks).unwrap_or(u32::MAX)
@@ -575,15 +570,6 @@ impl fmt::Display for CodecError {
     }
 }
 
-#[expect(
-    clippy::missing_trait_methods,
-    reason = "unsatisfiable on stable, measured with rustc rather than argued: \
-              `provide` is E0658 `error_generic_member_access`, and \
-              `type_id` is E0658 `error_type_id` — \"this is memory-unsafe \
-              to override in user code\". `source` is implemented where \
-              this type has one; `description` and `cause` are deprecated \
-              and are left to the standard library's own implementations."
-)]
 impl Error for CodecError {}
 
 impl From<RasterError> for CodecError {

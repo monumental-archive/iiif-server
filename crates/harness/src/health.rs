@@ -61,11 +61,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    #![expect(
-        clippy::missing_panics_doc,
-        reason = "a test's panic is its failure signal"
-    )]
-
     use std::{env, fs, process};
 
     use super::*;
