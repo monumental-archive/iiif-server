@@ -735,8 +735,8 @@ impl App {
                 identifier: id.as_path(),
                 source_version,
                 canonical_path: &canonical_path,
-                width: plan.out_w,
-                height: plan.out_h,
+                width: plan.out_w.get(),
+                height: plan.out_h.get(),
             }));
             if validators.named_by(&candidates) {
                 return Ok(validators.not_modified());

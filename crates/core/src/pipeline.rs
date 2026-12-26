@@ -89,7 +89,7 @@ pub fn execute(source: &mut dyn Master, plan: &Plan) -> Result<Vec<u8>, Pipeline
     let decoded = source.decode_crop(plan.crop, (plan.out_w, plan.out_h))?;
 
     // 2. Resample to the output size.
-    let resized = resize(decoded, plan.out_w, plan.out_h)?;
+    let resized = resize(decoded, plan.out_w.get(), plan.out_h.get())?;
 
     // 3. Mirror, then rotate.
     let mirrored = if plan.mirror {

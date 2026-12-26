@@ -78,12 +78,28 @@ fn guard_resident_pixels(width: u32, height: u32, remedy: &Remedy) -> Result<(),
     Ok(())
 }
 
+/// The sides of an image whose header declares `width` × `height` pixels,
+/// proven not to be zero. Every master takes its own from here when it opens.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] when the image has no pixels.
+fn sides(width: u32, height: u32) -> Result<(NonZeroU32, NonZeroU32), CodecError> {
+    NonZeroU32::new(width)
+        .zip(NonZeroU32::new(height))
+        .ok_or_else(|| {
+            CodecError::corrupt(format!(
+                "the header declares {width}\u{d7}{height}, an image with no pixels"
+            ))
+        })
+}
+
 /// A master image opened for serving: enough metadata for info.json and
 /// the ability to decode any clipped full-resolution crop at (at least)
 /// the detail an output scale needs.
 pub trait Master: Send {
     /// Full-resolution dimensions.
-    fn dimensions(&self) -> (u32, u32);
+    fn dimensions(&self) -> (NonZeroU32, NonZeroU32);
 
     /// The info.json ingredients derived from the master's actual
     /// structure.
@@ -97,7 +113,11 @@ pub trait Master: Send {
     /// # Errors
     ///
     /// Decode failures; see [`CodecError`].
-    fn decode_crop(&mut self, crop: CropRect, output: (u32, u32)) -> Result<Raster, CodecError>;
+    fn decode_crop(
+        &mut self,
+        crop: CropRect,
+        output: (NonZeroU32, NonZeroU32),
+    ) -> Result<Raster, CodecError>;
 
     /// `check`-subcommand advice: serving-performance caveats this master
     /// carries, each with its remedy. Empty means "serves well".
@@ -345,18 +365,18 @@ impl Scale {
 
     /// Whether `length` pixels drawn as `output` ones are reduced as much as
     /// these blocks reduce them, the reduction rounded up.
-    fn is_reached(self, length: u32, output: u32) -> bool {
-        let reduction = length.div_ceil(output.max(1));
-        pixel_count(self.blocks, reduction) >= u64::from(self.pixels.get())
+    fn is_reached(self, length: NonZeroU32, output: NonZeroU32) -> bool {
+        let reduction = length.div_ceil(output);
+        pixel_count(self.blocks, reduction.get()) >= u64::from(self.pixels.get())
     }
 }
 
 /// The far edge of a run of `length` pixels from `start`, or `None` when
-/// the run is empty or passes `limit`.
-fn edge_within(start: u32, length: u32, limit: u32) -> Option<u32> {
+/// the run passes `limit`.
+fn edge_within(start: u32, length: NonZeroU32, limit: u32) -> Option<u32> {
     start
-        .checked_add(length)
-        .filter(|&edge| edge > start && edge <= limit)
+        .checked_add(length.get())
+        .filter(|&edge| edge <= limit)
 }
 
 /// How a level relates to the full-resolution image, its base.
@@ -434,9 +454,10 @@ impl LevelInfo {
     /// least the request is a reduction as large as the level's. One is
     /// enough: a tile cut to a pixel by the image's edge is not reduced
     /// across it.
-    fn serves(&self, crop: CropRect, (out_width, out_height): (u32, u32)) -> bool {
+    fn serves(&self, crop: CropRect, (out_width, out_height): (NonZeroU32, NonZeroU32)) -> bool {
         let (across, down) = self.scales();
-        let enough = across.up(crop.width) >= out_width && down.up(crop.height) >= out_height;
+        let enough = across.up(crop.width.get()) >= out_width.get()
+            && down.up(crop.height.get()) >= out_height.get();
         enough
             && (across.is_reached(crop.width, out_width)
                 || down.is_reached(crop.height, out_height))
@@ -446,33 +467,39 @@ impl LevelInfo {
     /// full-resolution image whose first pixel is at `origin`, touches.
     fn region(&self, origin: (u32, u32), crop: CropRect) -> CropRect {
         let (across, down) = self.scales();
-        let columns = touched(across, origin.0, (crop.x, crop.width), self.width);
-        let rows = touched(down, origin.1, (crop.y, crop.height), self.height);
+        let (x, width) = touched(across, origin.0, (crop.x, crop.width), self.width);
+        let (y, height) = touched(down, origin.1, (crop.y, crop.height), self.height);
         CropRect {
-            x: columns.start,
-            y: rows.start,
-            width: columns.end.saturating_sub(columns.start),
-            height: rows.end.saturating_sub(rows.start),
+            x,
+            y,
+            width,
+            height,
         }
     }
 }
 
 /// The pixels of a level, along a side of `side` of them, that a run of
 /// `length` pixels from `start` touches, in an image whose first pixel is at
-/// `origin`.
+/// `origin`: the first of them, and how many there are.
 ///
 /// There is always one. A level whose sides were rounded down has no pixel
 /// for the image's last ones, and one whose grid starts inside the image has
 /// none for its first ones: the level's own last or first stands for them.
-fn touched(scale: Scale, origin: u32, (start, length): (u32, u32), side: u32) -> Range<u32> {
+fn touched(
+    scale: Scale,
+    origin: u32,
+    (start, length): (u32, NonZeroU32),
+    side: u32,
+) -> (u32, NonZeroU32) {
     let outside = scale.up(origin);
-    let run = scale.covering(origin.saturating_add(start), length);
+    let run = scale.covering(origin.saturating_add(start), length.get());
     let first = run
         .start
         .saturating_sub(outside)
         .min(side.saturating_sub(1));
     let end = run.end.saturating_sub(outside).min(side);
-    first..end.max(first.saturating_add(1))
+    let after_first = end.saturating_sub(first.saturating_add(1));
+    (first, NonZeroU32::MIN.saturating_add(after_first))
 }
 
 /// The whole numbers that divide `side` into `quotient`, rounded down or
@@ -519,17 +546,17 @@ struct Ladder {
     /// Where the image's first pixel is on the grid its levels divide: 0, 0
     /// but for a JPEG 2000 image that lies elsewhere on it.
     origin: (u32, u32),
-    /// The full-resolution level, which every master has.
-    base: LevelInfo,
+    /// The full-resolution image's width and height.
+    size: (NonZeroU32, NonZeroU32),
     /// The reduced levels, each smaller than the one before.
     reduced: Vec<LevelInfo>,
 }
 
 impl Ladder {
-    /// The ladder of a master `width` × `height` with no reduced level yet,
-    /// its first pixel at 0, 0.
-    fn new(width: u32, height: u32) -> Self {
-        Self::on_grid((0, 0), (width, height), [])
+    /// The ladder of a master of this `size` with no reduced level yet, its
+    /// first pixel at 0, 0.
+    fn new(size: (NonZeroU32, NonZeroU32)) -> Self {
+        Self::on_grid((0, 0), size, [])
     }
 
     /// The ladder of a master of this `size` whose first pixel is at
@@ -541,31 +568,45 @@ impl Ladder {
     /// is inside the image.
     fn on_grid(
         origin: (u32, u32),
-        size: (u32, u32),
+        size: (NonZeroU32, NonZeroU32),
         factors: impl IntoIterator<Item = NonZeroU32>,
     ) -> Self {
-        let base = LevelInfo::divided(origin, size, NonZeroU32::MIN);
+        let pixels = (size.0.get(), size.1.get());
         let mut reduced = Vec::new();
-        let mut last = base;
+        let mut last = pixels;
         for factor in factors {
-            let level = LevelInfo::divided(origin, size, factor);
-            let is_last_one_pixel = pixel_count(last.width, last.height) == 1;
+            let level = LevelInfo::divided(origin, pixels, factor);
+            let is_last_one_pixel = pixel_count(last.0, last.1) == 1;
             if is_last_one_pixel || level.width == 0 || level.height == 0 {
                 break;
             }
             reduced.push(level);
-            last = level;
+            last = (level.width, level.height);
         }
         Self {
             origin,
-            base,
+            size,
             reduced,
         }
     }
 
+    /// The full-resolution level, which every master has.
+    const fn base(&self) -> LevelInfo {
+        LevelInfo {
+            width: self.size.0.get(),
+            height: self.size.1.get(),
+            relation: Relation::Whole(NonZeroU32::MIN),
+        }
+    }
+
+    /// Every level, the full-resolution one first.
+    fn levels(&self) -> impl DoubleEndedIterator<Item = LevelInfo> {
+        iter::once(self.base()).chain(self.reduced.iter().copied())
+    }
+
     /// Whether the image has more pixels than are decoded quickly.
     fn is_large(&self) -> bool {
-        pixel_count(self.base.width, self.base.height) > SMALL
+        pixel_count(self.size.0.get(), self.size.1.get()) > SMALL
     }
 
     /// Whether the image is large and has no reduced level, so that a small
@@ -576,16 +617,13 @@ impl Ladder {
 
     /// The level numbered `index`, the full-resolution one being 0.
     fn level(&self, index: usize) -> Option<LevelInfo> {
-        iter::once(&self.base)
-            .chain(&self.reduced)
-            .nth(index)
-            .copied()
+        self.levels().nth(index)
     }
 
     /// The level an image `width` × `height` would be below the last one,
     /// or `None` when it is not a smaller version of the same picture.
     fn level_below(&self, width: u32, height: u32) -> Option<LevelInfo> {
-        let base = self.base;
+        let base = self.base();
         let larger = self.reduced.last().unwrap_or(&base);
         if width >= larger.width || height >= larger.height {
             return None;
@@ -596,10 +634,9 @@ impl Ladder {
         if skew > u64::from(base.width.max(base.height)) {
             return None;
         }
-        let relation = match self.factor_below(width, height) {
-            Some(factor) => Relation::Whole(factor),
-            None => Relation::Resized(NonZeroU32::new(base.width)?, NonZeroU32::new(base.height)?),
-        };
+        let relation = self
+            .factor_below(width, height)
+            .map_or(Relation::Resized(self.size.0, self.size.1), Relation::Whole);
         Some(LevelInfo {
             width,
             height,
@@ -617,8 +654,8 @@ impl Ladder {
     /// nearest to the longer side's ratio is taken, which rounding moved the
     /// least.
     fn factor_below(&self, width: u32, height: u32) -> Option<NonZeroU32> {
-        let columns = (self.base.width, NonZeroU32::new(width)?);
-        let rows = (self.base.height, NonZeroU32::new(height)?);
+        let columns = (self.size.0.get(), NonZeroU32::new(width)?);
+        let rows = (self.size.1.get(), NonZeroU32::new(height)?);
         let [across, down] = [columns, rows].map(|(side, quotient)| divisors(side, quotient));
         let both = *across.start().max(down.start())..=*across.end().min(down.end());
         let before = self.reduced.last().and_then(LevelInfo::factor);
@@ -630,7 +667,7 @@ impl Ladder {
     /// The smallest level an `output` so many pixels wide and high of
     /// `crop`, a region of the full-resolution image, can be drawn from:
     /// its number, and the region in its own pixels.
-    fn choose(&self, crop: CropRect, output: (u32, u32)) -> (usize, CropRect) {
+    fn choose(&self, crop: CropRect, output: (NonZeroU32, NonZeroU32)) -> (usize, CropRect) {
         self.reduced
             .iter()
             .enumerate()
@@ -645,18 +682,17 @@ impl Ladder {
     /// and the factors at which a grid of `tile`s, where there is one, is
     /// natively cheap.
     fn describe(&self, tile: Option<(u32, u32)>) -> ImageDescription {
-        let levels = iter::once(&self.base).chain(&self.reduced);
-        let mut scale_factors: Vec<u32> = levels
-            .clone()
-            .filter_map(LevelInfo::factor)
+        let mut scale_factors: Vec<u32> = self
+            .levels()
+            .filter_map(|level| level.factor())
             .map(NonZeroU32::get)
             .collect();
         // Two levels a pixel apart can be one division, rounded up and then
         // down.
         scale_factors.dedup();
         ImageDescription {
-            width: self.base.width,
-            height: self.base.height,
+            width: self.size.0,
+            height: self.size.1,
             tiles: tile
                 .map(|(width, height)| TileSet {
                     width,
@@ -665,7 +701,8 @@ impl Ladder {
                 })
                 .into_iter()
                 .collect(),
-            sizes: levels
+            sizes: self
+                .levels()
                 .rev()
                 .map(|level| SizeEntry {
                     width: level.width,
@@ -800,6 +837,16 @@ enum Samples {
     Planes(u32),
 }
 
+impl Samples {
+    /// The layout of the raster they become.
+    const fn layout(self) -> Layout {
+        match self {
+            Self::Gray => Layout::Gray8,
+            Self::Rgb | Self::YCbCr | Self::Planes(_) => Layout::Rgb8,
+        }
+    }
+}
+
 /// What it takes to decode one image of a TIFF, settled when it is opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Tiling {
@@ -851,11 +898,12 @@ impl<R: Read + Seek> TiffPyramid<R> {
         let mut decoder = Decoder::new(reader)?.with_limits(limits.clone());
         let base = Stored::read(&mut decoder)?;
         let (width, height) = decoder.dimensions()?;
+        let size = sides(width, height)?;
         let tile =
             (decoder.get_chunk_type() == ChunkType::Tile).then(|| decoder.chunk_dimensions());
         let remedy = base.remedy((width, height), tile);
         let mut tilings = vec![tiling_of(&mut decoder, 0, &base, &remedy, &limits)?];
-        let mut ladder = Ladder::new(width, height);
+        let mut ladder = Ladder::new(size);
         while decoder.more_images() {
             decoder.next_image()?;
             let ifd = tilings.len();
@@ -901,8 +949,8 @@ impl<R: Read + Seek> TiffPyramid<R> {
         level_ifd: usize,
         x: u32,
         y: u32,
-        width: u32,
-        height: u32,
+        width: NonZeroU32,
+        height: NonZeroU32,
     ) -> Result<Raster, CodecError> {
         let (level, tiling) = self
             .ladder
@@ -922,23 +970,19 @@ impl<R: Read + Seek> TiffPyramid<R> {
         let (tile_width, tile_height) = tiling.tile;
         let tiles_across = level.width.div_ceil(tile_width.get());
 
-        let mut out: Option<Raster> = None;
-        for tile_row in Scale::one_to(tile_height).covering(y, height) {
-            for tile_col in Scale::one_to(tile_width).covering(x, width) {
+        let mut out = Raster::zeroed(width.get(), height.get(), tiling.samples.layout())?;
+        for tile_row in Scale::one_to(tile_height).covering(y, height.get()) {
+            for tile_col in Scale::one_to(tile_width).covering(x, width.get()) {
                 let index = tile_row
                     .saturating_mul(tiles_across)
                     .saturating_add(tile_col);
                 let tile = self.decode_tile(tiling, index)?;
-                let out_buf = match &mut out {
-                    Some(buf) => buf,
-                    None => out.insert(tile.zeroed_like(width, height)?),
-                };
                 // Intersect this tile's footprint with the request.
                 let tile_left = tile_col.saturating_mul(tile_width.get());
                 let tile_top = tile_row.saturating_mul(tile_height.get());
                 let left = x.max(tile_left);
                 let top = y.max(tile_top);
-                out_buf.blit(
+                out.blit(
                     &tile,
                     CopyRect {
                         src_x: left.saturating_sub(tile_left),
@@ -955,7 +999,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
                 )?;
             }
         }
-        out.ok_or_else(|| CodecError::corrupt("empty region decode"))
+        Ok(out)
     }
 
     /// The samples of one chunk of the current level, at eight bits: rows as
@@ -983,10 +1027,9 @@ impl<R: Read + Seek> TiffPyramid<R> {
     fn decode_tile(&mut self, tiling: Tiling, index: u32) -> Result<Raster, CodecError> {
         let (_, height) = self.decoder.chunk_data_dimensions(index);
         let first = self.read_samples(tiling, index)?;
-        let (layout, data) = match tiling.samples {
-            Samples::Gray => (Layout::Gray8, first),
-            Samples::Rgb => (Layout::Rgb8, first),
-            Samples::YCbCr => (Layout::Rgb8, rgb_from_ycbcr(first)),
+        let data = match tiling.samples {
+            Samples::Gray | Samples::Rgb => first,
+            Samples::YCbCr => rgb_from_ycbcr(first),
             Samples::Planes(apart) => {
                 let green = index.saturating_add(apart);
                 let blue = green.saturating_add(apart);
@@ -995,10 +1038,11 @@ impl<R: Read + Seek> TiffPyramid<R> {
                     self.read_samples(tiling, green)?,
                     self.read_samples(tiling, blue)?,
                 ];
-                (Layout::Rgb8, interleaved(planes))
+                interleaved(planes)
             }
         };
-        Ok(Raster::new(tiling.tile.0.get(), height, layout, data)?)
+        let width = tiling.tile.0.get();
+        Ok(Raster::new(width, height, tiling.samples.layout(), data)?)
     }
 }
 
@@ -1581,8 +1625,8 @@ impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
     fn set_internal_parallelism(&mut self, _allow: bool) {}
 
     #[inline]
-    fn dimensions(&self) -> (u32, u32) {
-        (self.ladder.base.width, self.ladder.base.height)
+    fn dimensions(&self) -> (NonZeroU32, NonZeroU32) {
+        self.ladder.size
     }
 
     /// The info.json ingredients derived from the actual pyramid: tile
@@ -1596,11 +1640,15 @@ impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
     }
 
     #[inline]
-    fn decode_crop(&mut self, crop: CropRect, output: (u32, u32)) -> Result<Raster, CodecError> {
+    fn decode_crop(
+        &mut self,
+        crop: CropRect,
+        output: (NonZeroU32, NonZeroU32),
+    ) -> Result<Raster, CodecError> {
         let (ifd, region) = self.ladder.choose(crop, output);
         self.decode_region(ifd, region.x, region.y, region.width, region.height)
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

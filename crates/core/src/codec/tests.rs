@@ -82,7 +82,7 @@ pub(super) enum Held<'pixels> {
     Whole(&'pixels Raster),
     /// Of a copy too large to decode whole, its size, and its corners and its
     /// middle.
-    Regions((u32, u32), &'pixels [(CropRect, Raster); 5]),
+    Regions((NonZeroU32, NonZeroU32), &'pixels [(CropRect, Raster); 5]),
 }
 
 /// A copy whose pixels were found to be the ones it must hold.
@@ -206,14 +206,14 @@ pub(super) fn sample_at(x: u32, y: u32, channel: u8) -> u8 {
 }
 
 /// A side or a factor, which no caller here gives as zero.
-fn nonzero(value: u32) -> NonZeroU32 {
+pub(crate) fn nonzero(value: u32) -> NonZeroU32 {
     NonZeroU32::new(value).expect("the value is not zero")
 }
 
 /// The ladder of a base and the images after it, each a width and a height,
 /// or `None` when one of them is not a level.
 fn ladder((width, height): (u32, u32), reduced: &[(u32, u32)]) -> Option<Ladder> {
-    let mut ladder = Ladder::new(width, height);
+    let mut ladder = Ladder::new((nonzero(width), nonzero(height)));
     for &(level_width, level_height) in reduced {
         let level = ladder.level_below(level_width, level_height)?;
         ladder.reduced.push(level);
@@ -386,12 +386,12 @@ fn assert_chosen(ladder: &Ladder, choices: &[(Area, (u32, u32), usize, Area)]) {
     let crop = |[x, y, width, height]: Area| CropRect {
         x,
         y,
-        width,
-        height,
+        width: nonzero(width),
+        height: nonzero(height),
     };
     for &(region, output, level, mapped) in choices {
         assert_eq!(
-            ladder.choose(crop(region), output),
+            ladder.choose(crop(region), (nonzero(output.0), nonzero(output.1))),
             (level, crop(mapped)),
             "{region:?} at {output:?}"
         );
@@ -474,13 +474,13 @@ fn a_level_of_no_whole_fraction_is_mapped_by_its_sizes() {
 /// `origin`, that each region of the image touches.
 #[track_caller]
 fn assert_halved(origin: (u32, u32), regions: &[(Area, Area)]) {
-    let ladder = Ladder::on_grid(origin, (255, 191), [nonzero(2)]);
+    let ladder = Ladder::on_grid(origin, (nonzero(255), nonzero(191)), [nonzero(2)]);
     let level = ladder.level(1).expect("the half level is there");
     let crop = |[x, y, width, height]: Area| CropRect {
         x,
         y,
-        width,
-        height,
+        width: nonzero(width),
+        height: nonzero(height),
     };
     for &(region, mapped) in regions {
         assert_eq!(
@@ -522,7 +522,7 @@ fn a_region_is_mapped_from_where_the_image_lies() {
 
 #[test]
 fn an_origin_of_zero_is_the_ladder_of_the_size_alone() {
-    let ladder = Ladder::on_grid((0, 0), (255, 191), [2, 4, 8].map(nonzero));
+    let ladder = Ladder::on_grid((0, 0), (nonzero(255), nonzero(191)), [2, 4, 8].map(nonzero));
     let sizes: Vec<_> = ladder
         .reduced
         .iter()
@@ -556,8 +556,8 @@ fn a_factor_two_levels_share_is_described_once() {
         height: side,
     };
     let described = |tiles| ImageDescription {
-        width: 100,
-        height: 100,
+        width: nonzero(100),
+        height: nonzero(100),
         tiles,
         sizes: [33, 34, 99, 100].map(size).to_vec(),
     };
@@ -578,11 +578,10 @@ fn a_factor_two_levels_share_is_described_once() {
 }
 
 #[test]
-fn edge_within_refuses_empty_and_outside_runs() {
-    assert_eq!(edge_within(3, 4, 7), Some(7));
-    assert_eq!(edge_within(3, 5, 7), None, "past the limit");
-    assert_eq!(edge_within(3, 0, 7), None, "empty");
-    assert_eq!(edge_within(1, u32::MAX, u32::MAX), None, "past u32");
+fn edge_within_refuses_outside_runs() {
+    assert_eq!(edge_within(3, nonzero(4), 7), Some(7));
+    assert_eq!(edge_within(3, nonzero(5), 7), None, "past the limit");
+    assert_eq!(edge_within(1, NonZeroU32::MAX, u32::MAX), None, "past u32");
 }
 
 #[test]
@@ -680,10 +679,25 @@ fn a_pyramid_debugs_as_its_levels_and_not_its_file() {
 fn a_level_the_file_does_not_hold_is_corrupt() {
     let mut tiff = TiffPyramid::open(Cursor::new(PYRAMID)).expect("the pyramid opens");
     assert_eq!(
-        tiff.decode_region(3, 0, 0, 1, 1)
+        tiff.decode_region(3, 0, 0, NonZeroU32::MIN, NonZeroU32::MIN)
             .map_err(|err| err.to_string()),
         Err("corrupt master: no level with IFD 3".to_owned())
     );
+}
+
+#[test]
+fn an_image_with_no_pixels_is_refused() {
+    let proven = |width, height| sides(width, height).map_err(|err| err.to_string());
+    assert_eq!(proven(1, 1), Ok((nonzero(1), nonzero(1))));
+    for (width, height) in [(0, 5), (5, 0), (0, 0)] {
+        assert_eq!(
+            proven(width, height),
+            Err(format!(
+                "corrupt master: the header declares {width}\u{d7}{height}, an image with no \
+                pixels"
+            ))
+        );
+    }
 }
 
 #[test]

@@ -14,6 +14,7 @@ use j2k::{
 
 use super::{
     Advice, CodecError, Commands, Ladder, LevelInfo, Master, Remedy, Scale, outside_the_matrix,
+    sides,
 };
 use crate::{
     eval::CropRect,
@@ -229,10 +230,11 @@ impl Jp2Master {
                 .map(|_| FullSizeOnly::LateSamples)
         };
         let ((left, width), (top, height)) = (columns.samples(), rows.samples());
+        let size = sides(width, height)?;
         // A later level may be read right again: the ladder has no gaps.
         let levels =
             factors.take_while(|&factor| full_size_only.is_none() && is_read_right(factor));
-        let ladder = Ladder::on_grid((left, top), (width, height), levels);
+        let ladder = Ladder::on_grid((left, top), size, levels);
         let (tile_width, tile_height) = grid.tile_size;
         Ok(Self {
             bytes,
@@ -344,8 +346,8 @@ fn sides_of(grid: &J2kReferenceGrid) -> (Side, Side) {
 
 impl Master for Jp2Master {
     #[inline]
-    fn dimensions(&self) -> (u32, u32) {
-        (self.ladder.base.width, self.ladder.base.height)
+    fn dimensions(&self) -> (NonZeroU32, NonZeroU32) {
+        self.ladder.size
     }
 
     #[inline]
@@ -403,7 +405,11 @@ impl Master for Jp2Master {
     }
 
     #[inline]
-    fn decode_crop(&mut self, crop: CropRect, output: (u32, u32)) -> Result<Raster, CodecError> {
+    fn decode_crop(
+        &mut self,
+        crop: CropRect,
+        output: (NonZeroU32, NonZeroU32),
+    ) -> Result<Raster, CodecError> {
         let mut decoder = J2kDecoder::new(&self.bytes)
             .map_err(|err| CodecError::corrupt(format!("JP2 parse: {err}")))?;
         decoder.set_cpu_decode_parallelism(self.parallelism);
@@ -420,15 +426,15 @@ impl Master for Jp2Master {
             .and_then(|chosen| LevelInfo::factor(&chosen))
             .unwrap_or(NonZeroU32::MIN);
         let (columns, rows) = self.sides;
-        let (left, width) = columns.points(factor, (region.x, region.width));
-        let (top, height) = rows.points(factor, (region.y, region.height));
+        let (left, width) = columns.points(factor, (region.x, region.width.get()));
+        let (top, height) = rows.points(factor, (region.y, region.height.get()));
         let roi = Rect {
             x: left,
             y: top,
             w: width,
             h: height,
         };
-        let mut out = Raster::zeroed(region.width, region.height, layout)?;
+        let mut out = Raster::zeroed(region.width.get(), region.height.get(), layout)?;
         let stride = layout.run_len(out.width());
         let mut pool = J2kScratchPool::new();
         decoder
