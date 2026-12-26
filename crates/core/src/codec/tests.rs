@@ -1928,6 +1928,81 @@ fn a_large_tiled_tiff_with_one_level_is_advised() {
     assert_eq!(after_the_words(&in_words.remedy), advice.remedy);
 }
 
+/// The layout a master states is that of what it decodes to.
+#[test]
+fn a_master_states_the_layout_it_decodes_to() {
+    let fixtures: [(&str, &[u8], Layout); 9] = [
+        ("TIFF", PYRAMID, Layout::Rgb8),
+        (
+            "gray TIFF",
+            include_bytes!("../../../../tests/fixtures/layout_gray16.tif"),
+            Layout::Gray8,
+        ),
+        (
+            "PNG",
+            include_bytes!("../../../../tests/fixtures/rgb_plain.png"),
+            Layout::Rgb8,
+        ),
+        (
+            "PNG with a palette",
+            include_bytes!("../../../../tests/fixtures/layout_palette.png"),
+            Layout::Rgb8,
+        ),
+        (
+            "gray PNG",
+            include_bytes!("../../../../tests/fixtures/layout_gray_twin.png"),
+            Layout::Gray8,
+        ),
+        (
+            "gray PNG with alpha",
+            include_bytes!("../../../../tests/fixtures/layout_gray_alpha.png"),
+            Layout::Gray8,
+        ),
+        (
+            "JPEG",
+            include_bytes!("../../../../tests/fixtures/rgb_plain.jpg"),
+            Layout::Rgb8,
+        ),
+        (
+            "JP2",
+            include_bytes!("../../../../tests/fixtures/rgb_exact.jp2"),
+            Layout::Rgb8,
+        ),
+        (
+            "gray JP2",
+            include_bytes!("../../../../tests/fixtures/jp2_gray.jp2"),
+            Layout::Gray8,
+        ),
+    ];
+    for (what, file, layout) in fixtures {
+        let mut master = open_master(Cursor::new(file)).expect("the fixture opens");
+        assert_eq!(master.layout(), layout, "{what}");
+        assert_eq!(whole(master.as_mut()).layout(), layout, "{what}");
+    }
+}
+
+/// `gray` is not what `default` gives where one level of it is in colour.
+#[test]
+fn a_pyramid_is_gray_where_every_level_is() {
+    let base = || TiledImage::gray((32, 32), |_, _| 9);
+    let level = || TiledImage::reduced((16, 16), 9);
+    let in_colour = |image: TiledImage| TiledImage {
+        color: PhotometricInterpretation::RGB,
+        samples: 3,
+        tiles: image.tiles.iter().map(|tile| tile.repeat(3)).collect(),
+        ..image
+    };
+    for (images, layout) in [
+        ([base(), level()], Layout::Gray8),
+        ([base(), in_colour(level())], Layout::Rgb8),
+        ([in_colour(base()), level()], Layout::Rgb8),
+    ] {
+        let file = tiled_tiff(&images).expect("the file is written");
+        let master = open_master(Cursor::new(file)).expect("the pyramid opens");
+        assert_eq!(master.layout(), layout);
+    }
+}
+
 #[test]
 fn a_chunk_of_a_depth_opening_refuses_is_corrupt() {
     assert_eq!(

@@ -213,6 +213,45 @@ async fn image_carries_canonical_link() {
 }
 
 #[tokio::test]
+async fn the_canonical_quality_is_default_where_the_picture_is() {
+    let app = app().expect("the fixture root opens");
+    for (version, master, asked, canonical) in ["3", "2"].into_iter().flat_map(|version| {
+        [
+            ("rgb_pyramid.tif", "color", "default"),
+            ("rgb_pyramid.tif", "gray", "gray"),
+            ("rgb_pyramid.tif", "bitonal", "bitonal"),
+            ("layout_gray16.tif", "color", "default"),
+            ("layout_gray16.tif", "gray", "default"),
+            ("layout_gray16.tif", "bitonal", "bitonal"),
+        ]
+        .map(|(master, asked, canonical)| (version, master, asked, canonical))
+    }) {
+        let of = |quality: &str| format!("/iiif/{version}/{master}/full/16,/0/{quality}.png");
+        let row = of(asked);
+        let response = get(&app, &row).await.expect("a valid request");
+        let default = get(&app, &of("default")).await.expect("a valid request");
+        assert_eq!(response.status(), StatusCode::OK, "{row}");
+        let link = header(&response, "link").expect("a link header");
+        assert!(
+            link.contains(&format!("/0/{canonical}.png>;rel=\"canonical\"")),
+            "{row}: {link}"
+        );
+        let is_default = canonical == "default";
+        assert_eq!(
+            header(&response, "etag") == header(&default, "etag"),
+            is_default,
+            "{row}"
+        );
+        // A strong tag is of the bytes.
+        assert_eq!(
+            body_of(response).await == body_of(default).await,
+            is_default,
+            "{row}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_box_larger_than_the_image_returns_it_at_its_own_size() {
     let app = app().expect("the fixture root opens");
     let response = get(

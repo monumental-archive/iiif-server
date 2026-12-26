@@ -51,6 +51,12 @@ pub(crate) fn serve(name: &str, path: &str) -> Result<Vec<u8>, Box<dyn Error>> {
 pub(crate) fn serve_from(master: &mut dyn Master, path: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     let (width, height) = master.dimensions();
     let within = limits().ok_or("a limit is zero")?;
-    let plan = evaluate(&ImageRequest::parse(path)?, width, height, within)?;
+    let plan = evaluate(
+        &ImageRequest::parse(path)?,
+        width,
+        height,
+        master.layout(),
+        within,
+    )?;
     Ok(pipeline::execute(master, &plan)?)
 }
