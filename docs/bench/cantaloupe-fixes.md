@@ -1,10 +1,10 @@
 # What Cantaloupe's fixes say to test here
 
-A reading, on 2026-12-26, of what has broken in
+A reading, on 2026-12-26, of the fixes in the history of
 [Cantaloupe](https://cantaloupe-project.github.io/), the image server this
-project was [measured beside](cantaloupe-eval.md). Its history is a list of
-the ways serving an image goes wrong, and each kind that carries over is
-held here by a test or an issue. It compares nothing.
+project was [measured beside](cantaloupe-eval.md). They are a good list of
+what to test in an image server, and each kind that carries over is held
+here by a test or an issue. It compares nothing.
 
 What was read: eight of its issues, and its
 [CHANGES.md](https://github.com/cantaloupe-project/cantaloupe/blob/develop/CHANGES.md),

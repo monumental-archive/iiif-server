@@ -968,21 +968,23 @@ fn a_component_that_starts_late_at_full_size_is_refused() {
 }
 
 #[test]
-fn a_header_that_hides_the_samplings_is_refused_off_the_origin() {
+fn a_header_the_inspection_cannot_read_is_refused() {
     // One more than the coding style's length (COD, ITU-T T.800, A.6.1):
-    // the decoder reads the segment by its content, and the inspection that
-    // states the samplings goes by its length.
+    // the decoder reads the segment by its content, and its inspection goes
+    // by the length.
     let longer = |bytes: &[u8]| patched(bytes, &[0xFF, 0x52, 0], &[13]);
+    let mapping_alone = include_bytes!("../../../../../tests/fixtures/jp2_mapping_alone.jp2");
     let [_, _, at_8_8] = CORNERS;
-    let refused = "corrupt master: JP2 parse: a header segment is not as long as it says, so \
-        where the components of an image off its grid's origin lie is not known";
-    for (left, top) in [(8, 8), (8, 0), (0, 8)] {
-        assert_eq!(
-            opened(longer(&moved(at_8_8, left, top))),
-            Err(refused.to_owned()),
-            "from {left},{top}"
-        );
+    let refused = "corrupt master: JP2 parse: the header cannot be read as it is written, so \
+        what the file holds is not known";
+    for (what, bytes) in [
+        ("a mapping alone", mapping_alone.as_slice()),
+        ("a palette", PALETTE),
+        ("at the origin", &moved(at_8_8, 0, 0)),
+        ("from 8,8", at_8_8),
+        ("from 8,0", &moved(at_8_8, 8, 0)),
+        ("from 0,8", &moved(at_8_8, 0, 8)),
+    ] {
+        assert_eq!(opened(longer(bytes)), Err(refused.to_owned()), "{what}");
     }
-    let rgb = (PixelFormat::Rgb8, Layout::Rgb8);
-    assert_eq!(opened(longer(&moved(at_8_8, 0, 0))), Ok(rgb));
 }
