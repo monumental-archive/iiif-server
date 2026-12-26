@@ -526,8 +526,8 @@ fn a_layout_the_decoder_cannot_be_relied_on_is_refused_when_opened() {
                 ..four_samples()
             }],
             "IFD 0 has 4 samples to a pixel of RGB, stored with a predictor, which is not read",
-            CONVERT,
-            TO_THREE,
+            MADE_PLAIN,
+            TILE_IT,
         ),
         (
             vec![TiledImage {

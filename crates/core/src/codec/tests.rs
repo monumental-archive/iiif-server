@@ -4,6 +4,10 @@
 //! The ladder every codec states its levels in, and what the codecs do
 //! with a master no fixture is.
 
+use core::{
+    num::NonZeroUsize,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 use std::{fs, io::Cursor, process::Command, thread};
 
 use tempfile::TempDir;
@@ -11,7 +15,7 @@ use tiff::{
     TiffResult,
     encoder::{
         TiffEncoder,
-        compression::{CompressionAlgorithm as _, Deflate},
+        compression::{CompressionAlgorithm as _, Deflate, Lzw, Packbits},
     },
 };
 
@@ -619,6 +623,8 @@ struct Strip {
     extra: Vec<u16>,
     /// How the file says the strip is compressed.
     compression: CompressionMethod,
+    /// What the file says was done to the samples before that.
+    predictor: Predictor,
     /// Width and height in pixels.
     size: (u16, u16),
     /// The strip, as it is written.
@@ -650,6 +656,7 @@ impl Strip {
             samples: pixel.len().try_into().expect("a few samples"),
             extra: extra.to_vec(),
             compression: CompressionMethod::None,
+            predictor: Predictor::None,
             size: (48, 32),
             data: bytes.repeat(48 * 32),
         }
@@ -677,6 +684,7 @@ impl Strip {
             (Tag::BitsPerSample, per_sample(self.bits)),
             (Tag::SampleFormat, per_sample(self.format.to_u16())),
             (Tag::Compression, vec![self.compression.to_u16()]),
+            (Tag::Predictor, vec![self.predictor.to_u16()]),
             (Tag::PhotometricInterpretation, vec![self.color.to_u16()]),
             (Tag::SamplesPerPixel, vec![self.samples]),
             (Tag::ExtraSamples, self.extra.clone()),
@@ -702,6 +710,57 @@ impl Strip {
         directory.write_tag(Tag::StripOffsets, offset)?;
         directory.write_tag(Tag::StripByteCounts, u32::try_from(self.data.len())?)?;
         directory.finish()
+    }
+
+    /// The same image, its samples predicted as `predictor` says and then
+    /// compressed.
+    fn compressed(&self, compression: CompressionMethod, predictor: Predictor) -> Self {
+        let row = self.data.len().checked_div(32).expect("there are 32 rows");
+        let bytes: Vec<u8> = self
+            .data
+            .chunks(row)
+            .flat_map(|bytes| match (predictor, self.bits) {
+                (Predictor::Horizontal, 16) => {
+                    let (pairs, _) = bytes.as_chunks();
+                    let samples: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
+                    let steps = self.steps(&samples, u16::wrapping_sub);
+                    steps.into_iter().flat_map(u16::to_le_bytes).collect()
+                }
+                (Predictor::Horizontal, _) => self.steps(bytes, u8::wrapping_sub),
+                (Predictor::FloatingPoint, _) => {
+                    // The highest byte of every sample, then the next of each.
+                    let (samples, _) = bytes.as_chunks::<4>();
+                    let apart: Vec<_> = [3, 2, 1, 0]
+                        .into_iter()
+                        .flat_map(|place| {
+                            samples.iter().filter_map(move |sample| sample.get(place))
+                        })
+                        .copied()
+                        .collect();
+                    self.steps(&apart, u8::wrapping_sub)
+                }
+                _ => bytes.to_vec(),
+            })
+            .collect();
+        Self {
+            compression,
+            predictor,
+            data: packed(&bytes, row, compression),
+            ..self.clone()
+        }
+    }
+
+    /// Each value of a row less the one a whole pixel before it, the first
+    /// pixel's as they are.
+    fn steps<T>(&self, row: &[T], less: fn(T, T) -> T) -> Vec<T>
+    where
+        T: Copy + Default,
+    {
+        let before = iter::repeat_n(T::default(), self.samples.into()).chain(row.iter().copied());
+        row.iter()
+            .zip(before)
+            .map(|(value, earlier)| less(*value, earlier))
+            .collect()
     }
 
     /// The palette of an image that has one. The red of a colour is its
@@ -951,18 +1010,22 @@ fn of_lab() -> Vec<Kind> {
         signed(kind(16, slate_and_more)),
         of_float(&[39.2, 40.0, -56.0], &[]),
         of_float(&[39.2, 40.0, -56.0, 9.0], &[FURTHER]),
+        kind(
+            8,
+            (CIELab, &[100, 40, 200, 128], &[ALPHA], &[177, 163, 220], 1),
+        ),
         // The first colour again, the zero of its a and b at 128.
         kind(8, (IccLab, &[100, 168, 72], &[], &[101, 71, 185], 0)),
     ]
 }
 
-/// Lab with alpha, which its own steps read, at several alphas.
+/// Lab with alpha, which its own steps read, at more alphas than the one of
+/// [`of_lab`].
 fn of_lab_over_white() -> Vec<Kind> {
     use PhotometricInterpretation::CIELab;
-    let rows: [Row; 7] = [
+    let rows: [Row; 6] = [
         (CIELab, &[100, 40, 200, 255], &[ALPHA], &[100, 71, 185], 1),
         (CIELab, &[100, 40, 200, 200], &[ALPHA], &[133, 111, 200], 1),
-        (CIELab, &[100, 40, 200, 128], &[ALPHA], &[177, 163, 220], 1),
         (CIELab, &[100, 40, 200, 127], &[ALPHA], &[178, 163, 220], 1),
         (CIELab, &[100, 40, 200, 100], &[ALPHA], &[194, 183, 228], 1),
         (CIELab, &[100, 40, 200, 1], &[ALPHA], &[254, 254, 255], 1),
@@ -971,43 +1034,125 @@ fn of_lab_over_white() -> Vec<Kind> {
     rows.map(|row| kind(8, row)).into()
 }
 
-/// Check that the commands of each kind's refusal make a copy of its colour.
-fn assert_copied(kinds: &[Kind]) {
-    for (strip, colour, rounding) in kinds {
-        let copy = copy_of(&strip.file());
-        let off = furthest(copy.data(), &colour.repeat(48 * 32));
-        assert!(
-            off <= *rounding,
-            "{:?}, {} samples of {} {:?} bits, {:?}: {off} from {colour:?}",
-            strip.color,
-            strip.samples,
-            strip.bits,
-            strip.format,
-            strip.extra
-        );
+/// `bytes`, 32 rows of so many bytes each, compressed.
+fn packed(bytes: &[u8], row: usize, compression: CompressionMethod) -> Vec<u8> {
+    if compression == CompressionMethod::ZSTD {
+        return packed_by_vips(bytes, row);
     }
+    let mut stream = Vec::new();
+    if compression == CompressionMethod::LZW {
+        Lzw.write_to(&mut stream, bytes)
+    } else if compression == CompressionMethod::PackBits {
+        Packbits.write_to(&mut stream, bytes)
+    } else {
+        Deflate::default().write_to(&mut stream, bytes)
+    }
+    .expect("the bytes compress");
+    stream
+}
+
+/// `bytes` compressed with Zstandard: the strip of a gray image that vips is
+/// told to write, whose rows are of so many bytes.
+fn packed_by_vips(bytes: &[u8], row: usize) -> Vec<u8> {
+    let gray = Strip {
+        size: (row.try_into().expect("a short row"), 32),
+        data: bytes.to_vec(),
+        ..Strip::of(PhotometricInterpretation::BlackIsZero, 8, &[0], &[])
+    };
+    let command = "vips tiffsave in.tif made.tif --compression zstd --predictor none";
+    let file =
+        run(("in.tif", &gray.file()), &[command.to_owned()], "made.tif").expect("it is made");
+    let mut decoder = Decoder::new(Cursor::new(&file)).expect("it is a TIFF");
+    let [start, length] = [Tag::StripOffsets, Tag::StripByteCounts].map(|tag| {
+        decoder
+            .get_tag_unsigned::<usize>(tag)
+            .expect("there is one strip")
+    });
+    let strip = file.iter().skip(start).take(length);
+    strip.copied().collect()
+}
+
+/// Every lossless compression a kind may be named in, with each predictor
+/// that fits its samples.
+fn lossless(strip: &Strip) -> Vec<(CompressionMethod, Predictor)> {
+    let fitting = match (strip.format, strip.bits) {
+        (SampleFormat::IEEEFP, _) => Some(Predictor::FloatingPoint),
+        (_, 8 | 16) => Some(Predictor::Horizontal),
+        _ => None,
+    };
+    let predicted = [
+        CompressionMethod::LZW,
+        CompressionMethod::Deflate,
+        CompressionMethod::OldDeflate,
+        CompressionMethod::ZSTD,
+    ];
+    let both = predicted.into_iter().flat_map(|compression| {
+        iter::once(Predictor::None)
+            .chain(fitting)
+            .map(move |predictor| (compression, predictor))
+    });
+    both.chain([(CompressionMethod::PackBits, Predictor::None)])
+        .collect()
+}
+
+/// Check that the commands of an image's refusal make a copy of `colour`, or
+/// of one that rounding moves so far from it.
+fn assert_copied(strip: &Strip, colour: &[u8], rounding: u8) {
+    let what = format!(
+        "{:?}, {} samples of {} {:?} bits, {:?}, {:?} with {:?}",
+        strip.color,
+        strip.samples,
+        strip.bits,
+        strip.format,
+        strip.extra,
+        strip.compression,
+        strip.predictor
+    );
+    let file = strip.file();
+    let remedy = remedy_of(refused(&file));
+    assert_eq!(remedy.first, None, "{what}");
+    let off = furthest(
+        whole(remedied(&file, &remedy).as_mut()).data(),
+        &colour.repeat(48 * 32),
+    );
+    assert!(off <= rounding, "{what}: {off} from {colour:?}");
 }
 
 #[test]
 fn a_refusals_commands_make_a_servable_copy() {
-    let kinds = [
-        gray_and_rgb(),
-        of_few_bits(),
-        of_ink(),
-        of_lab(),
-        of_lab_over_white(),
-    ]
-    .concat();
-    // Each command is a process that mostly starts and ends.
+    let kinds = [gray_and_rgb(), of_few_bits(), of_ink(), of_lab()].concat();
+    let more = of_lab_over_white();
+    let mut rows: Vec<_> = more
+        .iter()
+        .map(|(strip, colour, rounding)| (strip, None, colour, *rounding))
+        .collect();
+    for (strip, colour, rounding) in &kinds {
+        rows.push((strip, None, colour, *rounding));
+        for how in lossless(strip) {
+            rows.push((strip, Some(how), colour, *rounding));
+        }
+    }
+    // Each command is a process that mostly starts and ends: as many rows at
+    // once as there are processors.
+    let next = AtomicUsize::new(0);
+    let workers = thread::available_parallelism().map_or(1, NonZeroUsize::get);
     thread::scope(|scope| {
-        for some in kinds.chunks(8) {
-            scope.spawn(|| assert_copied(some));
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some((strip, how, colour, rounding)) =
+                    rows.get(next.fetch_add(1, Ordering::Relaxed))
+                {
+                    let made = how
+                        .map(|(compression, predictor)| strip.compressed(compression, predictor));
+                    assert_copied(made.as_ref().unwrap_or(strip), colour, *rounding);
+                }
+            });
         }
     });
 }
 
 #[test]
-fn a_kind_is_converted_from_each_compression_it_is_named_in() {
+fn a_kind_is_converted_from_a_jpeg_webp_or_fax_it_is_named_in() {
     use PhotometricInterpretation::{BlackIsZero, CMYK, RGB};
     // Every byte there is, over and over, or one colour where the copy is not
     // of the same samples.
@@ -1022,19 +1167,14 @@ fn a_kind_is_converted_from_each_compression_it_is_named_in() {
     let gray = Strip::of(BlackIsZero, 8, &[200], &[]);
     let colour = Strip::of(RGB, 8, &[200, 100, 50], &[]);
     let inked = Strip::of(CMYK, 8, &[10, 60, 110, 20], &[]);
-    let mut made = vec![
+    let made = [
         (bitonal, "ccittfax4 --bitdepth 1", 0),
         (gray, "jpeg", 2),
         (colour.clone(), "jpeg", 2),
         (colour.clone(), "jpeg --rgbjpeg", 2),
         (inked, "jpeg", 2),
-        (varied(colour.clone()), "webp --lossless", 0),
+        (varied(colour), "webp --lossless", 0),
     ];
-    for compression in ["lzw", "deflate", "packbits", "zstd"] {
-        made.push((varied(colour.clone()), compression, 0));
-        let deep = varied(Strip::of(RGB, 16, &[1, 2, 3], &[]));
-        made.push((deep, compression, 0));
-    }
     thread::scope(|scope| {
         for (strip, compression, loss) in made {
             scope.spawn(move || {
@@ -1052,11 +1192,6 @@ fn a_kind_is_converted_from_each_compression_it_is_named_in() {
                     let inverse: Vec<u8> = expected.data().iter().map(|sample| !sample).collect();
                     let off = furthest(copy_of(&white).data(), &inverse);
                     assert!(off <= loss, "{compression}, 0 as white");
-                } else if compression == "deflate" {
-                    // The same stream under the number it had before.
-                    let number = CompressionMethod::OldDeflate.to_u16().to_le_bytes();
-                    let old = retagged(file, Tag::Compression, &[8, 0], &number);
-                    assert_eq!(copy_of(&old).data(), expected.data(), "old Deflate");
                 }
             });
         }
@@ -1134,10 +1269,110 @@ fn assert_told_in_words(file: &[u8], what: &str) {
     );
 }
 
+/// Files of kinds that are named, but not as these are compressed, and what
+/// each is.
+fn unproven_compressions() -> Vec<(Vec<u8>, String)> {
+    use PhotometricInterpretation::{BlackIsZero, CIELab, RGB, YCbCr};
+    let mut files = Vec::new();
+    // A file needs no more than the tag, for it is refused by its header.
+    let old_jpeg = CompressionMethod::JPEG;
+    let unknown = CompressionMethod::from_u16_exhaustive(65_000);
+    let jpeg_2000 = CompressionMethod::from_u16_exhaustive(33_004);
+    for (color, bits, pixel, extra, compression) in [
+        (YCbCr, 8, &[0, 0, 0][..], &[][..], old_jpeg),
+        (BlackIsZero, 8, &[0], &[], old_jpeg),
+        (RGB, 8, &[0, 0, 0], &[], unknown),
+        (RGB, 8, &[0, 0, 0], &[], jpeg_2000),
+        (RGB, 8, &[0, 0, 0], &[], CompressionMethod::Fax4),
+        (BlackIsZero, 8, &[0], &[], CompressionMethod::Fax4),
+        (
+            RGB,
+            8,
+            &[0, 0, 0, 0],
+            &[ALPHA],
+            CompressionMethod::ModernJPEG,
+        ),
+        (CIELab, 8, &[0, 0, 0], &[], CompressionMethod::ModernJPEG),
+        (BlackIsZero, 16, &[0], &[], CompressionMethod::ModernJPEG),
+        (RGB, 16, &[0, 0, 0], &[], CompressionMethod::ModernJPEG),
+        (BlackIsZero, 8, &[0], &[], CompressionMethod::WebP),
+        (RGB, 16, &[0, 0, 0], &[], CompressionMethod::WebP),
+        (RGB, 8, &[0, 0, 0, 0], &[ALPHA], CompressionMethod::WebP),
+    ] {
+        let strip = Strip {
+            compression,
+            ..Strip::of(color, bits, pixel, extra)
+        };
+        let what = format!("{color:?}, {} samples, {compression:?}", pixel.len());
+        files.push((strip.file(), what));
+    }
+    for bits in [1, 2, 4] {
+        for (compression, predictor) in [
+            (CompressionMethod::ModernJPEG, Predictor::None),
+            (CompressionMethod::LZW, Predictor::Horizontal),
+        ] {
+            let strip = Strip {
+                bits,
+                compression,
+                predictor,
+                ..Strip::of(BlackIsZero, 8, &[0], &[])
+            };
+            let what = format!("{bits} bits, {compression:?}, {predictor:?}");
+            files.push((strip.file(), what));
+        }
+    }
+    // A predictor that does not fit the samples, or a compression with none.
+    for (bits, format, compression, predictor) in [
+        (
+            8,
+            SampleFormat::Uint,
+            CompressionMethod::Deflate,
+            Predictor::FloatingPoint,
+        ),
+        (
+            32,
+            SampleFormat::IEEEFP,
+            CompressionMethod::Deflate,
+            Predictor::Horizontal,
+        ),
+        (
+            8,
+            SampleFormat::Uint,
+            CompressionMethod::None,
+            Predictor::Horizontal,
+        ),
+        (
+            8,
+            SampleFormat::Uint,
+            CompressionMethod::PackBits,
+            Predictor::Horizontal,
+        ),
+    ] {
+        let strip = Strip {
+            bits,
+            format,
+            compression,
+            predictor,
+            ..Strip::of(CIELab, 8, &[0, 0, 0], &[])
+        };
+        let what = format!("{bits} {format:?} bits, {compression:?}, {predictor:?}");
+        files.push((strip.file(), what));
+    }
+    let tile = file_of(&[TiledImage {
+        color: YCbCr,
+        samples: 3,
+        compression: old_jpeg,
+        tiles: vec![Vec::new()],
+        ..TiledImage::gray((16, 16), |_, _| 0)
+    }]);
+    files.push((tile, "old-style JPEG in a tile".to_owned()));
+    files
+}
+
 #[test]
 fn a_kind_with_no_proven_conversion_is_told_in_words() {
     use PhotometricInterpretation::{
-        BlackIsZero, CIELab, CMYK, IccLab, ItuLab, RGB, RGBPalette, WhiteIsZero, YCbCr,
+        CIELab, CMYK, IccLab, ItuLab, RGB, RGBPalette, WhiteIsZero, YCbCr,
     };
     let rows = [
         (ItuLab, 8, &[100, 168, 72][..], &[][..]),
@@ -1178,55 +1413,9 @@ fn a_kind_with_no_proven_conversion_is_told_in_words() {
         };
         assert_told_in_words(&strip.file(), &format!("{format:?}"));
     }
-    // What it is compressed with: of the first the file needs no more than
-    // the tag, for it is refused by its header.
-    let old_jpeg = CompressionMethod::JPEG;
-    let unknown = CompressionMethod::from_u16_exhaustive(65_000);
-    let jpeg_2000 = CompressionMethod::from_u16_exhaustive(33_004);
-    for (color, bits, pixel, extra, compression) in [
-        (YCbCr, 8, &[0, 0, 0][..], &[][..], old_jpeg),
-        (BlackIsZero, 8, &[0], &[], old_jpeg),
-        (RGB, 8, &[0, 0, 0], &[], unknown),
-        (RGB, 8, &[0, 0, 0], &[], jpeg_2000),
-        (RGB, 8, &[0, 0, 0], &[], CompressionMethod::Fax4),
-        (BlackIsZero, 8, &[0], &[], CompressionMethod::Fax4),
-        (
-            RGB,
-            8,
-            &[0, 0, 0, 0],
-            &[ALPHA],
-            CompressionMethod::ModernJPEG,
-        ),
-        (CIELab, 8, &[0, 0, 0], &[], CompressionMethod::ModernJPEG),
-        (BlackIsZero, 16, &[0], &[], CompressionMethod::ModernJPEG),
-        (RGB, 16, &[0, 0, 0], &[], CompressionMethod::ModernJPEG),
-        (BlackIsZero, 8, &[0], &[], CompressionMethod::WebP),
-        (RGB, 16, &[0, 0, 0], &[], CompressionMethod::WebP),
-        (RGB, 8, &[0, 0, 0, 0], &[ALPHA], CompressionMethod::WebP),
-    ] {
-        let strip = Strip {
-            compression,
-            ..Strip::of(color, bits, pixel, extra)
-        };
-        let what = format!("{color:?}, {} samples, {compression:?}", pixel.len());
-        assert_told_in_words(&strip.file(), &what);
+    for (file, what) in unproven_compressions() {
+        assert_told_in_words(&file, &what);
     }
-    for bits in [1, 2, 4] {
-        let strip = Strip {
-            bits,
-            compression: CompressionMethod::ModernJPEG,
-            ..Strip::of(BlackIsZero, 8, &[0], &[])
-        };
-        assert_told_in_words(&strip.file(), &format!("a JPEG of {bits} bits"));
-    }
-    let tile = file_of(&[TiledImage {
-        color: YCbCr,
-        samples: 3,
-        compression: old_jpeg,
-        tiles: vec![Vec::new()],
-        ..TiledImage::gray((16, 16), |_, _| 0)
-    }]);
-    assert_told_in_words(&tile, "old-style JPEG in a tile");
     assert_told_in_words(&half_chroma(), "subsampled chroma, no JPEG");
 
     // The layout alone is in the way of these.

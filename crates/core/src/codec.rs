@@ -998,6 +998,8 @@ struct Stored {
     planes: PlanarConfiguration,
     /// How the tiles or strips are compressed.
     compression: CompressionMethod,
+    /// What was done to the samples before that.
+    predictor: Predictor,
 }
 
 impl Stored {
@@ -1039,6 +1041,10 @@ impl Stored {
                 CompressionMethod::None,
                 CompressionMethod::from_u16_exhaustive,
             ),
+            predictor: decoder
+                .find_tag_unsigned(Tag::Predictor)?
+                .and_then(Predictor::from_u16)
+                .unwrap_or(Predictor::None),
         })
     }
 
@@ -1100,15 +1106,23 @@ impl Stored {
     /// it is, where `further` samples to a pixel come after its colour.
     const fn is_decoded_by_vips(&self, further: u16) -> bool {
         use PhotometricInterpretation as Colour;
-        // These give back the samples they were given, whatever they mean.
+        // These give back the samples they were given.
         let is_lossless = matches!(
             self.compression,
-            CompressionMethod::None
-                | CompressionMethod::LZW
+            CompressionMethod::LZW
                 | CompressionMethod::Deflate
                 | CompressionMethod::OldDeflate
-                | CompressionMethod::PackBits
                 | CompressionMethod::ZSTD
+        );
+        let is_fitting = match self.predictor {
+            Predictor::None => true,
+            Predictor::Horizontal => is_lossless && matches!(self.bits, 8 | 16),
+            Predictor::FloatingPoint => is_lossless && matches!(self.format, SampleFormat::IEEEFP),
+            _ => false,
+        };
+        let is_plain = matches!(
+            self.compression,
+            CompressionMethod::None | CompressionMethod::PackBits
         );
         let is_fax = matches!(self.compression, CompressionMethod::Fax4)
             && matches!(self.color, Colour::WhiteIsZero | Colour::BlackIsZero)
@@ -1128,7 +1142,7 @@ impl Stored {
             && matches!(self.color, Colour::RGB)
             && self.bits == 8
             && further == 0;
-        is_lossless || is_fax || is_jpeg || is_webp
+        is_fitting && (is_lossless || is_plain || is_fax || is_jpeg || is_webp)
     }
 
     /// What `vips` does to such an image before it is made a pyramid, or
@@ -1356,7 +1370,7 @@ where
         samples,
         row_bytes: layout.run_len(tile.0.get()).saturating_mul(sample_bytes),
     };
-    if let Some(fault) = fault_of_the_decoder(decoder, stored, tiling, limits)? {
+    if let Some(fault) = fault_of_the_decoder(decoder, stored, tiling, limits) {
         return Err(refused(format_args!("{fault}")));
     }
     Ok(tiling)
@@ -1367,23 +1381,15 @@ where
 ///
 /// Every such condition is here, and each goes when a release of the crate
 /// reads such a tile right.
-///
-/// # Errors
-///
-/// [`CodecError::Corrupt`] when a tag is malformed.
 fn fault_of_the_decoder<R>(
-    decoder: &mut Decoder<R>,
+    decoder: &Decoder<R>,
     stored: &Stored,
     tiling: Tiling,
     limits: &Limits,
-) -> Result<Option<String>, CodecError>
+) -> Option<String>
 where
     R: Read + Seek,
 {
-    let predictor = decoder
-        .find_tag_unsigned(Tag::Predictor)?
-        .and_then(Predictor::from_u16)
-        .unwrap_or(Predictor::None);
     // The decoder drops an extra sample as it reads a chunky tile
     // (`decoder/image.rs`, the last branch of `expand_chunk`).
     if stored.planes == PlanarConfiguration::Chunky && stored.samples > stored.colour_samples() {
@@ -1393,18 +1399,14 @@ where
         );
         // It does so before it undoes the predictor, and then undoes it with
         // the stride of all the samples: the pixels come out wrong.
-        if predictor != Predictor::None {
-            return Ok(Some(format!(
-                "{has}, stored with a predictor, which is not read"
-            )));
+        if stored.predictor != Predictor::None {
+            return Some(format!("{has}, stored with a predictor, which is not read"));
         }
         // It does so a row at a time, whatever width is asked for, and LZW
         // read so takes some sound tiles for cut short (image-rs/image-tiff
         // issue 395).
         if stored.compression == CompressionMethod::LZW {
-            return Ok(Some(format!(
-                "{has}, compressed with LZW, which is not read"
-            )));
+            return Some(format!("{has}, compressed with LZW, which is not read"));
         }
     }
     // It refuses to decode a chunk past its limit. The rows are its own
@@ -1420,12 +1422,12 @@ where
         .saturating_mul(tiling.row_bytes);
     let limit = limits.decoding_buffer_size;
     if bytes > limit {
-        return Ok(Some(format!(
+        return Some(format!(
             "has tiles of {}\u{d7}{} pixels, {bytes} bytes to decode, past the limit of {limit}",
             tiling.tile.0, tiling.tile.1
-        )));
+        ));
     }
-    Ok(None)
+    None
 }
 
 /// Whether the tiff crate decompresses 8-bit and 16-bit samples stored so,
