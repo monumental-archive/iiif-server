@@ -345,6 +345,8 @@ impl ObjectRoot {
 
     /// Fetch the master for `id` whole, returning its bytes and the
     /// source-version pair for the `ETag` (store `ETag` hashed + length).
+    /// The decoded identifier is the object's key under the prefix, byte for
+    /// byte.
     ///
     /// # Errors
     ///
@@ -353,7 +355,9 @@ impl ObjectRoot {
     #[inline]
     pub async fn resolve(&self, id: &Identifier) -> Result<(Bytes, (u64, u64)), SourceError> {
         use object_store::ObjectStoreExt as _;
-        let name = ObjectPath::from(id.as_path());
+        let name = ObjectPath::parse(id.as_path())
+            .ok()
+            .ok_or(SourceError::NotFound)?;
         let path = self.prefix.parts().chain(name.parts()).collect();
         // `object_store` converts its own error, keeping a missing object
         // as `ErrorKind::NotFound`, which `SourceError` reads back.
