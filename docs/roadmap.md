@@ -73,10 +73,6 @@ says where it stands. None has a date.
 - Clear the mutants that survive the weekly run ([#220])
 - Drop each expected validator failure once its test is fixed ([#351])
 
-### The command line
-
-- Refuse the arguments a command now drops in silence ([#452])
-
 ### Operating a release
 
 - Say what to do when one of our own checks stops a release ([#70])
@@ -152,7 +148,6 @@ to move. If the two ever disagree, the design spec wins.
 [#381]: https://github.com/monumental-archive/iiif-server/issues/381
 [#423]: https://github.com/monumental-archive/iiif-server/issues/423
 [#424]: https://github.com/monumental-archive/iiif-server/issues/424
-[#452]: https://github.com/monumental-archive/iiif-server/issues/452
 [#459]: https://github.com/monumental-archive/iiif-server/issues/459
 [#460]: https://github.com/monumental-archive/iiif-server/issues/460
 [#461]: https://github.com/monumental-archive/iiif-server/issues/461
