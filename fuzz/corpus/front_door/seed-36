@@ -1,2 +1,3 @@
 GET /iiif/3/rgb_pyramid.tif/info.json
 if-none-match: W/"other", "another"
+host: localhost

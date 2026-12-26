@@ -1,1 +1,2 @@
 GET /iiif/3/lossless_rgb.jpg/full/max/0/default.pdf
+host: localhost

@@ -1,1 +1,2 @@
 POST /iiif/3/rgb_pyramid.tif/info.json
+host: localhost
