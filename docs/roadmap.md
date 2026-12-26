@@ -53,13 +53,8 @@ says where it stands. None has a date.
 - Publish a signed binary for every platform the gate tests ([#467])
 - Publish one for Windows ([#468])
 
-### Answers the spec's way
-
-- Name the right address in `info.json` behind a proxy ([#478])
-
 ### Outputs and speed
 
-- Make every output within the published limits succeed, and sooner ([#471])
 - Check the speed of every kind of master and output ([#474])
 - Publish a weekly comparison with other image servers ([#475])
 
@@ -153,8 +148,6 @@ to move. If the two ever disagree, the design spec wins.
 [#464]: https://github.com/monumental-archive/iiif-server/issues/464
 [#467]: https://github.com/monumental-archive/iiif-server/issues/467
 [#468]: https://github.com/monumental-archive/iiif-server/issues/468
-[#471]: https://github.com/monumental-archive/iiif-server/issues/471
 [#473]: https://github.com/monumental-archive/iiif-server/issues/473
 [#474]: https://github.com/monumental-archive/iiif-server/issues/474
 [#475]: https://github.com/monumental-archive/iiif-server/issues/475
-[#478]: https://github.com/monumental-archive/iiif-server/issues/478
