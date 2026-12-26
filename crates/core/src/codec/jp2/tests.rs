@@ -673,17 +673,23 @@ fn an_htj2k_copy_holds_its_masters_pixels() {
 }
 
 #[test]
-fn a_large_lossless_classic_master_is_copied_to_htj2k() {
-    let fixture = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/jp2_lossless4k.jp2"
-    );
-    let bytes = fs::read(fixture).expect("the master is readable");
-    let mut master = Jp2Master::new(bytes.clone()).expect("the master opens");
-    let mut copy = remedied(&bytes, &advice_of(&master).remedy);
-    assert!(
-        whole(copy.as_mut()) == whole(&mut master),
-        "a pixel of the copy is another"
+fn a_large_master_openjpeg_wrote_is_copied_to_htj2k() {
+    // The lossy one is told to make a copy only where it has one level.
+    for_each_at_once(
+        &[("lossless4k", None), ("lossy", Some(1))],
+        |(name, levels)| {
+            let fixture = format!(
+                "{}/../../tests/fixtures/jp2_{name}.jp2",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let bytes = fs::read(fixture).expect("the master is readable");
+            let mut master = Jp2Master::new(bytes.clone()).expect("the master opens");
+            if let Some(resolution_levels) = *levels {
+                master.ladder = ladder_of((0, 0), master.dimensions(), resolution_levels);
+            }
+            let mut copy = remedied(&bytes, &advice_of(&master).remedy);
+            assert!(whole(copy.as_mut()) == whole(&mut master), "{name}");
+        },
     );
 }
 

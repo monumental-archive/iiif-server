@@ -138,10 +138,10 @@ copy has six resolution levels and 1024 px tiles.
 compare with the master, pixel for pixel: gray or sRGB with no channel
 definition box, or a codestream alone, of 1, 4, 8, 10, 12 or 16 bits to an
 unsigned sample, every component sampled alike, at each point of the grid or at
-every second one both ways. For a file in
-sYCC, or with subsampled chroma, the copy is not exact: OpenJPEG rounds its
-colours another way, and many samples are off by one. Such a master is served as
-it is. If it has one level, encode it again from its source.
+every second one both ways. For a file in sYCC, or with subsampled chroma, the
+copy is not exact: OpenJPEG rounds its colours another way, and many samples are
+off by one. Such a master is served as it is. If it has one level, encode it
+again from its source.
 
 Measured 2026-12-25 on macOS arm64, with OpenJPEG 2.5.4 and OpenJPH 0.30.1, on a
 4096×4096 lossless master in 1024 px tiles, five runs of each request:
