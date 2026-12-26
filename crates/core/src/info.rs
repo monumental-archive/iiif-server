@@ -181,12 +181,14 @@ pub struct Info {
     pub extra_formats: &'static [&'static str],
     /// Feature names supported beyond the level-2 requirement.
     #[serde(rename = "extraFeatures")]
-    pub extra_features: &'static [&'static str],
+    pub extra_features: Vec<&'static str>,
 }
 
-/// Qualities beyond the level-2 requirement that this binary always
-/// supports. Level 2 requires `default`, `color` (if the image has color),
-/// `gray`, `bitonal`; we publish the full set explicitly.
+/// Qualities beyond `default`, all of which this binary always supports.
+///
+/// Level 2 requires `color` and `gray` where they apply to the image, and
+/// leaves `bitonal` optional; the property lists what there is in addition to
+/// `default`, so it names all three.
 pub const EXTRA_QUALITIES: &[&str] = &["color", "gray", "bitonal"];
 
 /// Formats beyond the level-2 requirement (`jpg`, `png`) the binary
@@ -194,18 +196,77 @@ pub const EXTRA_QUALITIES: &[&str] = &["color", "gray", "bitonal"];
 /// documented asterisk). Never lies.
 pub const EXTRA_FORMATS: &[&str] = &["gif", "jp2", "pdf", "tif", "webp"];
 
-/// Feature names beyond the level-2 set that this binary supports today,
-/// from the v3 feature-name table. Grows as milestones land; never lies.
-pub const EXTRA_FEATURES: &[&str] = &[
-    "canonicalLinkHeader",
-    "mirroring",
-    "profileLinkHeader",
-    "regionSquare",
-    "rotationArbitrary",
-    "sizeByConfinedWh",
-    "sizeByWh",
-    "sizeUpscaling",
+/// A feature this binary supports, and what the two versions of the Image API
+/// ask of level 2.
+struct Feature {
+    /// Its name in 3.0.
+    name: &'static str,
+    /// Whether 3.0's level 2 includes it.
+    is_level_2: bool,
+    /// Its name in 2.1, where 2.1's level 2 does not include it.
+    beyond_level_2_1: Option<&'static str>,
+}
+
+/// A feature that level 2 includes in both versions.
+const fn included(name: &'static str) -> Feature {
+    Feature {
+        name,
+        is_level_2: true,
+        beyond_level_2_1: None,
+    }
+}
+
+/// A feature that level 2 includes in neither version, and its name in 2.1.
+const fn beyond(name: &'static str, name_2_1: &'static str) -> Feature {
+    Feature {
+        name,
+        is_level_2: false,
+        beyond_level_2_1: Some(name_2_1),
+    }
+}
+
+/// The features 3.0 names (§5.7), every one of which this binary supports.
+const FEATURES: [Feature; 17] = [
+    included("baseUriRedirect"),
+    beyond("canonicalLinkHeader", "canonicalLinkHeader"),
+    included("cors"),
+    included("jsonldMediaType"),
+    beyond("mirroring", "mirroring"),
+    beyond("profileLinkHeader", "profileLinkHeader"),
+    included("regionByPct"),
+    included("regionByPx"),
+    // Optional at every level of 2.1.
+    Feature {
+        name: "regionSquare",
+        is_level_2: true,
+        beyond_level_2_1: Some("regionSquare"),
+    },
+    beyond("rotationArbitrary", "rotationArbitrary"),
+    included("rotationBy90s"),
+    included("sizeByConfinedWh"),
+    included("sizeByH"),
+    included("sizeByPct"),
+    included("sizeByW"),
+    included("sizeByWh"),
+    beyond("sizeUpscaling", "sizeAboveFull"),
 ];
+
+/// The names of the features beyond 3.0's level 2.
+fn features_beyond_level_2() -> Vec<&'static str> {
+    FEATURES
+        .iter()
+        .filter(|feature| !feature.is_level_2)
+        .map(|feature| feature.name)
+        .collect()
+}
+
+/// The names 2.1 has for the features beyond its level 2.
+pub(crate) fn features_beyond_level_2_1() -> Vec<&'static str> {
+    FEATURES
+        .iter()
+        .filter_map(|feature| feature.beyond_level_2_1)
+        .collect()
+}
 
 impl Info {
     /// Assemble the document for one image. `id` is the full base URI of
@@ -234,7 +295,7 @@ impl Info {
             tiles,
             extra_qualities: EXTRA_QUALITIES,
             extra_formats: EXTRA_FORMATS,
-            extra_features: EXTRA_FEATURES,
+            extra_features: features_beyond_level_2(),
         }
     }
 
@@ -322,20 +383,39 @@ mod tests {
         assert_eq!(untiled.get("tiles"), None);
     }
 
+    /// The features of <https://iiif.io/api/image/3/level2.json>, as fetched
+    /// on 2026-12-26.
+    const LEVEL_2: [&str; 12] = [
+        "baseUriRedirect",
+        "cors",
+        "jsonldMediaType",
+        "regionByPct",
+        "regionByPx",
+        "regionSquare",
+        "rotationBy90s",
+        "sizeByConfinedWh",
+        "sizeByH",
+        "sizeByPct",
+        "sizeByW",
+        "sizeByWh",
+    ];
+
     #[test]
-    fn the_extra_features_are_3_0_names() {
+    fn the_extra_features_are_those_level_2_lacks() {
+        let extra = [
+            "canonicalLinkHeader",
+            "mirroring",
+            "profileLinkHeader",
+            "rotationArbitrary",
+            "sizeUpscaling",
+        ];
         assert_eq!(
             document(Vec::new(), Vec::new()).get("extraFeatures"),
-            Some(&json!([
-                "canonicalLinkHeader",
-                "mirroring",
-                "profileLinkHeader",
-                "regionSquare",
-                "rotationArbitrary",
-                "sizeByConfinedWh",
-                "sizeByWh",
-                "sizeUpscaling",
-            ]))
+            Some(&json!(extra))
         );
+        // In neither twice, and in one or the other every name there is.
+        let mut both = [&LEVEL_2[..], &extra].concat();
+        both.sort_unstable();
+        assert_eq!(both, FEATURES.map(|feature| feature.name));
     }
 }

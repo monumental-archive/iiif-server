@@ -69,8 +69,6 @@ duplicates = "deny"
 include-path-dependencies = true
 unused = "deny"
 
-[bans.std-replacements]
-
 [bans.build]
 # Every crate in the tree with a build script or compile-time execution,
 # enumerated from the lockfile (cargo metadata, 2026-07-26). New entries

@@ -41,9 +41,8 @@ indent_style = unset
 [{Makefile,*.mk,makefile}]
 indent_style = tab
 
-# git itself writes config files tab-indented; the source-attest test
-# fixture mirrors real `git config` output byte-for-byte, and a fixture
-# reformatted away from what the tool emits stops being evidence.
+# git itself writes its config files tab-indented, so a tracked one is
+# left as git wrote it.
 [{gitconfig,.gitconfig,.gitmodules}]
 indent_style = tab
 

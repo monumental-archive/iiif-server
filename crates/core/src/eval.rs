@@ -17,7 +17,7 @@ use num_traits::cast::ToPrimitive as _;
 
 use crate::{
     grammar::{Format, ImageRequest, Quality, Region, Rotation, Size, SizeKind},
-    image::pixel_count,
+    image::{Layout, pixel_count},
     info::Limits,
 };
 
@@ -109,7 +109,7 @@ pub struct CropRect {
 #[derive(Debug, Clone, PartialEq)]
 #[expect(
     clippy::partial_pub_fields,
-    reason = "the public fields are the plan a caller acts on; the three \
+    reason = "the public fields are the plan a caller acts on; the \
               private ones are what the canonical paths of both API \
               versions are read from. Making those public would invite a \
               caller to depend on how the spelling is chosen."
@@ -135,6 +135,9 @@ pub struct Plan {
     /// Whether the output is the largest the limits allow: what `max` gives
     /// for this region or, for an upscale, what `^max` gives.
     is_largest: bool,
+    /// The quality the canonical paths name: `default` wherever the picture
+    /// is the one it gives.
+    canonical_quality: Quality,
     /// Full image width, kept for canonical-form decisions.
     full_w: NonZero<u32>,
     /// Full image height, kept for canonical-form decisions.
@@ -168,27 +171,42 @@ pub enum EvalError {
 impl EvalError {
     /// The HTTP status the spec assigns to every evaluation failure.
     pub const HTTP_STATUS: u16 = 400;
-}
 
-impl fmt::Display for EvalError {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let msg = match self {
+    /// What is wrong, in words.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
             Self::RegionOutOfBounds => "region is outside the image bounds",
             Self::UpscaleWithoutFlag => {
                 "requested size exceeds the extracted region (use the ^ prefix)"
             }
             Self::BelowOnePixel => "scaled size is below one pixel",
             Self::ExceedsLimits => "scaled size exceeds the published limits",
-        };
-        f.write_str(msg)
+        }
+    }
+}
+
+impl fmt::Display for EvalError {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
 impl Error for EvalError {}
 
-/// Evaluate a request against an image's full dimensions and the
-/// deployment limits.
+/// The quality that names the picture `asked` gives of a master of this
+/// `layout`: `default` where it is the one the master is served in unasked
+/// (Image API 3.0 §4.8, 2.1 §4.7).
+const fn canonical_quality(asked: Quality, layout: Layout) -> Quality {
+    match (asked, layout) {
+        (Quality::Default | Quality::Color, _) | (Quality::Gray, Layout::Gray8) => Quality::Default,
+        (Quality::Gray, Layout::Rgb8) => Quality::Gray,
+        (Quality::Bitonal, _) => Quality::Bitonal,
+    }
+}
+
+/// Evaluate a request against an image's full dimensions, the layout it is
+/// decoded to and the deployment limits.
 ///
 /// # Errors
 ///
@@ -198,6 +216,7 @@ pub fn evaluate(
     request: &ImageRequest,
     full_w: NonZero<u32>,
     full_h: NonZero<u32>,
+    layout: Layout,
     limits: Limits,
 ) -> Result<Plan, EvalError> {
     let crop = resolve_region(request.region, full_w, full_h)?;
@@ -219,6 +238,7 @@ pub fn evaluate(
         format: request.format,
         upscales,
         is_largest: (width, height) == best_fit(crop.width, crop.height, upscales, bounds),
+        canonical_quality: canonical_quality(request.quality, layout),
         full_w,
         full_h,
     })
@@ -446,7 +466,7 @@ impl Plan {
         let rotation = Rotation::new(self.mirror, self.degrees);
         format!(
             "{region}/{size}/{rotation}/{}.{}",
-            self.quality, self.format
+            self.canonical_quality, self.format
         )
     }
 }
@@ -486,6 +506,7 @@ mod tests {
             &ImageRequest::parse(path)?,
             nonzero(width),
             nonzero(height),
+            Layout::Rgb8,
             LIMITS,
         ))
     }
@@ -541,8 +562,14 @@ mod tests {
         // 20k×20k image: maxArea 100M forces scale sqrt(100e6/400e6)=0.5.
         let limits = limits_of(20_000, 20_000, 100_000_000);
         let request = ImageRequest::parse("full/max/0/default.jpg").expect("the request parses");
-        let plan = evaluate(&request, nonzero(20_000), nonzero(20_000), limits)
-            .expect("the request evaluates");
+        let plan = evaluate(
+            &request,
+            nonzero(20_000),
+            nonzero(20_000),
+            Layout::Rgb8,
+            limits,
+        )
+        .expect("the request evaluates");
         assert_eq!(output(&plan), (10_000, 10_000));
     }
 
@@ -550,7 +577,7 @@ mod tests {
     fn max_respects_the_height_limit() {
         let limits = limits_of(10_000, 1000, 100_000_000);
         let request = ImageRequest::parse("full/max/0/default.jpg").expect("the request parses");
-        let plan = evaluate(&request, nonzero(6000), nonzero(4000), limits)
+        let plan = evaluate(&request, nonzero(6000), nonzero(4000), Layout::Rgb8, limits)
             .expect("the request evaluates");
         assert_eq!(output(&plan), (1500, 1000));
     }
@@ -569,7 +596,8 @@ mod tests {
             let request = ImageRequest::parse(&format!("full/{size}/0/default.jpg"))
                 .expect("the request parses");
             assert_eq!(
-                evaluate(&request, nonzero(1000), nonzero(1000), limits).map(|plan| output(&plan)),
+                evaluate(&request, nonzero(1000), nonzero(1000), Layout::Rgb8, limits)
+                    .map(|plan| output(&plan)),
                 expected,
                 "{size}"
             );
@@ -731,8 +759,14 @@ mod tests {
     fn a_side_in_proportion_stops_at_the_largest_u32() {
         let limits = limits_of(u32::MAX, u32::MAX, u64::MAX);
         let request = ImageRequest::parse("full/^2,/0/default.jpg").expect("the request parses");
-        let plan = evaluate(&request, nonzero(1), nonzero(4_000_000_000), limits)
-            .expect("the request evaluates");
+        let plan = evaluate(
+            &request,
+            nonzero(1),
+            nonzero(4_000_000_000),
+            Layout::Rgb8,
+            limits,
+        )
+        .expect("the request evaluates");
         assert_eq!(output(&plan), (2, u32::MAX));
     }
 
@@ -874,8 +908,14 @@ mod tests {
             let request = ImageRequest::parse(&format!("full/{size}/0/default.jpg"))
                 .expect("the request parses");
             assert_eq!(
-                evaluate(&request, nonzero(region_w), nonzero(region_h), limits)
-                    .map(|plan| output(&plan)),
+                evaluate(
+                    &request,
+                    nonzero(region_w),
+                    nonzero(region_h),
+                    Layout::Rgb8,
+                    limits
+                )
+                .map(|plan| output(&plan)),
                 Ok(expected),
                 "{size} of {region_w}x{region_h}"
             );
@@ -910,8 +950,8 @@ mod tests {
         let request = ImageRequest::parse("full/max/0/default.jpg").expect("the request parses");
         // 4.40 x 2.73: the nearest pixels are the 12 allowed, one side
         // rounded up.
-        let plan =
-            evaluate(&request, nonzero(1000), nonzero(620), limits).expect("the request evaluates");
+        let plan = evaluate(&request, nonzero(1000), nonzero(620), Layout::Rgb8, limits)
+            .expect("the request evaluates");
         assert_eq!(output(&plan), (4, 3));
     }
 
@@ -924,8 +964,14 @@ mod tests {
         {
             let limits = limits_of(width, height, 5);
             assert_eq!(
-                evaluate(&request, nonzero(region_w), nonzero(region_h), limits)
-                    .map(|plan| output(&plan)),
+                evaluate(
+                    &request,
+                    nonzero(region_w),
+                    nonzero(region_h),
+                    Layout::Rgb8,
+                    limits
+                )
+                .map(|plan| output(&plan)),
                 Ok(expected),
                 "{region_w}x{region_h}"
             );
@@ -945,8 +991,14 @@ mod tests {
             let request = ImageRequest::parse(&format!("full/{size}/0/default.jpg"))
                 .expect("the request parses");
             assert_eq!(
-                evaluate(&request, nonzero(region_w), nonzero(region_h), limits)
-                    .map(|plan| output(&plan)),
+                evaluate(
+                    &request,
+                    nonzero(region_w),
+                    nonzero(region_h),
+                    Layout::Rgb8,
+                    limits
+                )
+                .map(|plan| output(&plan)),
                 Ok(expected),
                 "{size} of {region_w}x{region_h}"
             );

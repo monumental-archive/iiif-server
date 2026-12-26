@@ -70,7 +70,7 @@ the spec and compliance documents as pulled 2026-07-26.
 | Size | `max`, `w,`, `,h`, `pct:n`, `w,h`, `!w,h` and **all `^` upscaling forms** | Upscaling supported ⇒ spec requires `maxWidth`/`maxArea` published — we always publish limits anyway (DoS posture) |
 | Rotation | Arbitrary floating-point degrees + mirroring (`!n`) | 90° steps and mirroring came with the core milestones, arbitrary rotation with the completionist sweep (M6): pure computation, zero new deps |
 | Quality | `default`, `color`, `gray`, `bitonal` | Complete |
-| Output formats | `jpg`, `png` (core, the L2 requirement), then `tif`, `jp2`, `gif`, `pdf`, `webp` in M6 | tif: `tiff` crate already present · jp2: `j2k` encode path · gif: a small pure-Rust crate · pdf: hand-rolled single-image wrapper · **webp: lossless-only via `image-webp`** — the single asterisk: valid `image/webp`, larger files, documented in one README sentence. No lossy webp because that requires C libwebp |
+| Output formats | `jpg`, `png` (core, the L2 requirement), then `tif`, `jp2`, `gif`, `pdf`, `webp` in M6 | tif: `tiff` crate already present · jp2: `j2k` encode path, lossless in 1024 px tiles · gif: a small pure-Rust crate, its palette from `color_quant` · pdf: hand-rolled single-image wrapper · **webp: lossless-only via `image-webp`** — the single asterisk: valid `image/webp`, larger files, documented in one README sentence. No lossy webp because that requires C libwebp |
 | Source formats | Pyramidal/tiled TIFF, JP2 + HTJ2K, plain JPEG, PNG | What real collections hold; working JP2 is the differentiator vs incumbents — and HTJ2K arrives free with `j2k`, a capability no OpenJPEG-based incumbent has. Full matrix in "Source-format matrix" below |
 | HTTP (required at L2) | CORS + OPTIONS preflight · JSON-LD content negotiation for info.json (with `Vary`) · base-URI → info.json redirect | Conformance items, not polish — they belong to M1 |
 | HTTP (optional) | HEAD · canonical `Link rel="canonical"` · profile `Link` header · float-formatting canonicalization rules | All cheap, all shipped |
@@ -86,12 +86,13 @@ full-table build is **identical** to a bare-L2 build; the decoders set the floor
 and we need those anyway. Same cost, far stronger claim.
 
 **Error semantics (spec-defined, engine-enforced):** 400 malformed,
-out-of-range, or a quality or format the API does not name · 403 a master whose
-whole decode would pass the resource ceiling · 404 unknown identifier · 500 a
-master that cannot be read or decoded · 503 overload (backpressure, with
-`Retry-After`). 501 is never sent: no request the grammar accepts names an
-unimplemented feature. 401, and any 403 about who may ask, belong to the proxy
-layer, not the engine.
+out-of-range, a quality or format the API does not name, or, whatever the path,
+a request that breaks HTTP's rule on `Host` (RFC 9112, section 3.2) · 403 a
+master whose whole decode would pass the resource ceiling · 404 unknown
+identifier · 500 a master that cannot be read or decoded · 503 overload
+(backpressure, with `Retry-After`). 501 is never sent: no request the grammar
+accepts names an unimplemented feature. 401, and any 403 about who may ask,
+belong to the proxy layer, not the engine.
 
 **Capability is baked in, not toggled.** The binary supports exactly one honest
 feature set; info.json is generated from that fact, identical for every image.
@@ -113,8 +114,8 @@ by deployment.
 - **Pure-Rust image pipeline — no libvips, no glib tree, no system libraries:**
   - Decode: `tiff` (pyramidal/tiled; delegates JPEG-in-TIFF to zune-jpeg),
     `zune-jpeg`, `png`, `j2k`
-  - Encode: `jpeg-encoder`, `png`, `tiff`, `gif` (+ quantization), `j2k`,
-    hand-rolled single-image PDF, `image-webp` (lossless)
+  - Encode: `jpeg-encoder`, `png`, `tiff`, `gif`, `color_quant` (a GIF's
+    palette), `j2k`, hand-rolled single-image PDF, `image-webp` (lossless)
   - Resample: `fast_image_resize` (SIMD)
   - ICC color: **`moxcms`** — DECIDED, not built ([#45]): the server converts no
     colour by a profile. The crate is in the tree only through `j2k`, which
@@ -204,7 +205,7 @@ majors, absorbed at bump time). Sorting the tree by that metric:
 | Class | Members | Policy |
 | --- | --- | --- |
 | **Tracked** (security watch, forever) | `hyper`, `tokio`, `rustls`, `object_store`, `tiff`, `zune-jpeg`, `png`, `j2k` | Renovate + advisory response within the MAINTENANCE.md window. Eight crates, all Rust — memory safety demotes decoder advisories from RCE-class to mostly DoS-class. `moxcms` joins them with colour management ([#45]). `ring`, the crypto provider under `rustls`, is C and assembly, ruled on above |
-| **Pin-forever** (no hostile bytes, pure compute) | `fast_image_resize`, `jpeg-encoder`, `gif`, `image-webp`, PDF writer, all geometry/rotation/canonicalization math | Pinned at known-good versions; never forced to update. `fast_image_resize` being at major v6 is irrelevant — nobody sends an attack payload through a resampler |
+| **Pin-forever** (no hostile bytes, pure compute) | `fast_image_resize`, `jpeg-encoder`, `gif`, `color_quant`, `image-webp`, PDF writer, all geometry/rotation/canonicalization math | Pinned at known-good versions; never forced to update. `fast_image_resize` being at major v6 is irrelevant — nobody sends an attack payload through a resampler |
 
 Honesty note, on the record: apart from hyper/tokio, the tracked class is 0.x
 (versions as inspected 2026-07-26: tiff 0.11.3, zune-jpeg 0.5.15, png 0.18.1,
@@ -262,6 +263,17 @@ audit.
   object-store client its credentials and region, and the log its filter
   (`RUST_LOG`) and, at a terminal, no colour (`NO_COLOR`). Anti-pattern on
   record: Cantaloupe's ~200-key properties file.
+- **The address in a document** needs no setting either. What `id`, the
+  canonical link and the redirect of a base URI start with is `--public-base`
+  where it is set, and nothing of the request is then read. Otherwise the scheme
+  and the host each come from the first of these that gives one: `proto` and
+  `host` of the first element of `Forwarded` (RFC 7239); the first value of
+  `X-Forwarded-Proto` and of `X-Forwarded-Host`; `http` and the `Host` header,
+  or the host of an absolute request target. A scheme that is not `http` or
+  `https`, or a host that is none, is a 400 that names the header, and so is a
+  request that names no host where the answer would hold an address. `Vary` on
+  an info.json and on that redirect names all of these headers where the request
+  is read. No path prefix is read from a request.
 - **One root, or several named ones:** `<binary> serve ./images` serves one.
   `<binary> serve maps=./maps photos=s3://bucket/p` serves two, and the first
   segment of an identifier is the name of its root: `maps%2Fsheet1.tif` in a URI

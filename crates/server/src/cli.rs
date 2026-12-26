@@ -30,7 +30,10 @@ use std::{
     thread,
 };
 
-use hyper::Uri;
+use hyper::{
+    Uri,
+    http::uri::{Authority, Scheme},
+};
 use iiif_core::{
     codec::{Master, open_master},
     eval::evaluate,
@@ -53,7 +56,7 @@ use crate::{REVISION, app::Roots, pool::Pool};
 const USAGE: &str = "usage: iiif-server serve <root> | <name>=<root>... [--bind ADDR] \
 [--max-width N] [--max-height N] [--max-area N] [--workers N] [--queue-depth N] \
 [--public-base URL] [--endpoint URL]
-    iiif-server check <file-or-directory>
+    iiif-server check <file-or-directory>...
     iiif-server healthcheck [ADDR]
     iiif-server --version | --help
 
@@ -64,10 +67,12 @@ the first segment of an identifier: with maps=./maps, maps%2Fsheet1.tif is
 sheet1.tif in ./maps. Where a directory called a=b exists, a=b is refused:
 write ./a=b for the directory.
 
-`check` inspects masters offline and prints serving advice. `healthcheck`
-probes a running server's /healthz (default 127.0.0.1:6363) and exits 0 when
-it answers 200 \u{2014} it exists so the container image, which holds nothing
-but this binary, can still declare a HEALTHCHECK.
+`check` inspects masters offline and prints serving advice. A file whose name
+starts with -- is written with its path: ./--name.
+
+`healthcheck` probes a running server's /healthz (default 127.0.0.1:6363) and
+exits 0 when it answers 200 \u{2014} it exists so the container image, which
+holds nothing but this binary, can still declare a HEALTHCHECK.
 
 Each flag of `serve` can be set by an environment variable instead:
 IIIF_SERVER_BIND, IIIF_SERVER_MAX_WIDTH, IIIF_SERVER_MAX_HEIGHT,
@@ -118,8 +123,8 @@ const STATUS_LINE_LIMIT: u64 = 128;
 enum Command {
     /// `serve <roots> [flags]`: run the server.
     Serve(Config),
-    /// `check <file-or-directory>`: inspect masters offline.
-    Check(PathBuf),
+    /// `check <file-or-directory>...`: inspect masters offline.
+    Check(Vec<PathBuf>),
     /// `healthcheck [ADDR]`: probe a running server.
     Healthcheck(SocketAddr),
     /// `--version`: print the version.
@@ -147,8 +152,8 @@ pub struct Config {
     pub max_area: NonZero<u64>,
     /// The decode pool: its workers, and the requests that wait for them.
     pub pool: Pool,
-    /// What `id`/`@id` start with, when the `Host` header is wrong
-    /// (behind a proxy that does not preserve it).
+    /// What `id`/`@id` start with, whatever a request says of the address it
+    /// was sent to.
     pub public_base: Option<PublicBase>,
     /// S3-compatible endpoint URL, for non-AWS object stores. Only beside an
     /// S3 root, and for every one.
@@ -188,6 +193,11 @@ impl PublicBase {
         }
         let prefix = uri.path().trim_end_matches('/');
         Ok(Self(format!("{scheme}://{authority}{prefix}")))
+    }
+
+    /// The address of a `host` that has no user before it.
+    pub(crate) fn from_parts(scheme: &Scheme, host: &Authority) -> Self {
+        Self(format!("{scheme}://{host}"))
     }
 
     /// The address as text.
@@ -246,7 +256,7 @@ where
 {
     let code = match parse_args(args, variable, exists) {
         Ok(Command::Serve(config)) => return Ok(ControlFlow::Continue(config)),
-        Ok(Command::Check(target)) => run_check(&target, out, err)?,
+        Ok(Command::Check(paths)) => run_check(paths, out, err)?,
         Ok(Command::Healthcheck(addr)) => run_healthcheck(addr, err)?,
         Ok(Command::Version) => {
             writeln!(out, "{}", version_line(REVISION))?;
@@ -264,7 +274,8 @@ where
     Ok(ControlFlow::Break(code))
 }
 
-/// Parse the arguments after the program name.
+/// Parse the arguments after the program name. Each command is a pattern of
+/// all of them, so one that no command reads is an error.
 ///
 /// # Errors
 ///
@@ -275,22 +286,23 @@ fn parse_args(
     variable: impl Fn(&str) -> Result<String, VarError>,
     exists: impl Fn(&Path) -> bool,
 ) -> Result<Command, String> {
-    let mut rest = args.iter().map(String::as_str);
-    match rest.next() {
-        Some("--version" | "-V") => Ok(Command::Version),
-        Some("--help" | "-h") => Ok(Command::Help),
-        Some("healthcheck") => rest
-            .next()
-            .map_or(Ok(DEFAULT_ADDRESS), |raw| {
-                raw.parse()
-                    .map_err(|err| format!("healthcheck: {raw}: {err}"))
-            })
-            .map(Command::Healthcheck),
-        Some("check") => rest
-            .next()
-            .map(|target| Command::Check(PathBuf::from(target)))
-            .ok_or_else(|| "usage: iiif-server check <file-or-directory>".to_owned()),
-        Some("serve") => parse_serve(rest, variable, exists).map(Command::Serve),
+    let given: Vec<&str> = args.iter().map(String::as_str).collect();
+    match given.as_slice() {
+        ["--version" | "-V"] => Ok(Command::Version),
+        ["--help" | "-h"] => Ok(Command::Help),
+        ["healthcheck"] => Ok(Command::Healthcheck(DEFAULT_ADDRESS)),
+        ["healthcheck", raw] => raw
+            .parse()
+            .map(Command::Healthcheck)
+            .map_err(|err| format!("healthcheck: {raw}: {err}")),
+        ["check", paths @ ..]
+            if !paths.is_empty() && paths.iter().all(|path| !path.starts_with("--")) =>
+        {
+            Ok(Command::Check(paths.iter().map(PathBuf::from).collect()))
+        }
+        ["serve", rest @ ..] => {
+            parse_serve(rest.iter().copied(), variable, exists).map(Command::Serve)
+        }
         _ => Err(USAGE.to_owned()),
     }
 }
@@ -566,18 +578,18 @@ async fn probe_health(addr: SocketAddr) -> Result<(), String> {
     }
 }
 
-/// `iiif-server check <path>`: offline master inspection — the operator
-/// tool that turns serving-time surprises into setup-time advice.
+/// `iiif-server check <file-or-directory>...`: offline master inspection —
+/// the operator tool that turns serving-time surprises into setup-time advice.
 ///
 /// # Errors
 ///
 /// As [`inspect`].
-fn run_check<O, E>(path: &Path, out: &mut O, err: &mut E) -> io::Result<ExitCode>
+fn run_check<O, E>(paths: Vec<PathBuf>, out: &mut O, err: &mut E) -> io::Result<ExitCode>
 where
     O: Write,
     E: Write,
 {
-    let tally = inspect(path, out, err)?;
+    let tally = inspect(paths, out, err)?;
     Ok(if tally.failures == 0 {
         ExitCode::SUCCESS
     } else {
@@ -632,7 +644,7 @@ fn vet(path: &Path) -> Result<Box<dyn Master>, Box<dyn Error>> {
             NonZero::<u64>::MIN,
         );
         let (width, height) = master.dimensions();
-        let plan = evaluate(&request, width, height, limits)?;
+        let plan = evaluate(&request, width, height, master.layout(), limits)?;
         execute(master.as_mut(), &plan)?;
     }
     Ok(master)
@@ -658,13 +670,14 @@ fn in_name_order(entries: impl Iterator<Item = io::Result<PathBuf>>) -> io::Resu
     Ok(paths)
 }
 
-/// Inspect `path`, or every file under it, writing a verdict for each to
-/// `out`, and then the tally. A directory that cannot be read is written to
-/// `err`.
+/// Inspect each of `paths`, or every file under it, writing a verdict for
+/// each file to `out`, and then the tally. A directory that cannot be read is
+/// written to `err`.
 ///
-/// The walk is depth first and in name order. It follows links, so what it
-/// walks is a graph: a real path is taken once, under the name it is first
-/// reached by, and any arrangement of links ends.
+/// One walk takes the paths in the order given. It is depth first and in name
+/// order below each, and follows links, so what it walks is a graph: a real
+/// path is taken once, under the name it is first reached by, and any
+/// arrangement of links ends.
 ///
 /// # Errors
 ///
@@ -673,14 +686,15 @@ fn in_name_order(entries: impl Iterator<Item = io::Result<PathBuf>>) -> io::Resu
     clippy::arithmetic_side_effects,
     reason = "counters over a directory listing."
 )]
-fn inspect<O, E>(path: &Path, out: &mut O, err: &mut E) -> io::Result<Tally>
+fn inspect<O, E>(paths: Vec<PathBuf>, out: &mut O, err: &mut E) -> io::Result<Tally>
 where
     O: Write,
     E: Write,
 {
     let mut tally = Tally::default();
     let mut taken = HashSet::new();
-    let mut walk = vec![path.to_path_buf()];
+    // The last one is the next one walked.
+    let mut walk: Vec<_> = paths.into_iter().rev().collect();
     while let Some(entry) = walk.pop() {
         let resolved = fs::canonicalize(&entry);
         if let Ok(real) = &resolved {
@@ -689,7 +703,6 @@ where
             }
             if real.is_dir() {
                 match children(&entry) {
-                    // The last one pushed is the next one walked.
                     Ok(children) => walk.extend(children.into_iter().rev()),
                     Err(cause) => {
                         writeln!(err, "{}: unreadable directory: {cause}", entry.display())?;
@@ -809,9 +822,12 @@ mod tests {
         ran(&["healthcheck", &addr.to_string()])
     }
 
-    /// [`ran`] of `check` for `path`.
-    fn checked(path: &Path) -> (ControlFlow<ExitCode, Config>, String, String) {
-        ran(&["check", path.to_str().expect("a UTF-8 path")])
+    /// [`ran`] of `check` for `paths`.
+    fn checked(paths: &[&Path]) -> (ControlFlow<ExitCode, Config>, String, String) {
+        let given = paths
+            .iter()
+            .map(|path| path.to_str().expect("a UTF-8 path"));
+        ran(&iter::once("check").chain(given).collect::<Vec<_>>())
     }
 
     /// A pool the server can run with.
@@ -882,9 +898,9 @@ mod tests {
         TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()
     }
 
-    /// The lines `check` writes for `path`, which are all on the output.
-    fn printed(path: &Path) -> Vec<String> {
-        let (_, out, err) = checked(path);
+    /// The lines `check` writes for `paths`, which are all on the output.
+    fn printed(paths: &[&Path]) -> Vec<String> {
+        let (_, out, err) = checked(paths);
         assert_eq!(err, "");
         out.lines().map(str::to_owned).collect()
     }
@@ -935,15 +951,14 @@ mod tests {
     }
 
     #[test]
-    fn check_needs_a_path() {
-        assert_eq!(
-            parse(&["check", "images"]),
-            Ok(Command::Check(PathBuf::from("images")))
-        );
-        assert_eq!(
-            parse(&["check"]),
-            Err("usage: iiif-server check <file-or-directory>".to_owned())
-        );
+    fn check_takes_one_path_or_more() {
+        for paths in [&["images"][..], &["b", "a", "b"], &["./--name", "-"]] {
+            assert_eq!(
+                parse(&[&["check"], paths].concat()),
+                Ok(Command::Check(paths.iter().map(PathBuf::from).collect())),
+                "{paths:?}"
+            );
+        }
     }
 
     #[test]
@@ -1042,9 +1057,27 @@ mod tests {
     }
 
     #[test]
-    fn no_command_and_an_unknown_one_are_answered_with_the_usage() {
-        assert_eq!(parse(&[]), Err(USAGE.to_owned()));
-        assert_eq!(parse(&["images"]), Err(USAGE.to_owned()));
+    fn arguments_no_command_reads_are_answered_with_the_usage() {
+        for args in [
+            &[][..],
+            &["images"],
+            &["--version", "extra"],
+            &["--help", "extra"],
+            &["healthcheck", "127.0.0.1:1", "extra"],
+            &["check"],
+            &["check", "--help"],
+            &["check", "a", "--x"],
+        ] {
+            assert_eq!(
+                ran(args),
+                (
+                    ControlFlow::Break(ExitCode::FAILURE),
+                    String::new(),
+                    format!("{USAGE}\n")
+                ),
+                "{args:?}"
+            );
+        }
     }
 
     #[test]
@@ -1578,7 +1611,7 @@ mod tests {
         fs::copy(repository(MASTER), root.path().join("master.tif"))
             .expect("the fixture is copied");
         assert_eq!(
-            checked(root.path()).0,
+            checked(&[root.path()]).0,
             ControlFlow::Break(ExitCode::SUCCESS)
         );
     }
@@ -1587,7 +1620,7 @@ mod tests {
     fn check_accepts_an_empty_directory() {
         let root = TempDir::new().expect("a scratch directory");
         assert_eq!(
-            checked(root.path()).0,
+            checked(&[root.path()]).0,
             ControlFlow::Break(ExitCode::SUCCESS)
         );
     }
@@ -1596,7 +1629,7 @@ mod tests {
     fn check_fails_on_a_path_that_does_not_exist() {
         let root = TempDir::new().expect("a scratch directory");
         assert_eq!(
-            checked(&root.path().join("absent")).0,
+            checked(&[&root.path().join("absent")]).0,
             ControlFlow::Break(ExitCode::FAILURE)
         );
     }
@@ -1618,13 +1651,68 @@ mod tests {
             .err()
             .expect("a text file is no master");
         assert_eq!(
-            printed(path),
+            printed(&[path]),
             [
                 accepted(&path.join("a.tif")),
                 accepted(&path.join("nested/b.tif")),
                 rejected(&path.join("nested/notes.txt"), &refusal),
                 rejected(&path.join("notes.txt"), &refusal),
                 "checked 4 file(s), 2 rejected".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn check_reads_every_path_it_is_given() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path();
+        // Not in name order, which is not the order given.
+        let (sound, refused) = (path.join("sound.tif"), path.join("refused.txt"));
+        fs::copy(repository(MASTER), &sound).expect("the fixture is copied");
+        fs::write(&refused, "not an image").expect("a text file");
+        let why = open(&refused).err().expect("a text file is no master");
+        assert_eq!(
+            checked(&[&sound, &refused]),
+            (
+                ControlFlow::Break(ExitCode::FAILURE),
+                format!(
+                    "{}\n{}\nchecked 2 file(s), 1 rejected\n",
+                    accepted(&sound),
+                    rejected(&refused, why)
+                ),
+                String::new()
+            )
+        );
+    }
+
+    #[test]
+    fn a_master_given_twice_is_checked_once() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path();
+        let master = path.join("master.tif");
+        fs::copy(repository(MASTER), &master).expect("the fixture is copied");
+        for paths in [[master.as_path(), &master], [path, &master]] {
+            assert_eq!(
+                printed(&paths),
+                [
+                    accepted(&master),
+                    "checked 1 file(s), 0 rejected".to_owned(),
+                ],
+                "{paths:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_reads_a_file_named_as_a_flag_is_by_its_path() {
+        let root = TempDir::new().expect("a scratch directory");
+        let master = root.path().join("./--name");
+        fs::copy(repository(MASTER), &master).expect("the fixture is copied");
+        assert_eq!(
+            printed(&[&master]),
+            [
+                accepted(&master),
+                "checked 1 file(s), 0 rejected".to_owned(),
             ]
         );
     }
@@ -1640,7 +1728,7 @@ mod tests {
         ] {
             let path = repository("tests/fixtures").join(name);
             assert_eq!(
-                printed(&path),
+                printed(&[&path]),
                 [
                     format!("{}: OK — {width}×{height}, untiled", path.display()),
                     "checked 1 file(s), 0 rejected".to_owned(),
@@ -1668,7 +1756,7 @@ mod tests {
         ] {
             let path = repository("tests/fixtures").join(name);
             assert_eq!(
-                printed(&path),
+                printed(&[&path]),
                 [
                     rejected(&path, why),
                     "checked 1 file(s), 1 rejected".to_owned(),
@@ -1692,7 +1780,7 @@ mod tests {
             .expect("the fixture is longer");
         fs::write(&path, damaged).expect("the file is written");
         assert_eq!(
-            printed(&path),
+            printed(&[&path]),
             [accepted(&path), "checked 1 file(s), 0 rejected".to_owned()]
         );
         let mut master = open(&path).expect("the master opens");
@@ -1700,7 +1788,8 @@ mod tests {
         let tile = ImageRequest::parse("0,0,256,256/max/0/default.png").expect("a valid request");
         let config = defaults("masters");
         let limits = Limits::new(config.max_width, config.max_height, config.max_area);
-        let plan = evaluate(&tile, width, height, limits).expect("within the limits");
+        let plan =
+            evaluate(&tile, width, height, master.layout(), limits).expect("within the limits");
         assert!(
             execute(master.as_mut(), &plan).is_err(),
             "the tile is damaged"
@@ -1721,6 +1810,7 @@ mod tests {
             &request,
             width,
             height,
+            small.layout(),
             Limits::new(
                 NonZero::new(2001).expect("not zero"),
                 NonZero::new(2000).expect("not zero"),
@@ -1733,7 +1823,7 @@ mod tests {
         let master = open(&path).expect("the PNG is a master");
         let [advisory] = <[Advice; 1]>::try_from(master.advisories()).expect("one advisory");
         assert_eq!(
-            printed(&path),
+            printed(&[&path]),
             [
                 format!("{}: OK — 2001×2000, untiled", path.display()),
                 format!("  advice: {advisory}"),
@@ -1753,7 +1843,7 @@ mod tests {
             symlink(".", path.join(link)).expect("the link is made");
         }
         assert_eq!(
-            printed(path),
+            printed(&[path]),
             [
                 accepted(&path.join("master.tif")),
                 "checked 1 file(s), 0 rejected".to_owned(),
@@ -1768,7 +1858,7 @@ mod tests {
         fs::copy(repository(MASTER), path.join("master.tif")).expect("the fixture is copied");
         symlink("master.tif", path.join("link.tif")).expect("the link is made");
         assert_eq!(
-            printed(path),
+            printed(&[path]),
             [
                 accepted(&path.join("link.tif")),
                 "checked 1 file(s), 0 rejected".to_owned(),
@@ -1782,7 +1872,7 @@ mod tests {
         let link = root.path().join("link.tif");
         symlink("absent.tif", &link).expect("the link is made");
         assert_eq!(
-            printed(root.path()),
+            printed(&[root.path()]),
             [
                 rejected(&link, "No such file or directory (os error 2)"),
                 "checked 1 file(s), 1 rejected".to_owned(),
@@ -1799,7 +1889,7 @@ mod tests {
         symlink("here", &there).expect("the link is made");
         let refusal = here.canonicalize().expect_err("a loop names no file");
         assert_eq!(
-            printed(root.path()),
+            printed(&[root.path()]),
             [
                 rejected(&here, &refusal),
                 rejected(&there, &refusal),
@@ -1817,7 +1907,7 @@ mod tests {
             fs::copy(repository(MASTER), path.join(master)).expect("the fixture is copied");
         }
         assert_eq!(
-            printed(path),
+            printed(&[path]),
             [
                 accepted(&path.join("a")),
                 accepted(&path.join("b/d")),
@@ -1851,7 +1941,7 @@ mod tests {
             output(process::Command::new("mkfifo").arg(path.join("pipe"))).expect("mkfifo runs");
         assert!(made.status.success(), "{made:?}");
         assert_eq!(
-            printed(path),
+            printed(&[path]),
             [
                 accepted(&path.join("master.tif")),
                 rejected(&path.join("pipe"), "source not found"),
@@ -1867,7 +1957,7 @@ mod tests {
         let root = TempDir::new().expect("a scratch directory");
         let path = root.path();
         fs::set_permissions(path, fs::Permissions::from_mode(0o000)).expect("a mode of none");
-        let told = checked(path);
+        let told = checked(&[path]);
         let mut out = Vec::new();
         let mut full: &mut [u8] = &mut [];
         let args = owned(&["check", path.to_str().expect("a UTF-8 path")]);

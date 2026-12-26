@@ -421,6 +421,18 @@ A 68-byte PNG whose header declares 512×16777335 pixels.
 
 - **Licence:** this repository's own.
 
+## `jp2_mapping_alone.jp2`
+
+A 1,492-byte JP2 whose header holds a component-mapping box and no palette. It
+is `jp2_palette.jp2` with the type of its palette box and a few other bytes
+changed. Read by `crates/core/src/codec/tests.rs`.
+
+- **Source:** an input `cargo fuzz` found, committed as found on 2026-12-26:
+  `fuzz/corpus/master_open/003ba8af57a3195fcdd135df1d2982ac31750941` on the
+  `fuzz-corpus` branch.
+
+- **Licence:** this repository's own.
+
 ## `rgb_progressive.jpg`
 
 A 512×384 progressive JPEG. Read by `crates/core/src/codec/simple/tests.rs`.
