@@ -7,6 +7,10 @@ members = [
   "crates/sources",
   "fuzz",
 ]
+# The crates a cargo command at the root covers when it names none, and so
+# what the release's rust-binary class builds and ships. crates/harness is
+# test tooling, and fuzz is the fuzz harness: neither is shipped.
+default-members = ["crates/core", "crates/server", "crates/sources"]
 
 [workspace.package]
 version = "0.3.4"

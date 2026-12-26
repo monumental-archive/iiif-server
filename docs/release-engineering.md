@@ -36,6 +36,11 @@ statically linked with musl, and macOS on arm64 and x64. The gate does not
 run on macOS on x64. The release does: it builds and checks every target on
 that target's own hardware.
 
+The class builds cargo's default members, which `default-members` in the root
+`Cargo.toml` names: the three crates of the product. The test tooling in
+`crates/harness` and the fuzz harness are not among them, so an archive holds
+`iiif-server` alone.
+
 `binary:check` is that class's smoke test, as `image:check` is the image's.
 It asserts that `--version` prints the version this tree releases, that
 `/healthz` answers, that `info.json` is a level 2 document, that a derivative
