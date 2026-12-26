@@ -504,6 +504,10 @@ fn redeclared(name: &str, sides: &[u8], edited: &[u8]) -> Result<Vec<u8>, Box<dy
     Ok(file)
 }
 
+/// The bytes of a header with one of its sides made zero, and the words the
+/// file is then refused with.
+type Emptied = (&'static [u8], &'static str);
+
 #[test]
 fn a_master_that_declares_no_pixels_does_not_open() {
     const BAD_CODESTREAM: &str =
@@ -512,7 +516,7 @@ fn a_master_that_declares_no_pixels_does_not_open() {
         "corrupt master: JP2 parse: native JPEG 2000 backend failed: invalid JP2 box";
     // A fixture, the bytes of its header that hold its sides, and the same
     // with a width and then with a height of zero, each with its refusal.
-    let rows: [(&str, &[u8], [(&[u8], &str); 2]); 5] = [
+    let rows: [(&str, &[u8], [Emptied; 2]); 5] = [
         (
             // The tags ImageWidth and ImageLength of the first image.
             "rgb_pyramid.tif",
