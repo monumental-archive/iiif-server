@@ -68,7 +68,6 @@ says where it stands. None has a date.
 ### Testing
 
 - Compare every decoder with references, on the fuzz corpus too ([#46])
-- Refuse a JP2 that the reference decoders refuse ([#469])
 - Search at random between the URL and the pixels ([#470])
 - Hold the answers for masters of awkward shapes ([#73])
 - Clear the mutants that survive the weekly run ([#220])
@@ -158,7 +157,6 @@ to move. If the two ever disagree, the design spec wins.
 [#464]: https://github.com/monumental-archive/iiif-server/issues/464
 [#467]: https://github.com/monumental-archive/iiif-server/issues/467
 [#468]: https://github.com/monumental-archive/iiif-server/issues/468
-[#469]: https://github.com/monumental-archive/iiif-server/issues/469
 [#470]: https://github.com/monumental-archive/iiif-server/issues/470
 [#471]: https://github.com/monumental-archive/iiif-server/issues/471
 [#472]: https://github.com/monumental-archive/iiif-server/issues/472
