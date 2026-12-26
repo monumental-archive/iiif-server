@@ -468,8 +468,54 @@ the pixels of each copy are compared with the right ones. They run with the
 tools `mise.toml` pins: libvips 8.19.0 (`conda:libvips`) and OpenJPEG 2.5.4
 (`conda:openjpeg`).
 
-`vips colourspace` changes CMYK and Lab to sRGB, and the tests hold the colours
-this version of libvips makes: 224 176 136 for CMYK 10 60 110 20, 100 71 185
-for `CIELab` 100 40 200 as 8-bit samples, and 109 104 145 for 30000 3000 60000 as
-16-bit ones. Where another version makes other colours, the tests fail until
-they are recorded again.
+A copy whose colour the commands change is compared with what the same libvips
+makes of the same colours at the greatest depth a TIFF gives them. For that
+depth itself the pixels are the fixtures below.
+
+## `remedy_cmyk16_srgb.png` and `remedy_lab_float_srgb.png`
+
+What libvips makes, as sRGB, of 256×256 CMYK pixels of 16 bits and of as many
+Lab pixels of 32-bit floats, whose samples are varied. Read by
+`crates/core/src/codec/tests.rs`, which makes a TIFF of each image. Where
+another version of libvips makes other colours, the tests fail until these are
+made again.
+
+- **Source:** the two images, written to `$tmp/cmyk16.raw` and
+  `$tmp/lab.raw` by:
+
+  ```python
+  import array
+  import sys
+
+  def high(x, y, channel):
+      return (x * (2 * channel + 1) + y * (3 * channel + 2)) % 256
+
+  def sample(x, y, channel):
+      return high(x, y, channel) * 256 + high(y, x, channel)
+
+  inks, lab = array.array("H"), array.array("f")
+  for y in range(256):
+      for x in range(256):
+          inks.extend(sample(x, y, channel) for channel in range(4))
+          lab.append(sample(x, y, 0) * 100 / 65535)
+          lab.extend(sample(x, y, channel) / 256 - 128 for channel in (1, 2))
+  for name, samples in (("cmyk16", inks), ("lab", lab)):
+      with open(f"{sys.argv[1]}/{name}.raw", "wb") as file:
+          samples.tofile(file)
+  ```
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`), on macOS arm64, on 2026-12-26.
+
+- **Commands,** the program above being `varied.py`:
+
+  ```bash
+  python3 varied.py $tmp
+  vips rawload $tmp/cmyk16.raw $tmp/cmyk16.v 256 256 4 \
+    --format ushort --interpretation cmyk
+  vips rawload $tmp/lab.raw $tmp/lab.v 256 256 3 \
+    --format float --interpretation lab
+  vips colourspace $tmp/cmyk16.v remedy_cmyk16_srgb.png srgb
+  vips colourspace $tmp/lab.v remedy_lab_float_srgb.png srgb
+  ```
+
+- **Licence:** this repository's own.

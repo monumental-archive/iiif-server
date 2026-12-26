@@ -366,9 +366,8 @@ fn layouts_outside_the_matrix() -> [Refused; 10] {
         (
             colour(PhotometricInterpretation::CIELab, 3),
             "is CIELab, 3\u{d7}8-bit (Uint, Chunky)",
-            CONVERT,
-            "vips colourspace \"in.tif[fail_on=warning]\" colourspace.v srgb && \
-            vips tiffsave colourspace.v out.tif --tile --pyramid --compression deflate",
+            MADE_PLAIN,
+            TILE_IT,
         ),
         (
             TiledImage { bits: 32, ..gray() },
