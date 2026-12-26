@@ -4,4 +4,4 @@
 # main checkout loads only its own tasks and tools. `config_root` is
 # the directory holding this file; the ceiling is its parent, since
 # with the tree itself as ceiling mise loads none of the tree's config.
-ceiling_paths = ["{{ config_root | dirname }}"]
+ceiling_paths = ['''{{ config_root | dirname }}''']
