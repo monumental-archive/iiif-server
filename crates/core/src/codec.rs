@@ -1041,6 +1041,7 @@ impl Stored {
                 CompressionMethod::None,
                 CompressionMethod::from_u16_exhaustive,
             ),
+            // The crate refuses a number it does not know before this is read.
             predictor: decoder
                 .find_tag_unsigned(Tag::Predictor)?
                 .and_then(Predictor::from_u16)

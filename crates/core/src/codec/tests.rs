@@ -1458,6 +1458,17 @@ fn half_chroma() -> Vec<u8> {
 }
 
 #[test]
+fn a_predictor_of_no_known_number_is_corrupt_and_told_no_command() {
+    let strip = Strip::of(PhotometricInterpretation::RGB, 8, &[200, 100, 50], &[]);
+    let file = retagged(strip.file(), Tag::Predictor, &[1, 0], &[5, 0]);
+    let refusal = refused(&file);
+    assert_eq!(
+        refusal.to_string(),
+        "corrupt master: format error: unknown predictor \u{201c}5\u{201d} encountered"
+    );
+}
+
+#[test]
 fn the_words_follow_what_libvips_reads_of_a_layout() {
     use PlanarConfiguration::{Chunky, Planar};
     for (size, read, unread) in [
