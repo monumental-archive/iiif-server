@@ -1152,7 +1152,7 @@ fn a_refusals_commands_make_a_servable_copy() {
 }
 
 #[test]
-fn a_kind_is_converted_from_a_jpeg_webp_or_fax_it_is_named_in() {
+fn a_kind_is_converted_from_each_lossy_compression_or_fax_it_is_named_in() {
     use PhotometricInterpretation::{BlackIsZero, CMYK, RGB};
     // Every byte there is, over and over, or one colour where the copy is not
     // of the same samples.
@@ -1174,6 +1174,17 @@ fn a_kind_is_converted_from_a_jpeg_webp_or_fax_it_is_named_in() {
         (colour.clone(), "jpeg --rgbjpeg", 2),
         (inked, "jpeg", 2),
         (varied(colour), "webp --lossless", 0),
+        // Of a colour the encoder keeps, for it moves many by two, and as large
+        // as its tile, for it blurs an edge inside one.
+        (
+            Strip {
+                size: (64, 64),
+                data: [10, 200, 240].repeat(64 * 64),
+                ..Strip::of(RGB, 8, &[10, 200, 240], &[])
+            },
+            "jp2k --Q 100 --tile --tile-width 64 --tile-height 64",
+            1,
+        ),
     ];
     thread::scope(|scope| {
         for (strip, compression, loss) in made {
@@ -1277,12 +1288,18 @@ fn unproven_compressions() -> Vec<(Vec<u8>, String)> {
     // A file needs no more than the tag, for it is refused by its header.
     let old_jpeg = CompressionMethod::JPEG;
     let unknown = CompressionMethod::from_u16_exhaustive(65_000);
-    let jpeg_2000 = CompressionMethod::from_u16_exhaustive(33_004);
+    // JPEG 2000: libvips's number, then Aperio's two.
+    let [jpeg_2000, aperio_ycc, aperio_rgb] =
+        [33_004, 33_003, 33_005].map(CompressionMethod::from_u16_exhaustive);
     for (color, bits, pixel, extra, compression) in [
         (YCbCr, 8, &[0, 0, 0][..], &[][..], old_jpeg),
         (BlackIsZero, 8, &[0], &[], old_jpeg),
         (RGB, 8, &[0, 0, 0], &[], unknown),
-        (RGB, 8, &[0, 0, 0], &[], jpeg_2000),
+        (RGB, 8, &[0, 0, 0], &[], aperio_ycc),
+        (RGB, 8, &[0, 0, 0], &[], aperio_rgb),
+        (RGB, 16, &[0, 0, 0], &[], jpeg_2000),
+        (RGB, 8, &[0, 0, 0, 0], &[ALPHA], jpeg_2000),
+        (BlackIsZero, 8, &[0], &[], jpeg_2000),
         (RGB, 8, &[0, 0, 0], &[], CompressionMethod::Fax4),
         (BlackIsZero, 8, &[0], &[], CompressionMethod::Fax4),
         (

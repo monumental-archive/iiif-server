@@ -1138,11 +1138,14 @@ impl Stored {
             )
             && self.bits == 8
             && further == 0;
-        let is_webp = matches!(self.compression, CompressionMethod::WebP)
-            && matches!(self.color, Colour::RGB)
+        // WebP, and JPEG 2000 under libvips's own number.
+        let is_newer = matches!(
+            self.compression,
+            CompressionMethod::WebP | CompressionMethod::Unknown(33_004)
+        ) && matches!(self.color, Colour::RGB)
             && self.bits == 8
             && further == 0;
-        is_fitting && (is_lossless || is_plain || is_fax || is_jpeg || is_webp)
+        is_fitting && (is_lossless || is_plain || is_fax || is_jpeg || is_newer)
     }
 
     /// What `vips` does to such an image before it is made a pyramid, or
