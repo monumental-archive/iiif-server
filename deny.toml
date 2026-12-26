@@ -13,6 +13,7 @@ targets = [
   "aarch64-apple-darwin",
   "x86_64-unknown-linux-gnu",
   "aarch64-unknown-linux-gnu",
+  "x86_64-pc-windows-msvc",
 ]
 
 [advisories]
@@ -62,6 +63,8 @@ skip = [
   { crate = "miniz_oxide@0.8.9", reason = "png 0.18 still on the 0.8 line; the rest of the tree is on 0.9" },
   { crate = "quick-error@1.2.3", reason = "rusty-fork (proptest) still on the 1.x line" },
   { crate = "syn@2.0.119", reason = "several proc-macro crates lag the syn 3 move" },
+  { crate = "windows-link@0.2.1", reason = "chrono, jiff, parking_lot_core and windows-sys 0.61 lag the 0.101 line" },
+  { crate = "windows-sys@0.61.2", reason = "mio, socket2, rustls-platform-verifier, j2k-core and others lag the 0.101 line" },
 ]
 
 [bans.workspace-dependencies]
