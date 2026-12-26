@@ -321,17 +321,3 @@ fn a_subsampled_master_is_served_from_the_levels_read_right() {
         assert_eq!(stated, [factors], "{master}");
     }
 }
-
-#[test]
-fn a_subsampled_master_off_its_samples_is_refused_with_two_commands() {
-    let refusal = served("jp2_subsampled_corner_1_1.jp2")
-        .expect_err("the master is refused")
-        .to_string();
-    assert!(refusal.starts_with("unsupported master: "), "{refusal}");
-    for command in [
-        "opj_decompress -i in.jp2 -o plain.ppm",
-        "vips tiffsave plain.ppm out.tif --tile --pyramid",
-    ] {
-        assert!(refusal.contains(command), "{refusal}");
-    }
-}

@@ -12,17 +12,37 @@ use j2k::{
     J2kView, PixelFormat, Rect,
 };
 
-use super::{CodecError, Ladder, LevelInfo, Master, Scale, outside_the_matrix};
+use super::{
+    Advice, CodecError, Commands, Ladder, LevelInfo, Master, Remedy, Scale, outside_the_matrix,
+};
 use crate::{
     eval::CropRect,
     image::{Layout, Raster, pixel_count},
     info::ImageDescription,
 };
 
+/// The name a command reads a JP2 by.
+const INPUT: &str = "in.jp2";
+
 /// What converts a master whose components differ in size, which libvips
 /// does not read.
-const THROUGH_A_PPM: &str = "opj_decompress -i in.jp2 -o plain.ppm && vips tiffsave plain.ppm \
-    out.tif --tile --pyramid";
+fn through_a_ppm() -> Remedy {
+    let decompressed = "plain.ppm";
+    let decompress = format!("opj_decompress -i {INPUT} -o {decompressed}");
+    Remedy::commands(Commands::pyramid(INPUT, vec![decompress], decompressed))
+}
+
+/// What gives a master resolution levels, and keeps its format and its
+/// pixels. `opj_compress` reads no JP2.
+fn with_levels() -> Remedy {
+    let output = "out.jp2";
+    Remedy::commands(Commands::new(
+        INPUT,
+        vec![format!("opj_decompress -i {INPUT} -o plain.tif")],
+        format!("opj_compress -i plain.tif -o {output} -n 6"),
+        output,
+    ))
+}
 
 /// Why a master is served from its full size alone, though its codestream
 /// may hold reduced levels.
@@ -114,9 +134,10 @@ impl Jp2Master {
             1 => (PixelFormat::Gray8, Layout::Gray8),
             3 => (PixelFormat::Rgb8, Layout::Rgb8),
             _ => {
-                return Err(outside_the_matrix(format_args!(
-                    "a JP2 of {channels} channels, not gray or RGB"
-                )));
+                return Err(outside_the_matrix(
+                    format_args!("a JP2 of {channels} channels, not gray or RGB"),
+                    INPUT,
+                ));
             }
         };
         // The channels may be another colour's than their number says.
@@ -128,10 +149,9 @@ impl Jp2Master {
         // then nothing says how the components are sampled. At the grid's
         // origin every component has a sample.
         if samplings.is_none() && grid.image_origin != (0, 0) {
-            return Err(CodecError::Corrupt(
+            return Err(CodecError::corrupt(
                 "JP2 parse: a header segment is not as long as it says, so where the \
-                components of an image off its grid's origin lie is not known"
-                    .to_owned(),
+                components of an image off its grid's origin lie is not known",
             ));
         }
         // `j2k` 0.15.0 leaves a component at zero in the pixels before its
@@ -143,11 +163,12 @@ impl Jp2Master {
             })
         };
         if !is_read_right(NonZeroU32::MIN) {
-            return Err(CodecError::Unsupported(format!(
-                "a JP2 whose first row or column comes before a subsampled component's first \
-                sample \u{2014} convert with: {THROUGH_A_PPM} (opj_decompress is not exact \
-                along that row and column either)"
-            )));
+            return Err(CodecError::Unsupported {
+                what: "a JP2 whose first row or column comes before a subsampled component's \
+                    first sample (opj_decompress is not exact along that row and column either)"
+                    .to_owned(),
+                remedy: through_a_ppm(),
+            });
         }
         let mut factors = halvings(info.resolution_levels).peekable();
         let full_size_only = if mapped.is_some() {
@@ -183,9 +204,9 @@ impl Jp2Master {
 /// is not read, or it is malformed.
 fn refusal(err: &J2kError, step: &str) -> CodecError {
     if err.is_unsupported() {
-        outside_the_matrix(format_args!("a JP2 that is not read: {err}"))
+        outside_the_matrix(format_args!("a JP2 that is not read: {err}"), INPUT)
     } else {
-        CodecError::Corrupt(format!("JP2 {step}: {err}"))
+        CodecError::corrupt(format!("JP2 {step}: {err}"))
     }
 }
 
@@ -294,33 +315,31 @@ impl Master for Jp2Master {
     }
 
     #[inline]
-    fn advisories(&self) -> Vec<String> {
+    fn advisories(&self) -> Vec<Advice> {
         let (width, height) = self.dimensions();
         if !self.ladder.reduced.is_empty() || pixel_count(width, height) <= 4_000_000 {
             return Vec::new();
         }
         // More resolution levels would be no use to the first two.
-        let advice = match self.full_size_only {
+        let (which, remedy) = match self.full_size_only {
             Some(FullSizeOnly::Palette) => {
-                "large JP2 with a palette: zoomed-out requests decode the full image. Convert \
-                with: vips tiffsave in.jp2 out.tif --tile --pyramid"
-                    .to_owned()
+                ("with a palette", Remedy::commands(Commands::direct(INPUT)))
             }
-            Some(FullSizeOnly::LateSamples) => format!(
-                "large JP2 whose reduced levels are not read right: zoomed-out requests decode \
-                the full image. Convert with: {THROUGH_A_PPM}"
-            ),
-            None => "large JP2 with a single resolution level: zoomed-out requests decode the \
-                full image. Re-encode with resolution levels, e.g.: opj_compress -n 6"
-                .to_owned(),
+            Some(FullSizeOnly::LateSamples) => {
+                ("whose reduced levels are not read right", through_a_ppm())
+            }
+            None => ("with a single resolution level", with_levels()),
         };
-        vec![advice]
+        vec![Advice {
+            what: format!("large JP2 {which}: zoomed-out requests decode the full image"),
+            remedy,
+        }]
     }
 
     #[inline]
     fn decode_crop(&mut self, crop: CropRect, output: (u32, u32)) -> Result<Raster, CodecError> {
         let mut decoder = J2kDecoder::new(&self.bytes)
-            .map_err(|err| CodecError::Corrupt(format!("JP2 parse: {err}")))?;
+            .map_err(|err| CodecError::corrupt(format!("JP2 parse: {err}")))?;
         decoder.set_cpu_decode_parallelism(self.parallelism);
         let (level, region) = self.ladder.choose(crop, output);
         // No ladder reaches past level 31.
@@ -348,7 +367,7 @@ impl Master for Jp2Master {
         let mut pool = J2kScratchPool::new();
         decoder
             .decode_region_scaled_pow2_into(&mut pool, out.data_mut(), stride, fmt, roi, halvings)
-            .map_err(|err| CodecError::Corrupt(format!("JP2 decode: {err}")))?;
+            .map_err(|err| CodecError::corrupt(format!("JP2 decode: {err}")))?;
         Ok(out)
     }
 }

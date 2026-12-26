@@ -998,6 +998,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "tempfile",
  "tiff",
  "zune-jpeg",
 ]

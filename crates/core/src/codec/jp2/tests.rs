@@ -7,7 +7,12 @@
 use core::iter;
 
 use super::*;
-use crate::{encode::encode, grammar::Format, image::Picture};
+use crate::{
+    codec::tests::{remedied, remedy_of, whole},
+    encode::encode,
+    grammar::Format,
+    image::Picture,
+};
 
 /// The committed JP2 master: 1024×768 RGB in 512 px tiles, at four
 /// resolution levels.
@@ -279,7 +284,7 @@ fn opened(bytes: Vec<u8>) -> Result<(PixelFormat, Layout), String> {
 
 /// The words a JP2 is refused with for `what` it is.
 fn refusal_of(what: &str) -> String {
-    outside_the_matrix(what).to_string()
+    outside_the_matrix(what, INPUT).to_string()
 }
 
 /// `file` with the bytes after its first `mark` replaced by `with`.
@@ -411,7 +416,8 @@ fn debug_shows_everything_but_the_bytes() {
 #[test]
 fn only_a_large_master_without_a_pyramid_is_advised_to_grow_one() {
     let advice = "large JP2 with a single resolution level: zoomed-out requests decode the \
-        full image. Re-encode with resolution levels, e.g.: opj_compress -n 6";
+        full image \u{2014} convert with: opj_decompress -i in.jp2 -o plain.tif && opj_compress \
+        -i plain.tif -o out.jp2 -n 6";
     for (width, resolution_levels, expected) in [
         (2001, 1, vec![advice.to_owned()]),
         // Four million pixels exactly are not large.
@@ -420,35 +426,97 @@ fn only_a_large_master_without_a_pyramid_is_advised_to_grow_one() {
     ] {
         let mut master = pyramid().expect("the master opens");
         master.ladder = ladder_of((0, 0), (width, 2000), resolution_levels);
+        let advised: Vec<_> = master.advisories().iter().map(Advice::to_string).collect();
         assert_eq!(
-            master.advisories(),
-            expected,
+            advised, expected,
             "{width}×2000, {resolution_levels} levels"
         );
     }
 }
 
+/// The one piece of advice a master carries.
+fn advice_of(master: &Jp2Master) -> Advice {
+    let [advice] = <[Advice; 1]>::try_from(master.advisories()).expect("one piece of advice");
+    advice
+}
+
+#[test]
+fn a_one_level_jp2s_remedy_is_run() {
+    // Three samples to a pixel, no two rows or columns alike.
+    let samples: Vec<u8> = (0..2000_u32)
+        .flat_map(|y| (0..2001_u32).map(move |x| (x, y)))
+        .flat_map(|(x, y)| [x, y, x / 8 + y / 8])
+        .map(|value| value.to_le_bytes()[0])
+        .collect();
+    let options = j2k::J2kLosslessEncodeOptions::default().with_max_decomposition_levels(Some(0));
+    let encoded = j2k::encode_j2k_lossless(
+        j2k::J2kLosslessSamples {
+            data: &samples,
+            width: 2001,
+            height: 2000,
+            components: 3,
+            bit_depth: 8,
+            signed: false,
+        },
+        &options,
+    )
+    .expect("the samples encode");
+    let bytes = j2k::wrap_j2k_codestream(&encoded.codestream, j2k::J2kFileWrapOptions::jp2())
+        .expect("the codestream is wrapped");
+    let master = Jp2Master::new(bytes.clone()).expect("the master opens");
+
+    let mut copy = remedied(&bytes, &advice_of(&master).remedy);
+    let factors: Vec<_> = copy
+        .describe()
+        .tiles
+        .iter()
+        .map(|tiles| tiles.scale_factors.clone())
+        .collect();
+    assert_eq!(factors, [[1, 2, 4, 8, 16, 32]]);
+    let copied = whole(copy.as_mut());
+    assert_eq!((copied.width(), copied.height()), (2001, 2000));
+    assert!(copied.data() == samples, "a pixel of the copy is another");
+}
+
 #[test]
 fn a_large_master_served_from_its_full_size_alone_is_told_why() {
-    for (why, advice) in [
+    let [_, at_2_2, _] = CORNERS;
+    // The lossy one is a level off where OpenJPEG rounds another way.
+    for (bytes, what, remedy, difference) in [
         (
-            FullSizeOnly::Palette,
-            "large JP2 with a palette: zoomed-out requests decode the full image. Convert \
-            with: vips tiffsave in.jp2 out.tif --tile --pyramid",
+            PALETTE,
+            "large JP2 with a palette: zoomed-out requests decode the full image",
+            "convert with: vips tiffsave \"in.jp2[fail_on=warning]\" out.tif --tile --pyramid --compression deflate",
+            0,
         ),
         (
-            FullSizeOnly::LateSamples,
-            "large JP2 whose reduced levels are not read right: zoomed-out requests decode \
-            the full image. Convert with: opj_decompress -i in.jp2 -o plain.ppm && vips \
-            tiffsave plain.ppm out.tif --tile --pyramid",
+            at_2_2,
+            "large JP2 whose reduced levels are not read right: zoomed-out requests decode the \
+            full image",
+            "convert with: opj_decompress -i in.jp2 -o plain.ppm && vips tiffsave plain.ppm \
+            out.tif --tile --pyramid --compression deflate",
+            1,
         ),
     ] {
-        let mut master = pyramid().expect("the master opens");
-        master.full_size_only = Some(why);
-        for (width, expected) in [(2000, vec![]), (2001, vec![advice.to_owned()])] {
-            master.ladder = ladder_of((0, 0), (width, 2000), 1);
-            assert_eq!(master.advisories(), expected, "{why:?}, {width}\u{d7}2000");
-        }
+        let mut master = Jp2Master::new(bytes.to_vec()).expect("the master opens");
+        let small = master.ladder.clone();
+        let pixels = whole(&mut master);
+        master.ladder = ladder_of((0, 0), (2000, 2000), 1);
+        assert_eq!(master.advisories(), [], "{what}");
+        master.ladder = ladder_of((0, 0), (2001, 2000), 1);
+        let advice = advice_of(&master);
+        assert_eq!(advice.what, what);
+        assert_eq!(advice.remedy.to_string(), remedy);
+
+        let mut copy = remedied(bytes, &advice.remedy);
+        assert_eq!(copy.dimensions(), (small.base.width, small.base.height));
+        let largest = whole(copy.as_mut())
+            .data()
+            .iter()
+            .zip(pixels.data())
+            .map(|(copied, own)| copied.abs_diff(*own))
+            .max();
+        assert_eq!(largest, Some(difference), "{what}");
     }
 }
 
@@ -499,11 +567,14 @@ fn moved(master: &[u8], left: u32, top: u32) -> Vec<u8> {
 fn a_component_that_starts_late_at_full_size_is_refused() {
     let [at_1_1, _, at_8_8] = CORNERS;
     let refused = "unsupported master: a JP2 whose first row or column comes before a \
-        subsampled component's first sample \u{2014} convert with: opj_decompress -i in.jp2 \
-        -o plain.ppm && vips tiffsave plain.ppm out.tif --tile --pyramid (opj_decompress is \
-        not exact along that row and column either)";
+        subsampled component's first sample (opj_decompress is not exact along that row and \
+        column either) \u{2014} convert with: opj_decompress -i in.jp2 -o plain.ppm && vips \
+        tiffsave plain.ppm out.tif --tile --pyramid --compression deflate";
     for bytes in [at_1_1, &moved(at_8_8, 1, 0), &moved(at_8_8, 0, 1)] {
-        assert_eq!(opened(bytes.to_vec()), Err(refused.to_owned()));
+        let err = Jp2Master::new(bytes.to_vec()).expect_err("the master is refused");
+        assert_eq!(err.to_string(), refused);
+        let size = remedied(bytes, &remedy_of(err)).dimensions();
+        assert_eq!(size, (256, 192));
     }
 }
 

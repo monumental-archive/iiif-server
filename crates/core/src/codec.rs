@@ -64,15 +64,17 @@ pub const MAX_RESIDENT_PIXELS: u64 = 268_435_456;
 ///
 /// # Errors
 ///
-/// [`CodecError::LimitExceeded`] with the conversion advice.
-#[inline]
-pub fn guard_resident_pixels(width: u32, height: u32) -> Result<(), CodecError> {
+/// [`CodecError::LimitExceeded`] with the conversion of `input`, the name a
+/// command reads the master by.
+fn guard_resident_pixels(width: u32, height: u32, input: &'static str) -> Result<(), CodecError> {
     if pixel_count(width, height) > MAX_RESIDENT_PIXELS {
-        return Err(CodecError::LimitExceeded(format!(
-            "{width}×{height} exceeds the whole-decode ceiling of {MAX_RESIDENT_PIXELS} \
-            pixels; masters this large must be pyramidal: vips tiffsave in out.tif \
-            --tile --pyramid --compression jpeg"
-        )));
+        return Err(CodecError::LimitExceeded {
+            what: format!(
+                "{width}×{height} exceeds the whole-decode ceiling of {MAX_RESIDENT_PIXELS} \
+                pixels; masters this large must be pyramidal"
+            ),
+            remedy: Remedy::commands(Commands::direct(input)),
+        });
     }
     Ok(())
 }
@@ -99,8 +101,8 @@ pub trait Master: Send {
     fn decode_crop(&mut self, crop: CropRect, output: (u32, u32)) -> Result<Raster, CodecError>;
 
     /// `check`-subcommand advice: serving-performance caveats this master
-    /// carries, each with the one-line fix. Empty means "serves well".
-    fn advisories(&self) -> Vec<String>;
+    /// carries, each with its remedy. Empty means "serves well".
+    fn advisories(&self) -> Vec<Advice>;
 
     /// Whether this decode may use the codec's own internal thread
     /// parallelism. The caller sets it from live pool pressure: idle pool
@@ -131,10 +133,10 @@ where
     let mut magic = Vec::with_capacity(12);
     Read::take(&mut reader, 12)
         .read_to_end(&mut magic)
-        .map_err(|err| CodecError::Corrupt(format!("cannot read file header: {err}")))?;
+        .map_err(|err| CodecError::corrupt(format!("cannot read file header: {err}")))?;
     reader
         .seek(SeekFrom::Start(0))
-        .map_err(|err| CodecError::Corrupt(format!("cannot rewind: {err}")))?;
+        .map_err(|err| CodecError::corrupt(format!("cannot rewind: {err}")))?;
     // Classic TIFF in its two byte orders, then BigTIFF in the same two.
     if [b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"]
         .iter()
@@ -145,7 +147,7 @@ where
     let mut bytes = Vec::new();
     reader
         .read_to_end(&mut bytes)
-        .map_err(|err| CodecError::Corrupt(format!("cannot read master: {err}")))?;
+        .map_err(|err| CodecError::corrupt(format!("cannot read master: {err}")))?;
     if magic.get(4..12) == Some(b"jP  \r\n\x87\n".as_slice())
         || magic.starts_with(b"\xFF\x4F\xFF\x51")
     {
@@ -159,20 +161,145 @@ where
     }
     Err(outside_the_matrix(
         "unrecognized master format (supported: pyramidal TIFF, JP2/HTJ2K, JPEG, PNG)",
+        "in",
     ))
+}
+
+/// What makes a servable copy of a master: words, commands, or words and
+/// then commands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Remedy {
+    /// What only the operator can decide, and does before the commands.
+    first: Option<&'static str>,
+    /// The commands to run.
+    commands: Option<Commands>,
+}
+
+impl Remedy {
+    /// What the operator does, where that is all there is to do.
+    const fn words(first: &'static str) -> Self {
+        Self {
+            first: Some(first),
+            commands: None,
+        }
+    }
+
+    /// Commands that are enough by themselves.
+    const fn commands(commands: Commands) -> Self {
+        Self {
+            first: None,
+            commands: Some(commands),
+        }
+    }
+
+    /// Commands to run once the operator has done what `first` says.
+    const fn words_then_commands(first: &'static str, commands: Commands) -> Self {
+        Self {
+            first: Some(first),
+            commands: Some(commands),
+        }
+    }
+}
+
+impl fmt::Display for Remedy {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.first.unwrap_or_default())?;
+        if let Some(commands) = &self.commands {
+            let lead = if self.first.is_some() { ", then " } else { "" };
+            write!(f, "{lead}convert with: {}", commands.in_order.join(" && "))?;
+        }
+        Ok(())
+    }
+}
+
+/// Commands for a shell in a directory that holds the master, which make its
+/// copy beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Commands {
+    /// The file the first command reads: the master, under the extension of
+    /// its format.
+    input: &'static str,
+    /// The commands, the first to run first. There is always one.
+    in_order: Vec<String>,
+    /// The file the last command writes: the copy.
+    output: &'static str,
+}
+
+impl Commands {
+    /// The commands `steps`, and then the one that writes the copy.
+    fn new(
+        input: &'static str,
+        mut steps: Vec<String>,
+        last: String,
+        output: &'static str,
+    ) -> Self {
+        steps.push(last);
+        Self {
+            input,
+            in_order: steps,
+            output,
+        }
+    }
+
+    /// A pyramid of the master `input`, made from it at once.
+    fn direct(input: &'static str) -> Self {
+        Self::pyramid(input, Vec::new(), &strictly(input))
+    }
+
+    /// A pyramid of the master `input`, made from `prepared`, which the last
+    /// of `steps` writes. It keeps every pixel of that.
+    fn pyramid(input: &'static str, steps: Vec<String>, prepared: &str) -> Self {
+        let output = "out.tif";
+        let last =
+            format!("vips tiffsave {prepared} {output} --tile --pyramid --compression deflate");
+        Self::new(input, steps, last, output)
+    }
+}
+
+/// The master `input` as an argument that makes `vips` fail where it cannot
+/// decode it. It writes black there otherwise, and says that all went well.
+/// It takes a tile it cannot decode for a warning, and not for an error.
+fn strictly(input: &str) -> String {
+    format!("\"{input}[fail_on=warning]\"")
+}
+
+/// What makes a master that is served serve slowly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Advice {
+    /// What it is about the master, and what that costs.
+    pub what: String,
+    /// What makes a copy without it.
+    pub remedy: Remedy,
+}
+
+impl fmt::Display for Advice {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} \u{2014} {}", self.what, self.remedy)
+    }
 }
 
 /// The refusal of a master for `what` it is, when no one command makes a
-/// servable copy of every such file.
-fn outside_the_matrix(what: impl fmt::Display) -> CodecError {
-    CodecError::Unsupported(format!(
-        "{what} \u{2014} {MADE_PLAIN}convert with: vips tiffsave in out.tif --tile --pyramid"
-    ))
+/// servable copy of every such file: the operator makes `input` plain first.
+fn outside_the_matrix(what: impl fmt::Display, input: &'static str) -> CodecError {
+    CodecError::Unsupported {
+        what: what.to_string(),
+        remedy: Remedy::words_then_commands(MADE_PLAIN, Commands::direct(input)),
+    }
 }
 
-/// What comes before the command where it is not enough, and nothing says
+/// What comes before the commands where they are not enough, and nothing says
 /// what is.
-const MADE_PLAIN: &str = "make it 8-bit gray or sRGB first, then ";
+const MADE_PLAIN: &str = "make it 8-bit gray or sRGB first";
+
+/// What comes before the commands where the layout alone keeps libvips from
+/// reading a TIFF.
+const STORED_PLAINLY: &str = "store it with its planes together, in 256 px tiles, first";
+
+/// The name a command reads a TIFF by.
+const TIFF_INPUT: &str = "in.tif";
 
 /// How blocks lie along one side of an image: `blocks` of them to every
 /// `pixels` pixels, the first of each at the image's edge.
@@ -545,26 +672,64 @@ impl Ladder {
 pub enum CodecError {
     /// The master is outside the supported matrix — one actionable
     /// message, never a wrong image.
-    Unsupported(String),
+    Unsupported {
+        /// What it is that is not served.
+        what: String,
+        /// What makes a copy that is.
+        remedy: Remedy,
+    },
     /// The master is malformed.
-    Corrupt(String),
+    Corrupt {
+        /// What is wrong with it.
+        what: String,
+        /// What mends it, where a command can.
+        remedy: Option<Remedy>,
+    },
     /// The master is valid but serving it would exceed a deliberate
     /// resource ceiling — a refusal, not a failure. Distinct from
     /// [`Self::Unsupported`] so the HTTP layer can answer 4xx instead of
     /// telling operators the file is broken and monitoring the server is
     /// failing.
-    LimitExceeded(String),
+    LimitExceeded {
+        /// The ceiling, and what the master would take.
+        what: String,
+        /// What makes a copy that stays under it.
+        remedy: Remedy,
+    },
     /// Pixel bookkeeping failed (internal bug).
     Raster(RasterError),
+}
+
+impl CodecError {
+    /// A malformed master that no command mends, for `what` is wrong with it.
+    #[inline]
+    #[must_use]
+    pub fn corrupt<W>(what: W) -> Self
+    where
+        W: Into<String>,
+    {
+        Self::Corrupt {
+            what: what.into(),
+            remedy: None,
+        }
+    }
 }
 
 impl fmt::Display for CodecError {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unsupported(msg) => write!(f, "unsupported master: {msg}"),
-            Self::Corrupt(msg) => write!(f, "corrupt master: {msg}"),
-            Self::LimitExceeded(msg) => write!(f, "limit exceeded: {msg}"),
+            Self::Unsupported { what, remedy } => {
+                write!(f, "unsupported master: {what} \u{2014} {remedy}")
+            }
+            Self::Corrupt { what, remedy: None } => write!(f, "corrupt master: {what}"),
+            Self::Corrupt {
+                what,
+                remedy: Some(remedy),
+            } => write!(f, "corrupt master: {what} \u{2014} {remedy}"),
+            Self::LimitExceeded { what, remedy } => {
+                write!(f, "limit exceeded: {what} \u{2014} {remedy}")
+            }
             Self::Raster(err) => write!(f, "pixel bookkeeping: {err}"),
         }
     }
@@ -590,12 +755,15 @@ impl From<tiff::TiffError> for CodecError {
     )]
     fn from(err: tiff::TiffError) -> Self {
         match err {
-            tiff::TiffError::UnsupportedError(inner) => outside_the_matrix(inner),
+            tiff::TiffError::UnsupportedError(inner) => outside_the_matrix(inner, TIFF_INPUT),
             // Old-style JPEG may have an image in neither.
             tiff::TiffError::FormatError(TiffFormatError::StripTileTagConflict) => {
-                outside_the_matrix("a TIFF whose image is not in strips alone or in tiles alone")
+                outside_the_matrix(
+                    "a TIFF whose image is not in strips alone or in tiles alone",
+                    TIFF_INPUT,
+                )
             }
-            other => Self::Corrupt(other.to_string()),
+            other => Self::corrupt(other.to_string()),
         }
     }
 }
@@ -661,9 +829,11 @@ impl<R: Read + Seek> TiffPyramid<R> {
         let limits = Limits::default();
         let mut decoder = Decoder::new(reader)?.with_limits(limits.clone());
         let base = Stored::read(&mut decoder)?;
-        let conversion = base.conversion();
-        let mut tilings = vec![tiling_of(&mut decoder, 0, &base, &conversion, &limits)?];
         let (width, height) = decoder.dimensions()?;
+        let tile =
+            (decoder.get_chunk_type() == ChunkType::Tile).then(|| decoder.chunk_dimensions());
+        let remedy = base.remedy((width, height), tile);
+        let mut tilings = vec![tiling_of(&mut decoder, 0, &base, &remedy, &limits)?];
         let mut ladder = Ladder::new(width, height);
         while decoder.more_images() {
             decoder.next_image()?;
@@ -673,15 +843,17 @@ impl<R: Read + Seek> TiffPyramid<R> {
                 .then(|| ladder.level_below(level_width, level_height))
                 .flatten()
             else {
-                let Conversion { first, commands } = conversion;
-                return Err(CodecError::Unsupported(format!(
-                    "IFD {ifd} is not marked as a reduced version of the image before it, or \
-                    is not one; a pyramid holds one image and its reductions \u{2014} \
-                    {first}convert the first image with: {commands}"
-                )));
+                return Err(CodecError::Unsupported {
+                    what: format!(
+                        "IFD {ifd} is not marked as a reduced version of the image before it, \
+                        or is not one; a pyramid holds one image and its reductions, and a copy \
+                        holds the first image alone"
+                    ),
+                    remedy,
+                });
             };
             let stored = Stored::read(&mut decoder)?;
-            tilings.push(tiling_of(&mut decoder, ifd, &stored, &conversion, &limits)?);
+            tilings.push(tiling_of(&mut decoder, ifd, &stored, &remedy, &limits)?);
             ladder.reduced.push(level);
         }
         let current_ifd = ladder.reduced.len();
@@ -714,14 +886,12 @@ impl<R: Read + Seek> TiffPyramid<R> {
             .ladder
             .level(level_ifd)
             .zip(self.tilings.get(level_ifd).copied())
-            .ok_or_else(|| CodecError::Corrupt(format!("no level with IFD {level_ifd}")))?;
+            .ok_or_else(|| CodecError::corrupt(format!("no level with IFD {level_ifd}")))?;
         let (Some(right), Some(bottom)) = (
             edge_within(x, width, level.width),
             edge_within(y, height, level.height),
         ) else {
-            return Err(CodecError::Corrupt(
-                "region outside level bounds".to_owned(),
-            ));
+            return Err(CodecError::corrupt("region outside level bounds"));
         };
         if self.current_ifd != level_ifd {
             self.decoder.seek_to_image(level_ifd)?;
@@ -763,7 +933,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
                 )?;
             }
         }
-        out.ok_or_else(|| CodecError::Corrupt("empty region decode".to_owned()))
+        out.ok_or_else(|| CodecError::corrupt("empty region decode"))
     }
 
     /// The samples of one chunk of the current level, at eight bits: rows as
@@ -810,15 +980,6 @@ impl<R: Read + Seek> TiffPyramid<R> {
     }
 }
 
-/// What makes a servable copy of a TIFF.
-struct Conversion {
-    /// What has to be done before the commands, if anything: words that lead
-    /// up to them.
-    first: &'static str,
-    /// The commands to run on `in.tif`.
-    commands: String,
-}
-
 /// What the tags of one image of a TIFF say of its samples.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Stored {
@@ -835,6 +996,10 @@ struct Stored {
     format: SampleFormat,
     /// Whether a tile holds whole pixels or one sample of each.
     planes: PlanarConfiguration,
+    /// How the tiles or strips are compressed.
+    compression: CompressionMethod,
+    /// What was done to the samples before that.
+    predictor: Predictor,
 }
 
 impl Stored {
@@ -855,8 +1020,9 @@ impl Stored {
         let color = decoder.get_tag_unsigned(Tag::PhotometricInterpretation)?;
         let planes = decoder.find_tag_unsigned(Tag::PlanarConfiguration)?;
         Ok(Self {
-            color: PhotometricInterpretation::from_u16(color)
-                .ok_or_else(|| outside_the_matrix(format_args!("a TIFF of colour {color}")))?,
+            color: PhotometricInterpretation::from_u16(color).ok_or_else(|| {
+                outside_the_matrix(format_args!("a TIFF of colour {color}"), TIFF_INPUT)
+            })?,
             samples: decoder
                 .find_tag_unsigned(Tag::SamplesPerPixel)?
                 .unwrap_or(1),
@@ -871,6 +1037,15 @@ impl Stored {
             planes: planes
                 .and_then(PlanarConfiguration::from_u16)
                 .unwrap_or(PlanarConfiguration::Chunky),
+            compression: decoder.find_tag_unsigned(Tag::Compression)?.map_or(
+                CompressionMethod::None,
+                CompressionMethod::from_u16_exhaustive,
+            ),
+            // The crate refuses a number it does not know before this is read.
+            predictor: decoder
+                .find_tag_unsigned(Tag::Predictor)?
+                .and_then(Predictor::from_u16)
+                .unwrap_or(Predictor::None),
         })
     }
 
@@ -892,87 +1067,247 @@ impl Stored {
         }
     }
 
-    /// What to run to make a servable copy: a step for each thing the
-    /// server does not take from such an image, and the pyramid.
+    /// Whether libvips reads such an image of this `size`, in tiles of the
+    /// sides `tile` where it is tiled at all.
     ///
-    /// `vips tiffsave` alone keeps colour, alpha and extra samples as they
-    /// are, so the copy would be refused again. A step for what is not
-    /// there does harm: `vips flatten` takes a colour from an image that has
-    /// no alpha.
-    fn conversion(&self) -> Conversion {
-        let is_lab = matches!(
-            self.color,
-            PhotometricInterpretation::CIELab
-                | PhotometricInterpretation::IccLab
-                | PhotometricInterpretation::ItuLab
-        );
-        let is_ranged = self.format == SampleFormat::Uint
-            && match self.bits {
-                1 | 2 | 4 => self.samples == 1,
-                8 => true,
-                16 => !matches!(
-                    self.color,
-                    PhotometricInterpretation::YCbCr | PhotometricInterpretation::RGBPalette
-                ),
-                _ => false,
-            };
-        let first = if self.planes == PlanarConfiguration::Planar {
-            // vips reads no tile that holds one plane.
-            "make it 8-bit gray or sRGB first, its planes joined (tiffcp -m 0 -p contig), then "
-        } else if is_lab || is_ranged {
-            ""
-        } else {
-            // The range of these the file does not state, or vips does not
-            // read.
-            MADE_PLAIN
+    /// The bounds are those of `libvips/foreign/tiff2vips.c` in 8.19.0. It
+    /// reads any image in strips.
+    fn is_layout_read(&self, (width, height): (u32, u32), tile: Option<(u32, u32)>) -> bool {
+        let Some((tile_width, tile_height)) = tile else {
+            return true;
         };
-        let steps = if first.is_empty() {
-            self.steps(is_lab)
-        } else {
-            Vec::new()
+        let longest = pixel_count(width.max(height), 2)
+            .next_multiple_of(256)
+            .min(8192);
+        let pixel_bits = pixel_count(self.samples.into(), self.bits.into());
+        let row_bytes = u64::from(tile_width).saturating_mul(pixel_bits).div_ceil(8);
+        self.planes != PlanarConfiguration::Planar
+            && tile_width.is_multiple_of(16)
+            && tile_height.is_multiple_of(16)
+            && u64::from(tile_width.max(tile_height)) <= longest
+            && row_bytes.saturating_mul(tile_height.into()) <= 100_000_000
+    }
+
+    /// What makes a servable copy of a TIFF whose first image is such a one,
+    /// of this `size`, in tiles of the sides `tile` where it is tiled at all.
+    fn remedy(&self, size: (u32, u32), tile: Option<(u32, u32)>) -> Remedy {
+        let Some(preparation) = self.preparation() else {
+            let plain = Commands::direct(TIFF_INPUT);
+            return Remedy::words_then_commands(MADE_PLAIN, plain);
         };
-        let mut commands = Vec::new();
-        let mut input = "in.tif".to_owned();
-        for (operation, arguments) in steps {
-            let output = format!("{operation}.v");
-            commands.push(format!("vips {operation} {input} {output} {arguments}"));
-            input = output;
-        }
-        commands.push(format!("vips tiffsave {input} out.tif --tile --pyramid"));
-        Conversion {
-            first,
-            commands: commands.join(" && "),
+        let commands = preparation.pyramid();
+        if self.is_layout_read(size, tile) {
+            Remedy::commands(commands)
+        } else {
+            Remedy::words_then_commands(STORED_PLAINLY, commands)
         }
     }
 
-    /// The vips operations that leave only gray or RGB of samples vips
-    /// reads, and the arguments of each after its input and output.
-    fn steps(&self, is_lab: bool) -> Vec<(&'static str, String)> {
-        let colours = self.colour_samples();
-        // A sample more than the colour, of which nothing is said, is read
-        // as alpha by the tiff crate and by vips.
-        let is_alpha = self.samples > colours && matches!(self.extra.first(), None | Some(1 | 2));
-        let kept = colours.saturating_add(is_alpha.into());
-        let is_recoloured = is_lab || self.color == PhotometricInterpretation::CMYK;
-        let white = if self.bits == 16 && !is_recoloured {
-            u16::MAX
-        } else {
-            255
+    /// Whether a test shows that libvips decodes such an image, compressed as
+    /// it is, where `further` samples to a pixel come after its colour.
+    const fn is_decoded_by_vips(&self, further: u16) -> bool {
+        use PhotometricInterpretation as Colour;
+        // These give back the samples they were given.
+        let is_lossless = matches!(
+            self.compression,
+            CompressionMethod::LZW
+                | CompressionMethod::Deflate
+                | CompressionMethod::OldDeflate
+                | CompressionMethod::ZSTD
+        );
+        let is_fitting = match self.predictor {
+            Predictor::None => true,
+            Predictor::Horizontal => is_lossless && matches!(self.bits, 8 | 16),
+            Predictor::FloatingPoint => is_lossless && matches!(self.format, SampleFormat::IEEEFP),
+            _ => false,
         };
-        [
-            (self.samples > kept).then(|| ("extract_band", format!("0 --n {kept}"))),
-            is_recoloured.then(|| ("colourspace", "srgb".to_owned())),
-            is_alpha.then(|| ("flatten", format!("--background {white}"))),
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
+        let is_plain = matches!(
+            self.compression,
+            CompressionMethod::None | CompressionMethod::PackBits
+        );
+        let is_fax = matches!(self.compression, CompressionMethod::Fax4)
+            && matches!(self.color, Colour::WhiteIsZero | Colour::BlackIsZero)
+            && self.bits == 1;
+        let is_jpeg = matches!(self.compression, CompressionMethod::ModernJPEG)
+            && matches!(
+                self.color,
+                Colour::WhiteIsZero
+                    | Colour::BlackIsZero
+                    | Colour::RGB
+                    | Colour::YCbCr
+                    | Colour::CMYK
+            )
+            && self.bits == 8
+            && further == 0;
+        // WebP, and JPEG 2000 under libvips's own number.
+        let is_newer = matches!(
+            self.compression,
+            CompressionMethod::WebP | CompressionMethod::Unknown(33_004)
+        ) && matches!(self.color, Colour::RGB)
+            && self.bits == 8
+            && further == 0;
+        is_fitting && (is_lossless || is_plain || is_fax || is_jpeg || is_newer)
+    }
+
+    /// What `vips` does to such an image before it is made a pyramid, or
+    /// `None` when no test shows that a copy made so has the right pixels.
+    ///
+    /// `vips tiffsave` alone keeps colour, alpha and further samples as they
+    /// are, so the copy would be refused again. A step for what is not there
+    /// does harm: `vips flatten` takes a colour from an image that has no
+    /// alpha. And a step for what is not known to be there gives a copy of
+    /// the wrong colours, and no word of it.
+    fn preparation(&self) -> Option<Preparation> {
+        use PhotometricInterpretation as Colour;
+        let colours = self.colour_samples();
+        let further = self.samples.checked_sub(colours)?;
+        let is_alpha = matches!(self.extra.first(), Some(1 | 2));
+        let kept = colours.saturating_add(is_alpha.into());
+        let is_gray = matches!(self.color, Colour::WhiteIsZero | Colour::BlackIsZero);
+        // libvips, read strictly, refuses a file that does not say what each
+        // sample past the colour is. It takes an alpha that is not the first of
+        // them for another thing.
+        let is_stated = self.extra.len() == usize::from(further)
+            && self
+                .extra
+                .iter()
+                .skip(is_alpha.into())
+                .all(|sample| *sample == 0);
+        // It divides a colour that is multiplied by its alpha as it loads it,
+        // and these come out white.
+        let is_whitened = self.extra.first() == Some(&1)
+            && matches!(self.color, Colour::WhiteIsZero | Colour::CIELab);
+        if !is_stated || is_whitened || !self.is_decoded_by_vips(further) {
+            return None;
+        }
+        let source = Preparation::default();
+        match (self.color, self.format, self.bits) {
+            // libvips takes any other luma and chroma for RGB.
+            (Colour::YCbCr, SampleFormat::Uint, 8)
+                if self.compression == CompressionMethod::ModernJPEG =>
+            {
+                Some(source)
+            }
+            (_, SampleFormat::Uint, 1 | 2 | 4) if is_gray && further == 0 => Some(source),
+            (Colour::RGBPalette, SampleFormat::Uint, 1 | 2 | 4 | 8) if further == 0 => Some(source),
+            (_, SampleFormat::Uint, 8 | 16) if is_gray || self.color == Colour::RGB => {
+                let white = if self.bits == 16 { u16::MAX } else { 255 };
+                Some(source.keeping(kept, self.samples).onto(is_alpha, white))
+            }
+            // `vips colourspace` leaves a 16-bit alpha past the range of the
+            // 8-bit colours it makes.
+            (Colour::CMYK, SampleFormat::Uint, 8 | 16) if self.bits == 8 || !is_alpha => {
+                let inked = source.keeping(kept, self.samples);
+                Some(inked.into_srgb().onto(is_alpha, 255))
+            }
+            (Colour::CIELab, SampleFormat::Uint | SampleFormat::Int, 8 | 16)
+            | (Colour::CIELab, SampleFormat::IEEEFP, 32)
+                if !is_alpha =>
+            {
+                Some(source.keeping(kept, self.samples).into_srgb())
+            }
+            (Colour::CIELab, SampleFormat::Uint, 8) if further == 1 => {
+                Some(Preparation::of_lab_with_alpha())
+            }
+            // Lightness is stored from 0 to 255 for 0 to 100, and the zero of
+            // the other two at 128.
+            (Colour::IccLab, SampleFormat::Uint, 8) if further == 0 => Some(
+                source
+                    .then("linear", "lab.v", "\"0.392156862745 1 1\" \"0 -128 -128\"")
+                    .then("copy", "labelled.v", "--interpretation lab")
+                    .into_srgb(),
+            ),
+            _ => None,
+        }
+    }
+}
+
+/// What `vips` does to a TIFF before it is made a pyramid.
+struct Preparation {
+    /// The commands, the first of which reads the TIFF.
+    steps: Vec<String>,
+    /// What reads the file the last of them writes, or the TIFF where there
+    /// is none.
+    prepared: String,
+}
+
+impl Default for Preparation {
+    /// Nothing.
+    fn default() -> Self {
+        Self {
+            steps: Vec::new(),
+            prepared: strictly(TIFF_INPUT),
+        }
+    }
+}
+
+impl Preparation {
+    /// After these steps, a `vips` operation from what the last one writes to
+    /// `output`, with the `arguments` that follow the two.
+    fn then(self, operation: &str, output: &str, arguments: &str) -> Self {
+        let Self {
+            mut steps,
+            prepared,
+        } = self;
+        steps.push(format!("vips {operation} {prepared} {output} {arguments}"));
+        Self {
+            steps,
+            prepared: output.to_owned(),
+        }
+    }
+
+    /// The first `kept` of a pixel's `samples`, which are its colour and its
+    /// alpha.
+    fn keeping(self, kept: u16, samples: u16) -> Self {
+        if samples > kept {
+            self.then("extract_band", "extract_band.v", &format!("0 --n {kept}"))
+        } else {
+            self
+        }
+    }
+
+    /// The colours as sRGB, at 8 bits.
+    fn into_srgb(self) -> Self {
+        self.then("colourspace", "colourspace.v", "srgb")
+    }
+
+    /// The picture over `white`, where it has alpha.
+    fn onto(self, is_alpha: bool, white: u16) -> Self {
+        if is_alpha {
+            self.then("flatten", "flatten.v", &format!("--background {white}"))
+        } else {
+            self
+        }
+    }
+
+    /// The steps for 8-bit `CIELab` with alpha. libvips makes 16-bit signed
+    /// samples of all four, which the alpha does not fit, so the alpha is read
+    /// back as it was stored and joined to the converted colour.
+    fn of_lab_with_alpha() -> Self {
+        let source = strictly(TIFF_INPUT);
+        let steps = vec![
+            format!("vips extract_band {source} lab.v 0 --n 3"),
+            "vips colourspace lab.v rgb.v srgb".to_owned(),
+            format!("vips extract_band {source} alpha.v 3"),
+            "vips copy alpha.v alpha16.v --format ushort".to_owned(),
+            "vips msb alpha16.v alpha8.v".to_owned(),
+            "vips bandjoin \"rgb.v alpha8.v\" rgba.v".to_owned(),
+        ];
+        Self {
+            steps,
+            prepared: "rgba.v".to_owned(),
+        }
+        .onto(true, 255)
+    }
+
+    /// These steps, and the pyramid.
+    fn pyramid(self) -> Commands {
+        Commands::pyramid(TIFF_INPUT, self.steps, &self.prepared)
     }
 }
 
 /// How the image the decoder points at, IFD number `ifd`, is to be decoded.
-/// `conversion` is what a refusal says to run: the first image's, which is
-/// the one vips reads.
+/// `remedy` is a refusal's: the first image's, which is the one vips reads.
 ///
 /// # Errors
 ///
@@ -983,17 +1318,15 @@ fn tiling_of<R>(
     decoder: &mut Decoder<R>,
     ifd: usize,
     stored: &Stored,
-    conversion: &Conversion,
+    remedy: &Remedy,
     limits: &Limits,
 ) -> Result<Tiling, CodecError>
 where
     R: Read + Seek,
 {
-    let refused = |what: fmt::Arguments<'_>| {
-        let Conversion { first, commands } = conversion;
-        CodecError::Unsupported(format!(
-            "IFD {ifd} {what} \u{2014} {first}convert with: {commands}"
-        ))
+    let refused = |what: fmt::Arguments<'_>| CodecError::Unsupported {
+        what: format!("IFD {ifd} {what}"),
+        remedy: remedy.clone(),
     };
     let tile = tile_sides(decoder.chunk_dimensions())?;
     let samples = match (stored.format, decoder.colortype().ok(), stored.planes) {
@@ -1018,16 +1351,13 @@ where
             )));
         }
     };
+    let compression = stored.compression;
     // Whether the crate can lay these samples out at all: it cannot where
     // chroma is subsampled outside a JPEG.
     decoder.image_chunk_buffer_layout(0)?;
     if decoder.get_chunk_type() != ChunkType::Tile {
         return Err(refused(format_args!("is not tiled")));
     }
-    let compression = decoder.find_tag_unsigned(Tag::Compression)?.map_or(
-        CompressionMethod::None,
-        CompressionMethod::from_u16_exhaustive,
-    );
     if !is_read(compression) {
         return Err(refused(format_args!(
             "is compressed with {compression:?}, which is not read"
@@ -1044,23 +1374,10 @@ where
         samples,
         row_bytes: layout.run_len(tile.0.get()).saturating_mul(sample_bytes),
     };
-    if let Some(fault) = fault_of_the_decoder(decoder, stored, compression, tiling, limits)? {
-        let Conversion { first, commands } = conversion;
-        let Fault { what, before } = fault;
-        return Err(CodecError::Unsupported(format!(
-            "IFD {ifd} {what} \u{2014} {before}{first}convert with: {commands}"
-        )));
+    if let Some(fault) = fault_of_the_decoder(decoder, stored, tiling, limits) {
+        return Err(refused(format_args!("{fault}")));
     }
     Ok(tiling)
-}
-
-/// Something an image has that the tiff crate cannot be relied on to read.
-struct Fault {
-    /// What it is.
-    what: String,
-    /// What has to be done to the file before anything else, if vips does
-    /// not read it either: words that lead up to the rest.
-    before: &'static str,
 }
 
 /// What the image has that tiff 0.11.3 cannot be relied on to read, though
@@ -1068,24 +1385,15 @@ struct Fault {
 ///
 /// Every such condition is here, and each goes when a release of the crate
 /// reads such a tile right.
-///
-/// # Errors
-///
-/// [`CodecError::Corrupt`] when a tag is malformed.
 fn fault_of_the_decoder<R>(
-    decoder: &mut Decoder<R>,
+    decoder: &Decoder<R>,
     stored: &Stored,
-    compression: CompressionMethod,
     tiling: Tiling,
     limits: &Limits,
-) -> Result<Option<Fault>, CodecError>
+) -> Option<String>
 where
     R: Read + Seek,
 {
-    let predictor = decoder
-        .find_tag_unsigned(Tag::Predictor)?
-        .and_then(Predictor::from_u16)
-        .unwrap_or(Predictor::None);
     // The decoder drops an extra sample as it reads a chunky tile
     // (`decoder/image.rs`, the last branch of `expand_chunk`).
     if stored.planes == PlanarConfiguration::Chunky && stored.samples > stored.colour_samples() {
@@ -1095,20 +1403,14 @@ where
         );
         // It does so before it undoes the predictor, and then undoes it with
         // the stride of all the samples: the pixels come out wrong.
-        if predictor != Predictor::None {
-            return Ok(Some(Fault {
-                what: format!("{has}, stored with a predictor, which is not read"),
-                before: "",
-            }));
+        if stored.predictor != Predictor::None {
+            return Some(format!("{has}, stored with a predictor, which is not read"));
         }
         // It does so a row at a time, whatever width is asked for, and LZW
         // read so takes some sound tiles for cut short (image-rs/image-tiff
         // issue 395).
-        if compression == CompressionMethod::LZW {
-            return Ok(Some(Fault {
-                what: format!("{has}, compressed with LZW, which is not read"),
-                before: "",
-            }));
+        if stored.compression == CompressionMethod::LZW {
+            return Some(format!("{has}, compressed with LZW, which is not read"));
         }
     }
     // It refuses to decode a chunk past its limit. The rows are its own
@@ -1124,17 +1426,12 @@ where
         .saturating_mul(tiling.row_bytes);
     let limit = limits.decoding_buffer_size;
     if bytes > limit {
-        return Ok(Some(Fault {
-            what: format!(
-                "has tiles of {}\u{d7}{} pixels, {bytes} bytes to decode, past the limit of \
-                {limit}",
-                tiling.tile.0, tiling.tile.1
-            ),
-            // vips 8.19.0 reads no tile near so large.
-            before: "cut its tiles smaller (tiffcp -m 0 -t -w 256 -l 256), then ",
-        }));
+        return Some(format!(
+            "has tiles of {}\u{d7}{} pixels, {bytes} bytes to decode, past the limit of {limit}",
+            tiling.tile.0, tiling.tile.1
+        ));
     }
-    Ok(None)
+    None
 }
 
 /// Whether the tiff crate decompresses 8-bit and 16-bit samples stored so,
@@ -1159,7 +1456,7 @@ const fn is_read(compression: CompressionMethod) -> bool {
 fn tile_sides((width, height): (u32, u32)) -> Result<(NonZeroU32, NonZeroU32), CodecError> {
     NonZeroU32::new(width)
         .zip(NonZeroU32::new(height))
-        .ok_or_else(|| CodecError::Corrupt("level has empty tiles".to_owned()))
+        .ok_or_else(|| CodecError::corrupt("level has empty tiles"))
 }
 
 /// Whether the file marks the image the decoder points at as a
@@ -1227,8 +1524,8 @@ fn eight_bit(chunk: DecodingResult) -> Result<Vec<u8>, CodecError> {
         return Ok(samples.into_iter().map(high).collect());
     }
     let DecodingResult::U8(samples) = chunk else {
-        return Err(CodecError::Corrupt(
-            "a tile is not of the depth its image was opened with".to_owned(),
+        return Err(CodecError::corrupt(
+            "a tile is not of the depth its image was opened with",
         ));
     };
     Ok(samples)
@@ -1252,8 +1549,8 @@ impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
     /// region decoding cheap, so there is nothing to warn an operator
     /// about.
     #[inline]
-    fn advisories(&self) -> Vec<String> {
-        // mutants:equivalent replace <impl Master for TiffPyramid<R>>::advisories -> Vec<String> with vec![]: another spelling of the same empty list
+    fn advisories(&self) -> Vec<Advice> {
+        // mutants:equivalent replace <impl Master for TiffPyramid<R>>::advisories -> Vec<Advice> with vec![]: another spelling of the same empty list
         Vec::new()
     }
 

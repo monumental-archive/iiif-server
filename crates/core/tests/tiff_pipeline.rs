@@ -264,8 +264,8 @@ fn a_second_image_that_shrinks_one_side_only_is_not_a_level() {
             Err(
                 "unsupported master: IFD 1 is not marked as a reduced version of the \
                 image before it, or is not one; a pyramid holds one image and its \
-                reductions \u{2014} convert the first image with: vips tiffsave in.tif \
-                out.tif --tile --pyramid"
+                reductions, and a copy holds the first image alone \u{2014} convert with: \
+                vips tiffsave \"in.tif[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
                     .to_owned()
             ),
             "second image {second:?}"
@@ -308,5 +308,5 @@ fn a_pyramid_states_its_oblong_tiles_and_warns_of_nothing() {
         .map(|tiles| (tiles.width, tiles.height))
         .collect();
     assert_eq!(tiles, [(16, Some(32))]);
-    assert_eq!(tiff.advisories(), Vec::<String>::new());
+    assert_eq!(tiff.advisories(), []);
 }

@@ -413,7 +413,7 @@ impl Resolved {
         match self {
             Self::Local(file) => open_master(
                 file.into_std_file()
-                    .map_err(|err| CodecError::Corrupt(format!("source handle: {err}")))?,
+                    .map_err(|err| CodecError::corrupt(format!("source handle: {err}")))?,
             ),
             Self::Object(bytes, _) => open_master(Cursor::new(bytes)),
         }
@@ -891,21 +891,17 @@ fn codec_error(err: &CodecError) -> Response<Full<Bytes>> {
         // An operator-side master problem: the identifier exists but is
         // outside the supported matrix. 500-class (the client did nothing
         // wrong), message actionable.
-        CodecError::Unsupported(msg) => error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("unsupported master: {msg}"),
-        ),
-        CodecError::Corrupt(msg) => error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("corrupt master: {msg}"),
-        ),
+        CodecError::Unsupported { what: _, remedy: _ }
+        | CodecError::Corrupt { what: _, remedy: _ } => {
+            error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())
+        }
         // A deliberate resource-ceiling refusal: the master is fine and
         // the server is healthy, so a 500 would misdirect both operators
         // and monitoring. 403 is the Image API's status for a refused
         // operation (also the incumbent's answer for its max_pixels
         // ceiling); the message carries the conversion advice.
-        CodecError::LimitExceeded(msg) => {
-            error(StatusCode::FORBIDDEN, &format!("limit exceeded: {msg}"))
+        CodecError::LimitExceeded { what: _, remedy: _ } => {
+            error(StatusCode::FORBIDDEN, &err.to_string())
         }
         // Raster failures and any future variant are both "the pipeline
         // could not produce an image", which is a 500 either way.

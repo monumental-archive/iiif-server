@@ -4,12 +4,96 @@
 //! The ladder every codec states its levels in, and what the codecs do
 //! with a master no fixture is.
 
-use std::io::Cursor;
+use core::{
+    num::NonZeroUsize,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+use std::{fs, io::Cursor, process::Command, thread};
+
+use tempfile::TempDir;
+use tiff::{
+    TiffResult,
+    encoder::{
+        TiffEncoder,
+        compression::{CompressionAlgorithm as _, Deflate, Lzw, Packbits},
+    },
+};
 
 use super::*;
 
+#[path = "../../tests/support/tiled_tiff.rs"]
+mod tiled_tiff;
+
+use tiled_tiff::{TiledImage, tiled_tiff};
+
 /// The committed pyramidal TIFF: 1024×768 in 256 px tiles.
 const PYRAMID: &[u8] = include_bytes!("../../../../tests/fixtures/rgb_pyramid.tif");
+
+/// The file `output` once a shell has run `commands` in a directory that
+/// holds `file` under the name `input`.
+///
+/// # Errors
+///
+/// A command fails: which one, how it ends and what it says. Or there is no
+/// scratch directory, no shell or no such output.
+fn run((input, file): (&str, &[u8]), commands: &[String], output: &str) -> Result<Vec<u8>, String> {
+    let scratch = TempDir::new().map_err(|err| err.to_string())?;
+    fs::write(scratch.path().join(input), file).map_err(|err| err.to_string())?;
+    for command in commands {
+        let ran = Command::new("sh")
+            .args(["-c", command])
+            .current_dir(scratch.path())
+            .output()
+            .map_err(|err| format!("sh: {err}"))?;
+        if !ran.status.success() {
+            let said = String::from_utf8_lossy(&ran.stderr);
+            return Err(format!("{command}: {}, {said}", ran.status));
+        }
+    }
+    fs::read(scratch.path().join(output)).map_err(|err| format!("{output}: {err}"))
+}
+
+/// The copy that the commands of `remedy` make of `master`, run as they are
+/// printed, whatever words come before them.
+pub(super) fn copied(master: &[u8], remedy: &Remedy) -> Vec<u8> {
+    let commands = remedy.commands.as_ref().expect("the remedy has commands");
+    let file = (commands.input, master);
+    run(file, &commands.in_order, commands.output).expect("each command succeeds")
+}
+
+/// The copy that `remedy` makes of `master`, opened. It leaves nothing to
+/// the operator, and the copy needs no remedy of its own.
+pub(super) fn remedied(master: &[u8], remedy: &Remedy) -> Box<dyn Master> {
+    assert_eq!(remedy.first, None, "the commands are enough");
+    let copy = open_master(Cursor::new(copied(master, remedy))).expect("the copy opens");
+    assert_eq!(copy.advisories(), []);
+    copy
+}
+
+/// The remedy a refusal names.
+pub(super) fn remedy_of(refusal: CodecError) -> Remedy {
+    match refusal {
+        CodecError::Unsupported { what: _, remedy }
+        | CodecError::LimitExceeded { what: _, remedy } => Some(remedy),
+        CodecError::Corrupt { what: _, remedy } => remedy,
+        CodecError::Raster(_) => None,
+    }
+    .expect("the refusal names a remedy")
+}
+
+/// Every pixel of a master, at its full size.
+pub(super) fn whole(master: &mut dyn Master) -> Raster {
+    let (width, height) = master.dimensions();
+    let all = CropRect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    master
+        .decode_crop(all, (width, height))
+        .expect("the master decodes")
+}
 
 /// A side or a factor, which no caller here gives as zero.
 fn nonzero(value: u32) -> NonZeroU32 {
@@ -394,18 +478,76 @@ fn edge_within_refuses_empty_and_outside_runs() {
 #[test]
 fn the_whole_decode_ceiling_admits_its_own_size() {
     let ceiling = u32::try_from(MAX_RESIDENT_PIXELS).expect("the ceiling fits one side");
+    let guarded =
+        |height| guard_resident_pixels(1, height, "in.png").map_err(|err| err.to_string());
+    assert_eq!(guarded(ceiling), Ok(()));
     assert_eq!(
-        guard_resident_pixels(1, ceiling).map_err(|err| err.to_string()),
-        Ok(())
-    );
-    assert_eq!(
-        guard_resident_pixels(1, ceiling.saturating_add(1)).map_err(|err| err.to_string()),
+        guarded(ceiling.saturating_add(1)),
         Err(
-            "limit exceeded: 1\u{d7}268435457 exceeds the whole-decode ceiling of \
-            268435456 pixels; masters this large must be pyramidal: vips \
-            tiffsave in out.tif --tile --pyramid --compression jpeg"
+            "limit exceeded: 1\u{d7}268435457 exceeds the whole-decode ceiling of 268435456 \
+            pixels; masters this large must be pyramidal \u{2014} convert with: vips tiffsave \
+            \"in.png[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
                 .to_owned()
         )
+    );
+}
+
+#[test]
+fn a_remedy_prints_its_words_its_commands_or_both() {
+    let commands = || {
+        let steps = ["b in.a c", "d c e"].map(str::to_owned);
+        Commands::new("in.a", steps.to_vec(), "f e out.g".to_owned(), "out.g")
+    };
+    for (remedy, printed) in [
+        (Remedy::words("look at it"), "look at it"),
+        (
+            Remedy::commands(commands()),
+            "convert with: b in.a c && d c e && f e out.g",
+        ),
+        (
+            Remedy::words_then_commands("look at it", commands()),
+            "look at it, then convert with: b in.a c && d c e && f e out.g",
+        ),
+    ] {
+        assert_eq!(remedy.to_string(), printed);
+        let what = || "it is odd".to_owned();
+        let advice = Advice {
+            what: what(),
+            remedy: remedy.clone(),
+        };
+        assert_eq!(advice.to_string(), format!("it is odd \u{2014} {printed}"));
+        for (err, kind) in [
+            (
+                CodecError::Unsupported {
+                    what: what(),
+                    remedy: remedy.clone(),
+                },
+                "unsupported master",
+            ),
+            (
+                CodecError::Corrupt {
+                    what: what(),
+                    remedy: Some(remedy.clone()),
+                },
+                "corrupt master",
+            ),
+            (
+                CodecError::LimitExceeded {
+                    what: what(),
+                    remedy,
+                },
+                "limit exceeded",
+            ),
+        ] {
+            assert_eq!(
+                err.to_string(),
+                format!("{kind}: it is odd \u{2014} {printed}")
+            );
+        }
+    }
+    assert_eq!(
+        CodecError::corrupt("it is odd").to_string(),
+        "corrupt master: it is odd"
     );
 }
 
@@ -458,135 +600,963 @@ fn a_file_shorter_than_any_signature_is_unrecognized() {
             Err(
                 "unsupported master: unrecognized master format (supported: \
                 pyramidal TIFF, JP2/HTJ2K, JPEG, PNG) \u{2014} make it 8-bit gray or sRGB \
-                first, then convert with: vips tiffsave in out.tif --tile --pyramid"
+                first, then convert with: vips tiffsave \"in[fail_on=warning]\" out.tif --tile --pyramid \
+                --compression deflate"
                     .to_owned()
             )
         );
     }
 }
 
-/// The words and the commands for a chunky image of unsigned samples.
-fn conversion(
+/// A TIFF of one image in one strip.
+#[derive(Clone)]
+struct Strip {
+    /// What the samples of a pixel mean.
     color: PhotometricInterpretation,
-    (samples, bits): (u16, u16),
-    extra: &[u16],
-) -> (&'static str, String) {
-    let Conversion { first, commands } = Stored {
-        color,
-        samples,
-        extra: extra.to_vec(),
-        bits,
-        format: SampleFormat::Uint,
-        planes: PlanarConfiguration::Chunky,
-    }
-    .conversion();
-    (first, commands)
+    /// Bits to a sample.
+    bits: u16,
+    /// What kind of number a sample is.
+    format: SampleFormat,
+    /// Samples to a pixel.
+    samples: u16,
+    /// What each sample after the colour is.
+    extra: Vec<u16>,
+    /// How the file says the strip is compressed.
+    compression: CompressionMethod,
+    /// What the file says was done to the samples before that.
+    predictor: Predictor,
+    /// Width and height in pixels.
+    size: (u16, u16),
+    /// The strip, as it is written.
+    data: Vec<u8>,
 }
 
-#[test]
-fn a_conversion_has_a_step_for_each_reason_and_no_other() {
-    use PhotometricInterpretation::{BlackIsZero, CMYK, IccLab, ItuLab, RGB, RGBPalette};
-    let onto_white = "vips flatten in.tif flatten.v --background";
-    for (color, stored, extra, steps, last) in [
-        (BlackIsZero, (1, 2), &[][..], String::new(), "in.tif"),
-        (RGBPalette, (1, 4), &[], String::new(), "in.tif"),
-        // White is the largest value of the depth.
-        (
-            RGB,
-            (4, 8),
-            &[1],
-            format!("{onto_white} 255 && "),
-            "flatten.v",
-        ),
-        (
-            RGB,
-            (4, 16),
-            &[2],
-            format!("{onto_white} 65535 && "),
-            "flatten.v",
-        ),
+/// The kinds of a sample after the colour (`ExtraSamples`; TIFF 6.0, page
+/// 31): one of no meaning, an alpha the colour is multiplied by, and one that
+/// it is not.
+const FURTHER: u16 = 0;
+/// See [`FURTHER`].
+const MULTIPLIED: u16 = 1;
+/// See [`FURTHER`].
+const ALPHA: u16 = 2;
+
+impl Strip {
+    /// An uncompressed image of 48×32 pixels that are all the same, in
+    /// unsigned samples of 8 or of 16 `bits`.
+    fn of(color: PhotometricInterpretation, bits: u16, pixel: &[u16], extra: &[u16]) -> Self {
+        let bytes: Vec<u8> = pixel
+            .iter()
+            .map(|sample| sample.to_le_bytes())
+            .flat_map(|[low, high]| iter::once(low).chain((bits == 16).then_some(high)))
+            .collect();
+        Self {
+            color,
+            bits,
+            format: SampleFormat::Uint,
+            samples: pixel.len().try_into().expect("a few samples"),
+            extra: extra.to_vec(),
+            compression: CompressionMethod::None,
+            predictor: Predictor::None,
+            size: (48, 32),
+            data: bytes.repeat(48 * 32),
+        }
+    }
+
+    /// The TIFF file.
+    fn file(&self) -> Vec<u8> {
+        let mut file = Cursor::new(Vec::new());
+        self.write(&mut file).expect("the TIFF encodes");
+        file.into_inner()
+    }
+
+    /// # Errors
+    ///
+    /// The encoder refuses a value it is given.
+    fn write(&self, file: &mut Cursor<Vec<u8>>) -> TiffResult<()> {
+        let mut encoder = TiffEncoder::new(file)?;
+        let mut directory = encoder.image_directory()?;
+        let offset = u32::try_from(directory.write_data(self.data.as_slice())?)?;
+        let per_sample = |value| vec![value; self.samples.into()];
+        for (tag, values) in [
+            (Tag::ImageWidth, vec![self.size.0]),
+            (Tag::ImageLength, vec![self.size.1]),
+            (Tag::RowsPerStrip, vec![self.size.1]),
+            (Tag::BitsPerSample, per_sample(self.bits)),
+            (Tag::SampleFormat, per_sample(self.format.to_u16())),
+            (Tag::Compression, vec![self.compression.to_u16()]),
+            (Tag::Predictor, vec![self.predictor.to_u16()]),
+            (Tag::PhotometricInterpretation, vec![self.color.to_u16()]),
+            (Tag::SamplesPerPixel, vec![self.samples]),
+            (Tag::ExtraSamples, self.extra.clone()),
+            (Tag::ColorMap, self.palette()),
+            // Read for YCbCr alone: what `encode` gives a JPEG, two by two,
+            // and chroma at full resolution.
+            (
+                Tag::ChromaSubsampling,
+                vec![
+                    if self.compression == CompressionMethod::None {
+                        1
+                    } else {
+                        2
+                    };
+                    2
+                ],
+            ),
+        ] {
+            if !values.is_empty() {
+                directory.write_tag(tag, values.as_slice())?;
+            }
+        }
+        directory.write_tag(Tag::StripOffsets, offset)?;
+        directory.write_tag(Tag::StripByteCounts, u32::try_from(self.data.len())?)?;
+        directory.finish()
+    }
+
+    /// The same image, its samples predicted as `predictor` says and then
+    /// compressed.
+    fn compressed(&self, compression: CompressionMethod, predictor: Predictor) -> Self {
+        let row = self.data.len().checked_div(32).expect("there are 32 rows");
+        let bytes: Vec<u8> = self
+            .data
+            .chunks(row)
+            .flat_map(|bytes| match (predictor, self.bits) {
+                (Predictor::Horizontal, 16) => {
+                    let (pairs, _) = bytes.as_chunks();
+                    let samples: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
+                    let steps = self.steps(&samples, u16::wrapping_sub);
+                    steps.into_iter().flat_map(u16::to_le_bytes).collect()
+                }
+                (Predictor::Horizontal, _) => self.steps(bytes, u8::wrapping_sub),
+                (Predictor::FloatingPoint, _) => {
+                    // The highest byte of every sample, then the next of each.
+                    let (samples, _) = bytes.as_chunks::<4>();
+                    let apart: Vec<_> = [3, 2, 1, 0]
+                        .into_iter()
+                        .flat_map(|place| {
+                            samples.iter().filter_map(move |sample| sample.get(place))
+                        })
+                        .copied()
+                        .collect();
+                    self.steps(&apart, u8::wrapping_sub)
+                }
+                _ => bytes.to_vec(),
+            })
+            .collect();
+        Self {
+            compression,
+            predictor,
+            data: packed(&bytes, row, compression),
+            ..self.clone()
+        }
+    }
+
+    /// Each value of a row less the one a whole pixel before it, the first
+    /// pixel's as they are.
+    fn steps<T>(&self, row: &[T], less: fn(T, T) -> T) -> Vec<T>
+    where
+        T: Copy + Default,
+    {
+        let before = iter::repeat_n(T::default(), self.samples.into()).chain(row.iter().copied());
+        row.iter()
+            .zip(before)
+            .map(|(value, earlier)| less(*value, earlier))
+            .collect()
+    }
+
+    /// The palette of an image that has one. The red of a colour is its
+    /// number, its green all the bits the number lacks, and its blue the bits
+    /// of the number in reverse.
+    fn palette(&self) -> Vec<u16> {
+        if self.color != PhotometricInterpretation::RGBPalette {
+            return Vec::new();
+        }
+        let columns: [fn(u8) -> u8; 3] = [|red| red, |lacking| !lacking, u8::reverse_bits];
+        let colours = 2_usize.saturating_pow(self.bits.into());
+        columns
+            .into_iter()
+            .flat_map(|column| (0..=u8::MAX).cycle().take(colours).map(column))
+            .map(wide)
+            .collect()
+    }
+}
+
+/// An 8-bit sample at 16 bits.
+fn wide(sample: u8) -> u16 {
+    u16::from_le_bytes([sample, sample])
+}
+
+/// The refusal a TIFF is met with.
+fn refused(file: &[u8]) -> CodecError {
+    open_master(Cursor::new(file.to_vec()))
+        .map(|master| master.dimensions())
+        .expect_err("the master is refused")
+}
+
+/// Every pixel of the copy that the commands of a TIFF's refusal make.
+fn copy_of(file: &[u8]) -> Raster {
+    whole(remedied(file, &remedy_of(refused(file))).as_mut())
+}
+
+/// The most that one of `samples` is from the one of `others` in its place.
+fn furthest(samples: &[u8], others: &[u8]) -> u8 {
+    assert_eq!(samples.len(), others.len());
+    let differences = samples.iter().zip(others);
+    differences
+        .map(|(sample, other)| sample.abs_diff(*other))
+        .max()
+        .expect("there are samples")
+}
+
+/// A kind of TIFF, as an image of it, the colour of every pixel of the copy
+/// its refusal's commands make, and how far from it rounding may move one
+/// that is laid over white.
+type Kind = (Strip, Vec<u8>, u8);
+
+/// A [`Kind`] whose image is [`Strip::of`] a colour, a pixel and the kinds of
+/// its further samples.
+type Row = (
+    PhotometricInterpretation,
+    &'static [u16],
+    &'static [u16],
+    &'static [u8],
+    u8,
+);
+
+/// The kind of a `row` in samples of so many `bits`.
+fn kind(bits: u16, (color, pixel, extra, seen, rounding): Row) -> Kind {
+    let strip = Strip::of(color, bits, pixel, extra);
+    (strip, seen.to_vec(), rounding)
+}
+
+/// Gray and RGB, whose samples no step changes but to lay them over white: a
+/// sample `s` of alpha `a` is then 255 - (255 - s) × a / 255.
+fn gray_and_rgb() -> Vec<Kind> {
+    use PhotometricInterpretation::{BlackIsZero, RGB, WhiteIsZero};
+    let rows: [Row; 17] = [
+        (BlackIsZero, &[200], &[], &[200], 0),
+        (BlackIsZero, &[200, 128], &[ALPHA], &[227], 1),
+        (BlackIsZero, &[100, 128], &[MULTIPLIED], &[227], 1),
         (
             BlackIsZero,
-            (2, 8),
-            &[],
-            format!("{onto_white} 255 && "),
-            "flatten.v",
+            &[100, 128, 9],
+            &[MULTIPLIED, FURTHER],
+            &[227],
+            1,
         ),
-        // An alpha and a sample past it.
+        (BlackIsZero, &[200, 9], &[FURTHER], &[200], 0),
+        (BlackIsZero, &[200, 128, 9], &[ALPHA, FURTHER], &[227], 1),
+        (WhiteIsZero, &[200], &[], &[55], 0),
+        (WhiteIsZero, &[200, 128], &[ALPHA], &[155], 1),
+        (WhiteIsZero, &[200, 9], &[FURTHER], &[55], 0),
+        (WhiteIsZero, &[200, 128, 9], &[ALPHA, FURTHER], &[155], 1),
+        (RGB, &[200, 100, 50], &[], &[200, 100, 50], 0),
+        (RGB, &[200, 100, 50, 128], &[ALPHA], &[227, 177, 152], 1),
+        (RGB, &[100, 50, 25, 128], &[MULTIPLIED], &[227, 177, 152], 1),
+        (RGB, &[200, 100, 50, 9], &[FURTHER], &[200, 100, 50], 0),
         (
             RGB,
-            (5, 8),
-            &[2, 0],
-            "vips extract_band in.tif extract_band.v 0 --n 4 && vips flatten extract_band.v \
-            flatten.v --background 255 && "
-                .to_owned(),
-            "flatten.v",
+            &[200, 100, 50, 128, 9],
+            &[ALPHA, FURTHER],
+            &[227, 177, 152],
+            1,
         ),
-        // Another colour, and an alpha: sRGB is 8-bit.
+        (
+            RGB,
+            &[100, 50, 25, 128, 9],
+            &[MULTIPLIED, FURTHER],
+            &[227, 177, 152],
+            1,
+        ),
+        (
+            RGB,
+            &[200, 100, 50, 9, 9],
+            &[FURTHER, FURTHER],
+            &[200, 100, 50],
+            0,
+        ),
+    ];
+    let at_16_bits = rows.map(|(color, pixel, extra, seen, rounding)| {
+        let deep: Vec<_> = pixel
+            .iter()
+            .map(|sample| wide(sample.to_le_bytes()[0]))
+            .collect();
+        (Strip::of(color, 16, &deep, extra), seen.to_vec(), rounding)
+    });
+    rows.map(|row| kind(8, row))
+        .into_iter()
+        .chain(at_16_bits)
+        .collect()
+}
+
+/// Images of fewer bits, and those of a palette, each of one byte repeated.
+fn of_few_bits() -> Vec<Kind> {
+    use PhotometricInterpretation::{BlackIsZero, RGBPalette, WhiteIsZero};
+    let rows = [
+        (BlackIsZero, 1, 0b1111_1111, 192, &[255][..]),
+        (WhiteIsZero, 1, 0b1111_1111, 192, &[0]),
+        (BlackIsZero, 2, 0b1010_1010, 384, &[170]),
+        (WhiteIsZero, 2, 0b1010_1010, 384, &[85]),
+        (BlackIsZero, 4, 0b0010_0010, 768, &[34]),
+        (WhiteIsZero, 4, 0b0010_0010, 768, &[221]),
+        (RGBPalette, 1, 0b1111_1111, 192, &[1, 254, 128]),
+        (RGBPalette, 2, 0b1010_1010, 384, &[2, 253, 64]),
+        (RGBPalette, 4, 0b0010_0010, 768, &[2, 253, 64]),
+        (RGBPalette, 8, 0b0000_0010, 1536, &[2, 253, 64]),
+    ];
+    rows.map(|(color, bits, byte, length, seen)| {
+        let strip = Strip {
+            data: vec![byte; length],
+            ..Strip::of(color, bits, &[0], &[])
+        };
+        (strip, seen.to_vec(), 0)
+    })
+    .into()
+}
+
+/// CMYK. What `vips colourspace` makes of it, and of the Lab kinds, is that of
+/// libvips 8.19.0: a version that makes another colour fails here until this
+/// one is recorded again.
+fn of_ink() -> Vec<Kind> {
+    use PhotometricInterpretation::CMYK;
+    let at_8_bits: [Row; 6] = [
+        (CMYK, &[10, 60, 110, 20], &[], &[224, 176, 136], 0),
+        (CMYK, &[10, 60, 110, 20, 9], &[FURTHER], &[224, 176, 136], 0),
+        (CMYK, &[10, 60, 110, 20, 128], &[ALPHA], &[239, 215, 195], 1),
         (
             CMYK,
-            (5, 16),
-            &[1],
-            "vips colourspace in.tif colourspace.v srgb && vips flatten colourspace.v \
-            flatten.v --background 255 && "
-                .to_owned(),
-            "flatten.v",
+            &[5, 30, 55, 10, 128],
+            &[MULTIPLIED],
+            &[239, 215, 195],
+            1,
         ),
         (
             CMYK,
-            (5, 8),
-            &[0],
-            "vips extract_band in.tif extract_band.v 0 --n 4 && vips colourspace \
-            extract_band.v colourspace.v srgb && "
-                .to_owned(),
-            "colourspace.v",
+            &[10, 60, 110, 20, 128, 9],
+            &[ALPHA, FURTHER],
+            &[239, 215, 195],
+            1,
         ),
         (
-            IccLab,
-            (3, 16),
+            CMYK,
+            &[5, 30, 55, 10, 128, 9],
+            &[MULTIPLIED, FURTHER],
+            &[239, 215, 195],
+            1,
+        ),
+    ];
+    let at_16_bits: [Row; 2] = [
+        (
+            CMYK,
+            &[2570, 15_420, 28_270, 5140],
             &[],
-            "vips colourspace in.tif colourspace.v srgb && ".to_owned(),
-            "colourspace.v",
+            &[224, 176, 136],
+            0,
         ),
         (
-            ItuLab,
-            (3, 32),
-            &[],
-            "vips colourspace in.tif colourspace.v srgb && ".to_owned(),
-            "colourspace.v",
+            CMYK,
+            &[2570, 15_420, 28_270, 5140, 9],
+            &[FURTHER],
+            &[224, 176, 136],
+            0,
+        ),
+    ];
+    let deep = at_16_bits.map(|row| kind(16, row));
+    at_8_bits
+        .map(|row| kind(8, row))
+        .into_iter()
+        .chain(deep)
+        .collect()
+}
+
+/// Lab in its several numbers, see [`of_ink`].
+fn of_lab() -> Vec<Kind> {
+    use PhotometricInterpretation::{CIELab, IccLab};
+    // L 39.2, a 40 and b -56, then L 45.8, a 11.7 and b -21.6.
+    let violet: Row = (CIELab, &[100, 40, 200], &[], &[100, 71, 185], 0);
+    let slate: Row = (CIELab, &[30_000, 3000, 60_000], &[], &[109, 104, 145], 0);
+    let signed = |(strip, seen, rounding)| {
+        let format = SampleFormat::Int;
+        (Strip { format, ..strip }, seen, rounding)
+    };
+    let of_float = |pixel: &[f32], extra: &[u16]| {
+        let bytes: Vec<_> = pixel
+            .iter()
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect();
+        let strip = Strip {
+            bits: 32,
+            format: SampleFormat::IEEEFP,
+            data: bytes.repeat(48 * 32),
+            ..Strip::of(CIELab, 8, &vec![0; pixel.len()], extra)
+        };
+        (strip, vec![101, 71, 185], 0)
+    };
+    let violet_and_more: Row = (CIELab, &[100, 40, 200, 9], &[FURTHER], &[101, 71, 185], 0);
+    let slate_and_more: Row = (
+        CIELab,
+        &[30_000, 3000, 60_000, 9],
+        &[FURTHER],
+        &[109, 104, 145],
+        0,
+    );
+    vec![
+        kind(8, violet),
+        kind(8, violet_and_more),
+        signed(kind(8, violet)),
+        signed(kind(8, violet_and_more)),
+        kind(16, slate),
+        kind(16, slate_and_more),
+        signed(kind(16, slate)),
+        signed(kind(16, slate_and_more)),
+        of_float(&[39.2, 40.0, -56.0], &[]),
+        of_float(&[39.2, 40.0, -56.0, 9.0], &[FURTHER]),
+        kind(
+            8,
+            (CIELab, &[100, 40, 200, 128], &[ALPHA], &[177, 163, 220], 1),
+        ),
+        // The first colour again, the zero of its a and b at 128.
+        kind(8, (IccLab, &[100, 168, 72], &[], &[101, 71, 185], 0)),
+    ]
+}
+
+/// Lab with alpha, which its own steps read, at more alphas than the one of
+/// [`of_lab`].
+fn of_lab_over_white() -> Vec<Kind> {
+    use PhotometricInterpretation::CIELab;
+    let rows: [Row; 6] = [
+        (CIELab, &[100, 40, 200, 255], &[ALPHA], &[100, 71, 185], 1),
+        (CIELab, &[100, 40, 200, 200], &[ALPHA], &[133, 111, 200], 1),
+        (CIELab, &[100, 40, 200, 127], &[ALPHA], &[178, 163, 220], 1),
+        (CIELab, &[100, 40, 200, 100], &[ALPHA], &[194, 183, 228], 1),
+        (CIELab, &[100, 40, 200, 1], &[ALPHA], &[254, 254, 255], 1),
+        (CIELab, &[100, 40, 200, 0], &[ALPHA], &[255, 255, 255], 0),
+    ];
+    rows.map(|row| kind(8, row)).into()
+}
+
+/// `bytes`, 32 rows of so many bytes each, compressed.
+fn packed(bytes: &[u8], row: usize, compression: CompressionMethod) -> Vec<u8> {
+    if compression == CompressionMethod::ZSTD {
+        return packed_by_vips(bytes, row);
+    }
+    let mut stream = Vec::new();
+    if compression == CompressionMethod::LZW {
+        Lzw.write_to(&mut stream, bytes)
+    } else if compression == CompressionMethod::PackBits {
+        Packbits.write_to(&mut stream, bytes)
+    } else {
+        Deflate::default().write_to(&mut stream, bytes)
+    }
+    .expect("the bytes compress");
+    stream
+}
+
+/// `bytes` compressed with Zstandard: the strip of a gray image that vips is
+/// told to write, whose rows are of so many bytes.
+fn packed_by_vips(bytes: &[u8], row: usize) -> Vec<u8> {
+    let gray = Strip {
+        size: (row.try_into().expect("a short row"), 32),
+        data: bytes.to_vec(),
+        ..Strip::of(PhotometricInterpretation::BlackIsZero, 8, &[0], &[])
+    };
+    let command = "vips tiffsave in.tif made.tif --compression zstd --predictor none";
+    let file =
+        run(("in.tif", &gray.file()), &[command.to_owned()], "made.tif").expect("it is made");
+    let mut decoder = Decoder::new(Cursor::new(&file)).expect("it is a TIFF");
+    let [start, length] = [Tag::StripOffsets, Tag::StripByteCounts].map(|tag| {
+        decoder
+            .get_tag_unsigned::<usize>(tag)
+            .expect("there is one strip")
+    });
+    let strip = file.iter().skip(start).take(length);
+    strip.copied().collect()
+}
+
+/// Every lossless compression a kind may be named in, with each predictor
+/// that fits its samples.
+fn lossless(strip: &Strip) -> Vec<(CompressionMethod, Predictor)> {
+    let fitting = match (strip.format, strip.bits) {
+        (SampleFormat::IEEEFP, _) => Some(Predictor::FloatingPoint),
+        (_, 8 | 16) => Some(Predictor::Horizontal),
+        _ => None,
+    };
+    let predicted = [
+        CompressionMethod::LZW,
+        CompressionMethod::Deflate,
+        CompressionMethod::OldDeflate,
+        CompressionMethod::ZSTD,
+    ];
+    let both = predicted.into_iter().flat_map(|compression| {
+        iter::once(Predictor::None)
+            .chain(fitting)
+            .map(move |predictor| (compression, predictor))
+    });
+    both.chain([(CompressionMethod::PackBits, Predictor::None)])
+        .collect()
+}
+
+/// Check that the commands of an image's refusal make a copy of `colour`, or
+/// of one that rounding moves so far from it.
+fn assert_copied(strip: &Strip, colour: &[u8], rounding: u8) {
+    let what = format!(
+        "{:?}, {} samples of {} {:?} bits, {:?}, {:?} with {:?}",
+        strip.color,
+        strip.samples,
+        strip.bits,
+        strip.format,
+        strip.extra,
+        strip.compression,
+        strip.predictor
+    );
+    let file = strip.file();
+    let remedy = remedy_of(refused(&file));
+    assert_eq!(remedy.first, None, "{what}");
+    let off = furthest(
+        whole(remedied(&file, &remedy).as_mut()).data(),
+        &colour.repeat(48 * 32),
+    );
+    assert!(off <= rounding, "{what}: {off} from {colour:?}");
+}
+
+#[test]
+fn a_refusals_commands_make_a_servable_copy() {
+    let kinds = [gray_and_rgb(), of_few_bits(), of_ink(), of_lab()].concat();
+    let more = of_lab_over_white();
+    let mut rows: Vec<_> = more
+        .iter()
+        .map(|(strip, colour, rounding)| (strip, None, colour, *rounding))
+        .collect();
+    for (strip, colour, rounding) in &kinds {
+        rows.push((strip, None, colour, *rounding));
+        for how in lossless(strip) {
+            rows.push((strip, Some(how), colour, *rounding));
+        }
+    }
+    // Each command is a process that mostly starts and ends: as many rows at
+    // once as there are processors.
+    let next = AtomicUsize::new(0);
+    let workers = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some((strip, how, colour, rounding)) =
+                    rows.get(next.fetch_add(1, Ordering::Relaxed))
+                {
+                    let made = how
+                        .map(|(compression, predictor)| strip.compressed(compression, predictor));
+                    assert_copied(made.as_ref().unwrap_or(strip), colour, *rounding);
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_kind_is_converted_from_each_lossy_compression_or_fax_it_is_named_in() {
+    use PhotometricInterpretation::{BlackIsZero, CMYK, RGB};
+    // Every byte there is, over and over, or one colour where the copy is not
+    // of the same samples.
+    let varied = |strip: Strip| {
+        let data = (0..=u8::MAX).cycle().take(strip.data.len()).collect();
+        Strip { data, ..strip }
+    };
+    let bitonal = varied(Strip {
+        data: vec![0; 192],
+        ..Strip::of(BlackIsZero, 1, &[0], &[])
+    });
+    let gray = Strip::of(BlackIsZero, 8, &[200], &[]);
+    let colour = Strip::of(RGB, 8, &[200, 100, 50], &[]);
+    let inked = Strip::of(CMYK, 8, &[10, 60, 110, 20], &[]);
+    let made = [
+        (bitonal, "ccittfax4 --bitdepth 1", 0),
+        (gray, "jpeg", 2),
+        (colour.clone(), "jpeg", 2),
+        (colour.clone(), "jpeg --rgbjpeg", 2),
+        (inked, "jpeg", 2),
+        (varied(colour), "webp --lossless", 0),
+        // Of a colour the encoder keeps, for it moves many by two, and as large
+        // as its tile, for it blurs an edge inside one.
+        (
+            Strip {
+                size: (64, 64),
+                data: [10, 200, 240].repeat(64 * 64),
+                ..Strip::of(RGB, 8, &[10, 200, 240], &[])
+            },
+            "jp2k --Q 100 --tile --tile-width 64 --tile-height 64",
+            1,
+        ),
+    ];
+    thread::scope(|scope| {
+        for (strip, compression, loss) in made {
+            scope.spawn(move || {
+                let plain = strip.file();
+                let command = format!("vips tiffsave in.tif made.tif --compression {compression}");
+                let file = run(("in.tif", &plain), &[command], "made.tif").expect("it is made");
+                let (copy, expected) = (copy_of(&file), copy_of(&plain));
+                assert!(
+                    furthest(copy.data(), expected.data()) <= loss,
+                    "{compression}"
+                );
+                if strip.color == BlackIsZero {
+                    // The same stream, its zero said to be white.
+                    let white = retagged(file, Tag::PhotometricInterpretation, &[1, 0], &[0, 0]);
+                    let inverse: Vec<u8> = expected.data().iter().map(|sample| !sample).collect();
+                    let off = furthest(copy_of(&white).data(), &inverse);
+                    assert!(off <= loss, "{compression}, 0 as white");
+                }
+            });
+        }
+    });
+}
+
+/// `file` with the numbers of a `tag`, which its entry holds, changed from
+/// `before` to `after`.
+fn retagged(mut file: Vec<u8>, tag: Tag, before: &[u8], after: &[u8]) -> Vec<u8> {
+    let name = tag.to_u16().to_le_bytes();
+    let entry = file
+        .windows(12)
+        .position(|entry| {
+            entry.starts_with(&name)
+                && entry
+                    .get(3..8)
+                    .is_some_and(|rest| matches!(rest, [0, 1 | 2, 0, 0, 0]))
+                && entry
+                    .get(8..)
+                    .is_some_and(|value| value.starts_with(before))
+        })
+        .expect("the file has the tag");
+    let value = file.iter_mut().skip(entry).skip(8);
+    for (byte, new) in value.zip(after) {
+        *byte = *new;
+    }
+    file
+}
+
+/// The TIFF file of `images`.
+fn file_of(images: &[TiledImage]) -> Vec<u8> {
+    tiled_tiff(images).expect("the TIFF encodes")
+}
+
+/// A TIFF of a CMYK image whose every pixel is 10, 60, 110 and 20, in tiles
+/// whose bytes are compressed.
+fn cmyk(size: (u16, u16), tile: (u16, u16), planes: PlanarConfiguration) -> Vec<u8> {
+    let count = |(width, height): (u16, u16)| {
+        let pixels = pixel_count(width.into(), height.into());
+        usize::try_from(pixels).expect("it fits in memory")
+    };
+    let tiles = count((size.0.div_ceil(tile.0), size.1.div_ceil(tile.1)));
+    let held: &[&[u8]] = if planes == PlanarConfiguration::Planar {
+        &[&[10], &[60], &[110], &[20]]
+    } else {
+        &[&[10, 60, 110, 20]]
+    };
+    let compressed = held.iter().map(|samples| {
+        let mut stream = Vec::new();
+        Deflate::default()
+            .write_to(&mut stream, &samples.repeat(count(tile)))
+            .expect("the tile compresses");
+        stream
+    });
+    file_of(&[TiledImage {
+        size,
+        tile,
+        color: PhotometricInterpretation::CMYK,
+        samples: 4,
+        planes,
+        compression: CompressionMethod::Deflate,
+        tiles: compressed.flat_map(|stream| vec![stream; tiles]).collect(),
+        ..TiledImage::gray((16, 16), |_, _| 0)
+    }])
+}
+
+/// Check that a TIFF is told to be made plain first, and then the plain
+/// conversion.
+fn assert_told_in_words(file: &[u8], what: &str) {
+    assert_eq!(
+        remedy_of(refused(file)).to_string(),
+        "make it 8-bit gray or sRGB first, then convert with: vips tiffsave \"in.tif[fail_on=warning]\" out.tif \
+        --tile --pyramid --compression deflate",
+        "{what}"
+    );
+}
+
+/// Files of kinds that are named, but not as these are compressed, and what
+/// each is.
+fn unproven_compressions() -> Vec<(Vec<u8>, String)> {
+    use PhotometricInterpretation::{BlackIsZero, CIELab, RGB, YCbCr};
+    let mut files = Vec::new();
+    // A file needs no more than the tag, for it is refused by its header.
+    let old_jpeg = CompressionMethod::JPEG;
+    let unknown = CompressionMethod::from_u16_exhaustive(65_000);
+    // JPEG 2000: libvips's number, then Aperio's two.
+    let [jpeg_2000, aperio_ycc, aperio_rgb] =
+        [33_004, 33_003, 33_005].map(CompressionMethod::from_u16_exhaustive);
+    for (color, bits, pixel, extra, compression) in [
+        (YCbCr, 8, &[0, 0, 0][..], &[][..], old_jpeg),
+        (BlackIsZero, 8, &[0], &[], old_jpeg),
+        (RGB, 8, &[0, 0, 0], &[], unknown),
+        (RGB, 8, &[0, 0, 0], &[], aperio_ycc),
+        (RGB, 8, &[0, 0, 0], &[], aperio_rgb),
+        (RGB, 16, &[0, 0, 0], &[], jpeg_2000),
+        (RGB, 8, &[0, 0, 0, 0], &[ALPHA], jpeg_2000),
+        (BlackIsZero, 8, &[0], &[], jpeg_2000),
+        (RGB, 8, &[0, 0, 0], &[], CompressionMethod::Fax4),
+        (BlackIsZero, 8, &[0], &[], CompressionMethod::Fax4),
+        (
+            RGB,
+            8,
+            &[0, 0, 0, 0],
+            &[ALPHA],
+            CompressionMethod::ModernJPEG,
+        ),
+        (CIELab, 8, &[0, 0, 0], &[], CompressionMethod::ModernJPEG),
+        (BlackIsZero, 16, &[0], &[], CompressionMethod::ModernJPEG),
+        (RGB, 16, &[0, 0, 0], &[], CompressionMethod::ModernJPEG),
+        (BlackIsZero, 8, &[0], &[], CompressionMethod::WebP),
+        (RGB, 16, &[0, 0, 0], &[], CompressionMethod::WebP),
+        (RGB, 8, &[0, 0, 0, 0], &[ALPHA], CompressionMethod::WebP),
+    ] {
+        let strip = Strip {
+            compression,
+            ..Strip::of(color, bits, pixel, extra)
+        };
+        let what = format!("{color:?}, {} samples, {compression:?}", pixel.len());
+        files.push((strip.file(), what));
+    }
+    for bits in [1, 2, 4] {
+        for (compression, predictor) in [
+            (CompressionMethod::ModernJPEG, Predictor::None),
+            (CompressionMethod::LZW, Predictor::Horizontal),
+        ] {
+            let strip = Strip {
+                bits,
+                compression,
+                predictor,
+                ..Strip::of(BlackIsZero, 8, &[0], &[])
+            };
+            let what = format!("{bits} bits, {compression:?}, {predictor:?}");
+            files.push((strip.file(), what));
+        }
+    }
+    // A predictor that does not fit the samples, or a compression with none.
+    for (bits, format, compression, predictor) in [
+        (
+            8,
+            SampleFormat::Uint,
+            CompressionMethod::Deflate,
+            Predictor::FloatingPoint,
+        ),
+        (
+            32,
+            SampleFormat::IEEEFP,
+            CompressionMethod::Deflate,
+            Predictor::Horizontal,
+        ),
+        (
+            8,
+            SampleFormat::Uint,
+            CompressionMethod::None,
+            Predictor::Horizontal,
+        ),
+        (
+            8,
+            SampleFormat::Uint,
+            CompressionMethod::PackBits,
+            Predictor::Horizontal,
         ),
     ] {
-        assert_eq!(
-            conversion(color, stored, extra),
-            (
-                "",
-                format!("{steps}vips tiffsave {last} out.tif --tile --pyramid")
-            ),
-            "{color:?}, {stored:?}, {extra:?}"
+        let strip = Strip {
+            bits,
+            format,
+            compression,
+            predictor,
+            ..Strip::of(CIELab, 8, &[0, 0, 0], &[])
+        };
+        let what = format!("{bits} {format:?} bits, {compression:?}, {predictor:?}");
+        files.push((strip.file(), what));
+    }
+    let tile = file_of(&[TiledImage {
+        color: YCbCr,
+        samples: 3,
+        compression: old_jpeg,
+        tiles: vec![Vec::new()],
+        ..TiledImage::gray((16, 16), |_, _| 0)
+    }]);
+    files.push((tile, "old-style JPEG in a tile".to_owned()));
+    files
+}
+
+#[test]
+fn a_kind_with_no_proven_conversion_is_told_in_words() {
+    use PhotometricInterpretation::{
+        CIELab, CMYK, IccLab, ItuLab, RGB, RGBPalette, WhiteIsZero, YCbCr,
+    };
+    let rows = [
+        (ItuLab, 8, &[100, 168, 72][..], &[][..]),
+        (IccLab, 16, &[25_700, 43_176, 18_504], &[]),
+        (IccLab, 8, &[100, 168, 72, 200], &[ALPHA]),
+        (CIELab, 16, &[30_000, 3000, 60_000, 51_400], &[ALPHA]),
+        // libvips makes these white.
+        (CIELab, 8, &[50, 20, 228, 128], &[MULTIPLIED]),
+        (WhiteIsZero, 8, &[100, 128], &[MULTIPLIED]),
+        (WhiteIsZero, 8, &[100, 128, 9], &[MULTIPLIED, FURTHER]),
+        (WhiteIsZero, 16, &[25_700, 32_896], &[MULTIPLIED]),
+        // The alpha is not the first sample after the colour, or not alone.
+        (RGB, 8, &[200, 100, 50, 9, 128], &[FURTHER, ALPHA]),
+        (RGB, 8, &[200, 100, 50, 9, 128], &[FURTHER, MULTIPLIED]),
+        (RGB, 8, &[200, 100, 50, 128, 128], &[ALPHA, ALPHA]),
+        (CIELab, 8, &[100, 40, 200, 200, 9], &[ALPHA, FURTHER]),
+        // `vips colourspace` takes any 16-bit alpha for an opaque one.
+        (CMYK, 16, &[2570, 15_420, 28_270, 5140, 32_896], &[ALPHA]),
+        // libvips takes luma and chroma for RGB.
+        (YCbCr, 8, &[100, 90, 200], &[]),
+        (YCbCr, 16, &[25_700, 23_130, 51_400], &[]),
+        // The file does not say what the last sample is.
+        (RGB, 8, &[200, 100, 50, 128], &[]),
+        (RGB, 8, &[200, 100, 50, 128, 9], &[ALPHA]),
+        (RGBPalette, 8, &[2, 9], &[FURTHER]),
+        (RGBPalette, 16, &[2], &[]),
+        (RGB, 4, &[2, 2, 2], &[]),
+        (RGB, 12, &[2, 2, 2], &[]),
+    ];
+    for (color, bits, pixel, extra) in rows {
+        let file = Strip::of(color, bits, pixel, extra).file();
+        assert_told_in_words(&file, &format!("{color:?}, {bits} bits, {extra:?}"));
+    }
+    for format in [SampleFormat::Int, SampleFormat::IEEEFP] {
+        let strip = Strip {
+            format,
+            ..Strip::of(RGB, 16, &[1, 2, 3], &[])
+        };
+        assert_told_in_words(&strip.file(), &format!("{format:?}"));
+    }
+    for (file, what) in unproven_compressions() {
+        assert_told_in_words(&file, &what);
+    }
+    assert_told_in_words(&half_chroma(), "subsampled chroma, no JPEG");
+
+    // The layout alone is in the way of these.
+    for file in [
+        cmyk((100, 90), (128, 128), PlanarConfiguration::Planar),
+        cmyk((100, 90), (8192, 8192), PlanarConfiguration::Chunky),
+    ] {
+        assert_eq!(remedy_of(refused(&file)).first, Some(STORED_PLAINLY));
+    }
+}
+
+/// A TIFF whose luma is 100 and whose chroma, 90 and 200, is stored once to
+/// every two by two pixels, in a tile that no JPEG compresses.
+fn half_chroma() -> Vec<u8> {
+    let file = file_of(&[TiledImage {
+        tile: (32, 32),
+        color: PhotometricInterpretation::YCbCr,
+        samples: 3,
+        tiles: vec![[100, 100, 100, 100, 90, 200].repeat(256)],
+        ..TiledImage::gray((32, 32), |_, _| 0)
+    }]);
+    retagged(file, Tag::ChromaSubsampling, &[1, 0, 1, 0], &[2, 0, 2, 0])
+}
+
+#[test]
+fn a_predictor_of_no_known_number_is_corrupt_and_told_no_command() {
+    let strip = Strip::of(PhotometricInterpretation::RGB, 8, &[200, 100, 50], &[]);
+    let file = retagged(strip.file(), Tag::Predictor, &[1, 0], &[5, 0]);
+    let refusal = refused(&file);
+    assert_eq!(
+        refusal.to_string(),
+        "corrupt master: format error: unknown predictor \u{201c}5\u{201d} encountered"
+    );
+}
+
+#[test]
+fn the_words_follow_what_libvips_reads_of_a_layout() {
+    use PlanarConfiguration::{Chunky, Planar};
+    for (size, read, unread) in [
+        // A side over twice the image's longer one, rounded up to 256.
+        ((100, 90), (256, 256), (272, 272)),
+        ((90, 100), (256, 16), (272, 16)),
+        ((700, 500), (1536, 1536), (1552, 1552)),
+        ((500, 700), (16, 1536), (16, 1552)),
+        // A side over 8192.
+        ((5000, 16), (8192, 16), (8208, 16)),
+        // A side that is not a multiple of 16.
+        ((100, 90), (32, 32), (24, 24)),
+        ((100, 90), (32, 32), (24, 32)),
+        ((100, 90), (32, 32), (32, 24)),
+        // 99,999,744 bytes to a tile, and 100,320,256: no CMYK tile of sides
+        // that are multiples of 16 has 100,000,000.
+        ((2600, 2600), (5008, 4992), (5008, 5008)),
+    ] {
+        let copy = copy_of(&cmyk(size, read, Chunky));
+        let (width, height) = (copy.width(), copy.height());
+        assert_eq!((width, height), (size.0.into(), size.1.into()));
+        let (pixels, _) = copy.data().as_chunks();
+        assert!(
+            pixels.iter().all(|pixel| *pixel == [224, 176, 136]),
+            "{size:?} in {read:?}"
         );
+        // Stored anew, it is still CMYK.
+        assert_eq!(
+            remedy_of(refused(&cmyk(size, unread, Chunky))).to_string(),
+            "store it with its planes together, in 256 px tiles, first, then convert with: vips \
+            colourspace \"in.tif[fail_on=warning]\" colourspace.v srgb && vips tiffsave \
+            colourspace.v out.tif --tile --pyramid --compression deflate",
+            "{size:?} in {unread:?}"
+        );
+    }
+    for (planes, first) in [(Chunky, None), (Planar, Some(STORED_PLAINLY))] {
+        let file = cmyk((100, 90), (128, 128), planes);
+        assert_eq!(remedy_of(refused(&file)).first, first, "{planes:?}");
     }
 }
 
 #[test]
-fn samples_vips_may_not_read_are_made_plain_first() {
-    use PhotometricInterpretation::{BlackIsZero, RGB, RGBPalette, YCbCr};
-    for (color, stored, first) in [
-        (BlackIsZero, (1, 1), ""),
-        (BlackIsZero, (1, 16), ""),
-        (RGB, (3, 16), ""),
-        (YCbCr, (3, 8), ""),
-        (BlackIsZero, (1, 12), MADE_PLAIN),
-        (RGB, (3, 4), MADE_PLAIN),
-        (YCbCr, (3, 16), MADE_PLAIN),
-        (RGBPalette, (1, 16), MADE_PLAIN),
-    ] {
+fn a_master_libvips_cannot_decode_ends_its_command_in_failure() {
+    let Commands {
+        input,
+        in_order,
+        output,
+    } = Commands::direct(TIFF_INPUT);
+    let converted = |file: &[u8]| run((input, file), &in_order, output);
+    let tile = file_of(&[TiledImage {
+        color: PhotometricInterpretation::RGB,
+        samples: 3,
+        tiles: vec![[200, 100, 50].repeat(256)],
+        ..TiledImage::gray((16, 16), |_, _| 0)
+    }]);
+    let strip = Strip::of(PhotometricInterpretation::RGB, 8, &[200, 100, 50], &[]).file();
+    for (sound, tag) in [(tile, Tag::TileOffsets), (strip, Tag::StripOffsets)] {
+        assert!(converted(&sound).is_ok(), "{tag:?}");
+        // The pixels are right after the header of the file, and then said to
+        // be past its end.
+        let cut = retagged(sound, tag, &[8, 0, 0, 0], &[0, 0, 0, 1]);
+        assert!(converted(&cut).is_err(), "{tag:?}");
+    }
+}
+
+#[test]
+fn a_conversion_compresses_and_keeps_the_pixels() {
+    // No two rows or columns are alike.
+    let sample = |x: u16, y: u16| x.to_le_bytes()[0] ^ y.to_le_bytes()[0];
+    let own: Vec<u8> = (0..90)
+        .flat_map(|y| (0..100).map(move |x| sample(x, y)))
+        .collect();
+    // An image after it that is no version of it, or is one of another
+    // colour.
+    let inked = TiledImage {
+        color: PhotometricInterpretation::CMYK,
+        samples: 4,
+        ..TiledImage::reduced((50, 45), 0)
+    };
+    for second in [TiledImage::gray((16, 16), |_, _| 7), inked] {
+        let file = file_of(&[TiledImage::gray((100, 90), sample), second]);
+        assert_eq!(copy_of(&file).data(), own);
+        let copy = copied(&file, &remedy_of(refused(&file)));
+        let compression = Decoder::new(Cursor::new(copy))
+            .and_then(|mut decoder| decoder.get_tag_unsigned::<u16>(Tag::Compression));
         assert_eq!(
-            conversion(color, stored, &[]),
-            (
-                first,
-                "vips tiffsave in.tif out.tif --tile --pyramid".to_owned()
-            ),
-            "{color:?}, {stored:?}"
+            compression.expect("the copy is a TIFF"),
+            CompressionMethod::Deflate.to_u16()
         );
     }
 }

@@ -310,10 +310,14 @@ height is not in its header but after its image data (DNL) · anything else
 outside the matrix. A master's layout, every level's, is settled when it is
 opened: one outside the matrix fails `check` and has no info.json. A rejected
 master produces one error message, never a wrong image. The message says what
-the master is and gives the `vips` commands that make a servable copy, with a
-step for each reason; where the file does not say enough to choose them, it says
-to make the image 8-bit gray or sRGB first. `vips` does not read the DNL JPEG
-either, so its message says to export it again from its source.
+the master is and how to make a servable copy. It names commands alone only for
+a kind of file whose copy the tests make by those commands and compare with the
+right pixels. For any other it says to make the image 8-bit gray or sRGB first,
+and for a TIFF in tiles that libvips does not read, to store it anew first.
+The commands have libvips read the master strictly, so that a part it cannot
+decode ends them in failure and not in a black copy.
+`vips` does not read the DNL JPEG either, so its message says to export it again
+from its source.
 
 A plain JPEG or PNG whose image data is cut short opens, because its header is
 whole, and every image request for it is an error, never a picture with the

@@ -5,21 +5,67 @@
 //! and the refusals of one that is not read.
 
 use super::*;
+use crate::{
+    codec::tests::{copied, remedied, remedy_of, whole},
+    encode::encode,
+    grammar::Format,
+    image::Picture,
+};
+
+/// The master `bytes` open to: a plain JPEG or a PNG.
+type Open = fn(Vec<u8>) -> Result<SimpleMaster, CodecError>;
 
 #[test]
-fn only_a_large_master_is_advised_to_become_a_pyramid() {
-    let advice = "untiled 4000001\u{d7}1 master decodes whole on every request; convert to a \
-        pyramidal format for fast deep zoom: vips tiffsave in out.tif --tile --pyramid \
-        --compression jpeg";
-    for (width, expected) in [
-        (4_000_001, vec![advice.to_owned()]),
-        // Four million pixels exactly are not large.
-        (4_000_000, vec![]),
-    ] {
+fn a_large_master_is_advised_to_become_a_pyramid() {
+    // Two large images, of two colours each.
+    let samples = [[200, 200, 200], [60, 60, 60]].map(|pixel| pixel.repeat(2_001_000));
+    let raster = Raster::new(2001, 2000, Layout::Rgb8, samples.concat()).expect("it is whole");
+    let picture = Picture::Opaque(raster);
+    let kinds: [(Format, Open, &str); 2] = [
+        (Format::Png, SimpleMaster::from_png, "in.png"),
+        (Format::Jpg, SimpleMaster::from_jpeg, "in.jpg"),
+    ];
+    for (format, open, input) in kinds {
+        let bytes = encode(&picture, format).expect("the raster encodes");
+        let mut master = open(bytes.clone()).expect("the master opens");
+        let [advice] = <[Advice; 1]>::try_from(master.advisories()).expect("one piece of advice");
+        assert_eq!(
+            advice.to_string(),
+            format!(
+                "untiled 2001\u{d7}2000 master decodes whole on every request \u{2014} convert \
+                with: vips tiffsave \"{input}[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
+            )
+        );
+        let mut copy = remedied(&bytes, &advice.remedy);
+        assert!(
+            whole(copy.as_mut()) == whole(&mut master),
+            "a pixel of the copy of {input} is another"
+        );
+    }
+}
+
+#[test]
+fn a_master_of_four_million_pixels_is_not_large() {
+    for (width, advised) in [(4_000_000, 0), (4_000_001, 1)] {
         let master = SimpleMaster::opened(width, 1, Encoded::Png(Vec::new()))
             .expect("the size is under the ceiling");
-        assert_eq!(master.advisories(), expected, "{width}×1");
+        assert_eq!(master.advisories().len(), advised, "{width}\u{d7}1");
     }
+}
+
+#[test]
+fn a_master_past_the_ceiling_is_made_a_pyramid_by_its_command() {
+    // One bit to a pixel, all of them black.
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 20_000, 14_000);
+    encoder.set_depth(png::BitDepth::One);
+    encoder
+        .write_header()
+        .and_then(|mut writer| writer.write_image_data(&vec![0; 2500 * 14_000]))
+        .expect("the image encodes");
+    let err = SimpleMaster::from_png(bytes.clone()).expect_err("it is past the ceiling");
+    let copy = remedied(&bytes, &remedy_of(err));
+    assert_eq!(copy.dimensions(), (20_000, 14_000));
 }
 
 /// A sound JPEG of a kind that is not read: lossless, each colour in a scan
@@ -53,10 +99,10 @@ fn what_the_decoder_will_not_decode_is_refused_when_opened() {
         8-bit grayscale or full-resolution interleaved YCbCr/RGB is supported";
     let twelve_bit = header(b"\xFF\xC1\0\x0B\x0C\0\x10\0\x10\x01\x01\x11\0", GRAY_SCAN);
     for (jpeg, refusal) in [
-        (LOSSLESS, outside_the_matrix(planes).to_string()),
+        (LOSSLESS, outside_the_matrix(planes, JPEG_INPUT).to_string()),
         (
             &twelve_bit,
-            outside_the_matrix("a JPEG of 12-bit samples").to_string(),
+            outside_the_matrix("a JPEG of 12-bit samples", JPEG_INPUT).to_string(),
         ),
     ] {
         assert_eq!(opened(jpeg), Err(refusal));
@@ -105,9 +151,9 @@ const PROGRESSIVE: &[u8] = include_bytes!("../../../../../tests/fixtures/rgb_pro
 
 /// The refusal of a JPEG whose image data ends early.
 const CUT_SHORT: &str = "corrupt master: the JPEG's image data ends before the file says it does, \
-    so the file may be cut short \u{2014} copy it again from its source; only if you have looked \
-    at the picture and it is whole, this writes the missing end without loss: jpegtran \
-    -copy all in.jpg > out.jpg";
+    so the file may be cut short, or lack only its end, which can be written without loss \
+    \u{2014} copy it again from its source; only if you have looked at the picture and it is \
+    whole, then convert with: { cat in.jpg; printf '\\377\\331'; } > out.jpg";
 
 /// The whole image of an opened master.
 ///
@@ -155,6 +201,19 @@ fn a_jpeg_without_its_end_marker_is_refused_like_a_cut_one() {
     for file in [JPEG, PROGRESSIVE] {
         let endless = file.strip_suffix(b"\xFF\xD9").expect("an end marker");
         assert_eq!(decoded(jpeg(endless)), Err(CUT_SHORT.to_owned()));
+    }
+}
+
+#[test]
+fn a_jpeg_without_its_end_is_made_whole_by_its_command() {
+    for file in [JPEG, PROGRESSIVE] {
+        let endless = file.strip_suffix(b"\xFF\xD9").expect("an end marker");
+        let err = jpeg(endless)
+            .encoded
+            .decode(1, 1)
+            .expect_err("the image data has no end");
+        let copy = copied(endless, &remedy_of(err));
+        assert!(copy == file, "the copy is another file");
     }
 }
 
@@ -249,7 +308,10 @@ fn a_jpeg_of_two_components_is_refused_when_opened() {
         b"\xFF\xDA\0\x0A\x02\x01\0\x02\0\0\x3F\0",
     );
     let what = "a JPEG of 2 components";
-    assert_eq!(opened(&jpeg), Err(outside_the_matrix(what).to_string()));
+    assert_eq!(
+        opened(&jpeg),
+        Err(outside_the_matrix(what, JPEG_INPUT).to_string())
+    );
 }
 
 #[test]
