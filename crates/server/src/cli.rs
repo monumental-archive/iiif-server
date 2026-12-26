@@ -895,10 +895,10 @@ fn in_name_order(entries: impl Iterator<Item = io::Result<PathBuf>>) -> io::Resu
 /// each file to `out`, and then the tally. A directory that cannot be read is
 /// written to `err`.
 ///
-/// One walk takes the places in the order given, on the disk or in a store. It is depth first and in name
-/// order below each, and follows links, so what it walks is a graph: a real
-/// path is taken once, under the name it is first reached by, and any
-/// arrangement of links ends.
+/// One walk takes the places in the order given, on the disk or in a store.
+/// It is depth first and in name order below each, and follows links, so what
+/// it walks is a graph: a real path is taken once, under the name it is first
+/// reached by, and any arrangement of links ends.
 ///
 /// # Errors
 ///
