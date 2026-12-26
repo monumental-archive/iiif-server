@@ -23,6 +23,7 @@ use iiif_harness::{
     local::{Server, spawn, start},
     repository,
 };
+use serde_json::Value;
 use tokio::net::TcpStream;
 
 use crate::{
@@ -168,6 +169,27 @@ async fn a_key_the_bucket_does_not_hold_is_a_404() {
         .await
         .expect("an answer");
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_master_is_served_by_the_name_its_key_has() {
+    let master =
+        fs::read(repository("tests/fixtures/rgb_pyramid.tif")).expect("the fixture is committed");
+    let bucket = object_server(HashMap::from([(
+        ("masters", "collection/é [1].tif"),
+        Object::new(master.into(), "master", 1_000),
+    )]))
+    .await
+    .expect("the server starts on the bucket");
+    let (status, body) = get(bucket.address(), "/iiif/3/%C3%A9%20%5B1%5D.tif/info.json")
+        .await
+        .expect("an answer");
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    let info: Value = serde_json::from_slice(&body).expect("the answer is JSON");
+    assert_eq!(
+        info.get("id").and_then(Value::as_str),
+        Some(format!("http://{}/iiif/3/%C3%A9%20%5B1%5D.tif", bucket.address()).as_str())
+    );
 }
 
 #[tokio::test]

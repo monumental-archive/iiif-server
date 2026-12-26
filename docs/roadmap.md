@@ -32,7 +32,6 @@ says where it stands. None has a date.
 ### Reading from object stores
 
 - Read a master by range, through a bounded cache ([#3])
-- Serve a master whose name has letters outside ASCII ([#443])
 - Let `check` inspect a bucket ([#473])
 - Test every week against hosted object stores ([#424])
 
@@ -67,15 +66,10 @@ says where it stands. None has a date.
 ### Testing
 
 - Compare every decoder with references, on the fuzz corpus too ([#46])
-- Refuse a JP2 that the reference decoders refuse ([#469])
 - Search at random between the URL and the pixels ([#470])
 - Hold the answers for masters of awkward shapes ([#73])
 - Clear the mutants that survive the weekly run ([#220])
 - Drop each expected validator failure once its test is fixed ([#351])
-
-### The command line
-
-- Refuse the arguments a command now drops in silence ([#452])
 
 ### Operating a release
 
@@ -152,8 +146,6 @@ to move. If the two ever disagree, the design spec wins.
 [#381]: https://github.com/monumental-archive/iiif-server/issues/381
 [#423]: https://github.com/monumental-archive/iiif-server/issues/423
 [#424]: https://github.com/monumental-archive/iiif-server/issues/424
-[#443]: https://github.com/monumental-archive/iiif-server/issues/443
-[#452]: https://github.com/monumental-archive/iiif-server/issues/452
 [#459]: https://github.com/monumental-archive/iiif-server/issues/459
 [#460]: https://github.com/monumental-archive/iiif-server/issues/460
 [#461]: https://github.com/monumental-archive/iiif-server/issues/461
@@ -161,7 +153,6 @@ to move. If the two ever disagree, the design spec wins.
 [#463]: https://github.com/monumental-archive/iiif-server/issues/463
 [#464]: https://github.com/monumental-archive/iiif-server/issues/464
 [#468]: https://github.com/monumental-archive/iiif-server/issues/468
-[#469]: https://github.com/monumental-archive/iiif-server/issues/469
 [#470]: https://github.com/monumental-archive/iiif-server/issues/470
 [#471]: https://github.com/monumental-archive/iiif-server/issues/471
 [#472]: https://github.com/monumental-archive/iiif-server/issues/472
