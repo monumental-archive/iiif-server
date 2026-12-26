@@ -732,19 +732,33 @@ fn a_file_shorter_than_any_signature_is_unrecognized() {
     }
 }
 
+/// How opening `file` is refused, or the sides it opens at.
+fn opened(file: Vec<u8>) -> Result<(NonZeroU32, NonZeroU32), String> {
+    open_master(Cursor::new(file))
+        .map(|master| master.dimensions())
+        .map_err(|err| err.to_string())
+}
+
 #[test]
 fn a_jp2_with_a_mapping_and_no_palette_is_refused() {
     let file = include_bytes!("../../../../tests/fixtures/jp2_mapping_alone.jp2");
-    assert_eq!(
-        open_master(Cursor::new(file))
-            .map(|master| master.dimensions())
-            .map_err(|err| err.to_string()),
-        Err(
-            "corrupt master: JP2 parse: a component mapping box (cmap) with no palette box \
-            (pclr) to map"
-                .to_owned()
-        )
-    );
+    let refused = "corrupt master: JP2 parse: a component mapping box (cmap) with no palette \
+        box (pclr)";
+    assert_eq!(opened(file.to_vec()), Err(refused.to_owned()));
+}
+
+#[test]
+fn a_jp2_with_a_palette_and_no_mapping_is_refused() {
+    let mut file = include_bytes!("../../../../tests/fixtures/jp2_palette.jp2").to_vec();
+    let kind = file
+        .windows(4)
+        .position(|run| run == b"cmap")
+        .expect("the file has a mapping");
+    // A type of box no reader knows, which each is to skip.
+    file.splice(kind..kind.saturating_add(4), *b"free");
+    let refused = "corrupt master: JP2 parse: a palette box (pclr) with no component mapping \
+        box (cmap)";
+    assert_eq!(opened(file), Err(refused.to_owned()));
 }
 
 /// A TIFF of one image in one strip.

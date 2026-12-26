@@ -9,7 +9,8 @@ use core::{fmt, num::NonZeroU32};
 
 use j2k::{
     CodecError as _, CompressedTransferSyntax, CpuDecodeParallelism, J2kColorSpec, J2kDecoder,
-    J2kError, J2kReferenceGrid, J2kScratchPool, J2kSupportInfo, J2kView, PixelFormat, Rect,
+    J2kError, J2kFileMetadata, J2kReferenceGrid, J2kScratchPool, J2kSupportInfo, J2kView,
+    PixelFormat, Rect,
 };
 
 use super::{
@@ -155,40 +156,38 @@ impl Jp2Master {
     ///
     /// # Errors
     ///
-    /// [`CodecError::Corrupt`] when the stream does not parse, or its file
-    /// maps a palette it does not have;
+    /// [`CodecError::Corrupt`] when the stream does not parse, its header
+    /// cannot be read as it is written, or its file has a palette or a component
+    /// mapping without the other;
     /// [`CodecError::Unsupported`] for a file outside the matrix: neither
     /// gray nor RGB, or of a kind the decoder does not read, or reads wrong.
     #[inline]
     pub fn new(bytes: Vec<u8>) -> Result<Self, CodecError> {
         let view = J2kView::parse(&bytes).map_err(|err| refusal(&err, "parse"))?;
-        let metadata = view
-            .support_info()
-            .and_then(|support| support.file_metadata.as_ref());
-        // The standard has a mapping only beside a palette (ISO/IEC 15444-1,
-        // I.5.3.5). `j2k` 0.15.0 reads one alone, and ignores it.
-        if metadata.is_some_and(|file| file.has_component_mapping && !file.has_palette) {
+        // The decoder opens some malformed headers that its inspection does
+        // not read, and then nothing says what the file holds.
+        let Some(support) = view.support_info() else {
             return Err(CodecError::corrupt(
-                "JP2 parse: a component mapping box (cmap) with no palette box (pclr) to map",
+                "JP2 parse: the header cannot be read as it is written, so what the file \
+                holds is not known",
             ));
-        }
-        // A palette's channels are what the mapping makes of the codestream's
-        // components.
-        let mapped = metadata
-            .filter(|file| file.has_palette)
-            .map(|file| file.component_mappings.len());
-        let samplings: Option<Vec<(u8, u8)>> = view.support_info().map(|support| {
-            let components = support.components.iter();
-            components.map(|each| (each.x_rsiz, each.y_rsiz)).collect()
-        });
-        let is_classic_lossless = view.support_info().is_some_and(|support| {
-            support.transfer_syntax == CompressedTransferSyntax::Jpeg2000Lossless
-        });
-        let is_kept_by_htj2k = view.support_info().is_some_and(is_kept_by_htj2k);
+        };
+        let mapped = match &support.file_metadata {
+            Some(file) => mapped_channels(file)?,
+            None => None,
+        };
+        let channels = mapped.unwrap_or_else(|| support.info.components.into());
+        let resolution_levels = support.info.resolution_levels;
+        let samplings: Vec<(u8, u8)> = support
+            .components
+            .iter()
+            .map(|each| (each.x_rsiz, each.y_rsiz))
+            .collect();
+        let is_classic_lossless =
+            support.transfer_syntax == CompressedTransferSyntax::Jpeg2000Lossless;
+        let is_kept_by_htj2k = is_kept_by_htj2k(support);
         let mut decoder = J2kDecoder::from_view(view).map_err(|err| refusal(&err, "parse"))?;
-        let info = decoder.info().clone();
         let grid = decoder.reference_grid();
-        let channels = mapped.unwrap_or_else(|| info.components.into());
         let output = match channels {
             1 => (PixelFormat::Gray8, Layout::Gray8),
             3 => (PixelFormat::Rgb8, Layout::Rgb8),
@@ -204,20 +203,11 @@ impl Jp2Master {
             .region_decode_plan(output.0, Rect::full(grid.image_size), 0)
             .map_err(|err| refusal(&err, "plan"))?;
         let (columns, rows) = sides_of(&grid);
-        // The decoder reads some headers that its inspection does not, and
-        // then nothing says how the components are sampled. At the grid's
-        // origin every component has a sample.
-        if samplings.is_none() && grid.image_origin != (0, 0) {
-            return Err(CodecError::corrupt(
-                "JP2 parse: a header segment is not as long as it says, so where the \
-                components of an image off its grid's origin lie is not known",
-            ));
-        }
         // `j2k` 0.15.0 leaves a component at zero in the pixels before its
         // first sample, which are there when it is subsampled more than
         // another and the image's corner is off its samples: a wrong colour.
         let is_read_right = |factor: NonZeroU32| {
-            samplings.iter().flatten().all(|&(across, down)| {
+            samplings.iter().all(|&(across, down)| {
                 !columns.starts_before(across, factor) && !rows.starts_before(down, factor)
             })
         };
@@ -229,7 +219,7 @@ impl Jp2Master {
                 remedy: EVENLY_SAMPLED,
             });
         }
-        let mut factors = halvings(info.resolution_levels).peekable();
+        let mut factors = halvings(resolution_levels).peekable();
         let full_size_only = if mapped.is_some() {
             Some(FullSizeOnly::Palette)
         } else {
@@ -259,6 +249,29 @@ impl Jp2Master {
             ),
             parallelism: CpuDecodeParallelism::Serial,
         })
+    }
+}
+
+/// How many channels a palette and a component mapping make of the codestream's
+/// components, in a `file` that has the two.
+///
+/// The standard has neither without the other (ISO/IEC 15444-1, I.5.3.5).
+/// `j2k` 0.15.0 opens a file with one alone: it ignores a mapping, and maps
+/// every column of a palette.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] when the file has one of them alone.
+fn mapped_channels(file: &J2kFileMetadata) -> Result<Option<usize>, CodecError> {
+    match (file.has_palette, file.has_component_mapping) {
+        (true, true) => Ok(Some(file.component_mappings.len())),
+        (false, false) => Ok(None),
+        (true, false) => Err(CodecError::corrupt(
+            "JP2 parse: a palette box (pclr) with no component mapping box (cmap)",
+        )),
+        (false, true) => Err(CodecError::corrupt(
+            "JP2 parse: a component mapping box (cmap) with no palette box (pclr)",
+        )),
     }
 }
 
