@@ -94,6 +94,7 @@ fn main() -> ExitCode {
     let config = match cli::run(
         &args,
         |name| env::var(name),
+        Path::exists,
         io::stdout().lock(),
         io::stderr().lock(),
     ) {

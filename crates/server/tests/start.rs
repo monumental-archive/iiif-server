@@ -8,6 +8,7 @@ pub mod server;
 
 use core::cell::RefCell;
 use std::{
+    fs,
     io::{BufRead as _, BufReader, Cursor, Read as _},
     process::Command,
 };
@@ -17,6 +18,8 @@ use iiif_harness::{
     local::{spawn, start},
     output, repository,
 };
+
+use tempfile::TempDir;
 
 use crate::server::serve;
 
@@ -66,6 +69,27 @@ fn a_named_root_that_does_not_open_stops_the_server_by_its_name() {
     let log = String::from_utf8_lossy(&refused.stdout);
     let cause = format!("b: source root {}: No such file", absent.display());
     assert!(log.contains(&cause), "{log}");
+}
+
+/// `a=b` is the directory, or `b` as a root named `a`.
+#[test]
+fn a_root_with_two_meanings_stops_the_server() {
+    let scratch = TempDir::new().expect("a scratch directory");
+    for directory in ["a=b", "b"] {
+        fs::create_dir_all(scratch.path().join(directory)).expect("the directory is made");
+    }
+    let refused = output(serve("a=b").current_dir(scratch.path())).expect("the built server runs");
+    assert!(!refused.status.success(), "{refused:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        "a=b is a path that exists, and also gives a root the name a: write ./a=b for the path\n"
+    );
+    start(
+        &spawn,
+        serve("./a=b").current_dir(scratch.path()),
+        health::LIMIT,
+    )
+    .expect("the directory is served");
 }
 
 /// The root does not exist, so a server that read no variable would end too.

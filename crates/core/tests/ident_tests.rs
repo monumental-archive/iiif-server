@@ -124,6 +124,22 @@ fn single_decode_pass_only() {
 }
 
 #[test]
+fn decoded_text_is_judged_as_it_is() {
+    let encoded = |text: &str| Identifier::from_decoded(text.to_owned()).map(|id| id.encoded());
+    // Decoded again, this would be `a/b`.
+    assert_eq!(encoded("a%2Fb").as_deref(), Ok("a%252Fb"));
+    assert_eq!(encoded("a/b").as_deref(), Ok("a%2Fb"));
+    for (text, why) in [
+        ("", IdentifierError::Empty),
+        ("a\tb", IdentifierError::ControlCharacter),
+        ("a\\b", IdentifierError::Backslash),
+        ("a/../b", IdentifierError::Traversal),
+    ] {
+        assert_eq!(encoded(text), Err(why), "input {text:?}");
+    }
+}
+
+#[test]
 fn bad_encodings_rejected() {
     rejects("%", IdentifierError::BadEscape);
     rejects("%2", IdentifierError::BadEscape);

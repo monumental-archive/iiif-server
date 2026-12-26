@@ -149,9 +149,13 @@ master is.
 
 - The roots are the arguments before the first flag. They are all named, or
   there is one, whose identifiers have no name in front.
-- A name is the text before the first `=`: one path segment, not empty, and
-  neither `.` nor `..`. A single directory whose own name holds `=` or starts
-  with `--` is written with its path: `./a=b`.
+- A name is the text before the first `=`. It can be what the first segment of
+  an identifier can be: not empty, neither `.` nor `..`, and with no `/`,
+  backslash or control character. It is given as it is, and encoded in a URI:
+  `a%b` is asked for as `a%25b`.
+- A single directory whose own name holds `=` or starts with `--` is written
+  with its path: `./a=b`. Where a file or directory called `a=b` exists, the
+  argument `a=b` has two meanings, and the server does not start.
 - Every root is opened at start, and one that does not open stops the server
   with its name.
 

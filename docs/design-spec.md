@@ -266,12 +266,14 @@ audit.
   `<binary> serve maps=./maps photos=s3://bucket/p` serves two, and the first
   segment of an identifier is the name of its root: `maps%2Fsheet1.tif` in a URI
   is `sheet1.tif` in `./maps`. An identifier that names no root is a 404. An
-  argument is a named root where the text before its first `=` is a name: one
-  path segment, not empty, and neither `.` nor `..`. So `./a=b` and
-  `s3://bucket/x=y` are single roots. The roots are all named or there is one,
-  and no two have one name. Every root is opened at start. Credentials are the
-  environment's, one set for each kind of store: two buckets of one account are
-  one server's, and two S3 providers with different keys are two servers.
+  argument is a named root where the text before its first `=` is a name: what
+  the first segment of an identifier can be, by the identifier's own rule. So
+  `./a=b` and `s3://bucket/x=y` are single roots. An argument with two meanings
+  is refused: `a=b`, where a file or directory of that name exists. The roots are
+  all named or there is one, and no two have one name. Every root is opened at
+  start. Credentials are the environment's, one set for each kind of store: two
+  buckets of one account are one server's, and two S3 providers with different
+  keys are two servers.
 - **ETag definition (M5):** hash of everything the bytes depend on. For every
   document: identifier, source version (store ETag or mtime, and size), binary
   version. For info.json also: API version, the media type chosen, the three

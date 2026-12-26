@@ -35,6 +35,7 @@ use iiif_core::{
     codec::{Master, open_master},
     eval::evaluate,
     grammar::ImageRequest,
+    ident::Identifier,
     info::Limits,
     pipeline::execute,
 };
@@ -200,24 +201,28 @@ impl PublicBase {
 /// exit code of a command that has ended, or continue with the server to
 /// run.
 ///
-/// `variable` looks up an environment variable, as [`std::env::var`] does.
+/// `variable` looks up an environment variable, as [`std::env::var`] does,
+/// and `exists` a path, as [`Path::exists`] does.
 ///
 /// The streams are taken whole, so a lock handed in is released on return
 /// and the server cannot run under it. Its log is written by other threads.
 #[inline]
-pub fn run<V, O, E>(
+pub fn run<V, P, O, E>(
     args: &[String],
     variable: V,
+    exists: P,
     mut out: O,
     mut err: E,
 ) -> ControlFlow<ExitCode, Config>
 where
     V: Fn(&str) -> Result<String, VarError>,
+    P: Fn(&Path) -> bool,
     O: Write,
     E: Write,
 {
     // Whoever was reading has gone, so there is nobody to tell why.
-    answer(args, variable, &mut out, &mut err).unwrap_or(ControlFlow::Break(ExitCode::FAILURE))
+    answer(args, variable, exists, &mut out, &mut err)
+        .unwrap_or(ControlFlow::Break(ExitCode::FAILURE))
 }
 
 /// [`run`], before a stream that fails is made an exit code.
@@ -225,18 +230,20 @@ where
 /// # Errors
 ///
 /// `out` or `err` refuses a line.
-fn answer<V, O, E>(
+fn answer<V, P, O, E>(
     args: &[String],
     variable: V,
+    exists: P,
     out: &mut O,
     err: &mut E,
 ) -> io::Result<ControlFlow<ExitCode, Config>>
 where
     V: Fn(&str) -> Result<String, VarError>,
+    P: Fn(&Path) -> bool,
     O: Write,
     E: Write,
 {
-    let code = match parse_args(args, variable) {
+    let code = match parse_args(args, variable, exists) {
         Ok(Command::Serve(config)) => return Ok(ControlFlow::Continue(config)),
         Ok(Command::Check(target)) => run_check(&target, out, err)?,
         Ok(Command::Healthcheck(addr)) => run_healthcheck(addr, err)?,
@@ -265,6 +272,7 @@ where
 fn parse_args(
     args: &[String],
     variable: impl Fn(&str) -> Result<String, VarError>,
+    exists: impl Fn(&Path) -> bool,
 ) -> Result<Command, String> {
     let mut rest = args.iter().map(String::as_str);
     match rest.next() {
@@ -281,7 +289,7 @@ fn parse_args(
             .next()
             .map(|target| Command::Check(PathBuf::from(target)))
             .ok_or_else(|| "usage: iiif-server check <file-or-directory>".to_owned()),
-        Some("serve") => parse_serve(rest, variable).map(Command::Serve),
+        Some("serve") => parse_serve(rest, variable, exists).map(Command::Serve),
         _ => Err(USAGE.to_owned()),
     }
 }
@@ -341,7 +349,7 @@ fn from_flag<'args>(
 
 /// Whether `text` can be the first segment of an identifier.
 fn is_name(text: &str) -> bool {
-    !matches!(text, "" | "." | "..") && !text.contains('/')
+    Identifier::from_decoded(text.to_owned()).is_ok_and(|id| id.split_first().is_none())
 }
 
 /// Parse the roots of `serve`: a location alone, or `name=location` for
@@ -349,13 +357,23 @@ fn is_name(text: &str) -> bool {
 ///
 /// # Errors
 ///
-/// There is no root, two have one name, or one of several has none.
-fn parse_roots<'args>(given: impl Iterator<Item = &'args str>) -> Result<Roots<String>, String> {
+/// There is no root, two have one name, one of several has none, or one
+/// that is given with a name is also a path that exists.
+fn parse_roots<'args>(
+    given: impl Iterator<Item = &'args str>,
+    exists: impl Fn(&Path) -> bool,
+) -> Result<Roots<String>, String> {
     let mut unnamed = Vec::new();
     let mut named = BTreeMap::new();
     for root in given {
         match root.split_once('=') {
             Some((name, location)) if is_name(name) => {
+                if exists(Path::new(root)) {
+                    return Err(format!(
+                        "{root} is a path that exists, and also gives a root the name {name}: \
+                         write ./{root} for the path"
+                    ));
+                }
                 if named.insert(name.to_owned(), location.to_owned()).is_some() {
                     return Err(format!("two roots are named {name}"));
                 }
@@ -382,9 +400,11 @@ fn parse_roots<'args>(given: impl Iterator<Item = &'args str>) -> Result<Roots<S
 fn parse_serve<'args>(
     args: impl Iterator<Item = &'args str>,
     variable: impl Fn(&str) -> Result<String, VarError>,
+    exists: impl Fn(&Path) -> bool,
 ) -> Result<Config, String> {
     let mut rest = args.peekable();
-    let roots = parse_roots(iter::from_fn(|| rest.next_if(|arg| !arg.starts_with("--"))))?;
+    let given = iter::from_fn(|| rest.next_if(|arg| !arg.starts_with("--")));
+    let roots = parse_roots(given, exists)?;
     let mut bind = DEFAULT_ADDRESS;
     let mut max_width = DEFAULT_EDGE;
     let mut max_height = DEFAULT_EDGE;
@@ -764,14 +784,20 @@ mod tests {
     ///
     /// As [`parse_args`].
     fn parse_with(args: &[&str], variables: &[(&str, &str)]) -> Result<Command, String> {
-        parse_args(&owned(args), environment(variables))
+        parse_args(&owned(args), environment(variables), |_| false)
     }
 
     /// How [`run`] ends for a literal command line, and what it writes to
     /// the output and to the error stream.
     fn ran(args: &[&str]) -> (ControlFlow<ExitCode, Config>, String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let end = run(&owned(args), environment(&[]), &mut out, &mut err);
+        let end = run(
+            &owned(args),
+            environment(&[]),
+            |_| false,
+            &mut out,
+            &mut err,
+        );
         let [printed, reported] =
             [out, err].map(|bytes| String::from_utf8(bytes).expect("the lines are UTF-8"));
         (end, printed, reported)
@@ -929,7 +955,15 @@ mod tests {
 
     #[test]
     fn serve_takes_one_root_or_named_ones() {
-        for root in ["./a=b", "s3://bucket/x=y", "=b", ".=b", "..=b"] {
+        for root in [
+            "./a=b",
+            "s3://bucket/x=y",
+            "=b",
+            ".=b",
+            "..=b",
+            r"a\b=.",
+            "a\tb=.",
+        ] {
             assert_eq!(parse(&["serve", root]), Ok(Command::Serve(defaults(root))));
         }
         let maps = ("maps", "./maps");
@@ -941,6 +975,7 @@ mod tests {
             ),
             // The first `=` ends the name.
             (&["serve", "a=b=c"], &[("a", "b=c")]),
+            (&["serve", "a%b=c"], &[("a%b", "c")]),
         ] {
             assert_eq!(parse(args), Ok(Command::Serve(named(roots))), "{args:?}");
         }
@@ -962,6 +997,25 @@ mod tests {
             (&["serve", "a=./a", "a=./b"], "two roots are named a"),
         ] {
             assert_eq!(parse(args), Err(refusal.to_owned()), "{args:?}");
+        }
+        // Where a directory called `a=b` exists, only `a=b` has two meanings.
+        let beside = |args: &[&str]| {
+            parse_args(&owned(args), environment(&[]), |path| {
+                path == Path::new("a=b") || path == Path::new("./a=b")
+            })
+        };
+        let ambiguous = "a=b is a path that exists, and also gives a root the name a: \
+                         write ./a=b for the path";
+        assert_eq!(beside(&["serve", "a=b"]), Err(ambiguous.to_owned()));
+        assert_eq!(
+            beside(&["serve", "maps=./maps", "a=b"]),
+            Err(ambiguous.to_owned())
+        );
+        for (args, config) in [
+            (["serve", "./a=b"], defaults("./a=b")),
+            (["serve", "a=c"], named(&[("a", "c")])),
+        ] {
+            assert_eq!(beside(&args), Ok(Command::Serve(config)), "{args:?}");
         }
     }
 
@@ -1222,7 +1276,7 @@ mod tests {
             })
         };
         assert_eq!(
-            parse_args(&owned(&["serve", "images"]), garbled),
+            parse_args(&owned(&["serve", "images"]), garbled, |_| false),
             Err(
                 "IIIF_SERVER_ENDPOINT: environment variable was not valid unicode: \"\\xFF\""
                     .to_owned()
@@ -1431,7 +1485,13 @@ mod tests {
             let mut full: &mut [u8] = &mut [];
             let mut err = Vec::new();
             assert_eq!(
-                run(&owned(args), environment(&[]), &mut full, &mut err),
+                run(
+                    &owned(args),
+                    environment(&[]),
+                    |_| false,
+                    &mut full,
+                    &mut err
+                ),
                 ControlFlow::Break(ExitCode::FAILURE),
                 "{args:?}"
             );
@@ -1810,7 +1870,7 @@ mod tests {
         let mut out = Vec::new();
         let mut full: &mut [u8] = &mut [];
         let args = owned(&["check", path.to_str().expect("a UTF-8 path")]);
-        let untold = run(&args, environment(&[]), &mut out, &mut full);
+        let untold = run(&args, environment(&[]), |_| false, &mut out, &mut full);
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("the mode restored");
         assert_eq!(
             told,
