@@ -310,7 +310,8 @@ const MADE_PLAIN: &str = "make it 8-bit gray or sRGB first, then convert with: "
 const STORED_PLAINLY: &str = "store it with its planes together, in 256 px tiles, first, then \
     convert with: ";
 /// The command alone, on a TIFF.
-const TILE_IT: &str = "vips tiffsave in.tif out.tif --tile --pyramid --compression deflate";
+const TILE_IT: &str =
+    "vips tiffsave \"in.tif[fail_on=warning]\" out.tif --tile --pyramid --compression deflate";
 
 /// An image whose layout the matrix does not hold, what its refusal says of
 /// it, and what that says to run: words, then commands.
@@ -335,7 +336,7 @@ fn layouts_outside_the_matrix() -> [Refused; 10] {
             colour(PhotometricInterpretation::CMYK, 4),
             "is CMYK, 4\u{d7}8-bit (Uint, Chunky)",
             CONVERT,
-            "vips colourspace in.tif colourspace.v srgb && \
+            "vips colourspace \"in.tif[fail_on=warning]\" colourspace.v srgb && \
             vips tiffsave colourspace.v out.tif --tile --pyramid --compression deflate",
         ),
         (
@@ -345,7 +346,7 @@ fn layouts_outside_the_matrix() -> [Refused; 10] {
             },
             "is RGB, 4\u{d7}8-bit (Uint, Chunky)",
             CONVERT,
-            "vips flatten in.tif flatten.v --background 255 && \
+            "vips flatten \"in.tif[fail_on=warning]\" flatten.v --background 255 && \
             vips tiffsave flatten.v out.tif --tile --pyramid --compression deflate",
         ),
         (
@@ -356,14 +357,14 @@ fn layouts_outside_the_matrix() -> [Refused; 10] {
             },
             "is BlackIsZero, 2\u{d7}8-bit (Uint, Chunky)",
             CONVERT,
-            "vips extract_band in.tif extract_band.v 0 --n 1 && \
+            "vips extract_band \"in.tif[fail_on=warning]\" extract_band.v 0 --n 1 && \
             vips tiffsave extract_band.v out.tif --tile --pyramid --compression deflate",
         ),
         (
             colour(PhotometricInterpretation::CIELab, 3),
             "is CIELab, 3\u{d7}8-bit (Uint, Chunky)",
             CONVERT,
-            "vips colourspace in.tif colourspace.v srgb && \
+            "vips colourspace \"in.tif[fail_on=warning]\" colourspace.v srgb && \
             vips tiffsave colourspace.v out.tif --tile --pyramid --compression deflate",
         ),
         (
@@ -512,7 +513,7 @@ fn wide_planes(rows: u16) -> TiledImage {
 }
 
 /// What a TIFF is told to run to lose a fourth sample.
-const TO_THREE: &str = "vips extract_band in.tif extract_band.v 0 --n 3 && \
+const TO_THREE: &str = "vips extract_band \"in.tif[fail_on=warning]\" extract_band.v 0 --n 3 && \
     vips tiffsave extract_band.v out.tif --tile --pyramid --compression deflate";
 
 #[test]
@@ -668,7 +669,8 @@ fn untiled_tiff() -> TiffResult<Vec<u8>> {
 
 #[test]
 fn every_refusal_names_the_conversion() {
-    const ANY: &str = "vips tiffsave in out.tif --tile --pyramid --compression deflate";
+    const ANY: &str =
+        "vips tiffsave \"in[fail_on=warning]\" out.tif --tile --pyramid --compression deflate";
     let compressed = |compression| {
         tiled_tiff(&[TiledImage {
             compression,
@@ -742,7 +744,7 @@ fn open_tiff(images: &[TiledImage]) -> Result<Box<dyn Master>, Box<dyn Error>> {
 /// What a TIFF is told whose second image is not a level.
 const NOT_A_LEVEL: &str = "unsupported master: IFD 1 is not marked as a reduced version of the \
     image before it, or is not one; a pyramid holds one image and its reductions, and a copy \
-    holds the first image alone \u{2014} convert with: vips tiffsave in.tif out.tif --tile --pyramid --compression deflate";
+    holds the first image alone \u{2014} convert with: vips tiffsave \"in.tif[fail_on=warning]\" out.tif --tile --pyramid --compression deflate";
 
 #[test]
 fn a_level_that_is_not_a_whole_fraction_serves_its_own_pixels() {

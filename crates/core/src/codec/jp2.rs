@@ -322,10 +322,9 @@ impl Master for Jp2Master {
         }
         // More resolution levels would be no use to the first two.
         let (which, remedy) = match self.full_size_only {
-            Some(FullSizeOnly::Palette) => (
-                "with a palette",
-                Remedy::commands(Commands::pyramid(INPUT, Vec::new(), INPUT)),
-            ),
+            Some(FullSizeOnly::Palette) => {
+                ("with a palette", Remedy::commands(Commands::direct(INPUT)))
+            }
             Some(FullSizeOnly::LateSamples) => {
                 ("whose reduced levels are not read right", through_a_ppm())
             }

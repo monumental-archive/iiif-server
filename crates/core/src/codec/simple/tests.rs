@@ -33,7 +33,7 @@ fn a_large_master_is_advised_to_become_a_pyramid() {
             advice.to_string(),
             format!(
                 "untiled 2001\u{d7}2000 master decodes whole on every request \u{2014} convert \
-                with: vips tiffsave {input} out.tif --tile --pyramid --compression deflate"
+                with: vips tiffsave \"{input}[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
             )
         );
         let mut copy = remedied(&bytes, &advice.remedy);

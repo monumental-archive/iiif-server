@@ -265,7 +265,7 @@ fn a_second_image_that_shrinks_one_side_only_is_not_a_level() {
                 "unsupported master: IFD 1 is not marked as a reduced version of the \
                 image before it, or is not one; a pyramid holds one image and its \
                 reductions, and a copy holds the first image alone \u{2014} convert with: \
-                vips tiffsave in.tif out.tif --tile --pyramid --compression deflate"
+                vips tiffsave \"in.tif[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
                     .to_owned()
             ),
             "second image {second:?}"

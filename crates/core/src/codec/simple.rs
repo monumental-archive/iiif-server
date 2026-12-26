@@ -327,7 +327,7 @@ impl Master for SimpleMaster {
                 "untiled {}×{} master decodes whole on every request",
                 self.width, self.height
             ),
-            remedy: Remedy::commands(Commands::pyramid(input, Vec::new(), input)),
+            remedy: Remedy::commands(Commands::direct(input)),
         }]
     }
 

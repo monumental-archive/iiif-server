@@ -486,7 +486,7 @@ fn a_large_master_served_from_its_full_size_alone_is_told_why() {
         (
             PALETTE,
             "large JP2 with a palette: zoomed-out requests decode the full image",
-            "convert with: vips tiffsave in.jp2 out.tif --tile --pyramid --compression deflate",
+            "convert with: vips tiffsave \"in.jp2[fail_on=warning]\" out.tif --tile --pyramid --compression deflate",
             0,
         ),
         (

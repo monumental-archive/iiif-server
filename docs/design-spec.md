@@ -314,6 +314,8 @@ the master is and how to make a servable copy. It names commands alone only for
 a kind of file whose copy the tests make by those commands and compare with the
 right pixels. For any other it says to make the image 8-bit gray or sRGB first,
 and for a TIFF in tiles that libvips does not read, to store it anew first.
+The commands have libvips read the master strictly, so that a part it cannot
+decode ends them in failure and not in a black copy.
 `vips` does not read the DNL JPEG either, so its message says to export it again
 from its source.
 
