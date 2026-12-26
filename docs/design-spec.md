@@ -86,12 +86,13 @@ full-table build is **identical** to a bare-L2 build; the decoders set the floor
 and we need those anyway. Same cost, far stronger claim.
 
 **Error semantics (spec-defined, engine-enforced):** 400 malformed,
-out-of-range, or a quality or format the API does not name · 403 a master whose
-whole decode would pass the resource ceiling · 404 unknown identifier · 500 a
-master that cannot be read or decoded · 503 overload (backpressure, with
-`Retry-After`). 501 is never sent: no request the grammar accepts names an
-unimplemented feature. 401, and any 403 about who may ask, belong to the proxy
-layer, not the engine.
+out-of-range, a quality or format the API does not name, or, whatever the path,
+a request that breaks HTTP's rule on `Host` (RFC 9112, section 3.2) · 403 a
+master whose whole decode would pass the resource ceiling · 404 unknown
+identifier · 500 a master that cannot be read or decoded · 503 overload
+(backpressure, with `Retry-After`). 501 is never sent: no request the grammar
+accepts names an unimplemented feature. 401, and any 403 about who may ask,
+belong to the proxy layer, not the engine.
 
 **Capability is baked in, not toggled.** The binary supports exactly one honest
 feature set; info.json is generated from that fact, identical for every image.
@@ -271,6 +272,17 @@ audit.
   object-store client its credentials and region, and the log its filter
   (`RUST_LOG`) and, at a terminal, no colour (`NO_COLOR`). Anti-pattern on
   record: Cantaloupe's ~200-key properties file.
+- **The address in a document** needs no setting either. What `id`, the
+  canonical link and the redirect of a base URI start with is `--public-base`
+  where it is set, and nothing of the request is then read. Otherwise the scheme
+  and the host each come from the first of these that gives one: `proto` and
+  `host` of the first element of `Forwarded` (RFC 7239); the first value of
+  `X-Forwarded-Proto` and of `X-Forwarded-Host`; `http` and the `Host` header,
+  or the host of an absolute request target. A scheme that is not `http` or
+  `https`, or a host that is none, is a 400 that names the header, and so is a
+  request that names no host where the answer would hold an address. `Vary` on
+  an info.json and on that redirect names all of these headers where the request
+  is read. No path prefix is read from a request.
 - **One root, or several named ones:** `<binary> serve ./images` serves one.
   `<binary> serve maps=./maps photos=s3://bucket/p` serves two, and the first
   segment of an identifier is the name of its root: `maps%2Fsheet1.tif` in a URI

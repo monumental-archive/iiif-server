@@ -15,6 +15,8 @@
 
 use core::{error::Error, fmt};
 
+use crate::eval::EvalError;
+
 /// The image region to extract, per §4.1.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -159,21 +161,46 @@ pub enum Component {
     Structure,
 }
 
-/// A parse failure: the offending component and the input that failed.
+/// What is wrong with a component that failed to parse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Fault {
+    /// It is not of the parameter's form.
+    Malformed,
+    /// It is, with a number outside the range that has a meaning. In words,
+    /// what the number asks for.
+    OutOfRange(&'static str),
+}
+
+/// A parse failure: the offending component, what is wrong with it, and the
+/// input that failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ParseError {
     /// Which component rejected the input.
     pub component: Component,
+    /// What is wrong with it.
+    pub fault: Fault,
     /// The exact segment text that failed to parse.
     pub input: String,
 }
 
 impl ParseError {
-    /// A parse failure naming the component that rejected `input`.
-    fn new(component: Component, input: &str) -> Self {
+    /// `input` is not of the form `component` has.
+    pub(crate) fn malformed(component: Component, input: &str) -> Self {
         Self {
             component,
+            fault: Fault::Malformed,
+            input: input.to_owned(),
+        }
+    }
+
+    /// `input` has the form of `component`, and a number outside its range,
+    /// which is `why` it is refused.
+    fn out_of_range(component: Component, input: &str, why: &'static str) -> Self {
+        Self {
+            component,
+            fault: Fault::OutOfRange(why),
             input: input.to_owned(),
         }
     }
@@ -198,7 +225,10 @@ impl fmt::Display for ParseError {
             Component::Format => "format",
             Component::Structure => "request path",
         };
-        write!(f, "malformed {what}: {:?}", self.input)
+        match self.fault {
+            Fault::Malformed => write!(f, "malformed {what}: {:?}", self.input),
+            Fault::OutOfRange(why) => write!(f, "{why}: {:?}", self.input),
+        }
     }
 }
 
@@ -212,18 +242,17 @@ fn is_digits(input: &str) -> bool {
 /// Strict unsigned decimal integer: [`is_digits`], where `u32::from_str`
 /// alone would also take a leading `+`.
 ///
-/// Leading zeros are accepted (the canonical print normalizes them away);
-/// values that overflow `u32` are rejected — every legal pixel value fits.
+/// Leading zeros are accepted (the canonical print normalizes them away). A
+/// number past `u32` is read as the largest: a legal request may name one past
+/// every image, and what is compared with it is no larger.
 fn parse_u32(input: &str) -> Option<u32> {
-    if !is_digits(input) {
-        return None;
-    }
-    input.parse().ok()
+    is_digits(input).then(|| input.parse().unwrap_or(u32::MAX))
 }
 
 /// Strict non-negative decimal float per the spec's float rules: decimal
 /// digits and at most one `.`, with digits on both sides (`0.9`, not `.9`
-/// or `9.` or `+0.9` or `9e1`).
+/// or `9.` or `+0.9` or `9e1`). One past `f64::MAX` is read as that, as
+/// [`parse_u32`] reads one past its type.
 fn parse_f64(input: &str) -> Option<f64> {
     let valid = match input.split_once('.') {
         Some((int, frac)) => is_digits(int) && is_digits(frac),
@@ -235,7 +264,13 @@ fn parse_f64(input: &str) -> Option<f64> {
     // Grammar-valid decimal strings always parse, but one past `f64::MAX`
     // parses to infinity.
     let value: f64 = input.parse().ok()?;
-    value.is_finite().then_some(value)
+    Some(value.min(f64::MAX))
+}
+
+/// The four numbers of a region, each read by `number`, and nothing else.
+fn four<T>(input: &str, number: impl Fn(&str) -> Option<T>) -> Option<[T; 4]> {
+    let numbers: Vec<T> = input.split(',').map(number).collect::<Option<_>>()?;
+    numbers.try_into().ok()
 }
 
 /// Print a float per the spec's canonical float rules: integer spelling if
@@ -256,27 +291,21 @@ impl Region {
     /// spec-legal region.
     #[inline]
     pub fn parse(input: &str) -> Result<Self, ParseError> {
-        let err = || ParseError::new(Component::Region, input);
+        let malformed = || ParseError::malformed(Component::Region, input);
+        let refused = |why| Err(ParseError::out_of_range(Component::Region, input, why));
+        let no_pixels = "region has no pixels";
         match input {
             "full" => return Ok(Self::Full),
             "square" => return Ok(Self::Square),
             _ => {}
         }
         if let Some(rest) = input.strip_prefix("pct:") {
-            let mut fields = rest.split(',');
-            let (x, y, width, height) = (
-                fields.next().and_then(parse_f64).ok_or_else(err)?,
-                fields.next().and_then(parse_f64).ok_or_else(err)?,
-                fields.next().and_then(parse_f64).ok_or_else(err)?,
-                fields.next().and_then(parse_f64).ok_or_else(err)?,
-            );
-            if fields.next().is_some()
-                || width <= 0.0_f64
-                || height <= 0.0_f64
-                || x >= 100.0_f64
-                || y >= 100.0_f64
-            {
-                return Err(err());
+            let [x, y, width, height] = four(rest, parse_f64).ok_or_else(malformed)?;
+            if width <= 0.0_f64 || height <= 0.0_f64 {
+                return refused(no_pixels);
+            }
+            if x >= 100.0_f64 || y >= 100.0_f64 {
+                return refused(EvalError::RegionOutOfBounds.as_str());
             }
             return Ok(Self::Percent {
                 x,
@@ -285,15 +314,9 @@ impl Region {
                 height,
             });
         }
-        let mut fields = input.split(',');
-        let (x, y, width, height) = (
-            fields.next().and_then(parse_u32).ok_or_else(err)?,
-            fields.next().and_then(parse_u32).ok_or_else(err)?,
-            fields.next().and_then(parse_u32).ok_or_else(err)?,
-            fields.next().and_then(parse_u32).ok_or_else(err)?,
-        );
-        if fields.next().is_some() || width == 0 || height == 0 {
-            return Err(err());
+        let [x, y, width, height] = four(input, parse_u32).ok_or_else(malformed)?;
+        if width == 0 || height == 0 {
+            return refused(no_pixels);
         }
         Ok(Self::Pixels {
             x,
@@ -352,59 +375,41 @@ impl Size {
     /// upscale flag.
     #[inline]
     pub fn parse(input: &str) -> Result<Self, ParseError> {
-        let err = || ParseError::new(Component::Size, input);
+        let malformed = || ParseError::malformed(Component::Size, input);
+        let refused = |why| Err(ParseError::out_of_range(Component::Size, input, why));
+        let side = |text| parse_u32(text).ok_or_else(malformed);
         let (upscale, rest) = input
             .strip_prefix('^')
             .map_or((false, input), |rest| (true, rest));
         let kind = if rest == "max" {
             SizeKind::Max
         } else if let Some(pct) = rest.strip_prefix("pct:") {
-            let n = parse_f64(pct).ok_or_else(err)?;
-            // Without `^`, pct > 100 would upscale — always a 400.
-            if n <= 0.0_f64 || (!upscale && n > 100.0_f64) {
-                return Err(err());
-            }
-            SizeKind::Percent(n)
+            SizeKind::Percent(parse_f64(pct).ok_or_else(malformed)?)
         } else if let Some(confined) = rest.strip_prefix('!') {
-            let (width_text, height_text) = confined.split_once(',').ok_or_else(err)?;
-            let (width, height) = (
-                parse_u32(width_text).ok_or_else(err)?,
-                parse_u32(height_text).ok_or_else(err)?,
-            );
-            if width == 0 || height == 0 {
-                return Err(err());
-            }
-            SizeKind::Confined(width, height)
+            let (width, height) = confined.split_once(',').ok_or_else(malformed)?;
+            SizeKind::Confined(side(width)?, side(height)?)
         } else {
-            let (width_text, height_text) = rest.split_once(',').ok_or_else(err)?;
-            match (width_text.is_empty(), height_text.is_empty()) {
-                (true, true) => return Err(err()),
-                (false, true) => {
-                    let width = parse_u32(width_text).ok_or_else(err)?;
-                    if width == 0 {
-                        return Err(err());
-                    }
-                    SizeKind::Width(width)
-                }
-                (true, false) => {
-                    let height = parse_u32(height_text).ok_or_else(err)?;
-                    if height == 0 {
-                        return Err(err());
-                    }
-                    SizeKind::Height(height)
-                }
-                (false, false) => {
-                    let (width, height) = (
-                        parse_u32(width_text).ok_or_else(err)?,
-                        parse_u32(height_text).ok_or_else(err)?,
-                    );
-                    if width == 0 || height == 0 {
-                        return Err(err());
-                    }
-                    SizeKind::WidthHeight(width, height)
-                }
+            match rest.split_once(',').ok_or_else(malformed)? {
+                (width, "") => SizeKind::Width(side(width)?),
+                ("", height) => SizeKind::Height(side(height)?),
+                (width, height) => SizeKind::WidthHeight(side(width)?, side(height)?),
             }
         };
+        let is_empty = match kind {
+            SizeKind::Max => false,
+            SizeKind::Width(length) | SizeKind::Height(length) => length == 0,
+            SizeKind::Percent(percent) => percent <= 0.0_f64,
+            SizeKind::WidthHeight(width, height) | SizeKind::Confined(width, height) => {
+                width == 0 || height == 0
+            }
+        };
+        if is_empty {
+            return refused("size has no pixels");
+        }
+        // Without `^`, pct > 100 would upscale — always a 400.
+        if !upscale && matches!(kind, SizeKind::Percent(percent) if percent > 100.0_f64) {
+            return refused(EvalError::UpscaleWithoutFlag.as_str());
+        }
         Ok(Self { upscale, kind })
     }
 }
@@ -444,14 +449,18 @@ impl Rotation {
     /// spec-legal rotation (optional `!`, then degrees in `0..=360`).
     #[inline]
     pub fn parse(input: &str) -> Result<Self, ParseError> {
-        let err = || ParseError::new(Component::Rotation, input);
         let (mirror, rest) = input
             .strip_prefix('!')
             .map_or((false, input), |rest| (true, rest));
-        let degrees = parse_f64(rest).ok_or_else(err)?;
+        let degrees =
+            parse_f64(rest).ok_or_else(|| ParseError::malformed(Component::Rotation, input))?;
         // "any floating point number from 0 to 360" — inclusive.
         if degrees > 360.0_f64 {
-            return Err(err());
+            return Err(ParseError::out_of_range(
+                Component::Rotation,
+                input,
+                "rotation is past 360 degrees",
+            ));
         }
         Ok(Self { mirror, degrees })
     }
@@ -488,7 +497,7 @@ impl Quality {
             "color" => Ok(Self::Color),
             "gray" => Ok(Self::Gray),
             "bitonal" => Ok(Self::Bitonal),
-            _ => Err(ParseError::new(Component::Quality, input)),
+            _ => Err(ParseError::malformed(Component::Quality, input)),
         }
     }
 
@@ -527,7 +536,7 @@ impl Format {
             "jp2" => Ok(Self::Jp2),
             "pdf" => Ok(Self::Pdf),
             "webp" => Ok(Self::Webp),
-            _ => Err(ParseError::new(Component::Format, input)),
+            _ => Err(ParseError::malformed(Component::Format, input)),
         }
     }
 
@@ -610,22 +619,22 @@ impl ImageRequest {
         let mut segs = path.split('/');
         let (region, size, rotation, last) = (
             segs.next()
-                .ok_or_else(|| ParseError::new(Component::Structure, path))?,
+                .ok_or_else(|| ParseError::malformed(Component::Structure, path))?,
             segs.next()
-                .ok_or_else(|| ParseError::new(Component::Structure, path))?,
+                .ok_or_else(|| ParseError::malformed(Component::Structure, path))?,
             segs.next()
-                .ok_or_else(|| ParseError::new(Component::Structure, path))?,
+                .ok_or_else(|| ParseError::malformed(Component::Structure, path))?,
             segs.next()
-                .ok_or_else(|| ParseError::new(Component::Structure, path))?,
+                .ok_or_else(|| ParseError::malformed(Component::Structure, path))?,
         );
         if segs.next().is_some() {
-            return Err(ParseError::new(Component::Structure, path));
+            return Err(ParseError::malformed(Component::Structure, path));
         }
         // rsplit: quality values never contain '.', so the first '.' from
         // the right separates quality from format.
         let (quality, format) = last
             .rsplit_once('.')
-            .ok_or_else(|| ParseError::new(Component::Structure, path))?;
+            .ok_or_else(|| ParseError::malformed(Component::Structure, path))?;
         Ok(Self {
             region: Region::parse(region)?,
             size: Size::parse(size)?,
@@ -734,7 +743,6 @@ mod tests {
             "pct:NaN,0,1,1",
             "pct:inf,0,1,1",
             "+1,0,1,1",
-            "4294967296,0,1,1",
             "pct:-0.1,0,1,1",
         ] {
             assert!(Region::parse(input).is_err(), "should reject {input:?}");
@@ -856,9 +864,6 @@ mod tests {
         ] {
             assert!(Size::parse(input).is_err(), "should reject {input:?}");
         }
-        // Digits alone, but past what an `f64` holds.
-        let enormous = format!("^pct:{}", "9".repeat(400));
-        assert!(Size::parse(&enormous).is_err(), "400 digits");
     }
 
     #[test]
@@ -941,19 +946,13 @@ mod tests {
         assert_eq!(Quality::parse("bitonal"), Ok(Quality::Bitonal));
         // "native" is the v2 name, not v3's.
         for input in ["native", "grey"] {
-            let refusal = ParseError {
-                component: Component::Quality,
-                input: input.to_owned(),
-            };
+            let refusal = ParseError::malformed(Component::Quality, input);
             assert_eq!(Quality::parse(input), Err(refusal));
         }
         assert_eq!(Format::parse("jpg"), Ok(Format::Jpg));
         assert_eq!(Format::parse("webp"), Ok(Format::Webp));
         for input in ["jpeg", "tiff", "JPG"] {
-            let refusal = ParseError {
-                component: Component::Format,
-                input: input.to_owned(),
-            };
+            let refusal = ParseError::malformed(Component::Format, input);
             assert_eq!(Format::parse(input), Err(refusal));
         }
     }
@@ -979,7 +978,7 @@ mod tests {
             ("full/max/0", r#"malformed request path: "full/max/0""#),
             ("whole/max/0/default.jpg", r#"malformed region: "whole""#),
             ("full/huge/0/default.jpg", r#"malformed size: "huge""#),
-            ("full/max/361/default.jpg", r#"malformed rotation: "361""#),
+            ("full/max/abc/default.jpg", r#"malformed rotation: "abc""#),
             ("full/max/0/grey.jpg", r#"malformed quality: "grey""#),
             ("full/max/0/default.bmp", r#"malformed format: "bmp""#),
             // A control character reaches the client escaped.
@@ -988,6 +987,86 @@ mod tests {
             assert_eq!(
                 ImageRequest::parse(path).map_err(|refusal| refusal.to_string()),
                 Err(message.to_owned())
+            );
+        }
+    }
+
+    /// Digits alone, but past what a `u32` or an `f64` holds.
+    #[test]
+    fn a_number_past_its_type_is_its_largest() {
+        assert_eq!(
+            Region::parse("4294967296,4294967295,99999999999,1"),
+            Ok(Region::Pixels {
+                x: u32::MAX,
+                y: u32::MAX,
+                width: u32::MAX,
+                height: 1
+            })
+        );
+        assert_eq!(
+            Size::parse("!4294967296,1"),
+            Ok(Size::new(false, SizeKind::Confined(u32::MAX, 1)))
+        );
+        assert_eq!(
+            Size::parse(&format!("^pct:{}.5", "9".repeat(400))),
+            Ok(Size::new(true, SizeKind::Percent(f64::MAX)))
+        );
+    }
+
+    #[test]
+    fn a_number_out_of_range_is_said_to_be() {
+        let upscale = "requested size exceeds the extracted region (use the ^ prefix)";
+        for (path, why, input) in [
+            (
+                "full/200,/361/default.jpg",
+                "rotation is past 360 degrees",
+                "361",
+            ),
+            ("full/0,/0/default.jpg", "size has no pixels", "0,"),
+            ("full/,0/0/default.jpg", "size has no pixels", ",0"),
+            ("full/1,0/0/default.jpg", "size has no pixels", "1,0"),
+            ("full/!0,1/0/default.jpg", "size has no pixels", "!0,1"),
+            ("full/pct:0/0/default.jpg", "size has no pixels", "pct:0"),
+            (
+                "0,0,0,10/max/0/default.jpg",
+                "region has no pixels",
+                "0,0,0,10",
+            ),
+            (
+                "0,0,10,0/max/0/default.jpg",
+                "region has no pixels",
+                "0,0,10,0",
+            ),
+            (
+                "pct:0,0,0,9/max/0/default.jpg",
+                "region has no pixels",
+                "pct:0,0,0,9",
+            ),
+            (
+                "pct:0,0,9,0/max/0/default.jpg",
+                "region has no pixels",
+                "pct:0,0,9,0",
+            ),
+            (
+                "pct:100,0,10,10/max/0/default.jpg",
+                "region is outside the image bounds",
+                "pct:100,0,10,10",
+            ),
+            (
+                "pct:0,100,10,10/max/0/default.jpg",
+                "region is outside the image bounds",
+                "pct:0,100,10,10",
+            ),
+            ("full/pct:101/0/default.jpg", upscale, "pct:101"),
+            // One that is not a number at all is still not of the form.
+            ("full/200,/abc/default.jpg", "malformed rotation", "abc"),
+            ("full/0,abc/0/default.jpg", "malformed size", "0,abc"),
+            ("0,0,0,x/max/0/default.jpg", "malformed region", "0,0,0,x"),
+        ] {
+            assert_eq!(
+                ImageRequest::parse(path).map_err(|refusal| refusal.to_string()),
+                Err(format!("{why}: {input:?}")),
+                "{path}"
             );
         }
     }

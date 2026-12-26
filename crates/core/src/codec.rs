@@ -101,6 +101,11 @@ pub trait Master: Send {
     /// Full-resolution dimensions.
     fn dimensions(&self) -> (NonZeroU32, NonZeroU32);
 
+    /// The layout [`decode_crop`](Self::decode_crop) gives, whatever it is
+    /// asked for: [`Layout::Gray8`] where every crop is gray, and
+    /// [`Layout::Rgb8`] where any is not.
+    fn layout(&self) -> Layout;
+
     /// The info.json ingredients derived from the master's actual
     /// structure.
     fn describe(&self) -> ImageDescription;
@@ -1652,6 +1657,17 @@ impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
     #[inline]
     fn dimensions(&self) -> (NonZeroU32, NonZeroU32) {
         self.ladder.size
+    }
+
+    /// Nothing holds the levels of a pyramid to one layout.
+    #[inline]
+    fn layout(&self) -> Layout {
+        let is_gray = |tiling: &Tiling| tiling.samples.layout() == Layout::Gray8;
+        if self.tilings.iter().all(is_gray) {
+            Layout::Gray8
+        } else {
+            Layout::Rgb8
+        }
     }
 
     /// The info.json ingredients derived from the actual pyramid: tile

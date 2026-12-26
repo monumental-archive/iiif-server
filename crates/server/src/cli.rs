@@ -31,7 +31,10 @@ use std::{
     thread,
 };
 
-use hyper::Uri;
+use hyper::{
+    Uri,
+    http::uri::{Authority, Scheme},
+};
 use iiif_core::{
     codec::{Master, open_master},
     eval::evaluate,
@@ -173,8 +176,8 @@ pub struct Config {
     pub max_area: NonZero<u64>,
     /// The decode pool: its workers, and the requests that wait for them.
     pub pool: Pool,
-    /// What `id`/`@id` start with, when the `Host` header is wrong
-    /// (behind a proxy that does not preserve it).
+    /// What `id`/`@id` start with, whatever a request says of the address it
+    /// was sent to.
     pub public_base: Option<PublicBase>,
     /// S3-compatible endpoint URL, for non-AWS object stores. Only beside an
     /// S3 root, and for every one.
@@ -217,6 +220,11 @@ impl PublicBase {
         }
         let prefix = uri.path().trim_end_matches('/');
         Ok(Self(format!("{scheme}://{authority}{prefix}")))
+    }
+
+    /// The address of a `host` that has no user before it.
+    pub(crate) fn from_parts(scheme: &Scheme, host: &Authority) -> Self {
+        Self(format!("{scheme}://{host}"))
     }
 
     /// The address as text.
@@ -869,7 +877,7 @@ fn vet(place: &Place) -> Result<Box<dyn Master>, Box<dyn Error>> {
             NonZero::<u64>::MIN,
         );
         let (width, height) = master.dimensions();
-        let plan = evaluate(&request, width, height, limits)?;
+        let plan = evaluate(&request, width, height, master.layout(), limits)?;
         execute(master.as_mut(), &plan)?;
     }
     Ok(master)
@@ -2153,7 +2161,8 @@ mod tests {
         let tile = ImageRequest::parse("0,0,256,256/max/0/default.png").expect("a valid request");
         let config = defaults("masters");
         let limits = Limits::new(config.max_width, config.max_height, config.max_area);
-        let plan = evaluate(&tile, width, height, limits).expect("within the limits");
+        let plan =
+            evaluate(&tile, width, height, master.layout(), limits).expect("within the limits");
         assert!(
             execute(master.as_mut(), &plan).is_err(),
             "the tile is damaged"
@@ -2174,6 +2183,7 @@ mod tests {
             &request,
             width,
             height,
+            small.layout(),
             Limits::new(
                 NonZero::new(2001).expect("not zero"),
                 NonZero::new(2000).expect("not zero"),
