@@ -24,6 +24,7 @@ mod windows;
 
 use alloc::sync::Arc;
 use core::{
+    error::Error,
     fmt,
     future::poll_fn,
     hash::{Hash as _, Hasher as _},
@@ -593,6 +594,61 @@ impl Seek for ObjectMaster {
     }
 }
 
+/// A name in an object store: a folder, or an object that may be a master.
+///
+/// Those of one folder sort in the order of their names.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ObjectEntry {
+    /// Its key, from the top of the bucket.
+    path: ObjectPath,
+    /// Whether it is a folder: a prefix that other keys are under.
+    is_folder: bool,
+}
+
+impl ObjectEntry {
+    /// Whether it is a folder, which [`ObjectRoot::list`] lists.
+    #[must_use]
+    #[inline]
+    pub const fn is_folder(&self) -> bool {
+        self.is_folder
+    }
+}
+
+/// Why [`ObjectRoot::list`] gives nothing of a folder.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ListError {
+    /// The store cannot be reached, or refuses the listing.
+    Io(io::Error),
+    /// The folder holds a key that the client has no path for, one with an
+    /// empty, `.` or `..` segment, and it then gives none of the others. An
+    /// object in it is still found by its own name.
+    UnnamedKey(object_store::Error),
+}
+
+impl fmt::Display for ListError {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(cause) => cause.fmt(f),
+            Self::UnnamedKey(cause) => cause.fmt(f),
+        }
+    }
+}
+
+impl Error for ListError {}
+
+impl From<object_store::Error> for ListError {
+    #[inline]
+    fn from(cause: object_store::Error) -> Self {
+        if matches!(cause, object_store::Error::InvalidPath { source: _ }) {
+            Self::UnnamedKey(cause)
+        } else {
+            Self::Io(cause.into())
+        }
+    }
+}
+
 /// An object-store root: a bucket or container, and the path in it that the
 /// masters are under.
 pub struct ObjectRoot {
@@ -695,7 +751,16 @@ impl ObjectRoot {
         let name = ObjectPath::parse(id.as_path())
             .ok()
             .ok_or(SourceError::NotFound)?;
-        let path = self.prefix.parts().chain(name.parts()).collect();
+        self.find(self.prefix.parts().chain(name.parts()).collect())
+            .await
+    }
+
+    /// The object whose key is `path`, by one `head`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::resolve`].
+    async fn find(&self, path: ObjectPath) -> Result<ObjectMaster, SourceError> {
         // `object_store` converts its own error, keeping a missing object
         // as `ErrorKind::NotFound`, which `SourceError` reads back.
         let meta = self.store.head(&path).await.map_err(io::Error::from)?;
@@ -711,6 +776,73 @@ impl ObjectRoot {
             position: 0,
             held: None,
         })
+    }
+
+    /// The root itself, as the folder that its masters are under.
+    #[must_use]
+    #[inline]
+    pub fn folder(&self) -> ObjectEntry {
+        ObjectEntry {
+            path: self.prefix.clone(),
+            is_folder: true,
+        }
+    }
+
+    /// The key of `entry` under this root, which is empty for the root
+    /// itself.
+    #[must_use]
+    #[inline]
+    pub fn key_of(&self, entry: &ObjectEntry) -> String {
+        entry
+            .path
+            .prefix_match(&self.prefix)
+            .into_iter()
+            .flatten()
+            .collect::<ObjectPath>()
+            .into()
+    }
+
+    /// The folders and the objects directly in `folder`, in name order.
+    ///
+    /// Where nothing is in it, its name is an object's, if it is any's: that
+    /// is then the one entry, and opening it tells.
+    ///
+    /// # Errors
+    ///
+    /// As [`ListError`] has them.
+    #[inline]
+    pub async fn list(&self, folder: &ObjectEntry) -> Result<Vec<ObjectEntry>, ListError> {
+        let listed = self.store.list_with_delimiter(Some(&folder.path)).await?;
+        let folders = listed.common_prefixes.into_iter().map(|path| ObjectEntry {
+            path,
+            is_folder: true,
+        });
+        let objects = listed.objects.into_iter().map(|object| ObjectEntry {
+            path: object.location,
+            is_folder: false,
+        });
+        let mut entries: Vec<_> = folders.chain(objects).collect();
+        if entries.is_empty() && !folder.path.is_root() {
+            entries.push(ObjectEntry {
+                path: folder.path.clone(),
+                is_folder: false,
+            });
+            return Ok(entries);
+        }
+        // A folder made by hand is an empty object of the folder's own name.
+        entries.retain(|entry| entry.path != folder.path);
+        entries.sort_unstable();
+        Ok(entries)
+    }
+
+    /// The object `entry`, found as [`Self::resolve`] finds one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::resolve`].
+    #[inline]
+    pub async fn open(&self, entry: &ObjectEntry) -> Result<ObjectMaster, SourceError> {
+        self.find(entry.path.clone()).await
     }
 }
 

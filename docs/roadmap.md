@@ -31,7 +31,6 @@ says where it stands. None has a date.
 
 ### Reading from object stores
 
-- Let `check` inspect a bucket ([#473])
 - Test every week against hosted object stores ([#424])
 
 ### What a master's file says about it
@@ -140,6 +139,5 @@ to move. If the two ever disagree, the design spec wins.
 [#463]: https://github.com/monumental-archive/iiif-server/issues/463
 [#464]: https://github.com/monumental-archive/iiif-server/issues/464
 [#468]: https://github.com/monumental-archive/iiif-server/issues/468
-[#473]: https://github.com/monumental-archive/iiif-server/issues/473
 [#474]: https://github.com/monumental-archive/iiif-server/issues/474
 [#475]: https://github.com/monumental-archive/iiif-server/issues/475
