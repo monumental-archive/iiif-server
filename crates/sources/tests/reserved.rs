@@ -5,7 +5,7 @@
 //! It is about text, so this runs on every platform.
 
 use iiif_core::ident::Identifier;
-use iiif_sources::windows::reserves;
+use iiif_sources::reserved::by_windows;
 use proptest::{collection::vec, prelude::*, sample::select};
 
 /// Every device, one by one.
@@ -80,7 +80,7 @@ proptest! {
     fn the_rule_passes_an_identifier_with_no_listed_segment(segments in vec(segment(), 1..4)) {
         if let Ok(id) = Identifier::from_decoded(segments.join("/")) {
             prop_assert_eq!(
-                id.as_path().split('/').any(reserves),
+                id.as_path().split('/').any(by_windows),
                 id.as_path().split('/').any(listed),
                 "{:?}",
                 id

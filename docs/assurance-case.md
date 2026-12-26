@@ -74,7 +74,7 @@ spec-defined error.
 attacker-influenced string becomes a filesystem path or object key, and it
 is fuzzed as its own target. On Windows a local root also refuses each name
 the system gives a meaning of its own
-([windows.rs](../crates/sources/src/windows.rs)), a rule its property test
+([reserved.rs](../crates/sources/src/reserved.rs)), a rule its property test
 holds on every platform.
 
 **Storage seam.** The `Source` trait

@@ -16,7 +16,11 @@
 
 extern crate alloc;
 
-pub mod windows;
+pub mod reserved;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
 
 use alloc::sync::Arc;
 use core::{
@@ -31,7 +35,6 @@ use std::{
     collections::hash_map::DefaultHasher,
     fs::{self, File},
     io::{self, Cursor, Read, Seek, SeekFrom},
-    os::unix::fs::OpenOptionsExt as _,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
     time::{SystemTime, UNIX_EPOCH},
@@ -49,6 +52,11 @@ use tokio::runtime::Handle;
 use bytes::Bytes;
 use iiif_core::{ident::Identifier, source::SourceError};
 
+#[cfg(unix)]
+use self::unix as platform;
+#[cfg(windows)]
+use self::windows as platform;
+
 /// The failure to resolve or open a local path. A path that names no file
 /// is not found, whatever the reason; any other error is the operator's to
 /// see.
@@ -56,9 +64,7 @@ fn unopened(err: io::Error) -> SourceError {
     let names_no_file = matches!(
         err.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidFilename
-    )
-        // A loop of links, which stable Rust names by no kind.
-        || err.raw_os_error() == Some(libc::ELOOP);
+    ) || platform::is_loop_of_links(&err);
     if names_no_file {
         SourceError::NotFound
     } else {
@@ -99,19 +105,15 @@ impl LocalFile {
     /// [`SourceError::Io`] for any other open/stat failure.
     #[inline]
     pub fn open(path: &Path) -> Result<Self, SourceError> {
-        let file = File::options()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(path)
-            .map_err(|err| {
-                // No open can hold a unix socket, so there is no handle to
-                // ask.
-                if fs::metadata(path).is_ok_and(|named| !named.is_file()) {
-                    SourceError::NotFound
-                } else {
-                    unopened(err)
-                }
-            })?;
+        let file = platform::open(path).map_err(|err| {
+            // No open can hold a unix socket, or a directory on Windows,
+            // so there is no handle to ask.
+            if fs::metadata(path).is_ok_and(|named| !named.is_file()) {
+                SourceError::NotFound
+            } else {
+                unopened(err)
+            }
+        })?;
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(SourceError::NotFound);

@@ -45,15 +45,18 @@ pub fn repository(path: &str) -> PathBuf {
         .join(path)
 }
 
-/// Make `path` a symbolic link to `target`, a name in the directory that
-/// holds the link. Nothing need have that name.
+/// Make `path` a symbolic link to `target`, which is read from the directory
+/// that holds the link. Nothing need be there.
 ///
 /// # Errors
 ///
 /// The link cannot be made. Windows lets an administrator make one, and
 /// anyone in its developer mode.
 #[inline]
-pub fn link(target: &str, path: &Path) -> io::Result<()> {
+pub fn link<T>(target: T, path: &Path) -> io::Result<()>
+where
+    T: AsRef<Path>,
+{
     #[cfg(unix)]
     {
         symlink(target, path)
@@ -61,7 +64,7 @@ pub fn link(target: &str, path: &Path) -> io::Result<()> {
     // Windows has a link to a directory and a link to a file.
     #[cfg(windows)]
     {
-        if path.with_file_name(target).is_dir() {
+        if path.with_file_name(target.as_ref()).is_dir() {
             symlink_dir(target, path)
         } else {
             symlink_file(target, path)
