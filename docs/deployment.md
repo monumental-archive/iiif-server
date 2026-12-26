@@ -241,8 +241,8 @@ that did is read anew. A master that is replaced while a request reads it is a
 
 Memory for masters in object stores is bounded by the source cache, and for each
 worker one master of a kind that is read whole, held once, with one block and
-one chunk of an answer as it arrives. A budget smaller than such a
-master never holds it, and every request for it downloads it again.
+one chunk of an answer as it arrives. A budget smaller than such a master never
+holds it, and every request for it downloads it again.
 
 ## HTJ2K copies of JPEG 2000 masters
 
