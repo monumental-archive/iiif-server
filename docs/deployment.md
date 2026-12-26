@@ -108,7 +108,7 @@ stores](#object-stores). The only other knobs:
 | `--max-area` | `IIIF_SERVER_MAX_AREA` | 33554432 (32 MP) | published and enforced area limit, at least 1 |
 | `--workers` | `IIIF_SERVER_WORKERS` | CPU count | concurrent decode bound, at least 1; each has a thread |
 | `--queue-depth` | `IIIF_SERVER_QUEUE_DEPTH` | 64 | admitted waiters beyond the workers; overflow → 503 + Retry-After |
-| `--endpoint` | `IIIF_SERVER_ENDPOINT` | — | S3-compatible endpoint URL |
+| `--endpoint` | `IIIF_SERVER_ENDPOINT` | — | S3-compatible endpoint URL; needs an S3 root |
 
 Each flag can be set by its environment variable instead, and a flag given on
 the command line holds over its variable. The image's own command gives
