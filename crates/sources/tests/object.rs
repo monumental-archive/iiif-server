@@ -20,8 +20,8 @@ use iiif_core::{ident::Identifier, source::SourceError};
 use iiif_harness::repository;
 use iiif_sources::{ObjectRoot, init_tls};
 use object_store::{
-    RetryConfig,
-    aws::AmazonS3Builder,
+    ObjectStore, RetryConfig,
+    aws::{AmazonS3, AmazonS3Builder},
     gcp::{GoogleCloudStorage, GoogleCloudStorageBuilder, GoogleConfigKey},
     path::Path,
 };
@@ -62,15 +62,15 @@ async fn endpoint() -> io::Result<SocketAddr> {
     s3_endpoint::start(objects).await
 }
 
-/// The masters under `prefix` in the `masters` bucket at `address`, the
-/// requests signed with `secret` and never retried.
+/// The client of the `masters` bucket at `address`, its requests signed with
+/// `secret` and never retried.
 ///
 /// # Errors
 ///
 /// The client cannot be built.
-fn s3_root(address: SocketAddr, prefix: &str, secret: &str) -> object_store::Result<ObjectRoot> {
+fn s3_store(address: SocketAddr, secret: &str) -> object_store::Result<AmazonS3> {
     init_tls();
-    let store = AmazonS3Builder::new()
+    AmazonS3Builder::new()
         .with_bucket_name("masters")
         .with_endpoint(format!("http://{address}"))
         .with_allow_http(true)
@@ -80,9 +80,17 @@ fn s3_root(address: SocketAddr, prefix: &str, secret: &str) -> object_store::Res
             max_retries: 0,
             ..RetryConfig::default()
         })
-        .build()?;
+        .build()
+}
+
+/// The masters under `prefix` in the bucket that [`s3_store`] is a client of.
+///
+/// # Errors
+///
+/// The client cannot be built, or `prefix` is no path.
+fn s3_root(address: SocketAddr, prefix: &str, secret: &str) -> object_store::Result<ObjectRoot> {
     Ok(ObjectRoot::from_store(
-        Arc::new(store),
+        Arc::new(s3_store(address, secret)?),
         Path::parse(prefix)?,
     ))
 }
@@ -110,38 +118,60 @@ async fn resolve(root: &ObjectRoot, id: &str) -> Result<(Bytes, (u64, u64)), Box
     Ok(root.resolve(&Identifier::decode(id)?).await?)
 }
 
+/// Keys, each with the prefix of the root it is asked of and the identifier
+/// that names it there.
+const NAMED: [(&str, &str, &str); 9] = [
+    ("collection", "%C3%A9.tif", "collection/é.tif"),
+    ("collection", "a~b.tif", "collection/a~b.tif"),
+    ("collection", "a%5B1%5D.tif", "collection/a[1].tif"),
+    ("collection", "a%231.tif", "collection/a#1.tif"),
+    ("collection", "a%251.tif", "collection/a%1.tif"),
+    (
+        "collection",
+        "%E6%97%A5%E6%9C%AC%2F%E8%AA%9E.jp2",
+        "collection/日本/語.jp2",
+    ),
+    ("collection", "a%201.tif", "collection/a 1.tif"),
+    ("collection", "%25C3%25A9.tif", "collection/%C3%A9.tif"),
+    ("p~q", "%C3%A9~.tif", "p~q/é~.tif"),
+];
+
 #[tokio::test]
 async fn each_store_gives_a_master() {
     const NAME: &str = "collection/rgb_pyramid.tif";
     let master = fs::read(repository("tests/fixtures/rgb_pyramid.tif"))
         .map(Bytes::from)
         .expect("the fixture is committed");
-    let objects = [(NAME, master.clone())];
-    let s3 = s3_endpoint::start(HashMap::from([(
-        ("masters", NAME),
-        Object::new(master.clone(), "master", 1_000),
-    )]))
+    // Each of the others holds its own key, so one cannot pass for another.
+    let mut objects = vec![(NAME, master.clone())];
+    objects.extend(NAMED.map(|(_, _, key)| (key, Bytes::from_static(key.as_bytes()))));
+    let s3 = s3_endpoint::start(
+        objects
+            .iter()
+            .map(|(key, bytes)| {
+                let object = Object::new(bytes.clone(), "master", 1_000);
+                (("masters", *key), object)
+            })
+            .collect(),
+    )
     .await
     .expect("the endpoint starts");
     let gcs = emulators::gcs(&objects).expect("fake-gcs-server starts");
     let azure = emulators::azure(&objects).await.expect("Azurite starts");
-    init_tls();
+    let s3_client = s3_store(s3, SECRET_KEY).expect("the client is built");
     let gcs_client = gcs_store(gcs.settings()).expect("the client is built");
     let azure_client = azure_store(azure.settings()).expect("the client is built");
-    for (store, root) in [
-        (
-            "S3",
-            s3_root(s3, "collection", SECRET_KEY).expect("the root is built"),
-        ),
-        (
-            "GCS",
-            ObjectRoot::from_store(Arc::new(gcs_client), "collection".into()),
-        ),
-        (
-            "Azure",
-            ObjectRoot::from_store(Arc::new(azure_client), "collection".into()),
-        ),
-    ] {
+    let clients: [(&str, Arc<dyn ObjectStore>); 3] = [
+        ("S3", Arc::new(s3_client)),
+        ("GCS", Arc::new(gcs_client)),
+        ("Azure", Arc::new(azure_client)),
+    ];
+    for (store, client) in clients {
+        let under = |prefix| {
+            let path = Path::parse(prefix).expect("a path");
+            ObjectRoot::from_store(Arc::clone(&client), path)
+        };
+        let root = under("collection");
         let (bytes, version) = resolve(&root, "rgb_pyramid.tif").await.expect(store);
         // Not `assert_eq!`: a failure would print two whole images.
         assert!(bytes == master, "{store} gives other bytes");
@@ -155,7 +185,37 @@ async fn each_store_gives_a_master() {
             matches!(refused.downcast_ref(), Some(SourceError::NotFound)),
             "{store}: {refused:?}"
         );
+        for (prefix, id, key) in NAMED {
+            let named = resolve(&under(prefix), id).await;
+            assert_eq!(
+                named.map(|(held, _)| held).map_err(|err| err.to_string()),
+                Ok(Bytes::from_static(key.as_bytes())),
+                "{store}: {key}"
+            );
+        }
     }
+}
+
+#[tokio::test]
+async fn a_percent_encoded_key_is_named_by_its_own_letters() {
+    const KEY: &str = "%C3%A9.tif";
+    let object = Object::new(Bytes::from_static(b"encoded"), "encoded", 1_000);
+    let address = s3_endpoint::start(HashMap::from([(("masters", KEY), object)]))
+        .await
+        .expect("the endpoint starts");
+    let root = s3_root(address, "", SECRET_KEY).expect("the root is built");
+    // Decoded, this is `é.tif`, which the bucket does not hold.
+    let refused = resolve(&root, "%C3%A9.tif")
+        .await
+        .expect_err("there is no such key");
+    assert!(
+        matches!(refused.downcast_ref(), Some(SourceError::NotFound)),
+        "{refused:?}"
+    );
+    let (bytes, _) = resolve(&root, "%25C3%25A9.tif")
+        .await
+        .expect("the object resolves");
+    assert_eq!(bytes, "encoded");
 }
 
 #[tokio::test]

@@ -188,6 +188,10 @@ iiif-server serve az://container/prefix
 Azure's own form, `https://<account>.blob.core.windows.net/<container>/prefix`,
 is read too, and names the account.
 
+An identifier, once decoded and without its root's name where the server has
+[several](#several-roots), is the object's key under the root's prefix, byte for
+byte.
+
 Credentials come from the environment. `object_store` reads it, each kind of
 store its own way:
 
