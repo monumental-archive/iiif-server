@@ -390,11 +390,10 @@ the image's.
   conformance *floor*: one leg of three (validator = spec conformance, goldens =
   pixel correctness, property tests = grammar correctness).
 - **Fuzzing as the security posture:** `cargo-fuzz` targets for URL parser,
-  identifier resolution, and every decoder boundary, scheduled every night under
-  AddressSanitizer; the decoder target does not start there today ([#342]);
-  **OSS-Fuzz enrollment lands after M8** — it requires the public name (moved
-  from M7; enrolling under a placeholder then renaming is churn in a third-party
-  repo).
+  identifier resolution, and every decoder boundary, all run every night under
+  AddressSanitizer; **OSS-Fuzz enrollment lands after M8** — it requires the
+  public name (moved from M7; enrolling under a placeholder then renaming is
+  churn in a third-party repo).
 - **Supply chain (the monumental-archive gate discipline):** committed lockfile
   · `cargo-deny` (advisories + licenses) · build inputs pinned by digest ·
   reproducible builds · SBOM per release · releases signed by the organisation's
@@ -550,6 +549,5 @@ rest on these versions: `j2k`/`j2k-native` 0.7.5 · `hayro-jpeg2000` 0.4.0 ·
 [#3]: https://github.com/monumental-archive/iiif-server/issues/3
 [#45]: https://github.com/monumental-archive/iiif-server/issues/45
 [#46]: https://github.com/monumental-archive/iiif-server/issues/46
-[#342]: https://github.com/monumental-archive/iiif-server/issues/342
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
 [#424]: https://github.com/monumental-archive/iiif-server/issues/424
