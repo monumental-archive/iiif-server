@@ -21,7 +21,7 @@ use core::{
     num::{NonZeroU32, NonZeroU64},
     ops::{Range, RangeInclusive},
 };
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 
 use num_traits::cast::ToPrimitive as _;
 use tiff::{
@@ -101,6 +101,11 @@ pub trait Master: Send {
     /// Full-resolution dimensions.
     fn dimensions(&self) -> (NonZeroU32, NonZeroU32);
 
+    /// The layout [`decode_crop`](Self::decode_crop) gives, whatever it is
+    /// asked for: [`Layout::Gray8`] where every crop is gray, and
+    /// [`Layout::Rgb8`] where any is not.
+    fn layout(&self) -> Layout;
+
     /// The info.json ingredients derived from the master's actual
     /// structure.
     fn describe(&self) -> ImageDescription;
@@ -135,15 +140,16 @@ pub trait Master: Send {
 
 /// Sniff the container format and open the right decoder.
 ///
-/// TIFF stays streaming (ranged reads through the source seam); the
-/// JPEG-2000/JPEG/PNG paths read the remaining bytes — the design spec's
-/// acknowledged model for JP2 (`&[u8]` input; bounded chunk caching is the
-/// object-store refinement at M4).
+/// A TIFF is read as it is decoded, only where a request needs it. A JP2, a
+/// JPEG or a PNG is read whole here, in one read: their decoders take
+/// `&[u8]`, the design spec's acknowledged model for JP2. A file of no
+/// supported kind is read no further than its first bytes.
 ///
 /// # Errors
 ///
 /// [`CodecError::Unsupported`] with an actionable message for anything
-/// outside the supported matrix.
+/// outside the supported matrix; [`CodecError::Corrupt`] where the master
+/// cannot be read, or is malformed.
 #[inline]
 pub fn open_master<R>(mut reader: R) -> Result<Box<dyn Master>, CodecError>
 where
@@ -163,25 +169,49 @@ where
     {
         return Ok(Box::new(TiffPyramid::open(reader)?));
     }
-    let mut bytes = Vec::new();
-    reader
-        .read_to_end(&mut bytes)
-        .map_err(|err| CodecError::corrupt(format!("cannot read master: {err}")))?;
     if magic.get(4..12) == Some(b"jP  \r\n\x87\n".as_slice())
         || magic.starts_with(b"\xFF\x4F\xFF\x51")
     {
-        return Ok(Box::new(jp2::Jp2Master::new(bytes)?));
+        return Ok(Box::new(jp2::Jp2Master::new(read_whole(reader)?)?));
     }
     if magic.starts_with(b"\xFF\xD8") {
-        return Ok(Box::new(simple::SimpleMaster::from_jpeg(bytes)?));
+        return Ok(Box::new(simple::SimpleMaster::from_jpeg(read_whole(
+            reader,
+        )?)?));
     }
     if magic.starts_with(b"\x89PNG") {
-        return Ok(Box::new(simple::SimpleMaster::from_png(bytes)?));
+        return Ok(Box::new(simple::SimpleMaster::from_png(read_whole(
+            reader,
+        )?)?));
     }
     Err(outside_the_matrix(
         "unrecognized master format (supported: pyramidal TIFF, JP2/HTJ2K, JPEG, PNG)",
         "in",
     ))
+}
+
+/// Every byte of a master, read at once into a buffer of its length.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] where the reader fails or ends before that length,
+/// or there is no memory for it: the length is what the file or the store
+/// says, and a wrong one is no reason to end the process.
+fn read_whole<R>(mut reader: R) -> Result<Vec<u8>, CodecError>
+where
+    R: Read + Seek,
+{
+    let mut read = || {
+        let length = reader.seek(SeekFrom::End(0))?;
+        reader.seek(SeekFrom::Start(0))?;
+        let size = usize::try_from(length).map_err(io::Error::other)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(size).map_err(io::Error::other)?;
+        bytes.resize(size, 0);
+        reader.read_exact(&mut bytes)?;
+        Ok(bytes)
+    };
+    read().map_err(|err: io::Error| CodecError::corrupt(format!("cannot read master: {err}")))
 }
 
 /// What makes a servable copy of a master: words, commands, or words and
@@ -1627,6 +1657,17 @@ impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
     #[inline]
     fn dimensions(&self) -> (NonZeroU32, NonZeroU32) {
         self.ladder.size
+    }
+
+    /// Nothing holds the levels of a pyramid to one layout.
+    #[inline]
+    fn layout(&self) -> Layout {
+        let is_gray = |tiling: &Tiling| tiling.samples.layout() == Layout::Gray8;
+        if self.tilings.iter().all(is_gray) {
+            Layout::Gray8
+        } else {
+            Layout::Rgb8
+        }
     }
 
     /// The info.json ingredients derived from the actual pyramid: tile

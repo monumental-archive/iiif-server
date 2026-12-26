@@ -3,7 +3,7 @@
 
 //! Each program refuses a command line it does not take: one image, a
 //! directory and a target for `check-binary`, or nothing for
-//! `compare-speed`.
+//! `compare-formats` and `load-server`.
 
 use std::process::Command;
 
@@ -44,11 +44,19 @@ fn check_image_takes_one_image() {
 }
 
 #[test]
-fn compare_speed_takes_no_argument() {
-    assert_eq!(
-        started(env!("CARGO_BIN_EXE_compare-speed"), &["one"]),
-        Ok((Some(1_i32), "usage: compare-speed\n".to_owned()))
-    );
+fn an_audit_takes_no_argument() {
+    for (program, said) in [
+        (
+            env!("CARGO_BIN_EXE_compare-formats"),
+            "usage: compare-formats\n",
+        ),
+        (env!("CARGO_BIN_EXE_load-server"), "usage: load-server\n"),
+    ] {
+        assert_eq!(
+            started(program, &["one"]),
+            Ok((Some(1_i32), said.to_owned()))
+        );
+    }
 }
 
 #[test]

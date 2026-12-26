@@ -18,7 +18,7 @@ use crate::{
     grammar::{
         Component, Format, ImageRequest, ParseError, Quality, Region, Rotation, Size, SizeKind,
     },
-    info::{ImageDescription, Limits, PROTOCOL},
+    info::{ImageDescription, Limits, PROTOCOL, features_beyond_level_2_1},
 };
 
 /// Parse the v2.1 `{region}/{size}/{rotation}/{quality}.{format}` suffix.
@@ -33,10 +33,7 @@ use crate::{
 /// [`ParseError`] (HTTP 400) exactly like the v3 grammar.
 #[inline]
 pub fn parse_image_request(path: &str) -> Result<ImageRequest, ParseError> {
-    let structure = || ParseError {
-        component: Component::Structure,
-        input: path.to_owned(),
-    };
+    let structure = || ParseError::malformed(Component::Structure, path);
     let mut segments = path.split('/');
     let (region, size, rotation, last) = (
         segments.next().ok_or_else(structure)?,
@@ -100,17 +97,6 @@ pub const CONTEXT: &str = "http://iiif.io/api/image/2/context.json";
 /// The v2 level-2 profile document URI.
 pub const LEVEL2: &str = "http://iiif.io/api/image/2/level2.json";
 
-/// Named v2.1 features this binary supports beyond level 2, from the
-/// official compliance document. Never lies.
-pub const SUPPORTS_BEYOND_LEVEL2: &[&str] = &[
-    "canonicalLinkHeader",
-    "mirroring",
-    "profileLinkHeader",
-    "regionSquare",
-    "rotationArbitrary",
-    "sizeAboveFull",
-];
-
 /// Output formats, published in the profile — the complete table.
 pub const FORMATS: &[&str] = &["gif", "jp2", "jpg", "pdf", "png", "tif", "webp"];
 /// Qualities, all four, always.
@@ -139,7 +125,7 @@ pub fn info_json(id: &str, image: &ImageDescription, limits: Limits) -> String {
                 {
                     "formats": FORMATS,
                     "qualities": QUALITIES,
-                    "supports": SUPPORTS_BEYOND_LEVEL2,
+                    "supports": features_beyond_level_2_1(),
                     "maxWidth": limits.width(),
                     "maxHeight": limits.height(),
                     "maxArea": limits.area(),
@@ -170,6 +156,7 @@ mod tests {
     use crate::{
         codec::tests::nonzero,
         eval::evaluate,
+        image::Layout,
         info::{SizeEntry, TileSet},
     };
 
@@ -187,6 +174,7 @@ mod tests {
             &parse_image_request(path)?,
             nonzero(1000),
             nonzero(800),
+            Layout::Rgb8,
             LIMITS,
         )?)
     }
@@ -220,10 +208,7 @@ mod tests {
             ("full/^max/0/default.jpg", "^max"),
             ("full/^150,/0/default.jpg", "^150,"),
         ] {
-            let refusal = ParseError {
-                component: Component::Size,
-                input: size.to_owned(),
-            };
+            let refusal = ParseError::malformed(Component::Size, size);
             assert_eq!(parse_image_request(path), Err(refusal));
         }
     }
@@ -253,7 +238,7 @@ mod tests {
         ] {
             let parsed = parse_image_request(&format!("full/{size}/0/default.jpg"))
                 .expect("the request parses");
-            let plan = evaluate(&parsed, nonzero(1024), nonzero(768), LIMITS)
+            let plan = evaluate(&parsed, nonzero(1024), nonzero(768), Layout::Rgb8, LIMITS)
                 .expect("the request evaluates");
             assert_eq!(
                 canonical_path(&plan),
@@ -285,12 +270,16 @@ mod tests {
         assert_eq!(json.get("@id"), Some(&json!("https://x/iiif/2/a")));
         assert_eq!(json.pointer("/profile/0"), Some(&json!(LEVEL2)));
         assert_eq!(json.pointer("/profile/1/qualities/2"), Some(&json!("gray")));
-        assert!(
-            json.pointer("/profile/1/supports")
-                .and_then(Value::as_array)
-                .expect("supports is an array")
-                .iter()
-                .any(|feature| feature == "sizeAboveFull")
+        assert_eq!(
+            json.pointer("/profile/1/supports"),
+            Some(&json!([
+                "canonicalLinkHeader",
+                "mirroring",
+                "profileLinkHeader",
+                "regionSquare",
+                "rotationArbitrary",
+                "sizeAboveFull",
+            ]))
         );
         assert_eq!(json.pointer("/tiles/0/width"), Some(&json!(256_i32)));
         assert_eq!(

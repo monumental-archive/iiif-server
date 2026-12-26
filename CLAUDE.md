@@ -75,9 +75,13 @@ Set up a clone with the once-per-clone lines in the
 - `mise run audit:iiif-validate` — the same validators against the
   published image of the current release (cron), or against
   `IMAGE=<ref>`
-- `mise run audit:speed` — the benchmark's five requests against the
-  last release's server, both built and timed here (cron); a case more
-  than twice as slow is red
+- `mise run audit:speed` — the cases of `speed.toml` against the last
+  release's server, both built and timed here (cron); a case more than
+  1.25 times as slow is red
+- `mise run audit:formats` — one picture in every output format (cron);
+  one more than 4 times as slow as JPEG is red
+- `mise run audit:load` — more clients than the server admits (cron);
+  any answer but a 200, or a 503 with `Retry-After`, is red
 - `mise run image:check <ref>` — what the release asserts about a built
   image: it is of this tree's version, serves, stops cleanly and is under
   its size ceiling (needs Docker)
@@ -120,8 +124,10 @@ changed.
   `audit:fuzz` runs them under AddressSanitizer on the dated nightly
   toolchain, every night (`deep-tests.yml`).
   Each target's corpus is committed under `fuzz/corpus/<target>/`:
-  `master_open` links to the image fixtures, and the grammar targets
-  hold `seed-NN` files curated from the tests' own literals. A crash
+  `master_open` links to the image fixtures, and holds `request_*`
+  files, each a small fixture followed by the eight bytes that are its
+  image request (in a `free` box in a JP2 file); the other targets hold
+  `seed-NN` files curated from the tests' own literals. A crash
   input the fuzzer finds is committed beside them as a regression seed.
 - **A new Rust or shell file carries the same two-line SPDX header every
   other one carries** — a copyright line and a licence-identifier line
@@ -163,13 +169,14 @@ Three product crates:
   pipeline ([pipeline.rs](crates/core/src/pipeline.rs)), codec
   integrations under `codec/`, info.json generation
   ([info.rs](crates/core/src/info.rs)), and the 2.1 compatibility layer
-  ([v2.rs](crates/core/src/v2.rs)). The `Source` abstraction
-  ([source.rs](crates/core/src/source.rs)) is the seam to storage.
+  ([v2.rs](crates/core/src/v2.rs)). The seam to storage is
+  `Read + Seek` ([source.rs](crates/core/src/source.rs)): a decoder reads
+  what it needs of a master, whatever holds it.
 - **`crates/sources` (iiif-sources)** — storage backends: local
   filesystem, and S3-compatible object stores, Google Cloud Storage and
-  Azure Blob Storage (each master fetched whole). The tests of the last
-  two start their emulators, and need the mise tools
-  (`github:fsouza/fake-gcs-server`, `npm:azurite`).
+  Azure Blob Storage (a master is read by range, through one bounded
+  block cache). The tests of the last two start their emulators, and
+  need the mise tools (`github:fsouza/fake-gcs-server`, `npm:azurite`).
 - **`crates/server` (iiif-server)** — the HTTP layer on hyper 1.x
   directly: routing/headers/conneg
   ([app.rs](crates/server/src/app.rs)), bounded decode pool with 503 +
@@ -180,8 +187,8 @@ A fourth, `crates/harness` (iiif-harness), is test tooling and never
 shipped: it runs the official IIIF validators, from the locked project in
 `tools/iiif-validator/`, against a running server or a container image,
 the release's own checks of a built image (`image:check`) and of a built
-binary (`binary:check`), and the comparison of speed with the last
-release (`audit:speed`).
+binary (`binary:check`), and the audits of the output formats and of the
+server under load (`audit:formats`, `audit:load`).
 Validator tests that are broken in the validator itself are expected to
 fail, by name, and the match is exact: one that starts to pass is red
 until its entry is deleted.
@@ -192,13 +199,15 @@ published image on the cron, golden/differential
 tests pinning pixels against libvips/libjpeg/OpenJPEG (masters
 and goldens are committed under `tests/fixtures/`, and
 [PROVENANCE.md](tests/fixtures/PROVENANCE.md) records how each was
-made), and property tests over the grammar. Correctness fixes want a
-failing test first.
+made), and property tests over the grammar and over random requests
+served to pixels. Correctness fixes want a failing test first.
 
-`mise run bench` times five image requests on committed masters
-([serve.rs](crates/core/benches/serve.rs)); no gate or cron runs it. The
-cron runs the same five over HTTP against the last release
-(`audit:speed`, [speed.rs](crates/harness/src/speed.rs)). The
+`mise run bench` times the requests of [speed.toml](speed.toml) on
+committed masters ([serve.rs](crates/core/benches/serve.rs)); no gate or
+cron runs it. The cron runs the same requests over HTTP against the last
+release (`audit:speed`, the org belt's). A kind of master or an output
+format with no case there is a red test
+([cases.rs](crates/harness/tests/cases.rs)). The
 comparisons with libvips and Cantaloupe under `docs/bench/` are dated
 records. Raw spike output is gitignored.
 

@@ -31,7 +31,6 @@ says where it stands. None has a date.
 
 ### Reading from object stores
 
-- Read a master by range, through a bounded cache ([#3])
 - Let `check` inspect a bucket ([#473])
 - Test every week against hosted object stores ([#424])
 
@@ -52,22 +51,14 @@ says where it stands. None has a date.
 - Build, run and test the server on Windows ([#44])
 - Publish a signed binary for Windows ([#468])
 
-### Answers the spec's way
-
-- Give three answers in the form the spec gives ([#472])
-- Name the right address in `info.json` behind a proxy ([#478])
-
 ### Outputs and speed
 
-- Make every output within the published limits succeed, and sooner ([#471])
 - Check the speed of every kind of master and output ([#474])
 - Publish a weekly comparison with other image servers ([#475])
 
 ### Testing
 
 - Compare every decoder with references, on the fuzz corpus too ([#46])
-- Search at random between the URL and the pixels ([#470])
-- Hold the answers for masters of awkward shapes ([#73])
 - Clear the mutants that survive the weekly run ([#220])
 - Drop each expected validator failure once its test is fixed ([#351])
 
@@ -130,12 +121,10 @@ changing the design spec, which is a deliberate act with its reasoning
 written down. The "will do" list tracks the issue tracker and is expected
 to move. If the two ever disagree, the design spec wins.
 
-[#3]: https://github.com/monumental-archive/iiif-server/issues/3
 [#44]: https://github.com/monumental-archive/iiif-server/issues/44
 [#45]: https://github.com/monumental-archive/iiif-server/issues/45
 [#46]: https://github.com/monumental-archive/iiif-server/issues/46
 [#48]: https://github.com/monumental-archive/iiif-server/issues/48
-[#73]: https://github.com/monumental-archive/iiif-server/issues/73
 [#220]: https://github.com/monumental-archive/iiif-server/issues/220
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
 [#381]: https://github.com/monumental-archive/iiif-server/issues/381
@@ -148,10 +137,6 @@ to move. If the two ever disagree, the design spec wins.
 [#463]: https://github.com/monumental-archive/iiif-server/issues/463
 [#464]: https://github.com/monumental-archive/iiif-server/issues/464
 [#468]: https://github.com/monumental-archive/iiif-server/issues/468
-[#470]: https://github.com/monumental-archive/iiif-server/issues/470
-[#471]: https://github.com/monumental-archive/iiif-server/issues/471
-[#472]: https://github.com/monumental-archive/iiif-server/issues/472
 [#473]: https://github.com/monumental-archive/iiif-server/issues/473
 [#474]: https://github.com/monumental-archive/iiif-server/issues/474
 [#475]: https://github.com/monumental-archive/iiif-server/issues/475
-[#478]: https://github.com/monumental-archive/iiif-server/issues/478

@@ -159,8 +159,8 @@ Two consequences:
 
 ## When one of this repository's checks is red
 
-Four checks here belong to this repository and not to the shared pipeline.
-Two stop a release, and two run every Monday on what is already on `main` or
+Five checks here belong to this repository and not to the shared pipeline.
+Two stop a release, and three run every Monday on what is already on `main` or
 published.
 
 | Check | Where it runs | A red one stops a release |
@@ -168,7 +168,14 @@ published.
 | [`image:check`](#the-image-imagecheck) | in the publish run, on each architecture's image before anything is published, and on the bytes pulled back from the registry | yes |
 | [`binary:check`](#a-binary-binarycheck) | in the publish run, on each target's own hardware, before anything is published | yes |
 | [`audit:iiif-validate`](#the-weekly-validators-auditiiif-validate) | the weekly `own-audits` run, on the published image | no |
-| [`audit:speed`](#the-weekly-speed-audit-auditspeed) | the weekly `own-audits` run, on `main` and the last release | no |
+| [`audit:formats`](#the-output-formats-auditformats) | the weekly `own-audits` run, on the server built from `main` | no |
+| [`audit:load`](#the-server-under-load-auditload) | the weekly `own-audits` run, on the server built from `main` | no |
+
+`audit:speed`, the nightly comparison with the last release, is not one of them:
+it is the organisation's, it times the requests of [`speed.toml`](../speed.toml),
+and the organisation's [testing
+standard](https://github.com/monumental-archive/.github/blob/main/CONTRIBUTING.md#testing-standard)
+says what a red one means.
 
 What happens next is the organisation's, in [When something goes
 wrong](https://github.com/monumental-archive/.github/blob/main/docs/runbook.md#when-something-goes-wrong)
@@ -276,22 +283,44 @@ A published release cannot be changed, so a fault in the image is fixed on
 `main` and released as the next version: the rules at the top of the runbook's
 section. There is nothing to dispatch. The audit stays red until that release.
 
-### The weekly speed audit: `audit:speed`
+### The output formats: `audit:formats`
 
-It builds the last release and `main` on one machine and times five requests
-on both. It stops no release.
+It asks a server built from `main` for one picture, at the largest size the
+default limits allow, in every output format. It stops no release.
 
 | It prints | It means |
 | --- | --- |
-| `<request> is more than twice as slow as in the last release` | this tree, a dependency or the compiler made that request slower |
-| `<request>: <url>: <answer>, expected 200 and a time` | a server did not answer the request with an image: not a finding about speed |
-| `the last release, v<version>, cannot be fetched: <git's words>` | the tag is missing or the network failed: not a finding about speed |
+| `<format>: <time> ms, <number> times JPEG, more than 4` | that format's encoder is far slower than JPEG's |
+| `<url>: <answer>, expected 200 and a time` | the server did not answer with a picture: a fault, and not one of speed |
 
-A slow request asks for its cause before the next release: `mise run
-audit:speed` repeats the comparison. Fix it on `main`, or decide in a reviewed
-change that the cost is worth it. The next release becomes what later runs
-compare with, so a slowdown that is released is no longer seen. For the other
-two, run the `own-audits` workflow again, and look at the tree if it stays red.
+A slow format asks for its encoder to be looked at. `mise run audit:formats`
+repeats the comparison, and since every time is taken on one server in one run,
+a slow machine alone does not make it red. If the format became slow since the
+last release, `audit:speed` is red on it too, and the change is among the
+commits since. If it was always slow, only this audit says so. A request that is
+not answered is reproduced by asking for the URL it names.
+
+### The server under load: `audit:load`
+
+It asks a server built from `main` for more than it can answer, first with 64
+clients and then with twice as many as its pool admits. It stops no release, and
+the figures it prints are held to nothing.
+
+| It prints | It means |
+| --- | --- |
+| `<number> clients: <count> answered <answer>, expected 200, or 503 with Retry-After` | under load the server gave an answer it never should: `503 without Retry-After` does not say when to come back, `000` is a request that had no answer, or none within 30 seconds, and any other is a request that failed |
+| `the server ended under load` | the server crashed or was killed, for want of memory among other causes |
+| `curl ended with exit status: <code>: <curl's words>` | a client's last request had no answer, or none within 30 seconds, and the server was still running |
+
+The first two are faults of the server, and are what a deployment would meet on
+a busy day. `mise run audit:load` repeats it. The third can also be the
+runner: run the `own-audits` workflow again, and take it for the server's if it
+comes back.
+
+For both audits the cause, where it is in the tree, is fixed on `main` and
+released as the next version, and there is nothing to dispatch: they judge
+`main`, and not a release. Where `cargo ended with exit status: <code>` is all
+that either prints, the server was not built, and nothing was measured.
 
 ### The owner's step
 

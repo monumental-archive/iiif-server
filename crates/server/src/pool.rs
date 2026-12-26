@@ -11,8 +11,8 @@ use tokio::{runtime, sync::Semaphore};
 
 /// Blocking threads beyond one per worker; tokio's default for the whole pool.
 ///
-/// They are for the blocking work that takes no worker permit: opening a
-/// master for its info.json, and the name lookups of an object store.
+/// They are for the blocking work that takes no worker permit: the name
+/// lookups of an object store, which a decode may be waiting for.
 const UNPERMITTED_THREADS: usize = 512;
 
 /// A worker count and a queue depth the server can run with.
@@ -69,8 +69,8 @@ impl Pool {
         self.queue_depth
     }
 
-    /// How many image requests are admitted at once, decoding or waiting;
-    /// the next one answers 503.
+    /// How many requests that read a master are admitted at once, reading or
+    /// waiting; the next one answers 503.
     #[must_use]
     #[inline]
     pub const fn admitted(self) -> usize {

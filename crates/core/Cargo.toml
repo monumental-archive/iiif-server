@@ -7,8 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-bytes.workspace = true
-serde = { version = "1", features = ["derive"] }
+serde.workspace = true
 serde_json = { workspace = true }
 # Tracked class (parses semi-trusted master bytes; security watch forever)
 tiff = "0.11"
@@ -22,12 +21,13 @@ num-traits = "0.2"
 fast_image_resize = "6"
 jpeg-encoder = "0.7"
 gif = "0.14"
+color_quant = "1.1"
 image-webp = "0.2"
 
 [dev-dependencies]
 divan = "=0.1.21"
 iiif-harness.workspace = true
-proptest = "=1.12.0"
+proptest.workspace = true
 tempfile.workspace = true
 
 [[bench]]

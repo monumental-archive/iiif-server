@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! HTTP-layer conformance semantics, tested against the real handler with
-//! the committed fixture — no sockets, exact header assertions.
+//! the committed fixture — no sockets, exact header assertions. Where what
+//! matters is the request as it is sent, it goes through hyper's own parser.
 
 extern crate alloc;
 
 use alloc::{collections::BTreeSet, sync::Arc};
-use core::{num::NonZero, str, time::Duration};
+use core::{convert::Infallible, error::Error, num::NonZero, pin::pin, str, time::Duration};
 use std::{
     fs::{self, File},
     io,
@@ -23,8 +24,12 @@ use bytes::Bytes;
 use http_body_util::{BodyExt as _, Full};
 use hyper::{
     Request, Response, StatusCode,
+    header::HeaderValue,
     http::{Result as HttpResult, request::Builder},
+    server::conn::http1,
+    service::service_fn,
 };
+use hyper_util::rt::TokioIo;
 use iiif_core::{
     codec::{Master as _, simple::SimpleMaster},
     info::Limits,
@@ -39,7 +44,12 @@ use iiif_server::{
 use iiif_sources::LocalRoot;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::{runtime, sync::Semaphore};
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _, duplex},
+    runtime,
+    sync::Semaphore,
+    time::timeout,
+};
 
 /// The type of a 3.0 info.json, with the profile parameter the
 /// specification gives it.
@@ -98,13 +108,18 @@ fn app() -> io::Result<Arc<App>> {
     unshared_app().map(Arc::new)
 }
 
-/// Answer a request that has no body.
+/// Answer a request that has no body. As one of HTTP/1.1 it needs a `Host`,
+/// which is `127.0.0.1:6363` unless it is given one.
 ///
 /// # Errors
 ///
 /// The builder holds a malformed part.
 async fn send(app: &Arc<App>, request: Builder) -> HttpResult<Response<Full<Bytes>>> {
-    let bodiless = request.body(())?;
+    let mut bodiless = request.body(())?;
+    bodiless
+        .headers_mut()
+        .entry("host")
+        .or_insert(HeaderValue::from_static("127.0.0.1:6363"));
     Ok(Arc::clone(app).handle(bodiless).await)
 }
 
@@ -139,7 +154,7 @@ async fn base_uri_redirects_to_info() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         header(&response, "location"),
-        Some("/iiif/3/rgb_pyramid.tif/info.json")
+        Some("https://images.example.org/iiif/3/rgb_pyramid.tif/info.json")
     );
     assert_eq!(header(&response, "access-control-allow-origin"), Some("*"));
 }
@@ -190,6 +205,401 @@ async fn info_json_uses_public_base() {
     assert_eq!(document.get("profile"), Some(&json!("level2")));
 }
 
+/// The application of a server that was told no `--public-base`.
+///
+/// # Errors
+///
+/// The fixture directory is missing.
+fn app_without_a_base() -> io::Result<Arc<App>> {
+    Ok(Arc::new(App {
+        public_base: None,
+        ..unshared_app()?
+    }))
+}
+
+/// Answer a `GET` of `path` with these headers.
+///
+/// # Errors
+///
+/// The path is not a URI, or a header is not one.
+async fn get_with(
+    app: &Arc<App>,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> HttpResult<Response<Full<Bytes>>> {
+    let request = headers
+        .iter()
+        .fold(Request::get(path), |request, &(name, value)| {
+            request.header(name, value)
+        });
+    send(app, request).await
+}
+
+/// What the `id` and the canonical link start with, in either version, where a
+/// request has these headers.
+///
+/// # Errors
+///
+/// A request is malformed, or its answer has no `id` or no link.
+async fn addresses(
+    app: &Arc<App>,
+    headers: &[(&str, &str)],
+) -> Result<Vec<String>, Box<dyn Error>> {
+    let mut found = Vec::new();
+    for (version, id) in [("3", "id"), ("2", "@id")] {
+        let image = format!("/iiif/{version}/rgb_pyramid.tif");
+        let info = get_with(app, &format!("{image}/info.json"), headers).await?;
+        let document: Value = serde_json::from_slice(&body_of(info).await)?;
+        let named = document.get(id).and_then(Value::as_str).ok_or("no id")?;
+        let tile = get_with(app, &format!("{image}/full/16,/0/default.png"), headers).await?;
+        let link = header(&tile, "link").ok_or("no link header")?;
+        for address in [named, link.trim_start_matches('<')] {
+            let (base, _) = address.split_once(&image).ok_or("another image")?;
+            found.push(base.to_owned());
+        }
+    }
+    Ok(found)
+}
+
+/// What a proxy that ends TLS sends beside the address it reaches this server
+/// at.
+const FORWARDED: [(&str, &str); 3] = [
+    ("host", "127.0.0.1:6363"),
+    ("x-forwarded-proto", "https"),
+    ("x-forwarded-host", "images.example.org"),
+];
+
+#[tokio::test]
+async fn the_address_a_proxy_forwards_is_the_documents() {
+    let app = app_without_a_base().expect("the fixture root opens");
+    let host = ("host", "127.0.0.1:6363");
+    for (headers, base) in [
+        (&FORWARDED[..], "https://images.example.org"),
+        (&[], "http://127.0.0.1:6363"),
+        (&[host], "http://127.0.0.1:6363"),
+        (&[("host", "[::1]:6363")], "http://[::1]:6363"),
+        (
+            &[("host", "images.example.org:")],
+            "http://images.example.org:",
+        ),
+        // The scheme and the host may come from different headers.
+        (
+            &[
+                ("host", "images.example.org"),
+                ("x-forwarded-proto", "https"),
+            ],
+            "https://images.example.org",
+        ),
+        (
+            &[host, ("x-forwarded-host", "images.example.org:8443")],
+            "http://images.example.org:8443",
+        ),
+        (
+            &[host, ("forwarded", "proto=https;host=images.example.org")],
+            "https://images.example.org",
+        ),
+        (
+            &[
+                ("forwarded", "for=192.0.2.60; Proto=HTTPS"),
+                ("x-forwarded-proto", "http"),
+                ("x-forwarded-host", "images.example.org"),
+            ],
+            "https://images.example.org",
+        ),
+        // `Forwarded` holds over the others.
+        (
+            &[
+                FORWARDED[0],
+                FORWARDED[1],
+                FORWARDED[2],
+                ("forwarded", "host=other.example.org;proto=http"),
+            ],
+            "http://other.example.org",
+        ),
+        // Quoted, as a host with a port is, and with a quoted separator.
+        (
+            &[(
+                "forwarded",
+                r#"by="a;host=b,c";host="images\.example.org:8443", host=other.example.org"#,
+            )],
+            "http://images.example.org:8443",
+        ),
+        // The first of a list, over its lines, and past an empty member.
+        (
+            &[
+                ("x-forwarded-proto", ""),
+                ("x-forwarded-proto", " , https, http"),
+                ("x-forwarded-host", "images.example.org, 10.0.0.1"),
+                ("x-forwarded-host", "10.0.0.2"),
+            ],
+            "https://images.example.org",
+        ),
+    ] {
+        let found = addresses(&app, headers)
+            .await
+            .expect("the documents are served");
+        assert_eq!(found, [base; 4], "{headers:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_redirect_of_a_base_uri_leads_to_the_document() {
+    let told = Arc::new(App {
+        public_base: Some(
+            PublicBase::new("--public-base", "https://example.org/images").expect("an address"),
+        ),
+        ..unshared_app().expect("the fixture root opens")
+    });
+    let untold = app_without_a_base().expect("the fixture root opens");
+    let read = "Accept, Forwarded, X-Forwarded-Proto, X-Forwarded-Host, Host";
+    let secure = [("x-forwarded-proto", "https")];
+    for (app, start, vary) in [
+        (&told, "https://example.org/images/", None),
+        (&untold, "https://127.0.0.1:6363/", Some(read)),
+    ] {
+        for (version, name) in [("3", "id"), ("2", "@id")] {
+            let image = format!("/iiif/{version}/rgb_pyramid.tif");
+            let redirect = get_with(app, &image, &secure)
+                .await
+                .expect("a valid request");
+            assert_eq!(redirect.status(), StatusCode::SEE_OTHER);
+            assert_eq!(header(&redirect, "vary"), vary, "{image}");
+            let info = get_with(app, &format!("{image}/info.json"), &secure)
+                .await
+                .expect("a valid request");
+            let document: Value =
+                serde_json::from_slice(&body_of(info).await).expect("info.json is JSON");
+            let id = document
+                .get(name)
+                .and_then(Value::as_str)
+                .expect("the document has an id");
+            assert!(id.starts_with(start), "{id}");
+            assert_eq!(
+                header(&redirect, "location"),
+                Some(format!("{id}/info.json").as_str())
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_public_base_holds_over_what_a_request_says() {
+    let app = app().expect("the fixture root opens");
+    let base = "https://images.example.org";
+    for headers in [
+        &[("host", "other.example.org")][..],
+        &[("x-forwarded-host", "other.example.org")],
+        &[("x-forwarded-proto", "ftp")],
+        &[("forwarded", "proto=http;host=other.example.org")],
+    ] {
+        let found = addresses(&app, headers)
+            .await
+            .expect("the documents are served");
+        assert_eq!(found, [base; 4], "{headers:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_info_json_varies_with_what_its_address_is_read_from() {
+    let path = "/iiif/3/rgb_pyramid.tif/info.json";
+    let told = app().expect("the fixture root opens");
+    let untold = app_without_a_base().expect("the fixture root opens");
+    let read = "Accept, Forwarded, X-Forwarded-Proto, X-Forwarded-Host, Host";
+    // A header that is absent has left the address to another.
+    for headers in [&FORWARDED[..], &[]] {
+        for (app, vary) in [(&told, "Accept"), (&untold, read)] {
+            let response = get_with(app, path, headers).await.expect("a valid request");
+            assert_eq!(header(&response, "vary"), Some(vary), "{headers:?}");
+        }
+    }
+    // No byte of an image depends on them.
+    let image = get(&untold, "/iiif/3/rgb_pyramid.tif/full/16,/0/default.png")
+        .await
+        .expect("a valid request");
+    assert_eq!(header(&image, "vary"), None);
+}
+
+#[tokio::test]
+async fn a_forwarded_address_that_is_none_is_refused_by_its_header() {
+    let app = app_without_a_base().expect("the fixture root opens");
+    let no_host = "needs a host, with a port or without";
+    let no_scheme = "needs http or https";
+    for (header, refusal) in [
+        (
+            ("x-forwarded-proto", "ftp"),
+            format!("X-Forwarded-Proto {no_scheme}"),
+        ),
+        (
+            ("x-forwarded-host", "h/images"),
+            format!("X-Forwarded-Host {no_host}"),
+        ),
+        (
+            ("forwarded", r#"host="x y""#),
+            format!("Forwarded {no_host}"),
+        ),
+        (("forwarded", "proto=ftp"), format!("Forwarded {no_scheme}")),
+    ] {
+        for path in ["", "/info.json", "/full/16,/0/default.png"] {
+            let response = get_with(&app, &format!("/iiif/3/rgb_pyramid.tif{path}"), &[header])
+                .await
+                .expect("a valid request");
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{header:?}");
+            assert_eq!(body_of(response).await, format!("{refusal}\n"));
+        }
+    }
+}
+
+/// The status and the whole answer to a raw request, on a connection of its
+/// own. The request ends the connection.
+///
+/// # Errors
+///
+/// The answer has no status, or does not come whole.
+async fn raw(app: &Arc<App>, request: &[u8]) -> Result<(u16, String), Box<dyn Error>> {
+    let (mut client, server) = duplex(1 << 16);
+    let service = service_fn(|req| async move {
+        let handler = Arc::clone(app);
+        Ok::<_, Infallible>(handler.handle(req).await)
+    });
+    client.write_all(request).await?;
+    http1::Builder::new()
+        .serve_connection(TokioIo::new(server), service)
+        .await?;
+    let mut answer = Vec::new();
+    client.read_to_end(&mut answer).await?;
+    let text = String::from_utf8_lossy(&answer).into_owned();
+    let status = text.split(' ').nth(1).ok_or("no status")?.parse()?;
+    Ok((status, text))
+}
+
+/// RFC 9112, section 3.2.
+#[tokio::test]
+async fn a_request_is_held_to_the_rule_on_host() {
+    let told = app().expect("the fixture root opens");
+    let untold = app_without_a_base().expect("the fixture root opens");
+    let info = "/iiif/3/rgb_pyramid.tif/info.json";
+    for app in [&told, &untold] {
+        for path in [info, "/healthz"] {
+            for (hosts, refusal) in [
+                ("", "an HTTP/1.1 request needs a Host header\n"),
+                ("Host: a\r\nHost: b\r\n", "Host is given more than once\n"),
+            ] {
+                let request = format!("GET {path} HTTP/1.1\r\nConnection: close\r\n{hosts}\r\n");
+                let (status, answer) = raw(app, request.as_bytes()).await.expect("an answer");
+                assert_eq!(status, 400, "{request}");
+                assert!(answer.ends_with(refusal), "{answer}");
+            }
+        }
+    }
+    for (request, status, text) in [
+        // The target names the host where it is an absolute address.
+        (
+            format!(
+                "GET http://images.example.org:8080{info} HTTP/1.1\r\n\
+                 Host: other.example.org\r\nConnection: close\r\n\r\n"
+            ),
+            200,
+            "\"id\":\"http://images.example.org:8080/iiif/3/rgb_pyramid.tif\"",
+        ),
+        // HTTP/1.0 asks for no `Host`.
+        (format!("GET {info} HTTP/1.0\r\n\r\n"), 400, "--public-base"),
+        (
+            "GET /healthz HTTP/1.0\r\n\r\n".to_owned(),
+            200,
+            "\r\n\r\nok\n",
+        ),
+    ] {
+        let (answered, answer) = raw(&untold, request.as_bytes()).await.expect("an answer");
+        assert_eq!(answered, status, "{request}");
+        assert!(answer.contains(text), "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn a_host_that_is_none_is_refused_on_every_path() {
+    let app = app().expect("the fixture root opens");
+    for path in [
+        "/iiif/3/rgb_pyramid.tif",
+        "/iiif/3/rgb_pyramid.tif/info.json",
+        "/healthz",
+        "/metrics",
+        "/nowhere",
+    ] {
+        for host in [
+            &b"a b"[..],
+            b"h/../x",
+            b"x\"y",
+            b":80",
+            b"user@h",
+            b"h:http",
+            b"h\xe9",
+        ] {
+            let line = format!("GET {path} HTTP/1.1\r\nConnection: close\r\nHost: ");
+            let request = [line.as_bytes(), host, b"\r\n\r\n"].concat();
+            let (status, answer) = raw(&app, &request).await.expect("an answer");
+            assert_eq!(status, 400, "{path}: {host:?}");
+            let why = if host.is_ascii() {
+                "\r\n\r\nHost needs a host, with a port or without\n"
+            } else {
+                "\r\n\r\nHost: failed to convert header to a str\n"
+            };
+            assert!(answer.ends_with(why), "{answer}");
+        }
+        let target =
+            format!("GET http://user@h{path} HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n");
+        let (status, answer) = raw(&app, target.as_bytes()).await.expect("an answer");
+        assert_eq!(status, 400, "{target}");
+        let why = "the request target needs a host, with a port or without\n";
+        assert!(answer.ends_with(why), "{answer}");
+    }
+}
+
+/// HTTP/1.0 asks for no `Host`, and an empty one names no host.
+#[tokio::test]
+async fn a_request_that_names_no_host_gets_no_address() {
+    let told = app().expect("the fixture root opens");
+    let untold = app_without_a_base().expect("the fixture root opens");
+    for (path, with_a_base, without) in [
+        ("/iiif/3/rgb_pyramid.tif/info.json", 200, 400),
+        ("/iiif/3/rgb_pyramid.tif/full/16,/0/default.png", 200, 400),
+        ("/iiif/3/rgb_pyramid.tif", 303, 400),
+        ("/healthz", 200, 200),
+        ("/metrics", 200, 200),
+        ("/nowhere", 404, 404),
+    ] {
+        for request in [
+            format!("GET {path} HTTP/1.0\r\n\r\n"),
+            format!("GET {path} HTTP/1.1\r\nHost:\r\nConnection: close\r\n\r\n"),
+        ] {
+            for (app, expected) in [(&told, with_a_base), (&untold, without)] {
+                let (status, answer) = raw(app, request.as_bytes()).await.expect("an answer");
+                assert_eq!(status, expected, "{request}");
+                assert_eq!(
+                    answer.ends_with(
+                        "no Host was sent, or an empty one, and the server was started without \
+                         --public-base\n"
+                    ),
+                    status == 400,
+                    "{answer}"
+                );
+            }
+        }
+    }
+    // A proxy may name the host where the request does not.
+    let (forwarded, answer) = raw(
+        &untold,
+        b"GET /iiif/3/rgb_pyramid.tif/info.json HTTP/1.0\r\n\
+          X-Forwarded-Host: images.example.org\r\n\r\n",
+    )
+    .await
+    .expect("an answer");
+    assert_eq!(forwarded, 200);
+    assert!(
+        answer.contains("\"id\":\"http://images.example.org/"),
+        "{answer}"
+    );
+}
+
 #[tokio::test]
 async fn image_carries_canonical_link() {
     let app = app().expect("the fixture root opens");
@@ -210,6 +620,96 @@ async fn image_carries_canonical_link() {
         "unexpected link: {link}"
     );
     assert!(link.contains("rel=\"profile\""));
+}
+
+#[tokio::test]
+async fn the_canonical_quality_is_default_where_the_picture_is() {
+    let root = TempDir::new().expect("a scratch root");
+    for name in ["rgb_pyramid.tif", "layout_gray16.tif"] {
+        fs::copy(
+            repository("tests/fixtures").join(name),
+            root.path().join(name),
+        )
+        .expect("the fixture is copied");
+    }
+    let app = Arc::new(App {
+        roots: Roots::One(SourceRoot::Local(
+            LocalRoot::new(root.path()).expect("the scratch root opens"),
+        )),
+        ..unshared_app().expect("the fixture root opens")
+    });
+    // A gray JPEG, which is decoded to three channels.
+    let gray = get(&app, "/iiif/3/layout_gray16.tif/full/max/0/default.jpg")
+        .await
+        .expect("a valid request");
+    fs::write(root.path().join("gray.jpg"), body_of(gray).await).expect("the file is written");
+    for (version, master, asked, canonical) in ["3", "2"].into_iter().flat_map(|version| {
+        [
+            ("rgb_pyramid.tif", "color", "default"),
+            ("rgb_pyramid.tif", "gray", "gray"),
+            ("rgb_pyramid.tif", "bitonal", "bitonal"),
+            ("layout_gray16.tif", "color", "default"),
+            ("layout_gray16.tif", "gray", "default"),
+            ("layout_gray16.tif", "bitonal", "bitonal"),
+            ("gray.jpg", "color", "default"),
+            ("gray.jpg", "gray", "gray"),
+        ]
+        .map(|(master, asked, canonical)| (version, master, asked, canonical))
+    }) {
+        let of = |quality: &str| format!("/iiif/{version}/{master}/full/16,/0/{quality}.png");
+        let row = of(asked);
+        let response = get(&app, &row).await.expect("a valid request");
+        let default = get(&app, &of("default")).await.expect("a valid request");
+        assert_eq!(response.status(), StatusCode::OK, "{row}");
+        let link = header(&response, "link").expect("a link header");
+        assert!(
+            link.contains(&format!("/0/{canonical}.png>;rel=\"canonical\"")),
+            "{row}: {link}"
+        );
+        let is_default = canonical == "default";
+        assert_eq!(
+            header(&response, "etag") == header(&default, "etag"),
+            is_default,
+            "{row}"
+        );
+        // A strong tag is of the bytes.
+        assert_eq!(
+            body_of(response).await == body_of(default).await,
+            is_default,
+            "{row}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_number_past_its_type_is_read_as_its_largest() {
+    let app = app().expect("the fixture root opens");
+    let of = |request: &str| format!("/iiif/3/rgb_pyramid.tif/{request}/default.jpg");
+    for (past, largest) in [
+        ("0,0,4294967296,10/max/0", "0,0,4294967295,10/max/0"),
+        ("full/!4294967296,100/0", "full/!4294967295,100/0"),
+    ] {
+        let response = get(&app, &of(past)).await.expect("a valid request");
+        let same = get(&app, &of(largest)).await.expect("a valid request");
+        assert_eq!(response.status(), StatusCode::OK, "{past}");
+        assert_eq!(header(&response, "etag"), header(&same, "etag"), "{past}");
+        assert!(body_of(response).await == body_of(same).await, "{past}");
+    }
+    let nines = "9".repeat(400);
+    for (request, refusal) in [
+        (
+            "4294967296,0,1,1/max/0".to_owned(),
+            "region is outside the image bounds\n".to_owned(),
+        ),
+        (
+            format!("full/max/{nines}"),
+            format!("rotation is past 360 degrees: \"{nines}\"\n"),
+        ),
+    ] {
+        let response = get(&app, &of(&request)).await.expect("a valid request");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{request}");
+        assert_eq!(body_of(response).await, refusal);
+    }
 }
 
 #[tokio::test]
@@ -399,12 +899,67 @@ async fn an_output_past_the_format_ceiling_is_the_clients_error() {
 }
 
 #[tokio::test]
+async fn the_largest_output_the_limits_allow_is_made_in_every_format() {
+    // The limits `serve` publishes where it is told none.
+    let edge = NonZero::new(8192).expect("not zero");
+    let area = NonZero::new(32 * 1024 * 1024).expect("not zero");
+    let app = Arc::new(App {
+        limits: Limits::new(edge, edge, area),
+        ..unshared_app().expect("the fixture root opens")
+    });
+    // The answers become the masters of a second server.
+    let scratch = TempDir::new().expect("a scratch directory");
+    let again = Arc::new(App {
+        roots: Roots::One(SourceRoot::Local(
+            LocalRoot::new(scratch.path()).expect("the root opens"),
+        )),
+        limits: Limits::new(edge, edge, area),
+        ..unshared_app().expect("the fixture root opens")
+    });
+    for master in ["rgb_pyramid.tif", "layout_gray16.tif"] {
+        for format in ["jpg", "png", "jp2", "tif", "webp", "pdf", "gif"] {
+            let response = get(
+                &app,
+                &format!("/iiif/3/{master}/full/^max/0/default.{format}"),
+            )
+            .await
+            .expect("a valid request");
+            let status = response.status();
+            let body = body_of(response).await;
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "{master} {format}: {}",
+                String::from_utf8_lossy(&body)
+            );
+            let file = scratch.path().join(format!("{master}.{format}"));
+            fs::write(&file, &body).expect("the answer is written");
+            let header = output(Command::new("vipsheader").arg(&file)).expect("vipsheader runs");
+            let said = String::from_utf8_lossy(&header.stdout);
+            // Both masters are 4:3, and a pixel more a side is past the area.
+            assert!(said.contains(": 6688x5016 "), "{format}: {header:?}");
+        }
+        let mut decoded = Vec::new();
+        for format in ["png", "jp2"] {
+            let path = format!("/iiif/3/{master}.{format}/full/max/0/default.tif");
+            let response = get(&again, &path).await.expect("a valid request");
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            decoded.push(body_of(response).await);
+        }
+        assert!(
+            matches!(&*decoded, [png, jp2] if png == jp2),
+            "{master}: the JP2 does not hold the PNG's pixels"
+        );
+    }
+}
+
+#[tokio::test]
 async fn saturated_queue_returns_503_with_retry_after() {
     let app = Arc::new(App {
         roots: Roots::One(fixture_root().expect("the fixture root opens")),
         limits: limits(8192).expect("no limit is zero"),
         public_base: None,
-        // Zero admission permits: every image request is over capacity.
+        // Zero admission permits: every request for an image is over capacity.
         admission: Arc::new(Semaphore::new(0)),
         decode_permits: Arc::new(Semaphore::new(1)),
         pool: pool(1, 0).expect("one worker"),
@@ -415,6 +970,50 @@ async fn saturated_queue_returns_503_with_retry_after() {
         .expect("a valid request");
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(header(&response, "retry-after"), Some("2"));
+}
+
+#[tokio::test]
+async fn info_json_waits_its_turn() {
+    const INFO: &str = "/iiif/3/rgb_pyramid.tif/info.json";
+    // One request is admitted at a time, and one beside this has the place.
+    let app = Arc::new(App {
+        admission: Arc::new(Semaphore::new(1)),
+        ..unshared_app().expect("the fixture root opens")
+    });
+    let beside = app.admission.try_acquire().expect("a permit is left");
+    let refused = get(&app, INFO).await.expect("a valid request");
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(header(&refused, "retry-after"), Some("2"));
+    drop(beside);
+    let served = get(&app, INFO).await.expect("a valid request");
+    assert_eq!(served.status(), StatusCode::OK);
+    // A client that holds it needs no master opened, and so no permit.
+    let tag = header(&served, "etag").expect("a tag").to_owned();
+    let _beside = app.admission.try_acquire().expect("the permit is back");
+    let held = send(&app, Request::get(INFO).header("if-none-match", tag))
+        .await
+        .expect("a valid request");
+    assert_eq!(held.status(), StatusCode::NOT_MODIFIED);
+}
+
+#[tokio::test]
+async fn info_json_is_read_by_a_worker() {
+    let app = Arc::new(App {
+        decode_permits: Arc::new(Semaphore::new(1)),
+        ..unshared_app().expect("the fixture root opens")
+    });
+    let busy = app.decode_permits.try_acquire().expect("a worker is free");
+    let answer = get(&app, "/iiif/3/rgb_pyramid.tif/info.json");
+    let mut waiting = pin!(answer);
+    assert!(
+        timeout(Duration::from_millis(100), waiting.as_mut())
+            .await
+            .is_err(),
+        "it is answered while the only worker is busy"
+    );
+    drop(busy);
+    let served = waiting.await.expect("a valid request");
+    assert_eq!(served.status(), StatusCode::OK);
 }
 
 #[tokio::test]
@@ -463,7 +1062,7 @@ async fn v2_endpoint_semantics() {
         .expect("a valid request");
     assert_eq!(
         header(&redirect, "location"),
-        Some("/iiif/2/rgb_pyramid.tif/info.json")
+        Some("https://images.example.org/iiif/2/rgb_pyramid.tif/info.json")
     );
 
     // sizeAboveFull: upscaling without ^ is legal in v2 …
