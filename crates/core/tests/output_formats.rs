@@ -7,13 +7,15 @@
 
 #[path = "support/pattern.rs"]
 pub mod pattern;
+#[path = "support/png_image.rs"]
+pub mod png_image;
 #[path = "support/serving.rs"]
 pub mod serving;
 
 use core::error::Error;
 use std::io;
 
-use gif::{ColorOutput, DecodeOptions};
+use gif::{ColorOutput, DecodeOptions, Frame};
 use iiif_core::{
     encode::{EncodeError, encode},
     grammar::Format,
@@ -26,6 +28,7 @@ use zune_jpeg::JpegDecoder;
 
 use crate::{
     pattern::{assert_every_pixel, expected_pixel, pixel_at},
+    png_image::decode_png,
     serving::serve,
 };
 
@@ -57,6 +60,119 @@ fn decode_tiff(encoded: &[u8]) -> TiffResult<Tiff> {
     })
 }
 
+/// A decoded WebP; its samples are RGB where it has no alpha.
+struct WebP {
+    size: (u32, u32),
+    samples: Vec<u8>,
+}
+
+/// Decode a WebP.
+///
+/// # Errors
+///
+/// The bytes are not a WebP the decoder accepts.
+fn decode_webp(encoded: &[u8]) -> Result<WebP, Box<dyn Error>> {
+    let mut decoder = WebPDecoder::new(io::Cursor::new(encoded))?;
+    let size = decoder.output_buffer_size().ok_or("too large for memory")?;
+    let mut samples = vec![0; size];
+    decoder.read_image(&mut samples)?;
+    Ok(WebP {
+        size: decoder.dimensions(),
+        samples,
+    })
+}
+
+/// A decoded GIF: the palette of its one frame, and each pixel's index in it.
+struct Gif {
+    size: (u16, u16),
+    palette: Vec<[u8; 3]>,
+    indices: Vec<u8>,
+}
+
+impl Gif {
+    /// The colour of every pixel; `None` where an index is past the palette.
+    fn samples(&self) -> Option<Vec<u8>> {
+        let pixels: Option<Vec<_>> = self
+            .indices
+            .iter()
+            .map(|index| self.palette.get(usize::from(*index)).copied())
+            .collect();
+        Some(pixels?.into_flattened())
+    }
+}
+
+/// Decode a GIF's first frame.
+///
+/// # Errors
+///
+/// The bytes are not a GIF the decoder accepts, or it has no frame with a
+/// palette of its own.
+fn decode_gif(encoded: &[u8]) -> Result<Gif, Box<dyn Error>> {
+    let mut decoder = DecodeOptions::new().read_info(io::Cursor::new(encoded))?;
+    let frame = decoder.read_next_frame()?.ok_or("no frame")?;
+    let (palette, partial) = frame.palette.as_deref().ok_or("no palette")?.as_chunks();
+    if !partial.is_empty() {
+        return Err("a palette entry is cut short".into());
+    }
+    Ok(Gif {
+        size: (frame.width, frame.height),
+        palette: palette.to_vec(),
+        indices: frame.buffer.to_vec(),
+    })
+}
+
+/// The samples of `raster` once it is a GIF and is decoded again.
+///
+/// # Errors
+///
+/// It does not encode, or what it encodes to does not decode.
+fn through_gif(raster: Raster) -> Result<Vec<u8>, Box<dyn Error>> {
+    let encoded = encode(&Picture::Opaque(raster), Format::Gif)?;
+    Ok(decode_gif(&encoded)?
+        .samples()
+        .ok_or("an index is past the palette")?)
+}
+
+/// The answer to the region and size `asked` of the fixture `name`, as every
+/// encoder is given it.
+///
+/// # Errors
+///
+/// It is not served, or the answer is not a TIFF.
+fn raster(name: &str, asked: &str) -> Result<Raster, Box<dyn Error>> {
+    let image = decode_tiff(&serve(name, &format!("{asked}/0/default.tif"))?)?;
+    let (width, height) = image.size;
+    Ok(Raster::new(width, height, Layout::Rgb8, image.samples)?)
+}
+
+/// The differences of every sample of two pictures of one size, added up.
+fn error(ours: &[u8], theirs: &[u8]) -> u64 {
+    assert_eq!(ours.len(), theirs.len(), "sample count mismatch");
+    ours.iter()
+        .zip(theirs)
+        .map(|(sample, other)| u64::from(sample.abs_diff(*other)))
+        .sum()
+}
+
+/// The samples of the GIF that the `gif` crate makes of `raster` by itself,
+/// learning its palette from every pixel.
+///
+/// # Errors
+///
+/// The raster is too large for a GIF.
+fn learned_from_every_pixel(raster: &Raster) -> Result<Vec<u8>, Box<dyn Error>> {
+    let (width, height) = (raster.width().try_into()?, raster.height().try_into()?);
+    let frame = Frame::from_rgb(width, height, raster.data());
+    let (palette, _) = frame.palette.as_deref().ok_or("no palette")?.as_chunks();
+    Ok(Gif {
+        size: (width, height),
+        palette: palette.to_vec(),
+        indices: frame.buffer.to_vec(),
+    }
+    .samples()
+    .ok_or("an index is past the palette")?)
+}
+
 #[test]
 fn tif_output_roundtrips_exactly() {
     let bytes = serve(MASTER, &format!("{REGION}.tif")).expect("the region is served");
@@ -71,13 +187,10 @@ fn webp_output_is_lossless() {
     let bytes = serve(MASTER, &format!("{REGION}.webp")).expect("the region is served");
     assert_eq!(bytes.get(..4), Some(b"RIFF".as_slice()));
     assert_eq!(bytes.get(8..12), Some(b"WEBP".as_slice()));
-    let mut decoder = WebPDecoder::new(io::Cursor::new(&bytes)).expect("the answer is a WebP");
-    assert_eq!(decoder.dimensions(), (256, 256));
-    let size = decoder.output_buffer_size().expect("the image fits memory");
-    let mut samples = vec![0; size];
-    decoder.read_image(&mut samples).expect("the image decodes");
+    let image = decode_webp(&bytes).expect("the answer is a WebP");
+    assert_eq!(image.size, (256, 256));
     // Lossless: exact.
-    assert_every_pixel(&samples, (256, 256), (300, 200));
+    assert_every_pixel(&image.samples, (256, 256), (300, 200));
 }
 
 #[test]
@@ -113,6 +226,95 @@ fn gif_output_decodes_with_palette_tolerance() {
             got.abs_diff(wanted) <= 24,
             "palette channel {channel}: got {got}, expected ≈{wanted}"
         );
+    }
+}
+
+#[test]
+fn a_gif_of_a_gray_picture_is_exact() {
+    let grays: Vec<u8> = (0..=u8::MAX).rev().collect();
+    let raster = Raster::new(32, 8, Layout::Gray8, grays.clone()).expect("the raster is whole");
+    let samples = through_gif(raster).expect("the raster round-trips");
+    let expected: Vec<u8> = grays.iter().flat_map(|gray| [*gray; 3]).collect();
+    assert_eq!(samples, expected);
+}
+
+#[test]
+fn a_gif_of_as_many_colours_as_a_palette_holds_is_exact() {
+    let colours: Vec<u8> = (0..=u8::MAX)
+        .flat_map(|step| [step, step.wrapping_mul(7), step.wrapping_mul(31)])
+        .collect();
+    let raster = Raster::new(64, 4, Layout::Rgb8, colours.clone()).expect("the raster is whole");
+    let samples = through_gif(raster).expect("the raster round-trips");
+    assert_eq!(samples, colours);
+}
+
+#[test]
+fn a_gif_no_larger_than_the_sample_learns_from_every_pixel() {
+    // The sample is 512 by 512.
+    for region in ["0,0,300,300", "0,0,512,512"] {
+        let picture = raster(MASTER, &format!("{region}/max")).expect("the region is served");
+        let expected = learned_from_every_pixel(&picture).expect("the raster quantizes");
+        let samples = through_gif(picture).expect("the raster round-trips");
+        assert!(samples == expected, "{region}: another palette was learned");
+    }
+}
+
+#[test]
+fn a_gif_of_a_larger_picture_is_closer_to_it_than_one_learned_from_every_pixel() {
+    // Of every n-th pixel, this picture gives a palette further from it than
+    // one learned from every pixel: the order of the sample matters.
+    let picture =
+        raster("iiif_validator_reference.tif", "full/^2000,").expect("the picture is served");
+    let whole = learned_from_every_pixel(&picture).expect("the raster quantizes");
+    let encoded =
+        encode(&Picture::Opaque(picture.clone()), Format::Gif).expect("the raster encodes");
+    let gif = decode_gif(&encoded).expect("the answer is a GIF");
+    assert_eq!(gif.size, (2000, 2000));
+    assert!(gif.palette.len() <= 256, "{} entries", gif.palette.len());
+    let sampled = gif.samples().expect("every index is within the palette");
+    let (made, allowed) = (
+        error(&sampled, picture.data()),
+        error(&whole, picture.data()),
+    );
+    assert!(made < allowed, "{made} against {allowed}");
+}
+
+#[test]
+fn the_largest_lossless_outputs_hold_the_pixels_of_the_png() {
+    // What `^max` is under the server's default limits, for either master.
+    let largest = |master, format| serve(master, &format!("full/^6688,5016/0/default.{format}"));
+    for (master, color) in [
+        (MASTER, ColorType::RGB(8)),
+        ("layout_gray16.tif", ColorType::Gray(8)),
+    ] {
+        let png = largest(master, "png").expect("a PNG is served");
+        let (info, pixels) = decode_png(io::Cursor::new(png)).expect("the answer is a PNG");
+        assert_eq!((info.width, info.height), (6688, 5016), "{master}");
+
+        let served = largest(master, "tif").expect("a TIFF is served");
+        let tiff = decode_tiff(&served).expect("the answer is a TIFF");
+        assert_eq!((tiff.size, tiff.color), ((6688, 5016), color), "{master}");
+        assert!(tiff.samples == pixels, "{master}: the TIFF differs");
+
+        let encoded = largest(master, "webp").expect("a WebP is served");
+        let webp = decode_webp(&encoded).expect("the answer is a WebP");
+        assert_eq!(webp.size, (6688, 5016), "{master}");
+        // A WebP has no gray: each of its channels holds the gray sample.
+        let is_gray = color == ColorType::Gray(8);
+        let rgb = if is_gray {
+            pixels.iter().flat_map(|gray| [*gray; 3]).collect()
+        } else {
+            pixels
+        };
+        assert!(webp.samples == rgb, "{master}: the WebP differs");
+
+        if is_gray {
+            let answer = largest(master, "gif").expect("a GIF is served");
+            let gif = decode_gif(&answer).expect("the answer is a GIF");
+            assert_eq!(gif.size, (6688, 5016), "{master}");
+            let samples = gif.samples().expect("every index is within the palette");
+            assert!(samples == rgb, "{master}: the GIF differs");
+        }
     }
 }
 

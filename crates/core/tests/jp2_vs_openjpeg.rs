@@ -4,7 +4,8 @@
 //! Large tiled pyramidal JP2s, decoded by `j2k` and compared with
 //! `OpenJPEG` golden decodes of the same files, the pyramid structure
 //! `info.json` is built from, and the other kinds of JP2 in the design
-//! spec's matrix, as the server answers with them.
+//! spec's matrix, as the server answers with them. Then the JP2s the server
+//! writes, decoded by both.
 //!
 //! `tests/fixtures/PROVENANCE.md` records how the masters and goldens
 //! were made.
@@ -17,13 +18,14 @@ pub mod png_image;
 pub mod serving;
 
 use core::error::Error;
-use std::{fs, io};
+use std::{fs, io, process::Command};
 
 use iiif_core::codec::open_master;
 use j2k::{
     Downscale, J2kDecoder, J2kEncodeValidation, J2kScratchPool, J2kToHtj2kOptions, PixelFormat,
     Rect, recode_j2k_to_htj2k_lossless,
 };
+use tempfile::TempDir;
 
 use crate::{
     golden::{difference, fixture_path, read_ppm},
@@ -319,5 +321,86 @@ fn a_subsampled_master_is_served_from_the_levels_read_right() {
             .map(|tiles| tiles.scale_factors.as_slice())
             .collect();
         assert_eq!(stated, [factors], "{master}");
+    }
+}
+
+/// The JP2 `encoded` as this server's decoder reads it: its width, height and
+/// samples, gray or RGB as it has one channel or three.
+///
+/// # Errors
+///
+/// The bytes are not a JP2 the decoder accepts.
+fn decoded_here(encoded: &[u8]) -> Result<([u32; 2], Vec<u8>), Box<dyn Error>> {
+    let mut decoder = J2kDecoder::new(encoded)?;
+    let (width, height) = decoder.info().dimensions;
+    let (channels, format) = match decoder.info().components {
+        1 => (1, PixelFormat::Gray8),
+        _ => (3, PixelFormat::Rgb8),
+    };
+    let stride = usize::try_from(width)?
+        .checked_mul(channels)
+        .ok_or("the row is too large")?;
+    let size = stride
+        .checked_mul(usize::try_from(height)?)
+        .ok_or("the image is too large")?;
+    let mut samples = vec![0; size];
+    decoder.decode_into(&mut samples, stride, format)?;
+    Ok(([width, height], samples))
+}
+
+/// The JP2 `encoded` as `opj_decompress` reads it: the header of the PPM or
+/// PGM it writes, and the samples.
+///
+/// # Errors
+///
+/// The command does not run or refuses the file.
+fn decoded_by_openjpeg(encoded: &[u8]) -> Result<([String; 4], Vec<u8>), Box<dyn Error>> {
+    let scratch = TempDir::new()?;
+    let (input, output) = (
+        scratch.path().join("in.jp2"),
+        scratch.path().join("out.pnm"),
+    );
+    fs::write(&input, encoded)?;
+    let ran = Command::new("opj_decompress")
+        .arg("-i")
+        .arg(&input)
+        .arg("-o")
+        .arg(&output)
+        .output()?;
+    if !ran.status.success() {
+        return Err(String::from_utf8_lossy(&ran.stderr).into());
+    }
+    read_ppm(&output.to_string_lossy())
+}
+
+#[test]
+fn a_jp2_answer_decodes_to_the_png_of_the_same_request_here_and_in_openjpeg() {
+    for (master, magic) in [("rgb_pyramid.tif", "P6"), ("layout_gray16.tif", "P5")] {
+        for size in [
+            // One tile, and one whole.
+            "^600,500",
+            "^1024,1024",
+            // Four tiles, three of them a single pixel wide, high or both.
+            "^1025,1025",
+            // The largest output of the server's default limits.
+            "^6688,5016",
+        ] {
+            let request = format!("full/{size}");
+            let ([width, height], pixels) =
+                answered(master, &request).expect("the PNG is served and decodes");
+            let jp2 = serve(master, &format!("{request}/0/default.jp2")).expect("a JP2 is served");
+
+            let (dimensions, ours) = decoded_here(&jp2).expect("the JP2 decodes here");
+            assert_eq!(dimensions, [width, height], "{master} {size}");
+            assert!(ours == pixels, "{master} {size}: decoded here");
+
+            let (header, theirs) = decoded_by_openjpeg(&jp2).expect("the JP2 decodes in OpenJPEG");
+            assert_eq!(
+                header,
+                [magic, &width.to_string(), &height.to_string(), "255"],
+                "{master} {size}"
+            );
+            assert!(theirs == pixels, "{master} {size}: decoded by OpenJPEG");
+        }
     }
 }

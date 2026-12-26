@@ -75,7 +75,7 @@ Set up a clone with the once-per-clone lines in the
 - `mise run audit:iiif-validate` — the same validators against the
   published image of the current release (cron), or against
   `IMAGE=<ref>`
-- `mise run audit:speed` — the benchmark's five requests against the
+- `mise run audit:speed` — the benchmark's eight requests against the
   last release's server, both built and timed here (cron); a case more
   than twice as slow is red
 - `mise run image:check <ref>` — what the release asserts about a built
@@ -192,9 +192,9 @@ and goldens are committed under `tests/fixtures/`, and
 made), and property tests over the grammar. Correctness fixes want a
 failing test first.
 
-`mise run bench` times five image requests on committed masters
+`mise run bench` times eight image requests on committed masters
 ([serve.rs](crates/core/benches/serve.rs)); no gate or cron runs it. The
-cron runs the same five over HTTP against the last release
+cron runs the same eight over HTTP against the last release
 (`audit:speed`, [speed.rs](crates/harness/src/speed.rs)). The
 comparisons with libvips and Cantaloupe under `docs/bench/` are dated
 records. Raw spike output is gitignored.
