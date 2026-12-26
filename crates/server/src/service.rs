@@ -4,11 +4,10 @@
 //! The server as a Windows service: what the Service Control Manager asks
 //! of a program it starts.
 
-use core::time::Duration;
 use std::{ffi::OsString, process::ExitCode, sync::OnceLock};
 
 use alloc::sync::Arc;
-use iiif_server::cli::Config;
+use iiif_server::{cli::Config, lifecycle::Status};
 use tokio::sync::Notify;
 use tracing::error;
 use windows_service::{
@@ -20,8 +19,6 @@ use windows_service::{
     service_control_handler::{ServiceControlHandlerResult, ServiceStatusHandle, register},
     service_dispatcher,
 };
-
-use crate::DRAIN_TIMEOUT;
 
 /// The name the manager is answered under. It reads none from a process
 /// that is one service, so the service can be installed under any.
@@ -76,41 +73,29 @@ fn service_main(_arguments: Vec<OsString>) {
     };
     let stopping = async {
         asked.notified().await;
-        report(
-            manager,
-            ServiceState::StopPending,
-            ServiceExitCode::NO_ERROR,
-        );
+        report(manager, ServiceState::StopPending, Status::stopping());
     };
     let ended = crate::run(config, stopping, || {
-        report(manager, ServiceState::Running, ServiceExitCode::NO_ERROR);
+        report(manager, ServiceState::Running, Status::running());
     });
-    let exit_code = if ended == ExitCode::SUCCESS {
-        ServiceExitCode::NO_ERROR
-    } else {
-        ServiceExitCode::ServiceSpecific(1)
-    };
-    report(manager, ServiceState::Stopped, exit_code);
+    report(manager, ServiceState::Stopped, Status::stopped(ended));
 }
 
-/// Tell `manager` that the service is in `state`.
-fn report(manager: ServiceStatusHandle, state: ServiceState, exit_code: ServiceExitCode) {
+/// Tell `manager` that the service is in `state`, and `status` with it.
+fn report(manager: ServiceStatusHandle, state: ServiceState, status: Status) {
     let told = manager.set_service_status(ServiceStatus {
         service_type: ServiceType::OWN_PROCESS,
         current_state: state,
-        controls_accepted: if state == ServiceState::Running {
+        controls_accepted: if status.stoppable {
             ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN
         } else {
             ServiceControlAccept::empty()
         },
-        exit_code,
+        exit_code: status.failure.map_or(ServiceExitCode::NO_ERROR, |code| {
+            ServiceExitCode::ServiceSpecific(code.get())
+        }),
         checkpoint: 0,
-        // Longer than the drain, so the manager waits for its end.
-        wait_hint: if state == ServiceState::StopPending {
-            DRAIN_TIMEOUT.saturating_mul(2)
-        } else {
-            Duration::ZERO
-        },
+        wait_hint: status.wait,
         process_id: None,
     });
     if let Err(err) = told {

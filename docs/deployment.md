@@ -366,6 +366,12 @@ The server runs on Windows 10 and Windows Server 2016 or later, on x64.
 In a console the commands are the ones above. Ctrl-C and Ctrl-Break stop
 it: it takes no more requests, finishes the ones it has and ends.
 
+Stop it that way, or with the service's stop. When the console is closed or
+Windows shuts down, the server starts to finish its requests at once, but
+Windows ends it at a limit of its own: about 5 seconds for a closed console,
+less than the 8 the server allows itself. A request still running then is cut
+off, and no program can extend that limit.
+
 It is also a Windows service. In PowerShell, as an administrator:
 
 ```powershell

@@ -746,26 +746,20 @@ where
 
 #[cfg(test)]
 mod tests {
-    #[cfg(windows)]
-    use std::os::windows::ffi::OsStringExt as _;
     use std::{
-        ffi::OsString,
         io::Read as _,
         net::{self, TcpListener},
     };
-    #[cfg(unix)]
-    use std::{
-        os::unix::{ffi::OsStringExt as _, fs::PermissionsExt as _},
-        process,
-    };
 
     use iiif_core::codec::Advice;
-    #[cfg(unix)]
-    use iiif_harness::output;
     use iiif_harness::{link, repository};
     use tempfile::TempDir;
     use tokio::sync::Semaphore;
 
+    #[cfg(unix)]
+    use self::unix::not_unicode;
+    #[cfg(windows)]
+    use self::windows::not_unicode;
     use super::*;
 
     /// A master `check` accepts, as a path in the repository.
@@ -1306,11 +1300,7 @@ mod tests {
                 Err(refusal.to_owned())
             );
         }
-        #[cfg(unix)]
-        let text = OsString::from_vec(vec![0xff]);
-        // Half of a surrogate pair.
-        #[cfg(windows)]
-        let text = OsString::from_wide(&[0xd800]);
+        let text = not_unicode();
         let garbled = |name: &str| {
             Err(if name == "IIIF_SERVER_ENDPOINT" {
                 VarError::NotUnicode(text.clone())
@@ -1938,54 +1928,83 @@ mod tests {
         assert_eq!(paths, [PathBuf::from("a"), PathBuf::from("c")]);
     }
 
-    /// Nothing writes to the pipe, so an open that waited for a writer would
-    /// never end. Windows has no pipe in a directory.
+    /// What only a Unix file system has: a pipe, a mode that lets nobody
+    /// read, and a name of any bytes.
     #[cfg(unix)]
-    #[test]
-    fn check_rejects_a_pipe_and_ends() {
-        let root = TempDir::new().expect("a scratch directory");
-        let path = root.path();
-        fs::copy(repository(MASTER), path.join("master.tif")).expect("the fixture is copied");
-        let made =
-            output(process::Command::new("mkfifo").arg(path.join("pipe"))).expect("mkfifo runs");
-        assert!(made.status.success(), "{made:?}");
-        assert_eq!(
-            printed(&[path]),
-            [
-                accepted(&path.join("master.tif")),
-                rejected(&path.join("pipe"), "source not found"),
-                "checked 2 file(s), 1 rejected".to_owned(),
-            ]
-        );
+    mod unix {
+        use std::{
+            ffi::OsString,
+            os::unix::{ffi::OsStringExt as _, fs::PermissionsExt as _},
+            process::Command,
+        };
+
+        use iiif_harness::output;
+
+        use super::*;
+
+        /// Text of the system's that is no Unicode.
+        pub(super) fn not_unicode() -> OsString {
+            OsString::from_vec(vec![0xff])
+        }
+
+        /// Nothing writes to the pipe, so an open that waited for a writer would
+        /// never end.
+        #[test]
+        fn check_rejects_a_pipe_and_ends() {
+            let root = TempDir::new().expect("a scratch directory");
+            let path = root.path();
+            fs::copy(repository(MASTER), path.join("master.tif")).expect("the fixture is copied");
+            let made = output(Command::new("mkfifo").arg(path.join("pipe"))).expect("mkfifo runs");
+            assert!(made.status.success(), "{made:?}");
+            assert_eq!(
+                printed(&[path]),
+                [
+                    accepted(&path.join("master.tif")),
+                    rejected(&path.join("pipe"), "source not found"),
+                    "checked 2 file(s), 1 rejected".to_owned(),
+                ]
+            );
+        }
+
+        /// Permissions are what makes a directory unreadable, so this holds for
+        /// any user but root.
+        #[test]
+        fn an_unreadable_directory_is_a_failure() {
+            let root = TempDir::new().expect("a scratch directory");
+            let path = root.path();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o000)).expect("a mode of none");
+            let told = checked(&[path]);
+            let mut out = Vec::new();
+            let mut full: &mut [u8] = &mut [];
+            let args = owned(&["check", path.to_str().expect("a UTF-8 path")]);
+            let untold = run(&args, environment(&[]), |_| false, &mut out, &mut full);
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+                .expect("the mode restored");
+            assert_eq!(
+                told,
+                (
+                    ControlFlow::Break(ExitCode::FAILURE),
+                    "checked 0 file(s), 1 rejected\n".to_owned(),
+                    format!(
+                        "{}: unreadable directory: Permission denied (os error 13)\n",
+                        path.display()
+                    )
+                )
+            );
+            // An error stream that refuses the line ends the walk.
+            assert_eq!(untold, ControlFlow::Break(ExitCode::FAILURE));
+            assert_eq!(out, b"");
+        }
     }
 
-    /// Permissions are what makes a directory unreadable, so this holds for
-    /// any user but root. Windows has no such mode.
-    #[cfg(unix)]
-    #[test]
-    fn an_unreadable_directory_is_a_failure() {
-        let root = TempDir::new().expect("a scratch directory");
-        let path = root.path();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).expect("a mode of none");
-        let told = checked(&[path]);
-        let mut out = Vec::new();
-        let mut full: &mut [u8] = &mut [];
-        let args = owned(&["check", path.to_str().expect("a UTF-8 path")]);
-        let untold = run(&args, environment(&[]), |_| false, &mut out, &mut full);
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("the mode restored");
-        assert_eq!(
-            told,
-            (
-                ControlFlow::Break(ExitCode::FAILURE),
-                "checked 0 file(s), 1 rejected\n".to_owned(),
-                format!(
-                    "{}: unreadable directory: Permission denied (os error 13)\n",
-                    path.display()
-                )
-            )
-        );
-        // An error stream that refuses the line ends the walk.
-        assert_eq!(untold, ControlFlow::Break(ExitCode::FAILURE));
-        assert_eq!(out, b"");
+    /// What Windows has in its own way.
+    #[cfg(windows)]
+    mod windows {
+        use std::{ffi::OsString, os::windows::ffi::OsStringExt as _};
+
+        /// Text of the system's that is no Unicode: half a surrogate pair.
+        pub(super) fn not_unicode() -> OsString {
+            OsString::from_wide(&[0xd800])
+        }
     }
 }

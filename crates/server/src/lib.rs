@@ -8,6 +8,7 @@
 
 pub mod app;
 pub mod cli;
+pub mod lifecycle;
 pub mod metrics;
 pub mod pool;
 

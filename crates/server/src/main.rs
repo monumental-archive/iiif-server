@@ -10,7 +10,7 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::{convert::Infallible, future, ops::ControlFlow, pin::pin, time::Duration};
+use core::{convert::Infallible, future, ops::ControlFlow, pin::pin};
 use std::{
     env,
     io::{self, IsTerminal as _},
@@ -24,13 +24,10 @@ use iiif_core::info::Limits;
 use iiif_server::{
     app::{App, SourceRoot},
     cli::{self, Config},
+    lifecycle::DRAIN_TIMEOUT,
     metrics::Metrics,
 };
 use iiif_sources::{LocalRoot, ObjectRoot, store_kind};
-#[cfg(unix)]
-use tokio::signal::unix::{SignalKind, signal};
-#[cfg(windows)]
-use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_shutdown};
 use tokio::{
     net::TcpListener,
     sync::{Semaphore, mpsc, watch},
@@ -40,21 +37,21 @@ use tracing::{error, info};
 
 #[cfg(windows)]
 mod service;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+use unix as platform;
+#[cfg(windows)]
+use windows as platform;
 
 /// Bench-decided allocator (docs/spikes/alloc-bench.md): musl's malloc
 /// contends badly under concurrent decode; mimalloc measured ~2×.
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
-/// Ceiling on draining in-flight connections at shutdown.
-///
-/// Keep-alive means a
-/// polite client can otherwise hold a connection open indefinitely, so the
-/// drain cannot be unbounded; Docker's default stop timeout is 10s and
-/// Kubernetes' default grace period 30s, so this expires first and the exit
-/// stays ours rather than becoming a SIGKILL.
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Resolves when the signal `name` arrives, which `next` waits for. One
 /// whose handler cannot be registered never does, and the log says so.
@@ -67,38 +64,6 @@ async fn arrival<S>(name: &str, handler: io::Result<S>, next: impl AsyncFnOnce(S
             error!("{name} handler registration failed: {err}");
             future::pending::<()>().await;
         }
-    }
-}
-
-/// Resolves when the process is asked to stop.
-///
-/// SIGTERM is what orchestrators
-/// send, and it matters more than it looks: as PID 1 in a container a process
-/// receives no default signal disposition, so an unhandled SIGTERM is ignored
-/// outright and every `docker stop` becomes a ten-second wait ending in
-/// SIGKILL.
-#[cfg(unix)]
-async fn shutdown_signal() {
-    let terminate = signal(SignalKind::terminate());
-    let interrupt = signal(SignalKind::interrupt());
-    tokio::select! {
-        () = arrival("SIGTERM", terminate, async |mut sent| sent.recv().await) => {},
-        () = arrival("SIGINT", interrupt, async |mut sent| sent.recv().await) => {},
-    }
-}
-
-/// Resolves when the process is asked to stop: by Ctrl-C or Ctrl-Break, or
-/// by Windows, which closes the console or shuts down.
-///
-/// After either of the last two Windows ends the process itself, some
-/// seconds later, if it has not ended by then.
-#[cfg(windows)]
-async fn shutdown_signal() {
-    tokio::select! {
-        () = arrival("Ctrl-C", ctrl_c(), async |mut sent| sent.recv().await) => {},
-        () = arrival("Ctrl-Break", ctrl_break(), async |mut sent| sent.recv().await) => {},
-        () = arrival("console close", ctrl_close(), async |mut sent| sent.recv().await) => {},
-        () = arrival("shutdown", ctrl_shutdown(), async |mut sent| sent.recv().await) => {},
     }
 }
 
@@ -124,11 +89,7 @@ fn main() -> ExitCode {
     } else {
         log.with_ansi(false).init();
     }
-    #[cfg(windows)]
-    if let Some(code) = service::run(&config) {
-        return code;
-    }
-    run(&config, shutdown_signal(), || ())
+    platform::run(&config)
 }
 
 /// Serve on a runtime of its own until `stop` resolves, and call `ready`
