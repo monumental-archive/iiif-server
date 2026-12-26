@@ -9,16 +9,17 @@ extern crate alloc;
 
 use alloc::{collections::BTreeSet, sync::Arc};
 use core::{convert::Infallible, error::Error, num::NonZero, pin::pin, str, time::Duration};
+#[cfg(unix)]
+use std::os::unix::net::UnixListener;
 use std::{
     fs::{self, File},
     io,
     path::Path,
+    process::Command,
     sync::mpsc,
     thread,
     time::UNIX_EPOCH,
 };
-#[cfg(unix)]
-use std::{os::unix::net::UnixListener, process::Command};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Full};
@@ -34,9 +35,7 @@ use iiif_core::{
     codec::{Master as _, simple::SimpleMaster},
     info::Limits,
 };
-#[cfg(unix)]
-use iiif_harness::output;
-use iiif_harness::{link, repository};
+use iiif_harness::{link, output, repository};
 use iiif_server::{
     app::{App, Roots, SourceRoot},
     cli::PublicBase,
