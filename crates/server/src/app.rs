@@ -19,7 +19,7 @@ use std::{collections::hash_map::DefaultHasher, io::Cursor, time::Instant};
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{
-    Method, Request, Response, StatusCode,
+    Method, Request, Response, StatusCode, Version as HttpVersion,
     header::{
         ACCEPT, ALLOW, CACHE_CONTROL, CONTENT_TYPE, ETAG, HeaderName, HeaderValue, IF_NONE_MATCH,
         LINK, LOCATION, RETRY_AFTER, VARY,
@@ -327,14 +327,38 @@ fn host_of(name: &str, text: &str) -> Result<Authority, String> {
         .ok_or_else(|| format!("{name} needs a host, with a port or without"))
 }
 
-/// The address a request says it was sent to: by `Forwarded`, or by
-/// `X-Forwarded-Proto` and `X-Forwarded-Host`, or by `http` and `Host`, each of
-/// scheme and host by the first of them that gives it.
+/// The host a request itself names: its target's, where that is an absolute
+/// address, and otherwise that of `Host`. An empty `Host` names none.
 ///
 /// # Errors
 ///
-/// What gives one gives no scheme or no host; the message names the header.
-fn address_of<B>(req: &Request<B>) -> Result<PublicBase, String> {
+/// The request breaks the rule on `Host`, whichever of them names the host
+/// (RFC 9112, section 3.2): an HTTP/1.1 request has one, and none has more
+/// than one, or one that is no host. The message names the header.
+fn host_named_by<B>(req: &Request<B>) -> Result<Option<Authority>, String> {
+    let sent = match lines_of(req, "Host")?.as_slice() {
+        [] if req.version() == HttpVersion::HTTP_11 => {
+            return Err("an HTTP/1.1 request needs a Host header".to_owned());
+        }
+        [] | [""] => None,
+        [text] => Some(host_of("Host", text)?),
+        _ => return Err("Host is given more than once".to_owned()),
+    };
+    if let Some(target) = req.uri().authority() {
+        return host_of("the request target", target.as_str()).map(Some);
+    }
+    Ok(sent)
+}
+
+/// The address a request says it was sent to: by `Forwarded`, or by
+/// `X-Forwarded-Proto` and `X-Forwarded-Host`, or by `http` and the host it
+/// `named` itself, each of scheme and host by the first of them that gives it.
+///
+/// # Errors
+///
+/// Nothing gives a host, or a header gives no scheme or no host; the message
+/// names the header.
+fn address_of<B>(req: &Request<B>, named: Option<Authority>) -> Result<PublicBase, String> {
     let forwarded = first_of(req, "Forwarded")?;
     let given = |of_forwarded, header| {
         let first = forwarded
@@ -352,11 +376,9 @@ fn address_of<B>(req: &Request<B>) -> Result<PublicBase, String> {
     };
     let host = match given("host", "X-Forwarded-Host")? {
         Some((name, text)) => host_of(name, &text)?,
-        None => match lines_of(req, "Host")?.as_slice() {
-            [] => Authority::from_static("localhost"),
-            [text] => host_of("Host", text)?,
-            _ => return Err("Host is given more than once".to_owned()),
-        },
+        None => named.ok_or(
+            "no Host was sent, or an empty one, and the server was started without --public-base",
+        )?,
     };
     Ok(PublicBase::from_parts(&scheme, &host))
 }
@@ -699,6 +721,11 @@ impl App {
     where
         B: Sync,
     {
+        // A rule on the request and not on any one resource.
+        let host = match host_named_by(req) {
+            Ok(host) => host,
+            Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+        };
         let method = req.method();
         if method == Method::OPTIONS {
             return preflight();
@@ -736,8 +763,8 @@ impl App {
                 identifier,
             }) => Identifier::decode(identifier).map_or_else(
                 |_| error(StatusCode::NOT_FOUND, "unknown identifier"),
-                |id| {
-                    built(
+                |id| match self.base(req, host) {
+                    Ok(_) => built(
                         Response::builder()
                             .status(StatusCode::SEE_OTHER)
                             .header(
@@ -745,11 +772,12 @@ impl App {
                                 format!("/{}/{}/info.json", version.prefix(), id.encoded()),
                             )
                             .body(Full::new(Bytes::new())),
-                    )
+                    ),
+                    Err(message) => error(StatusCode::BAD_REQUEST, &message),
                 },
             ),
-            Route::InfoJson(target) => self.info_json(target, req).await,
-            Route::Image(target, rest) => self.image(target, rest, req).await,
+            Route::InfoJson(target) => self.info_json(target, req, host).await,
+            Route::Image(target, rest) => self.image(target, rest, req, host).await,
             Route::None => error(StatusCode::NOT_FOUND, "no such resource"),
         }
     }
@@ -762,6 +790,7 @@ impl App {
             identifier,
         }: Target<'_>,
         req: &Request<B>,
+        host: Option<Authority>,
     ) -> Response<Full<Bytes>>
     where
         B: Sync,
@@ -774,7 +803,7 @@ impl App {
             Err(err) => return source_error(&err),
         };
         let media_type = version.media_type(&list_of(req, &ACCEPT));
-        let Base { address, vary } = match self.base(req) {
+        let Base { address, vary } = match self.base(req, host) {
             Ok(base) => base,
             Err(message) => return error(StatusCode::BAD_REQUEST, &message),
         };
@@ -819,6 +848,7 @@ impl App {
         }: Target<'_>,
         rest: &str,
         req: &Request<B>,
+        host: Option<Authority>,
     ) -> Response<Full<Bytes>>
     where
         B: Sync,
@@ -838,7 +868,7 @@ impl App {
             Ok(source) => source,
             Err(err) => return source_error(&err),
         };
-        let base = match self.base(req) {
+        let base = match self.base(req, host) {
             Ok(base) => base,
             Err(message) => return error(StatusCode::BAD_REQUEST, &message),
         };
@@ -904,19 +934,20 @@ impl App {
     }
 
     /// What the response's `id`/`@id` and canonical link are built from:
-    /// `--public-base` when set, otherwise the request.
+    /// `--public-base` when set, otherwise the request, which itself names
+    /// `host`.
     ///
     /// # Errors
     ///
     /// As [`address_of`].
-    fn base<B>(&self, req: &Request<B>) -> Result<Base, String> {
+    fn base<B>(&self, req: &Request<B>, host: Option<Authority>) -> Result<Base, String> {
         if let Some(address) = &self.public_base {
             return Ok(Base {
                 address: address.clone(),
                 vary: NEGOTIATED,
             });
         }
-        address_of(req).map(|address| Base {
+        address_of(req, host).map(|address| Base {
             address,
             vary: NEGOTIATED_AND_ADDRESSED,
         })

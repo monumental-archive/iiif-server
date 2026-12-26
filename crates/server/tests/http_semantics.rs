@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! HTTP-layer conformance semantics, tested against the real handler with
-//! the committed fixture — no sockets, exact header assertions.
+//! the committed fixture — no sockets, exact header assertions. Where what
+//! matters is the request as it is sent, it goes through hyper's own parser.
 
 extern crate alloc;
 
 use alloc::{collections::BTreeSet, sync::Arc};
-use core::{error::Error, num::NonZero, str, time::Duration};
+use core::{convert::Infallible, error::Error, num::NonZero, str, time::Duration};
 use std::{
     fs::{self, File},
     io,
@@ -23,8 +24,12 @@ use bytes::Bytes;
 use http_body_util::{BodyExt as _, Full};
 use hyper::{
     Request, Response, StatusCode,
+    header::HeaderValue,
     http::{Result as HttpResult, request::Builder},
+    server::conn::http1,
+    service::service_fn,
 };
+use hyper_util::rt::TokioIo;
 use iiif_core::{
     codec::{Master as _, simple::SimpleMaster},
     info::Limits,
@@ -39,7 +44,11 @@ use iiif_server::{
 use iiif_sources::LocalRoot;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::{runtime, sync::Semaphore};
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _, duplex},
+    runtime,
+    sync::Semaphore,
+};
 
 /// The type of a 3.0 info.json, with the profile parameter the
 /// specification gives it.
@@ -98,13 +107,18 @@ fn app() -> io::Result<Arc<App>> {
     unshared_app().map(Arc::new)
 }
 
-/// Answer a request that has no body.
+/// Answer a request that has no body. As one of HTTP/1.1 it needs a `Host`,
+/// which is `127.0.0.1:6363` unless it is given one.
 ///
 /// # Errors
 ///
 /// The builder holds a malformed part.
 async fn send(app: &Arc<App>, request: Builder) -> HttpResult<Response<Full<Bytes>>> {
-    let bodiless = request.body(())?;
+    let mut bodiless = request.body(())?;
+    bodiless
+        .headers_mut()
+        .entry("host")
+        .or_insert(HeaderValue::from_static("127.0.0.1:6363"));
     Ok(Arc::clone(app).handle(bodiless).await)
 }
 
@@ -260,7 +274,7 @@ async fn the_address_a_proxy_forwards_is_the_documents() {
     let host = ("host", "127.0.0.1:6363");
     for (headers, base) in [
         (&FORWARDED[..], "https://images.example.org"),
-        (&[], "http://localhost"),
+        (&[], "http://127.0.0.1:6363"),
         (&[host], "http://127.0.0.1:6363"),
         (&[("host", "[::1]:6363")], "http://[::1]:6363"),
         (
@@ -332,7 +346,7 @@ async fn a_public_base_holds_over_what_a_request_says() {
     let app = app().expect("the fixture root opens");
     let base = "https://images.example.org";
     for headers in [
-        &[("host", "a b")][..],
+        &[("host", "other.example.org")][..],
         &[("x-forwarded-host", "other.example.org")],
         &[("x-forwarded-proto", "ftp")],
         &[("forwarded", "proto=http;host=other.example.org")],
@@ -365,58 +379,183 @@ async fn an_info_json_varies_with_what_its_address_is_read_from() {
 }
 
 #[tokio::test]
-async fn a_request_whose_address_is_none_is_refused_by_its_header() {
+async fn a_forwarded_address_that_is_none_is_refused_by_its_header() {
     let app = app_without_a_base().expect("the fixture root opens");
     let no_host = "needs a host, with a port or without";
     let no_scheme = "needs http or https";
-    for (headers, refusal) in [
-        (&[("host", "a b")][..], format!("Host {no_host}")),
-        (&[("host", "h/../x")], format!("Host {no_host}")),
-        (&[("host", "x\"y")], format!("Host {no_host}")),
-        (&[("host", "")], format!("Host {no_host}")),
-        (&[("host", ":80")], format!("Host {no_host}")),
-        (&[("host", "user@h")], format!("Host {no_host}")),
-        (&[("host", "h:http")], format!("Host {no_host}")),
+    for (header, refusal) in [
         (
-            &[("host", "a"), ("host", "b")],
-            "Host is given more than once".to_owned(),
-        ),
-        (
-            &[("x-forwarded-proto", "ftp")],
+            ("x-forwarded-proto", "ftp"),
             format!("X-Forwarded-Proto {no_scheme}"),
         ),
         (
-            &[("x-forwarded-host", "h/images")],
+            ("x-forwarded-host", "h/images"),
             format!("X-Forwarded-Host {no_host}"),
         ),
         (
-            &[("forwarded", r#"host="x y""#)],
+            ("forwarded", r#"host="x y""#),
             format!("Forwarded {no_host}"),
         ),
-        (
-            &[("forwarded", "proto=ftp")],
-            format!("Forwarded {no_scheme}"),
-        ),
+        (("forwarded", "proto=ftp"), format!("Forwarded {no_scheme}")),
     ] {
-        for path in ["info.json", "full/16,/0/default.png"] {
-            let response = get_with(&app, &format!("/iiif/3/rgb_pyramid.tif/{path}"), headers)
+        for path in ["", "/info.json", "/full/16,/0/default.png"] {
+            let response = get_with(&app, &format!("/iiif/3/rgb_pyramid.tif{path}"), &[header])
                 .await
                 .expect("a valid request");
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{headers:?}");
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{header:?}");
             assert_eq!(body_of(response).await, format!("{refusal}\n"));
         }
     }
-    // A header may hold bytes that are not text.
-    let garbled = send(
-        &app,
-        Request::get("/iiif/3/rgb_pyramid.tif/info.json").header("host", &b"h\xe9"[..]),
+}
+
+/// The status and the whole answer to a raw request, on a connection of its
+/// own. The request ends the connection.
+///
+/// # Errors
+///
+/// The answer has no status, or does not come whole.
+async fn raw(app: &Arc<App>, request: &[u8]) -> Result<(u16, String), Box<dyn Error>> {
+    let (mut client, server) = duplex(1 << 16);
+    let service = service_fn(|req| async move {
+        let handler = Arc::clone(app);
+        Ok::<_, Infallible>(handler.handle(req).await)
+    });
+    client.write_all(request).await?;
+    http1::Builder::new()
+        .serve_connection(TokioIo::new(server), service)
+        .await?;
+    let mut answer = Vec::new();
+    client.read_to_end(&mut answer).await?;
+    let text = String::from_utf8_lossy(&answer).into_owned();
+    let status = text.split(' ').nth(1).ok_or("no status")?.parse()?;
+    Ok((status, text))
+}
+
+/// RFC 9112, section 3.2.
+#[tokio::test]
+async fn a_request_is_held_to_the_rule_on_host() {
+    let told = app().expect("the fixture root opens");
+    let untold = app_without_a_base().expect("the fixture root opens");
+    let info = "/iiif/3/rgb_pyramid.tif/info.json";
+    for app in [&told, &untold] {
+        for path in [info, "/healthz"] {
+            for (hosts, refusal) in [
+                ("", "an HTTP/1.1 request needs a Host header\n"),
+                ("Host: a\r\nHost: b\r\n", "Host is given more than once\n"),
+            ] {
+                let request = format!("GET {path} HTTP/1.1\r\nConnection: close\r\n{hosts}\r\n");
+                let (status, answer) = raw(app, request.as_bytes()).await.expect("an answer");
+                assert_eq!(status, 400, "{request}");
+                assert!(answer.ends_with(refusal), "{answer}");
+            }
+        }
+    }
+    for (request, status, text) in [
+        // The target names the host where it is an absolute address.
+        (
+            format!(
+                "GET http://images.example.org:8080{info} HTTP/1.1\r\n\
+                 Host: other.example.org\r\nConnection: close\r\n\r\n"
+            ),
+            200,
+            "\"id\":\"http://images.example.org:8080/iiif/3/rgb_pyramid.tif\"",
+        ),
+        // HTTP/1.0 asks for no `Host`.
+        (format!("GET {info} HTTP/1.0\r\n\r\n"), 400, "--public-base"),
+        (
+            "GET /healthz HTTP/1.0\r\n\r\n".to_owned(),
+            200,
+            "\r\n\r\nok\n",
+        ),
+    ] {
+        let (answered, answer) = raw(&untold, request.as_bytes()).await.expect("an answer");
+        assert_eq!(answered, status, "{request}");
+        assert!(answer.contains(text), "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn a_host_that_is_none_is_refused_on_every_path() {
+    let app = app().expect("the fixture root opens");
+    for path in [
+        "/iiif/3/rgb_pyramid.tif",
+        "/iiif/3/rgb_pyramid.tif/info.json",
+        "/healthz",
+        "/metrics",
+        "/nowhere",
+    ] {
+        for host in [
+            &b"a b"[..],
+            b"h/../x",
+            b"x\"y",
+            b":80",
+            b"user@h",
+            b"h:http",
+            b"h\xe9",
+        ] {
+            let line = format!("GET {path} HTTP/1.1\r\nConnection: close\r\nHost: ");
+            let request = [line.as_bytes(), host, b"\r\n\r\n"].concat();
+            let (status, answer) = raw(&app, &request).await.expect("an answer");
+            assert_eq!(status, 400, "{path}: {host:?}");
+            let why = if host.is_ascii() {
+                "\r\n\r\nHost needs a host, with a port or without\n"
+            } else {
+                "\r\n\r\nHost: failed to convert header to a str\n"
+            };
+            assert!(answer.ends_with(why), "{answer}");
+        }
+        let target =
+            format!("GET http://user@h{path} HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n");
+        let (status, answer) = raw(&app, target.as_bytes()).await.expect("an answer");
+        assert_eq!(status, 400, "{target}");
+        let why = "the request target needs a host, with a port or without\n";
+        assert!(answer.ends_with(why), "{answer}");
+    }
+}
+
+/// HTTP/1.0 asks for no `Host`, and an empty one names no host.
+#[tokio::test]
+async fn a_request_that_names_no_host_gets_no_address() {
+    let told = app().expect("the fixture root opens");
+    let untold = app_without_a_base().expect("the fixture root opens");
+    for (path, with_a_base, without) in [
+        ("/iiif/3/rgb_pyramid.tif/info.json", 200, 400),
+        ("/iiif/3/rgb_pyramid.tif/full/16,/0/default.png", 200, 400),
+        ("/iiif/3/rgb_pyramid.tif", 303, 400),
+        ("/healthz", 200, 200),
+        ("/metrics", 200, 200),
+        ("/nowhere", 404, 404),
+    ] {
+        for request in [
+            format!("GET {path} HTTP/1.0\r\n\r\n"),
+            format!("GET {path} HTTP/1.1\r\nHost:\r\nConnection: close\r\n\r\n"),
+        ] {
+            for (app, expected) in [(&told, with_a_base), (&untold, without)] {
+                let (status, answer) = raw(app, request.as_bytes()).await.expect("an answer");
+                assert_eq!(status, expected, "{request}");
+                assert_eq!(
+                    answer.ends_with(
+                        "no Host was sent, or an empty one, and the server was started without \
+                         --public-base\n"
+                    ),
+                    status == 400,
+                    "{answer}"
+                );
+            }
+        }
+    }
+    // A proxy may name the host where the request does not.
+    let (forwarded, answer) = raw(
+        &untold,
+        b"GET /iiif/3/rgb_pyramid.tif/info.json HTTP/1.0\r\n\
+          X-Forwarded-Host: images.example.org\r\n\r\n",
     )
     .await
-    .expect("a valid request");
-    assert_eq!(garbled.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        body_of(garbled).await,
-        "Host: failed to convert header to a str\n"
+    .expect("an answer");
+    assert_eq!(forwarded, 200);
+    assert!(
+        answer.contains("\"id\":\"http://images.example.org/"),
+        "{answer}"
     );
 }
 

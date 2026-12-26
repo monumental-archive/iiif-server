@@ -47,7 +47,9 @@ services:
 The image declares its own `HEALTHCHECK`, which is why `iiif-server
 healthcheck` exists: there is no shell in the image for a probe to use, so the
 binary probes itself. Under Kubernetes use an ordinary `httpGet` probe against
-`/healthz` instead — that needs nothing inside the container.
+`/healthz` instead — that needs nothing inside the container. A probe written by
+hand sends a `Host` header, as every HTTP client and `healthcheck` itself do: an
+HTTP/1.1 request without one is a 400, for `/healthz` too.
 
 Object storage works the same way, with credentials from the environment:
 
@@ -268,11 +270,13 @@ first of these that gives it:
 
 1. `Forwarded`, its first element's `proto` and `host`;
 2. `X-Forwarded-Proto` and `X-Forwarded-Host`, the first value of each;
-3. `http`, and the `Host` header.
+3. `http`, and the `Host` header, or the host of the request's target where that
+   is an absolute address.
 
 A request that gives a scheme other than `http` or `https`, or something that is
-no host, is a 400 that names the header. `Vary` names all of these headers, for
-a cache to keep one document for each address.
+no host, is a 400 that names the header. So is one that names no host at all, as
+one of HTTP/1.0 may, where its answer would hold an address. `Vary` names all of
+these headers, for a cache to keep one document for each address.
 
 A deployment with a fixed public address sets `--public-base`: no request can
 then move the address, and `info.json` varies with `Accept` alone. Any client
