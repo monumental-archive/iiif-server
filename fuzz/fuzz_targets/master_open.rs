@@ -35,7 +35,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(request) = ImageRequest::parse("full/!64,64/90/gray.png") else {
         return;
     };
-    if let Ok(plan) = evaluate(&request, width, height, limits) {
+    if let Ok(plan) = evaluate(&request, width, height, master.layout(), limits) {
         drop(execute(master.as_mut(), &plan));
     }
 });

@@ -54,7 +54,6 @@ says where it stands. None has a date.
 
 ### Answers the spec's way
 
-- Give three answers in the form the spec gives ([#472])
 - Name the right address in `info.json` behind a proxy ([#478])
 
 ### Outputs and speed
@@ -155,7 +154,6 @@ to move. If the two ever disagree, the design spec wins.
 [#468]: https://github.com/monumental-archive/iiif-server/issues/468
 [#470]: https://github.com/monumental-archive/iiif-server/issues/470
 [#471]: https://github.com/monumental-archive/iiif-server/issues/471
-[#472]: https://github.com/monumental-archive/iiif-server/issues/472
 [#473]: https://github.com/monumental-archive/iiif-server/issues/473
 [#474]: https://github.com/monumental-archive/iiif-server/issues/474
 [#475]: https://github.com/monumental-archive/iiif-server/issues/475
