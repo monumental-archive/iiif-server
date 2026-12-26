@@ -7,6 +7,9 @@
 //! A command's result goes to the output it is given, and its diagnostics
 //! to the error stream.
 
+extern crate alloc;
+
+use alloc::collections::BTreeMap;
 use core::{
     error::Error,
     fmt::{self, Display},
@@ -32,6 +35,7 @@ use iiif_core::{
     codec::{Master, open_master},
     eval::evaluate,
     grammar::ImageRequest,
+    ident::Identifier,
     info::Limits,
     pipeline::execute,
 };
@@ -43,23 +47,27 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{REVISION, pool::Pool};
+use crate::{REVISION, app::Roots, pool::Pool};
 
 /// The `--help` text, also printed beside a flag error.
-const USAGE: &str = "usage: iiif-server serve <root> [--bind ADDR] [--max-width N] \
-[--max-height N] [--max-area N] [--workers N] [--queue-depth N] [--public-base URL] \
-[--endpoint URL]
+const USAGE: &str = "usage: iiif-server serve <root> | <name>=<root>... [--bind ADDR] \
+[--max-width N] [--max-height N] [--max-area N] [--workers N] [--queue-depth N] \
+[--public-base URL] [--endpoint URL]
     iiif-server check <file-or-directory>
     iiif-server healthcheck [ADDR]
     iiif-server --version | --help
 
 <root> is a local directory, s3://bucket/prefix, gs://bucket/prefix or
 az://container/prefix (credentials from the environment; --endpoint for
-S3-compatible services). `check` inspects
-masters offline and prints serving advice. `healthcheck` probes a running
-server's /healthz (default 127.0.0.1:6363) and exits 0 when it answers 200 \u{2014}
-it exists so the container image, which holds nothing but this binary, can
-still declare a HEALTHCHECK.
+S3-compatible services). Several roots are served under a name each, which is
+the first segment of an identifier: with maps=./maps, maps%2Fsheet1.tif is
+sheet1.tif in ./maps. Where a directory called a=b exists, a=b is refused:
+write ./a=b for the directory.
+
+`check` inspects masters offline and prints serving advice. `healthcheck`
+probes a running server's /healthz (default 127.0.0.1:6363) and exits 0 when
+it answers 200 \u{2014} it exists so the container image, which holds nothing
+but this binary, can still declare a HEALTHCHECK.
 
 Each flag of `serve` can be set by an environment variable instead:
 IIIF_SERVER_BIND, IIIF_SERVER_MAX_WIDTH, IIIF_SERVER_MAX_HEIGHT,
@@ -108,7 +116,7 @@ const STATUS_LINE_LIMIT: u64 = 128;
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
-    /// `serve <root> [flags]`: run the server.
+    /// `serve <roots> [flags]`: run the server.
     Serve(Config),
     /// `check <file-or-directory>`: inspect masters offline.
     Check(PathBuf),
@@ -120,14 +128,15 @@ enum Command {
     Help,
 }
 
-/// Deployment knobs, all optional but the root. Parsed by hand: a handful
+/// Deployment knobs, all optional but the roots. Parsed by hand: a handful
 /// of flags does not justify a dependency.
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Config {
-    /// The image root: a local path, or the address of an object store, as
-    /// `s3://bucket/prefix`, `gs://bucket/prefix` or `az://container/prefix`.
-    pub root: String,
+    /// Where each image root is: a local path, or the address of an object
+    /// store, as `s3://bucket/prefix`, `gs://bucket/prefix` or
+    /// `az://container/prefix`.
+    pub roots: Roots<String>,
     /// Listen address.
     pub bind: SocketAddr,
     /// Published and enforced maximum output width.
@@ -142,7 +151,7 @@ pub struct Config {
     /// (behind a proxy that does not preserve it).
     pub public_base: Option<PublicBase>,
     /// S3-compatible endpoint URL, for non-AWS object stores. Only beside an
-    /// S3 root.
+    /// S3 root, and for every one.
     pub endpoint: Option<String>,
 }
 
@@ -193,24 +202,28 @@ impl PublicBase {
 /// exit code of a command that has ended, or continue with the server to
 /// run.
 ///
-/// `variable` looks up an environment variable, as [`std::env::var`] does.
+/// `variable` looks up an environment variable, as [`std::env::var`] does,
+/// and `exists` a path, as [`Path::exists`] does.
 ///
 /// The streams are taken whole, so a lock handed in is released on return
 /// and the server cannot run under it. Its log is written by other threads.
 #[inline]
-pub fn run<V, O, E>(
+pub fn run<V, P, O, E>(
     args: &[String],
     variable: V,
+    exists: P,
     mut out: O,
     mut err: E,
 ) -> ControlFlow<ExitCode, Config>
 where
     V: Fn(&str) -> Result<String, VarError>,
+    P: Fn(&Path) -> bool,
     O: Write,
     E: Write,
 {
     // Whoever was reading has gone, so there is nobody to tell why.
-    answer(args, variable, &mut out, &mut err).unwrap_or(ControlFlow::Break(ExitCode::FAILURE))
+    answer(args, variable, exists, &mut out, &mut err)
+        .unwrap_or(ControlFlow::Break(ExitCode::FAILURE))
 }
 
 /// [`run`], before a stream that fails is made an exit code.
@@ -218,18 +231,20 @@ where
 /// # Errors
 ///
 /// `out` or `err` refuses a line.
-fn answer<V, O, E>(
+fn answer<V, P, O, E>(
     args: &[String],
     variable: V,
+    exists: P,
     out: &mut O,
     err: &mut E,
 ) -> io::Result<ControlFlow<ExitCode, Config>>
 where
     V: Fn(&str) -> Result<String, VarError>,
+    P: Fn(&Path) -> bool,
     O: Write,
     E: Write,
 {
-    let code = match parse_args(args, variable) {
+    let code = match parse_args(args, variable, exists) {
         Ok(Command::Serve(config)) => return Ok(ControlFlow::Continue(config)),
         Ok(Command::Check(target)) => run_check(&target, out, err)?,
         Ok(Command::Healthcheck(addr)) => run_healthcheck(addr, err)?,
@@ -258,6 +273,7 @@ where
 fn parse_args(
     args: &[String],
     variable: impl Fn(&str) -> Result<String, VarError>,
+    exists: impl Fn(&Path) -> bool,
 ) -> Result<Command, String> {
     let mut rest = args.iter().map(String::as_str);
     match rest.next() {
@@ -274,7 +290,7 @@ fn parse_args(
             .next()
             .map(|target| Command::Check(PathBuf::from(target)))
             .ok_or_else(|| "usage: iiif-server check <file-or-directory>".to_owned()),
-        Some("serve") => parse_serve(rest, variable).map(Command::Serve),
+        Some("serve") => parse_serve(rest, variable, exists).map(Command::Serve),
         _ => Err(USAGE.to_owned()),
     }
 }
@@ -332,17 +348,64 @@ fn from_flag<'args>(
     )
 }
 
-/// Parse what follows `serve`: the root, then flags in any order. The
+/// Whether `text` can be the first segment of an identifier.
+fn is_name(text: &str) -> bool {
+    Identifier::from_decoded(text.to_owned()).is_ok_and(|id| id.split_first().is_none())
+}
+
+/// Parse the roots of `serve`: a location alone, or `name=location` for
+/// each.
+///
+/// # Errors
+///
+/// There is no root, two have one name, one of several has none, or one
+/// that is given with a name is also a path that exists.
+fn parse_roots<'args>(
+    given: impl Iterator<Item = &'args str>,
+    exists: impl Fn(&Path) -> bool,
+) -> Result<Roots<String>, String> {
+    let mut unnamed = Vec::new();
+    let mut named = BTreeMap::new();
+    for root in given {
+        match root.split_once('=') {
+            Some((name, location)) if is_name(name) => {
+                if exists(Path::new(root)) {
+                    return Err(format!(
+                        "{root} is a path that exists, and also gives a root the name {name}: \
+                         write ./{root} for the path"
+                    ));
+                }
+                if named.insert(name.to_owned(), location.to_owned()).is_some() {
+                    return Err(format!("two roots are named {name}"));
+                }
+            }
+            _ => unnamed.push(root),
+        }
+    }
+    match *unnamed {
+        [] if named.is_empty() => Err(format!("serve needs a root\n{USAGE}")),
+        [] => Ok(Roots::Named(named)),
+        [location] if named.is_empty() => Ok(Roots::One(location.to_owned())),
+        [location, ..] => Err(format!(
+            "{location} needs a name, as <name>={location}: it is not the only root"
+        )),
+    }
+}
+
+/// Parse what follows `serve`: the roots, then flags in any order. The
 /// variables that are set are read as flags given before those.
 ///
 /// # Errors
 ///
 /// As [`parse_args`].
 fn parse_serve<'args>(
-    mut rest: impl Iterator<Item = &'args str>,
+    args: impl Iterator<Item = &'args str>,
     variable: impl Fn(&str) -> Result<String, VarError>,
+    exists: impl Fn(&Path) -> bool,
 ) -> Result<Config, String> {
-    let root = rest.next().ok_or(USAGE)?.to_owned();
+    let mut rest = args.peekable();
+    let given = iter::from_fn(|| rest.next_if(|arg| !arg.starts_with("--")));
+    let roots = parse_roots(given, exists)?;
     let mut bind = DEFAULT_ADDRESS;
     let mut max_width = DEFAULT_EDGE;
     let mut max_height = DEFAULT_EDGE;
@@ -372,10 +435,17 @@ fn parse_serve<'args>(
             other => return Err(format!("unknown flag {other}\n{USAGE}")),
         }
     }
-    if let Some((_, endpoint_name)) = &endpoint
-        && store_kind(&root)? != Some(StoreKind::S3)
-    {
-        return Err(format!("{endpoint_name} is for an S3 root, not {root}"));
+    if let Some((_, endpoint_name)) = &endpoint {
+        let kinds = match &roots {
+            Roots::One(location) => vec![store_kind(location)?],
+            Roots::Named(locations) => locations
+                .values()
+                .map(|location| store_kind(location))
+                .collect::<Result<_, _>>()?,
+        };
+        if !kinds.contains(&Some(StoreKind::S3)) {
+            return Err(format!("{endpoint_name} is for an S3 root, not {roots}"));
+        }
     }
     // The last of a repeated setting holds, so the pool waits for them all.
     let (count, workers_name) = workers;
@@ -383,7 +453,7 @@ fn parse_serve<'args>(
         NonZero::new(count).ok_or_else(|| format!("{workers_name} must be at least 1"))?;
     let (waiting, queue_depth_name) = queue_depth;
     Ok(Config {
-        root,
+        roots,
         bind,
         max_width,
         max_height,
@@ -715,14 +785,20 @@ mod tests {
     ///
     /// As [`parse_args`].
     fn parse_with(args: &[&str], variables: &[(&str, &str)]) -> Result<Command, String> {
-        parse_args(&owned(args), environment(variables))
+        parse_args(&owned(args), environment(variables), |_| false)
     }
 
     /// How [`run`] ends for a literal command line, and what it writes to
     /// the output and to the error stream.
     fn ran(args: &[&str]) -> (ControlFlow<ExitCode, Config>, String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let end = run(&owned(args), environment(&[]), &mut out, &mut err);
+        let end = run(
+            &owned(args),
+            environment(&[]),
+            |_| false,
+            &mut out,
+            &mut err,
+        );
         let [printed, reported] =
             [out, err].map(|bytes| String::from_utf8(bytes).expect("the lines are UTF-8"));
         (end, printed, reported)
@@ -755,7 +831,7 @@ mod tests {
     /// What `serve root` means when no flag is given.
     fn defaults(root: &str) -> Config {
         Config {
-            root: root.to_owned(),
+            roots: Roots::One(root.to_owned()),
             bind: SocketAddr::from(([127, 0, 0, 1], 6363)),
             max_width: NonZero::new(8192).expect("not zero"),
             max_height: NonZero::new(8192).expect("not zero"),
@@ -763,6 +839,18 @@ mod tests {
             pool: pool(default_workers(), 64),
             public_base: None,
             endpoint: None,
+        }
+    }
+
+    /// What `serve` means for named `roots` when no flag is given.
+    fn named(roots: &[(&str, &str)]) -> Config {
+        let locations = roots
+            .iter()
+            .map(|&(name, location)| (name.to_owned(), location.to_owned()))
+            .collect();
+        Config {
+            roots: Roots::Named(locations),
+            ..defaults("")
         }
     }
 
@@ -864,7 +952,93 @@ mod tests {
             parse(&["serve", "images"]),
             Ok(Command::Serve(defaults("images")))
         );
-        assert_eq!(parse(&["serve"]), Err(USAGE.to_owned()));
+    }
+
+    #[test]
+    fn serve_takes_one_root_or_named_ones() {
+        for root in [
+            "./a=b",
+            "s3://bucket/x=y",
+            "=b",
+            ".=b",
+            "..=b",
+            r"a\b=.",
+            "a\tb=.",
+        ] {
+            assert_eq!(parse(&["serve", root]), Ok(Command::Serve(defaults(root))));
+        }
+        let maps = ("maps", "./maps");
+        for (args, roots) in [
+            (&["serve", "maps=./maps"][..], &[maps][..]),
+            (
+                &["serve", "maps=./maps", "photos=s3://bucket/p"],
+                &[maps, ("photos", "s3://bucket/p")],
+            ),
+            // The first `=` ends the name.
+            (&["serve", "a=b=c"], &[("a", "b=c")]),
+            (&["serve", "a%b=c"], &[("a%b", "c")]),
+        ] {
+            assert_eq!(parse(args), Ok(Command::Serve(named(roots))), "{args:?}");
+        }
+        assert_eq!(
+            parse(&["serve", "maps=./maps", "a=b", "--max-width", "100"]),
+            Ok(Command::Serve(Config {
+                max_width: NonZero::new(100).expect("not zero"),
+                ..named(&[maps, ("a", "b")])
+            }))
+        );
+        let no_root = format!("serve needs a root\n{USAGE}");
+        let nameless = "./b needs a name, as <name>=./b: it is not the only root";
+        for (args, refusal) in [
+            (&["serve"][..], no_root.as_str()),
+            (&["serve", "--max-width", "100"], &no_root),
+            (&["serve", "a=./a", "./b"], nameless),
+            (&["serve", "./b", "a=./a"], nameless),
+            (&["serve", "./b", "./c"], nameless),
+            (&["serve", "a=./a", "a=./b"], "two roots are named a"),
+        ] {
+            assert_eq!(parse(args), Err(refusal.to_owned()), "{args:?}");
+        }
+        // Where a directory called `a=b` exists, only `a=b` has two meanings.
+        let beside = |args: &[&str]| {
+            parse_args(&owned(args), environment(&[]), |path| {
+                path == Path::new("a=b") || path == Path::new("./a=b")
+            })
+        };
+        let ambiguous = "a=b is a path that exists, and also gives a root the name a: \
+                         write ./a=b for the path";
+        assert_eq!(beside(&["serve", "a=b"]), Err(ambiguous.to_owned()));
+        assert_eq!(
+            beside(&["serve", "maps=./maps", "a=b"]),
+            Err(ambiguous.to_owned())
+        );
+        for (args, config) in [
+            (["serve", "./a=b"], defaults("./a=b")),
+            (["serve", "a=c"], named(&[("a", "c")])),
+        ] {
+            assert_eq!(beside(&args), Ok(Command::Serve(config)), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn an_endpoint_needs_one_s3_root_among_the_named() {
+        let endpoint = ["--endpoint", "http://127.0.0.1:9000"];
+        let given = |roots: &[&'static str]| parse(&[&["serve"], roots, &endpoint].concat());
+        assert_eq!(
+            given(&["maps=./maps", "photos=s3://bucket/p"]),
+            Ok(Command::Serve(Config {
+                endpoint: Some("http://127.0.0.1:9000".to_owned()),
+                ..named(&[("maps", "./maps"), ("photos", "s3://bucket/p")])
+            }))
+        );
+        assert_eq!(
+            given(&["photos=gs://bucket/p", "maps=./maps"]),
+            Err("--endpoint is for an S3 root, not maps=./maps photos=gs://bucket/p".to_owned())
+        );
+        assert_eq!(
+            given(&["maps=s3://bucket/m", "photos=file:///images"]),
+            Err("not an object store this server reads: file:///images".to_owned())
+        );
     }
 
     #[test]
@@ -1103,7 +1277,7 @@ mod tests {
             })
         };
         assert_eq!(
-            parse_args(&owned(&["serve", "images"]), garbled),
+            parse_args(&owned(&["serve", "images"]), garbled, |_| false),
             Err(
                 "IIIF_SERVER_ENDPOINT: environment variable was not valid unicode: \"\\xFF\""
                     .to_owned()
@@ -1312,7 +1486,13 @@ mod tests {
             let mut full: &mut [u8] = &mut [];
             let mut err = Vec::new();
             assert_eq!(
-                run(&owned(args), environment(&[]), &mut full, &mut err),
+                run(
+                    &owned(args),
+                    environment(&[]),
+                    |_| false,
+                    &mut full,
+                    &mut err
+                ),
                 ControlFlow::Break(ExitCode::FAILURE),
                 "{args:?}"
             );
@@ -1691,7 +1871,7 @@ mod tests {
         let mut out = Vec::new();
         let mut full: &mut [u8] = &mut [];
         let args = owned(&["check", path.to_str().expect("a UTF-8 path")]);
-        let untold = run(&args, environment(&[]), &mut out, &mut full);
+        let untold = run(&args, environment(&[]), |_| false, &mut out, &mut full);
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("the mode restored");
         assert_eq!(
             told,

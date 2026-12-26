@@ -36,12 +36,7 @@ impl Identifier {
     /// non-UTF-8 or control bytes, backslashes, and any traversal shape.
     #[inline]
     pub fn decode(raw: &str) -> Result<Self, IdentifierError> {
-        if raw.is_empty() {
-            return Err(IdentifierError::Empty);
-        }
         // A raw '/' cannot appear: the router hands us one path segment.
-        // A raw '\' is rejected outright — it is never legitimate in an
-        // identifier and only exists to confuse path handling downstream.
         let mut bytes = Vec::with_capacity(raw.len());
         let mut it = raw.bytes();
         while let Some(byte) = it.next() {
@@ -70,9 +65,26 @@ impl Identifier {
                       parsing it."
         )]
         let decoded = String::from_utf8(bytes).map_err(|_| IdentifierError::NotUtf8)?;
+        Self::from_decoded(decoded)
+    }
+
+    /// The identifier that is `decoded`, text no longer percent-encoded: a
+    /// `%` in it is a letter like another.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`IdentifierError`] for no text at all, control
+    /// characters, backslashes, and any traversal shape.
+    #[inline]
+    pub fn from_decoded(decoded: String) -> Result<Self, IdentifierError> {
+        if decoded.is_empty() {
+            return Err(IdentifierError::Empty);
+        }
         if decoded.bytes().any(|byte| byte.is_ascii_control()) {
             return Err(IdentifierError::ControlCharacter);
         }
+        // A '\' is never legitimate in an identifier and only exists to
+        // confuse path handling downstream.
         if decoded.contains('\\') {
             return Err(IdentifierError::Backslash);
         }
@@ -91,6 +103,16 @@ impl Identifier {
     #[inline]
     pub fn as_path(&self) -> &str {
         &self.0
+    }
+
+    /// The first segment, and the rest as an identifier of its own; `None`
+    /// where there is one segment.
+    #[must_use]
+    #[inline]
+    pub fn split_first(&self) -> Option<(&str, Self)> {
+        // Every rule is of a segment or of a character, so the rest holds them.
+        let (first, rest) = self.0.split_once('/')?;
+        Some((first, Self(rest.to_owned())))
     }
 
     /// Re-encode for use in URIs we emit (canonical Link headers, info.json

@@ -4,7 +4,7 @@
 //! Identifier decoding: the security component gets its own test file.
 
 use iiif_core::ident::{Identifier, IdentifierError};
-use proptest::prelude::*;
+use proptest::{collection::vec, prelude::*};
 
 /// The path a raw identifier decodes to.
 ///
@@ -34,6 +34,23 @@ fn plain_identifiers() {
     );
     // A space is not a control character.
     assert_eq!(decoded("a%20b").as_deref(), Ok("a b"));
+}
+
+#[test]
+fn the_first_segment_is_split_from_the_rest() {
+    for (raw, split) in [
+        ("sheet1.tif", None),
+        // Decoded once: this slash is part of the segment.
+        ("maps%252Fsheet1.tif", None),
+        ("maps%2Fsheet1.tif", Some(("maps", "sheet1.tif"))),
+        ("a%2Fb%2Fc", Some(("a", "b%2Fc"))),
+        ("a%20b%2F%C3%BC", Some(("a b", "%C3%BC"))),
+    ] {
+        let id = Identifier::decode(raw).expect("a valid identifier");
+        let expected =
+            split.map(|(first, rest)| (first, Identifier::decode(rest).expect("a valid rest")));
+        assert_eq!(id.split_first(), expected, "input {raw:?}");
+    }
 }
 
 #[test]
@@ -107,6 +124,22 @@ fn single_decode_pass_only() {
 }
 
 #[test]
+fn decoded_text_is_judged_as_it_is() {
+    let encoded = |text: &str| Identifier::from_decoded(text.to_owned()).map(|id| id.encoded());
+    // Decoded again, this would be `a/b`.
+    assert_eq!(encoded("a%2Fb").as_deref(), Ok("a%252Fb"));
+    assert_eq!(encoded("a/b").as_deref(), Ok("a%2Fb"));
+    for (text, why) in [
+        ("", IdentifierError::Empty),
+        ("a\tb", IdentifierError::ControlCharacter),
+        ("a\\b", IdentifierError::Backslash),
+        ("a/../b", IdentifierError::Traversal),
+    ] {
+        assert_eq!(encoded(text), Err(why), "input {text:?}");
+    }
+}
+
+#[test]
 fn bad_encodings_rejected() {
     rejects("%", IdentifierError::BadEscape);
     rejects("%2", IdentifierError::BadEscape);
@@ -135,6 +168,22 @@ proptest! {
     #[test]
     fn decode_never_panics(raw in "\\PC*") {
         drop(Identifier::decode(&raw));
+    }
+
+    /// The first segment and the rest are the whole, and the rest holds
+    /// every rule the whole did.
+    #[test]
+    fn the_rest_of_an_identifier_is_one(segments in vec("[a-c.% ]{1,3}", 1..4)) {
+        let raw = segments.join("/").replace('%', "%25");
+        if let Ok(id) = Identifier::decode(&raw) {
+            if let Some((first, rest)) = id.split_first() {
+                prop_assert!(!first.contains('/'));
+                prop_assert_eq!(format!("{first}/{}", rest.as_path()), id.as_path());
+                prop_assert_eq!(Identifier::decode(&rest.encoded()), Ok(rest));
+            } else {
+                prop_assert!(!id.as_path().contains('/'));
+            }
+        }
     }
 
     /// Whatever decodes successfully never contains traversal segments.
