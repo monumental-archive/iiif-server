@@ -180,8 +180,8 @@ A fourth, `crates/harness` (iiif-harness), is test tooling and never
 shipped: it runs the official IIIF validators, from the locked project in
 `tools/iiif-validator/`, against a running server or a container image,
 the release's own checks of a built image (`image:check`) and of a built
-binary (`binary:check`), and the
-comparison of speed with the last release (`audit:speed`).
+binary (`binary:check`), and the comparison of speed with the last
+release (`audit:speed`).
 Validator tests that are broken in the validator itself are expected to
 fail, by name, and the match is exact: one that starts to pass is red
 until its entry is deleted.

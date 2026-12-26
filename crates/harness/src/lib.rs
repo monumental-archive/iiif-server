@@ -7,10 +7,11 @@
 //! The official IIIF validators run against the server built from the
 //! tree, in the gate, and against a container image, by the
 //! `validate-image` binary. The `check-image` binary runs the release's
-//! own checks on an image, and `check-binary` on a binary. The `compare-speed` binary times this tree's
-//! server against the last release's. The server's tests start
-//! the server with [`local`], and the benchmark of `iiif-core` times the
-//! cases of [`speed`]. Nothing here is shipped.
+//! own checks on an image, and `check-binary` on a binary. The
+//! `compare-speed` binary times this tree's server against the last
+//! release's. The server's tests start the server with [`local`], and the
+//! benchmark of `iiif-core` times the cases of [`speed`]. Nothing here is
+//! shipped.
 
 #![doc(test(attr(deny(warnings))))]
 
