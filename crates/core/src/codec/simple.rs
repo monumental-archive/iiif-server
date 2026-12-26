@@ -96,8 +96,9 @@ impl SimpleMaster {
     /// # Errors
     ///
     /// [`CodecError::Corrupt`] when the header is malformed;
-    /// [`CodecError::Unsupported`] for a kind of JPEG that is not read, or
-    /// one whose height is not in its header;
+    /// [`CodecError::Unsupported`] for a kind of JPEG that is not read, one
+    /// whose height is not in its header, or a lossless one of three components
+    /// that are not said to be RGB;
     /// [`CodecError::LimitExceeded`] when it declares too many pixels.
     #[inline]
     pub fn from_jpeg(bytes: Vec<u8>) -> Result<Self, CodecError> {
@@ -119,10 +120,21 @@ impl SimpleMaster {
         if !matches!(stop, DecodeErrors::TooSmallOutput(..)) {
             return Err(jpeg_refusal(&stop, "headers"));
         }
-        let is_proven = decoder
-            .input_colorspace()
-            .is_some_and(|colour| is_kept_of_a_jpeg(colour, &info));
-        let preparation = is_proven.then(|| Preparation::of(JPEG_INPUT));
+        let colour = decoder.input_colorspace();
+        // The decoder answers luma and chroma for a file with no marker for its
+        // colour, which it gets wrong, and for one whose marker says so. libvips
+        // reads the first right, and does not read the second.
+        if info.sof.is_lossless() && colour == Some(ColorSpace::YCbCr) {
+            return Err(CodecError::Unsupported {
+                what: "a lossless JPEG whose three components are not said to be RGB, which the \
+                    JPEG decoder takes for luma and chroma where libjpeg-turbo takes them for RGB"
+                    .to_owned(),
+                remedy: Remedy::commands(Commands::direct(JPEG_INPUT)),
+            });
+        }
+        let preparation = colour
+            .is_some_and(is_kept_of_a_jpeg)
+            .then(|| Preparation::of(JPEG_INPUT));
         let size = (info.width.into(), info.height.into());
         Self::opened(size, Encoded::Jpeg(bytes), preparation)
     }
@@ -182,11 +194,12 @@ impl SimpleMaster {
 /// Whether a test shows that a pyramid libvips makes of a JPEG of this
 /// `colour` has the pixels it is served with.
 ///
-/// One of CMYK or YCCK stays CMYK. libvips does not read a lossless one of luma
-/// and chroma, or takes them for RGB where no marker says what they are.
-fn is_kept_of_a_jpeg(colour: ColorSpace, info: &ImageInfo) -> bool {
-    matches!(colour, ColorSpace::Luma | ColorSpace::RGB)
-        || (colour == ColorSpace::YCbCr && !info.sof.is_lossless())
+/// One of CMYK or YCCK stays CMYK.
+const fn is_kept_of_a_jpeg(colour: ColorSpace) -> bool {
+    matches!(
+        colour,
+        ColorSpace::Luma | ColorSpace::RGB | ColorSpace::YCbCr
+    )
 }
 
 /// What makes a PNG ready to be a pyramid, or `None` when no test shows that a

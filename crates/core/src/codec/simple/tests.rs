@@ -14,7 +14,8 @@ use tiff::encoder::compression::{CompressionAlgorithm as _, Deflate};
 use super::*;
 use crate::{
     codec::tests::{
-        Held, advice_of, after_the_words, for_each_at_once, nonzero, remedied, remedy_of, whole,
+        Held, advice_of, after_the_words, for_each_at_once, nonzero, remedied, remedy_of, run,
+        whole,
     },
     encode::encode,
     grammar::Format,
@@ -459,7 +460,6 @@ fn a_plain_kind_with_no_proven_conversion_is_told_in_words() {
             "YCCK",
             lossy((4, Samples::CmykAsYcck), one_to_one, BASELINE),
         ),
-        ("YCbCr, without loss", lossless(&[1, 2, 3])),
     ]
     .map(|(what, bytes)| {
         let open: Open = SimpleMaster::from_jpeg;
@@ -525,6 +525,71 @@ fn what_the_decoder_will_not_decode_is_refused_when_opened() {
     ] {
         assert_eq!(opened(jpeg), Err(refusal));
     }
+}
+
+/// A 64×48 crop of [`PNG`] from 224, 232 as a lossless JPEG, which an Adobe
+/// segment says is RGB.
+const LOSSLESS_RGB: &[u8] = include_bytes!("../../../../../tests/fixtures/lossless_rgb.jpg");
+
+/// The same samples, of which nothing says what they are: no segment, and
+/// components of the names 1, 2 and 3.
+const LOSSLESS_UNMARKED: &[u8] =
+    include_bytes!("../../../../../tests/fixtures/lossless_unmarked.jpg");
+
+/// The remedy of a lossless JPEG that is refused because it may be RGB or luma
+/// and chroma.
+fn remedy_of_an_unsaid_colour(file: &[u8]) -> Remedy {
+    let refusal = "unsupported master: a lossless JPEG whose three components are not said to be \
+        RGB, which the JPEG decoder takes for luma and chroma where libjpeg-turbo takes them for \
+        RGB \u{2014} convert with: vips tiffsave \"in.jpg[fail_on=warning]\" out.tif --tile \
+        --pyramid --compression deflate";
+    assert_eq!(opened(file), Err(refusal.to_owned()));
+    remedy_of(SimpleMaster::from_jpeg(file.to_vec()).expect_err("it is refused"))
+}
+
+#[test]
+fn a_lossless_jpeg_that_names_no_colour_is_refused() {
+    let remedy = remedy_of_an_unsaid_colour(LOSSLESS_UNMARKED);
+    let pixels = whole(&mut jpeg(LOSSLESS_RGB));
+    let held = Held::Whole(&pixels);
+    remedied("no colour named", LOSSLESS_UNMARKED, &remedy, &held);
+}
+
+#[test]
+fn a_lossless_jpeg_marked_rgb_is_served() {
+    let stored = SimpleMaster::from_png(PNG.to_vec())
+        .and_then(|mut source| {
+            let crop = CropRect {
+                x: 224,
+                y: 232,
+                width: nonzero(64),
+                height: nonzero(48),
+            };
+            source.decode_crop(crop, (nonzero(64), nonzero(48)))
+        })
+        .expect("the source decodes");
+    assert_eq!(decoded(jpeg(LOSSLESS_RGB)), Ok(stored));
+}
+
+#[test]
+fn a_lossless_jpeg_marked_ycbcr_is_refused_and_not_converted() {
+    let segments = LOSSLESS_UNMARKED
+        .strip_prefix(b"\xFF\xD8")
+        .expect("a start marker");
+    let jfif = b"\xFF\xD8\xFF\xE0\0\x10JFIF\0\x01\x01\0\0\x01\0\x01\0\0";
+    let marked = [jfif.as_slice(), segments].concat();
+    let Commands {
+        input,
+        in_order,
+        output,
+    } = remedy_of_an_unsaid_colour(&marked)
+        .commands
+        .expect("the remedy has commands");
+    let said = run((input, &marked), &in_order, output).expect_err("the command fails");
+    assert!(
+        said.contains("Unsupported color conversion request"),
+        "{said}"
+    );
 }
 
 #[test]

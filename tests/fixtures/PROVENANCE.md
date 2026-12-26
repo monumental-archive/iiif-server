@@ -437,6 +437,43 @@ A 512×384 progressive JPEG. Read by `crates/core/src/codec/simple/tests.rs`.
 
 - **Licence:** this repository's own.
 
+## `lossless_rgb.jpg` and `lossless_unmarked.jpg`
+
+A 64×48 lossless JPEG that its Adobe segment says is RGB, and the same samples
+with nothing that says what they are: no such segment, and components of the
+names 1, 2 and 3. Read by `crates/core/src/codec/simple/tests.rs`.
+
+- **Source:** the crop of `rgb_plain.png` where four of its pattern's blocks
+  meet, and for `lossless_unmarked.jpg` the other file, its marks taken out by:
+
+  ```python
+  import sys
+
+  data = open(sys.argv[1], "rb").read()
+  start = data.index(b"\xff\xee\x00\x0eAdobe")
+  data = bytearray(data[:start] + data[start + 16 :])
+  frame, scan = data.index(b"\xff\xc3"), data.index(b"\xff\xda")
+  data[frame + 10 : frame + 19 : 3] = data[scan + 5 : scan + 11 : 2] = b"\1\2\3"
+  with open(sys.argv[2], "wb") as f:
+      f.write(data)
+  ```
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`, with libjpeg-turbo 3.2.2 for
+  `cjpeg`) and Python 3.15.3, on macOS arm64, on 2026-12-26. A second run wrote
+  the same bytes.
+
+- **Commands:** `unmarked.py` is the script above.
+
+  ```bash
+  vips crop rgb_plain.png $tmp/seam.v 224 232 64 48
+  vips ppmsave $tmp/seam.v $tmp/seam.ppm
+  cjpeg -lossless 1 -rgb $tmp/seam.ppm > lossless_rgb.jpg
+  python3 unmarked.py lossless_rgb.jpg lossless_unmarked.jpg
+  ```
+
+- **Licence:** this repository's own: the pattern is its own code's
+  output, and the files hold nothing else.
+
 ## `cut_rgb.png` and `cut_lossless_gray.jpg`
 
 Masters whose header is whole and whose image data is cut off: a 512×384 PNG,
