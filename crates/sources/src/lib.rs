@@ -384,6 +384,7 @@ mod tests {
             ("s3://b/p", StoreKind::S3, "p"),
             ("s3://b", StoreKind::S3, ""),
             ("s3://b/p/q/", StoreKind::S3, "p/q"),
+            ("s3://b/p~q", StoreKind::S3, "p~q"),
             ("gs://b/p", StoreKind::Gcs, "p"),
             ("az://c/p", StoreKind::Azure, "p"),
             (
@@ -394,7 +395,7 @@ mod tests {
         ] {
             assert_eq!(
                 read_address(root),
-                Ok((kind, ObjectPath::from(prefix))),
+                Ok((kind, ObjectPath::parse(prefix).expect("a path"))),
                 "{root}"
             );
             assert_eq!(store_kind(root), Ok(Some(kind)), "{root}");

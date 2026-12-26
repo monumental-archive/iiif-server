@@ -23,6 +23,7 @@ use object_store::{
     RetryConfig,
     aws::AmazonS3Builder,
     gcp::{GoogleCloudStorage, GoogleCloudStorageBuilder, GoogleConfigKey},
+    path::Path,
 };
 use rustls::crypto::CryptoProvider;
 use tokio::net::TcpListener;
@@ -43,6 +44,10 @@ async fn endpoint() -> io::Result<SocketAddr> {
         (("masters", "top.tif"), object(b"at the root", "top", 1_000)),
         (
             ("masters", "collection/a.tif"),
+            object(b"under a prefix", "a", 1_000),
+        ),
+        (
+            ("masters", "p~q/a.tif"),
             object(b"under a prefix", "a", 1_000),
         ),
         (
@@ -76,7 +81,10 @@ fn s3_root(address: SocketAddr, prefix: &str, secret: &str) -> object_store::Res
             ..RetryConfig::default()
         })
         .build()?;
-    Ok(ObjectRoot::from_store(Arc::new(store), prefix.into()))
+    Ok(ObjectRoot::from_store(
+        Arc::new(store),
+        Path::parse(prefix)?,
+    ))
 }
 
 /// The client of the bucket `masters` that `settings` give.
@@ -157,6 +165,7 @@ async fn an_object_resolves_from_the_bucket_root_and_under_a_prefix() {
         ("", "top.tif", "at the root"),
         ("", "collection%2Fa.tif", "under a prefix"),
         ("collection", "a.tif", "under a prefix"),
+        ("p~q", "a.tif", "under a prefix"),
     ] {
         let root = s3_root(address, prefix, SECRET_KEY).expect("the root is built");
         let (bytes, (_, len)) = resolve(&root, id).await.expect("the object resolves");
