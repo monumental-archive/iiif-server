@@ -132,7 +132,7 @@ enum Command {
 
 /// Deployment knobs, all optional but the roots. Parsed by hand: a handful
 /// of flags does not justify a dependency.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Config {
     /// Where each image root is: a local path, or the address of an object
