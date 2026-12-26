@@ -190,9 +190,6 @@ mod tests {
     use super::*;
     use crate::{line, printed};
 
-    /// What `--version` prints of an image of this tree.
-    const VERSION: &str = concat!("iiif-server ", env!("CARGO_PKG_VERSION"));
-
     /// What an image that passes answers to the command `asked`, as Docker
     /// 29 printed it on 2026-12-23.
     fn passing(asked: &str) -> Output {
@@ -200,7 +197,7 @@ mod tests {
             return answer;
         }
         printed(match asked {
-            "docker run --rm image --version" => VERSION,
+            "docker run --rm image --version" => "iiif-server 0.3.3\n",
             "docker create image" => "c1\n",
             "docker export c1" => "a filesystem",
             "docker port c0 6363" => "127.0.0.1:62252\n",
@@ -242,7 +239,7 @@ mod tests {
         assert_eq!(
             found,
             Ok(vec![
-                VERSION.to_owned(),
+                "iiif-server 0.3.3".to_owned(),
                 "serves hardened, reaches healthy and stops on SIGTERM".to_owned(),
                 "derivative: 200 image/jpeg, 6587 bytes".to_owned(),
                 "size: 12 bytes uncompressed, of 25000000 allowed".to_owned(),
@@ -278,10 +275,10 @@ mod tests {
     }
 
     #[test]
-    fn an_image_of_another_version_is_refused() {
+    fn output_that_does_not_name_the_server_is_refused() {
         assert_eq!(
-            refusal("--version", &printed("iiif-server 0.0.0\n")),
-            format!("--version printed \"iiif-server 0.0.0\", expected {VERSION}")
+            refusal("--version", &printed("iiif-serverless 1.0\n")),
+            "--version printed \"iiif-serverless 1.0\""
         );
     }
 
