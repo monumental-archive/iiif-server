@@ -306,11 +306,11 @@ fn a_palette_jp2_serves_its_colours_from_one_level() {
 const CONVERT: &str = "convert with: ";
 /// What a refusal says first when the file does not say all of them.
 const MADE_PLAIN: &str = "make it 8-bit gray or sRGB first, then convert with: ";
-/// The same, of a file whose planes vips does not read.
-const JOINED: &str = "make it 8-bit gray or sRGB first, its planes joined (tiffcp -m 0 -p contig), then \
+/// What it says first when vips does not read how the tiles are laid out.
+const STORED_PLAINLY: &str = "store it with its planes together, in 256 px tiles, first, then \
     convert with: ";
 /// The command alone, on a TIFF.
-const TILE_IT: &str = "vips tiffsave in.tif out.tif --tile --pyramid";
+const TILE_IT: &str = "vips tiffsave in.tif out.tif --tile --pyramid --compression deflate";
 
 /// An image whose layout the matrix does not hold, what its refusal says of
 /// it, and what that says to run: words, then commands.
@@ -336,7 +336,7 @@ fn layouts_outside_the_matrix() -> [Refused; 10] {
             "is CMYK, 4\u{d7}8-bit (Uint, Chunky)",
             CONVERT,
             "vips colourspace in.tif colourspace.v srgb && \
-            vips tiffsave colourspace.v out.tif --tile --pyramid",
+            vips tiffsave colourspace.v out.tif --tile --pyramid --compression deflate",
         ),
         (
             TiledImage {
@@ -346,7 +346,7 @@ fn layouts_outside_the_matrix() -> [Refused; 10] {
             "is RGB, 4\u{d7}8-bit (Uint, Chunky)",
             CONVERT,
             "vips flatten in.tif flatten.v --background 255 && \
-            vips tiffsave flatten.v out.tif --tile --pyramid",
+            vips tiffsave flatten.v out.tif --tile --pyramid --compression deflate",
         ),
         (
             TiledImage {
@@ -357,14 +357,14 @@ fn layouts_outside_the_matrix() -> [Refused; 10] {
             "is BlackIsZero, 2\u{d7}8-bit (Uint, Chunky)",
             CONVERT,
             "vips extract_band in.tif extract_band.v 0 --n 1 && \
-            vips tiffsave extract_band.v out.tif --tile --pyramid",
+            vips tiffsave extract_band.v out.tif --tile --pyramid --compression deflate",
         ),
         (
             colour(PhotometricInterpretation::CIELab, 3),
             "is CIELab, 3\u{d7}8-bit (Uint, Chunky)",
             CONVERT,
             "vips colourspace in.tif colourspace.v srgb && \
-            vips tiffsave colourspace.v out.tif --tile --pyramid",
+            vips tiffsave colourspace.v out.tif --tile --pyramid --compression deflate",
         ),
         (
             TiledImage { bits: 32, ..gray() },
@@ -407,7 +407,7 @@ fn layouts_outside_the_matrix() -> [Refused; 10] {
                 ..colour(PhotometricInterpretation::YCbCr, 3)
             },
             "is YCbCr, 3\u{d7}8-bit (Uint, Planar)",
-            JOINED,
+            MADE_PLAIN,
             TILE_IT,
         ),
     ]
@@ -474,7 +474,10 @@ fn a_layout_outside_the_matrix_is_refused_when_opened() {
     for (image, ..) in layouts_outside_the_matrix() {
         let file = tiled_tiff(&[image]).expect("the TIFF encodes");
         let err = refusal(file).expect("the master is refused");
-        assert!(matches!(err, CodecError::Unsupported(_)), "{err}");
+        assert!(
+            matches!(err, CodecError::Unsupported { what: _, remedy: _ }),
+            "{err}"
+        );
     }
 }
 
@@ -508,23 +511,20 @@ fn wide_planes(rows: u16) -> TiledImage {
     }
 }
 
-/// What is said first of tiles too large for vips as well.
-const CUT: &str = "cut its tiles smaller (tiffcp -m 0 -t -w 256 -l 256), then ";
 /// What a TIFF is told to run to lose a fourth sample.
 const TO_THREE: &str = "vips extract_band in.tif extract_band.v 0 --n 3 && \
-    vips tiffsave extract_band.v out.tif --tile --pyramid";
+    vips tiffsave extract_band.v out.tif --tile --pyramid --compression deflate";
 
 #[test]
 fn a_layout_the_decoder_cannot_be_relied_on_is_refused_when_opened() {
     let base = || TiledImage::gray((48, 8194), |_, _| 0);
-    for (images, what, before, words, commands) in [
+    for (images, what, words, commands) in [
         (
             vec![TiledImage {
                 predictor: Predictor::Horizontal,
                 ..four_samples()
             }],
             "IFD 0 has 4 samples to a pixel of RGB, stored with a predictor, which is not read",
-            "",
             CONVERT,
             TO_THREE,
         ),
@@ -534,7 +534,6 @@ fn a_layout_the_decoder_cannot_be_relied_on_is_refused_when_opened() {
                 ..four_samples()
             }],
             "IFD 0 has 4 samples to a pixel of RGB, compressed with LZW, which is not read",
-            "",
             CONVERT,
             TO_THREE,
         ),
@@ -542,8 +541,7 @@ fn a_layout_the_decoder_cannot_be_relied_on_is_refused_when_opened() {
             vec![wide_tile(4097)],
             "IFD 0 has tiles of 32768\u{d7}8192 pixels, 268500992 bytes to decode, past the \
             limit of 268435456",
-            CUT,
-            CONVERT,
+            STORED_PLAINLY,
             TILE_IT,
         ),
         // The decoder clips the image's edge in the first plane alone.
@@ -551,8 +549,7 @@ fn a_layout_the_decoder_cannot_be_relied_on_is_refused_when_opened() {
             vec![wide_planes(8208)],
             "IFD 0 has tiles of 32768\u{d7}8208 pixels, 268959744 bytes to decode, past the \
             limit of 268435456",
-            CUT,
-            JOINED,
+            STORED_PLAINLY,
             TILE_IT,
         ),
         // Every level counts.
@@ -567,7 +564,6 @@ fn a_layout_the_decoder_cannot_be_relied_on_is_refused_when_opened() {
             ],
             "IFD 1 has tiles of 32768\u{d7}8192 pixels, 268500992 bytes to decode, past the \
             limit of 268435456",
-            CUT,
             CONVERT,
             TILE_IT,
         ),
@@ -576,7 +572,7 @@ fn a_layout_the_decoder_cannot_be_relied_on_is_refused_when_opened() {
         assert_eq!(
             refusal(file).map(|err| err.to_string()),
             Ok(format!(
-                "unsupported master: {what} \u{2014} {before}{words}{commands}"
+                "unsupported master: {what} \u{2014} {words}{commands}"
             ))
         );
     }
@@ -672,7 +668,7 @@ fn untiled_tiff() -> TiffResult<Vec<u8>> {
 
 #[test]
 fn every_refusal_names_the_conversion() {
-    const ANY: &str = "vips tiffsave in out.tif --tile --pyramid";
+    const ANY: &str = "vips tiffsave in out.tif --tile --pyramid --compression deflate";
     let compressed = |compression| {
         tiled_tiff(&[TiledImage {
             compression,
@@ -697,7 +693,7 @@ fn every_refusal_names_the_conversion() {
         (
             compressed(CompressionMethod::JPEG),
             "IFD 0 is compressed with JPEG, which is not read".to_owned(),
-            CONVERT,
+            MADE_PLAIN,
             TILE_IT,
         ),
         (
@@ -711,7 +707,7 @@ fn every_refusal_names_the_conversion() {
             bare_tiff(CompressionMethod::JPEG).expect("the TIFF encodes"),
             "a TIFF whose image is not in strips alone or in tiles alone".to_owned(),
             MADE_PLAIN,
-            ANY,
+            TILE_IT,
         ),
     ];
     refused.extend(
@@ -745,8 +741,8 @@ fn open_tiff(images: &[TiledImage]) -> Result<Box<dyn Master>, Box<dyn Error>> {
 
 /// What a TIFF is told whose second image is not a level.
 const NOT_A_LEVEL: &str = "unsupported master: IFD 1 is not marked as a reduced version of the \
-    image before it, or is not one; a pyramid holds one image and its reductions \u{2014} \
-    convert the first image with: vips tiffsave in.tif out.tif --tile --pyramid";
+    image before it, or is not one; a pyramid holds one image and its reductions, and a copy \
+    holds the first image alone \u{2014} convert with: vips tiffsave in.tif out.tif --tile --pyramid --compression deflate";
 
 #[test]
 fn a_level_that_is_not_a_whole_fraction_serves_its_own_pixels() {

@@ -286,6 +286,10 @@ fn outside_the_matrix(what: impl fmt::Display, input: &'static str) -> CodecErro
 /// what is.
 const MADE_PLAIN: &str = "make it 8-bit gray or sRGB first";
 
+/// What comes before the commands where the layout alone keeps libvips from
+/// reading a TIFF.
+const STORED_PLAINLY: &str = "store it with its planes together, in 256 px tiles, first";
+
 /// The name a command reads a TIFF by.
 const TIFF_INPUT: &str = "in.tif";
 
@@ -820,7 +824,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
         let (width, height) = decoder.dimensions()?;
         let tile =
             (decoder.get_chunk_type() == ChunkType::Tile).then(|| decoder.chunk_dimensions());
-        let remedy = base.remedy(base.is_read_by_vips((width, height), tile));
+        let remedy = base.remedy((width, height), tile);
         let mut tilings = vec![tiling_of(&mut decoder, 0, &base, &remedy, &limits)?];
         let mut ladder = Ladder::new(width, height);
         while decoder.more_images() {
@@ -984,6 +988,8 @@ struct Stored {
     format: SampleFormat,
     /// Whether a tile holds whole pixels or one sample of each.
     planes: PlanarConfiguration,
+    /// How the tiles or strips are compressed.
+    compression: CompressionMethod,
 }
 
 impl Stored {
@@ -1021,6 +1027,10 @@ impl Stored {
             planes: planes
                 .and_then(PlanarConfiguration::from_u16)
                 .unwrap_or(PlanarConfiguration::Chunky),
+            compression: decoder.find_tag_unsigned(Tag::Compression)?.map_or(
+                CompressionMethod::None,
+                CompressionMethod::from_u16_exhaustive,
+            ),
         })
     }
 
@@ -1042,97 +1052,193 @@ impl Stored {
         }
     }
 
+    /// Whether it is an old-style JPEG (`Compression` 6), which libvips reads
+    /// through libtiff's own conversion to RGB and an opaque alpha.
+    fn is_old_jpeg(&self) -> bool {
+        self.compression == CompressionMethod::JPEG
+    }
+
     /// Whether libvips reads such an image of this `size`, in tiles of the
     /// sides `tile` where it is tiled at all.
     ///
     /// The bounds are those of `libvips/foreign/tiff2vips.c` in 8.19.0. It
     /// reads any image in strips.
-    fn is_read_by_vips(&self, (width, height): (u32, u32), tile: Option<(u32, u32)>) -> bool {
+    fn is_layout_read(&self, (width, height): (u32, u32), tile: Option<(u32, u32)>) -> bool {
         let Some((tile_width, tile_height)) = tile else {
             return true;
         };
         let longest = pixel_count(width.max(height), 2)
             .next_multiple_of(256)
             .min(8192);
-        let row_bits =
-            pixel_count(tile_width, self.samples.into()).saturating_mul(self.bits.into());
-        let bytes = row_bits.div_ceil(8).saturating_mul(tile_height.into());
+        let pixel_bits = if self.is_old_jpeg() {
+            32
+        } else {
+            pixel_count(self.samples.into(), self.bits.into())
+        };
+        let row_bytes = u64::from(tile_width).saturating_mul(pixel_bits).div_ceil(8);
         self.planes != PlanarConfiguration::Planar
             && tile_width.is_multiple_of(16)
             && tile_height.is_multiple_of(16)
             && u64::from(tile_width.max(tile_height)) <= longest
-            && bytes <= 100_000_000
+            && row_bytes.saturating_mul(tile_height.into()) <= 100_000_000
     }
 
-    /// What makes a servable copy: a step for each thing the server does not
-    /// take from such an image, and the pyramid. Where the image
-    /// `is_read_by_vips` no more than by the server, `ImageMagick` writes it
-    /// anew first.
+    /// What makes a servable copy of a TIFF whose first image is such a one,
+    /// of this `size`, in tiles of the sides `tile` where it is tiled at all.
+    fn remedy(&self, size: (u32, u32), tile: Option<(u32, u32)>) -> Remedy {
+        let Some(preparation) = self.preparation() else {
+            let plain = Commands::pyramid(TIFF_INPUT, Vec::new(), TIFF_INPUT);
+            return Remedy::words_then_commands(MADE_PLAIN, plain);
+        };
+        let commands = preparation.pyramid();
+        if self.is_layout_read(size, tile) {
+            Remedy::commands(commands)
+        } else {
+            Remedy::words_then_commands(STORED_PLAINLY, commands)
+        }
+    }
+
+    /// What `vips` does to such an image before it is made a pyramid, or
+    /// `None` when no test shows that a copy made so has the right pixels.
     ///
-    /// `vips tiffsave` alone keeps colour, alpha and extra samples as they
-    /// are, so the copy would be refused again. A step for what is not
-    /// there does harm: `vips flatten` takes a colour from an image that has
-    /// no alpha.
-    fn remedy(&self, is_read_by_vips: bool) -> Remedy {
-        let is_lab = matches!(
-            self.color,
-            PhotometricInterpretation::CIELab
-                | PhotometricInterpretation::IccLab
-                | PhotometricInterpretation::ItuLab
-        );
-        let is_ranged = self.format == SampleFormat::Uint
-            && match self.bits {
-                1 | 2 | 4 => self.samples == 1,
-                8 => true,
-                16 => !matches!(
-                    self.color,
-                    PhotometricInterpretation::YCbCr | PhotometricInterpretation::RGBPalette
-                ),
-                _ => false,
-            };
-        let mut steps = Vec::new();
-        let mut input = TIFF_INPUT.to_owned();
-        if !is_read_by_vips {
-            let output = "plain.tif".to_owned();
-            steps.push(format!("magick {input} {output}"));
-            input = output;
-        }
-        if !is_lab && !is_ranged {
-            // The range of these the file does not state, or vips does not
-            // read.
-            let commands = Commands::pyramid(TIFF_INPUT, steps, &input);
-            return Remedy::words_then_commands(MADE_PLAIN, commands);
-        }
-        for (operation, arguments) in self.operations(is_lab) {
-            let output = format!("{operation}.v");
-            steps.push(format!("vips {operation} {input} {output} {arguments}"));
-            input = output;
-        }
-        Remedy::commands(Commands::pyramid(TIFF_INPUT, steps, &input))
-    }
-
-    /// The vips operations that leave only gray or RGB of samples vips
-    /// reads, and the arguments of each after its input and output.
-    fn operations(&self, is_lab: bool) -> Vec<(&'static str, String)> {
+    /// `vips tiffsave` alone keeps colour, alpha and further samples as they
+    /// are, so the copy would be refused again. A step for what is not there
+    /// does harm: `vips flatten` takes a colour from an image that has no
+    /// alpha. And a step for what is not known to be there gives a copy of
+    /// the wrong colours, and no word of it.
+    fn preparation(&self) -> Option<Preparation> {
+        use PhotometricInterpretation as Colour;
         let colours = self.colour_samples();
+        let further = self.samples.checked_sub(colours)?;
         // A sample more than the colour, of which nothing is said, is read
         // as alpha by the tiff crate and by vips.
-        let is_alpha = self.samples > colours && matches!(self.extra.first(), None | Some(1 | 2));
+        let is_alpha = further > 0 && matches!(self.extra.first(), None | Some(1 | 2));
         let kept = colours.saturating_add(is_alpha.into());
-        let is_recoloured = is_lab || self.color == PhotometricInterpretation::CMYK;
-        let white = if self.bits == 16 && !is_recoloured {
-            u16::MAX
+        let is_gray = matches!(self.color, Colour::WhiteIsZero | Colour::BlackIsZero);
+        let source = Preparation::default();
+        match (self.color, self.format, self.bits) {
+            (Colour::YCbCr, SampleFormat::Uint, 8) if further == 0 && self.is_old_jpeg() => {
+                Some(source.then("extract_band", "rgb.v", "0 --n 3"))
+            }
+            _ if self.is_old_jpeg() => None,
+            (Colour::YCbCr, SampleFormat::Uint, 8)
+                if further == 0 && self.compression == CompressionMethod::ModernJPEG =>
+            {
+                Some(source)
+            }
+            (_, SampleFormat::Uint, 1 | 2 | 4) if is_gray && further == 0 => Some(source),
+            (Colour::RGBPalette, SampleFormat::Uint, 1 | 2 | 4 | 8) if further == 0 => Some(source),
+            (_, SampleFormat::Uint, 8 | 16) if is_gray || self.color == Colour::RGB => {
+                let white = if self.bits == 16 { u16::MAX } else { 255 };
+                Some(source.keeping(kept, self.samples).onto(is_alpha, white))
+            }
+            // `vips colourspace` leaves a 16-bit alpha past the range of the
+            // 8-bit colours it makes.
+            (Colour::CMYK, SampleFormat::Uint, 8 | 16) if self.bits == 8 || !is_alpha => {
+                let inked = source.keeping(kept, self.samples);
+                Some(inked.into_srgb().onto(is_alpha, 255))
+            }
+            (Colour::CIELab, SampleFormat::Uint | SampleFormat::Int, 8 | 16)
+            | (Colour::CIELab, SampleFormat::IEEEFP, 32)
+                if !is_alpha =>
+            {
+                Some(source.keeping(kept, self.samples).into_srgb())
+            }
+            // Unless the colour is multiplied by it: libvips undoes that with
+            // the alpha it misreads.
+            (Colour::CIELab, SampleFormat::Uint, 8)
+                if further == 1 && self.extra.first() != Some(&1) =>
+            {
+                Some(Preparation::of_lab_with_alpha())
+            }
+            // Lightness is stored from 0 to 255 for 0 to 100, and the zero of
+            // the other two at 128.
+            (Colour::IccLab, SampleFormat::Uint, 8) if further == 0 => Some(
+                source
+                    .then("linear", "lab.v", "\"0.392156862745 1 1\" \"0 -128 -128\"")
+                    .then("copy", "labelled.v", "--interpretation lab")
+                    .into_srgb(),
+            ),
+            _ => None,
+        }
+    }
+}
+
+/// What `vips` does to a TIFF before it is made a pyramid.
+struct Preparation {
+    /// The commands, the first of which reads the TIFF.
+    steps: Vec<String>,
+    /// The file the last of them writes, or the TIFF where there is none.
+    prepared: &'static str,
+}
+
+impl Default for Preparation {
+    /// Nothing.
+    fn default() -> Self {
+        Self {
+            steps: Vec::new(),
+            prepared: TIFF_INPUT,
+        }
+    }
+}
+
+impl Preparation {
+    /// After these steps, a `vips` operation from what the last one writes to
+    /// `output`, with the `arguments` that follow the two.
+    fn then(mut self, operation: &str, output: &'static str, arguments: &str) -> Self {
+        let input = self.prepared;
+        self.steps
+            .push(format!("vips {operation} {input} {output} {arguments}"));
+        self.prepared = output;
+        self
+    }
+
+    /// The first `kept` of a pixel's `samples`, which are its colour and its
+    /// alpha.
+    fn keeping(self, kept: u16, samples: u16) -> Self {
+        if samples > kept {
+            self.then("extract_band", "extract_band.v", &format!("0 --n {kept}"))
         } else {
-            255
-        };
-        [
-            (self.samples > kept).then(|| ("extract_band", format!("0 --n {kept}"))),
-            is_recoloured.then(|| ("colourspace", "srgb".to_owned())),
-            is_alpha.then(|| ("flatten", format!("--background {white}"))),
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
+            self
+        }
+    }
+
+    /// The colours as sRGB, at 8 bits.
+    fn into_srgb(self) -> Self {
+        self.then("colourspace", "colourspace.v", "srgb")
+    }
+
+    /// The picture over `white`, where it has alpha.
+    fn onto(self, is_alpha: bool, white: u16) -> Self {
+        if is_alpha {
+            self.then("flatten", "flatten.v", &format!("--background {white}"))
+        } else {
+            self
+        }
+    }
+
+    /// The steps for 8-bit `CIELab` with alpha. libvips makes 16-bit signed
+    /// samples of all four, which the alpha does not fit, so the alpha is read
+    /// back as it was stored and joined to the converted colour.
+    fn of_lab_with_alpha() -> Self {
+        let steps = [
+            "vips extract_band in.tif lab.v 0 --n 3",
+            "vips colourspace lab.v rgb.v srgb",
+            "vips extract_band in.tif alpha.v 3",
+            "vips copy alpha.v alpha16.v --format ushort",
+            "vips msb alpha16.v alpha8.v",
+            "vips bandjoin \"rgb.v alpha8.v\" rgba.v",
+            "vips flatten rgba.v flatten.v --background 255",
+        ];
+        Self {
+            steps: steps.map(str::to_owned).to_vec(),
+            prepared: "flatten.v",
+        }
+    }
+
+    /// These steps, and the pyramid.
+    fn pyramid(self) -> Commands {
+        Commands::pyramid(TIFF_INPUT, self.steps, self.prepared)
     }
 }
 
@@ -1181,20 +1287,17 @@ where
             )));
         }
     };
+    let compression = stored.compression;
+    if !is_read(compression) {
+        return Err(refused(format_args!(
+            "is compressed with {compression:?}, which is not read"
+        )));
+    }
     // Whether the crate can lay these samples out at all: it cannot where
     // chroma is subsampled outside a JPEG.
     decoder.image_chunk_buffer_layout(0)?;
     if decoder.get_chunk_type() != ChunkType::Tile {
         return Err(refused(format_args!("is not tiled")));
-    }
-    let compression = decoder.find_tag_unsigned(Tag::Compression)?.map_or(
-        CompressionMethod::None,
-        CompressionMethod::from_u16_exhaustive,
-    );
-    if !is_read(compression) {
-        return Err(refused(format_args!(
-            "is compressed with {compression:?}, which is not read"
-        )));
     }
     // A tile of one plane is laid out as gray is.
     let layout = match samples {
@@ -1207,7 +1310,7 @@ where
         samples,
         row_bytes: layout.run_len(tile.0.get()).saturating_mul(sample_bytes),
     };
-    if let Some(fault) = fault_of_the_decoder(decoder, stored, compression, tiling, limits)? {
+    if let Some(fault) = fault_of_the_decoder(decoder, stored, tiling, limits)? {
         return Err(refused(format_args!("{fault}")));
     }
     Ok(tiling)
@@ -1225,7 +1328,6 @@ where
 fn fault_of_the_decoder<R>(
     decoder: &mut Decoder<R>,
     stored: &Stored,
-    compression: CompressionMethod,
     tiling: Tiling,
     limits: &Limits,
 ) -> Result<Option<String>, CodecError>
@@ -1253,7 +1355,7 @@ where
         // It does so a row at a time, whatever width is asked for, and LZW
         // read so takes some sound tiles for cut short (image-rs/image-tiff
         // issue 395).
-        if compression == CompressionMethod::LZW {
+        if stored.compression == CompressionMethod::LZW {
             return Ok(Some(format!(
                 "{has}, compressed with LZW, which is not read"
             )));

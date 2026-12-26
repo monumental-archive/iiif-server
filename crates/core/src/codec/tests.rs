@@ -4,11 +4,24 @@
 //! The ladder every codec states its levels in, and what the codecs do
 //! with a master no fixture is.
 
-use std::{fs, io::Cursor, process::Command};
+use std::{fs, io::Cursor, process::Command, thread};
 
 use tempfile::TempDir;
+use tiff::{
+    TiffResult,
+    encoder::{
+        TiffEncoder,
+        compression::{CompressionAlgorithm as _, Deflate},
+    },
+};
 
 use super::*;
+use crate::{encode::encode, grammar::Format, image::Picture};
+
+#[path = "../../tests/support/tiled_tiff.rs"]
+mod tiled_tiff;
+
+use tiled_tiff::{TiledImage, tiled_tiff};
 
 /// The committed pyramidal TIFF: 1024×768 in 256 px tiles.
 const PYRAMID: &[u8] = include_bytes!("../../../../tests/fixtures/rgb_pyramid.tif");
@@ -596,126 +609,628 @@ fn a_file_shorter_than_any_signature_is_unrecognized() {
     }
 }
 
-/// What a refusal says to do about a chunky image of unsigned samples, in
-/// tiles that libvips reads.
-fn said_of(color: PhotometricInterpretation, (samples, bits): (u16, u16), extra: &[u16]) -> String {
-    Stored {
-        color,
-        samples,
-        extra: extra.to_vec(),
-        bits,
-        format: SampleFormat::Uint,
-        planes: PlanarConfiguration::Chunky,
-    }
-    .remedy(true)
-    .to_string()
+/// A TIFF of one image in one strip.
+#[derive(Clone)]
+struct Strip {
+    /// What the samples of a pixel mean.
+    color: PhotometricInterpretation,
+    /// Bits to a sample.
+    bits: u16,
+    /// What kind of number a sample is.
+    format: SampleFormat,
+    /// Samples to a pixel.
+    samples: u16,
+    /// What each sample after the colour is.
+    extra: Vec<u16>,
+    /// How the file says the strip is compressed.
+    compression: CompressionMethod,
+    /// Width and height in pixels.
+    size: (u16, u16),
+    /// The strip, as it is written.
+    data: Vec<u8>,
 }
 
-#[test]
-fn a_conversion_has_a_step_for_each_reason_and_no_other() {
-    use PhotometricInterpretation::{BlackIsZero, CMYK, IccLab, ItuLab, RGB, RGBPalette};
-    let onto_white = "vips flatten in.tif flatten.v --background";
-    for (color, stored, extra, steps, last) in [
-        (BlackIsZero, (1, 2), &[][..], String::new(), "in.tif"),
-        (RGBPalette, (1, 4), &[], String::new(), "in.tif"),
-        // White is the largest value of the depth.
-        (
-            RGB,
-            (4, 8),
-            &[1],
-            format!("{onto_white} 255 && "),
-            "flatten.v",
-        ),
-        (
-            RGB,
-            (4, 16),
-            &[2],
-            format!("{onto_white} 65535 && "),
-            "flatten.v",
-        ),
-        (
-            BlackIsZero,
-            (2, 8),
-            &[],
-            format!("{onto_white} 255 && "),
-            "flatten.v",
-        ),
-        // An alpha and a sample past it.
-        (
-            RGB,
-            (5, 8),
-            &[2, 0],
-            "vips extract_band in.tif extract_band.v 0 --n 4 && vips flatten extract_band.v \
-            flatten.v --background 255 && "
-                .to_owned(),
-            "flatten.v",
-        ),
-        // Another colour, and an alpha: sRGB is 8-bit.
-        (
-            CMYK,
-            (5, 16),
-            &[1],
-            "vips colourspace in.tif colourspace.v srgb && vips flatten colourspace.v \
-            flatten.v --background 255 && "
-                .to_owned(),
-            "flatten.v",
-        ),
-        (
-            CMYK,
-            (5, 8),
-            &[0],
-            "vips extract_band in.tif extract_band.v 0 --n 4 && vips colourspace \
-            extract_band.v colourspace.v srgb && "
-                .to_owned(),
-            "colourspace.v",
-        ),
-        (
-            IccLab,
-            (3, 16),
-            &[],
-            "vips colourspace in.tif colourspace.v srgb && ".to_owned(),
-            "colourspace.v",
-        ),
-        (
-            ItuLab,
-            (3, 32),
-            &[],
-            "vips colourspace in.tif colourspace.v srgb && ".to_owned(),
-            "colourspace.v",
-        ),
-    ] {
-        assert_eq!(
-            said_of(color, stored, extra),
-            format!(
-                "convert with: {steps}vips tiffsave {last} out.tif --tile --pyramid \
-                --compression deflate"
+/// The kinds of a sample after the colour (`ExtraSamples`; TIFF 6.0, page
+/// 31): one of no meaning, an alpha the colour is multiplied by, and one that
+/// it is not.
+const FURTHER: u16 = 0;
+/// See [`FURTHER`].
+const MULTIPLIED: u16 = 1;
+/// See [`FURTHER`].
+const ALPHA: u16 = 2;
+
+impl Strip {
+    /// An uncompressed image of 48×32 pixels that are all the same, in
+    /// unsigned samples of 8 or of 16 `bits`.
+    fn of(color: PhotometricInterpretation, bits: u16, pixel: &[u16], extra: &[u16]) -> Self {
+        let bytes: Vec<u8> = pixel
+            .iter()
+            .map(|sample| sample.to_le_bytes())
+            .flat_map(|[low, high]| iter::once(low).chain((bits == 16).then_some(high)))
+            .collect();
+        Self {
+            color,
+            bits,
+            format: SampleFormat::Uint,
+            samples: pixel.len().try_into().expect("a few samples"),
+            extra: extra.to_vec(),
+            compression: CompressionMethod::None,
+            size: (48, 32),
+            data: bytes.repeat(48 * 32),
+        }
+    }
+
+    /// The TIFF file.
+    fn file(&self) -> Vec<u8> {
+        let mut file = Cursor::new(Vec::new());
+        self.write(&mut file).expect("the TIFF encodes");
+        file.into_inner()
+    }
+
+    /// # Errors
+    ///
+    /// The encoder refuses a value it is given.
+    fn write(&self, file: &mut Cursor<Vec<u8>>) -> TiffResult<()> {
+        let mut encoder = TiffEncoder::new(file)?;
+        let mut directory = encoder.image_directory()?;
+        let offset = u32::try_from(directory.write_data(self.data.as_slice())?)?;
+        let per_sample = |value| vec![value; self.samples.into()];
+        for (tag, values) in [
+            (Tag::ImageWidth, vec![self.size.0]),
+            (Tag::ImageLength, vec![self.size.1]),
+            (Tag::RowsPerStrip, vec![self.size.1]),
+            (Tag::BitsPerSample, per_sample(self.bits)),
+            (Tag::SampleFormat, per_sample(self.format.to_u16())),
+            (Tag::Compression, vec![self.compression.to_u16()]),
+            (Tag::PhotometricInterpretation, vec![self.color.to_u16()]),
+            (Tag::SamplesPerPixel, vec![self.samples]),
+            (Tag::ExtraSamples, self.extra.clone()),
+            (Tag::ColorMap, self.palette()),
+            // Read for YCbCr alone: what `encode` gives a JPEG, two by two,
+            // and chroma at full resolution.
+            (
+                Tag::ChromaSubsampling,
+                vec![
+                    if self.compression == CompressionMethod::None {
+                        1
+                    } else {
+                        2
+                    };
+                    2
+                ],
             ),
-            "{color:?}, {stored:?}, {extra:?}"
+        ] {
+            if !values.is_empty() {
+                directory.write_tag(tag, values.as_slice())?;
+            }
+        }
+        directory.write_tag(Tag::StripOffsets, offset)?;
+        directory.write_tag(Tag::StripByteCounts, u32::try_from(self.data.len())?)?;
+        directory.finish()
+    }
+
+    /// The palette of an image that has one. The red of a colour is its
+    /// number, its green all the bits the number lacks, and its blue the bits
+    /// of the number in reverse.
+    fn palette(&self) -> Vec<u16> {
+        if self.color != PhotometricInterpretation::RGBPalette {
+            return Vec::new();
+        }
+        let columns: [fn(u8) -> u8; 3] = [|red| red, |lacking| !lacking, u8::reverse_bits];
+        let colours = 2_usize.saturating_pow(self.bits.into());
+        columns
+            .into_iter()
+            .flat_map(|column| (0..=u8::MAX).cycle().take(colours).map(column))
+            .map(wide)
+            .collect()
+    }
+}
+
+/// An 8-bit sample at 16 bits.
+fn wide(sample: u8) -> u16 {
+    u16::from_le_bytes([sample, sample])
+}
+
+/// The refusal a TIFF is met with.
+fn refused(file: &[u8]) -> CodecError {
+    open_master(Cursor::new(file.to_vec()))
+        .map(|master| master.dimensions())
+        .expect_err("the master is refused")
+}
+
+/// Every pixel of the copy that the commands of a TIFF's refusal make.
+fn copy_of(file: &[u8]) -> Raster {
+    whole(remedied(file, &remedy_of(refused(file))).as_mut())
+}
+
+/// The most that one of `samples` is from the one of `others` in its place.
+fn furthest(samples: &[u8], others: &[u8]) -> u8 {
+    assert_eq!(samples.len(), others.len());
+    let differences = samples.iter().zip(others);
+    differences
+        .map(|(sample, other)| sample.abs_diff(*other))
+        .max()
+        .expect("there are samples")
+}
+
+/// A kind of TIFF, as an image of it, the colour of every pixel of the copy
+/// its refusal's commands make, and how far from it rounding may move one
+/// that is laid over white.
+type Kind = (Strip, Vec<u8>, u8);
+
+/// A [`Kind`] whose image is [`Strip::of`] a colour, a pixel and the kinds of
+/// its further samples.
+type Row = (
+    PhotometricInterpretation,
+    &'static [u16],
+    &'static [u16],
+    &'static [u8],
+    u8,
+);
+
+/// The kind of a `row` in samples of so many `bits`.
+fn kind(bits: u16, (color, pixel, extra, seen, rounding): Row) -> Kind {
+    let strip = Strip::of(color, bits, pixel, extra);
+    (strip, seen.to_vec(), rounding)
+}
+
+/// Gray and RGB, whose samples no step changes but to lay them over white: a
+/// sample `s` of alpha `a` is then 255 - (255 - s) × a / 255.
+fn gray_and_rgb() -> Vec<Kind> {
+    use PhotometricInterpretation::{BlackIsZero, RGB, WhiteIsZero};
+    let rows: [Row; 17] = [
+        (BlackIsZero, &[200], &[], &[200], 0),
+        (BlackIsZero, &[200, 128], &[ALPHA], &[227], 1),
+        // Of a sample after the colour the file need not say that it is alpha.
+        (BlackIsZero, &[200, 128], &[], &[227], 1),
+        (BlackIsZero, &[100, 128], &[MULTIPLIED], &[227], 1),
+        (BlackIsZero, &[200, 9], &[FURTHER], &[200], 0),
+        (BlackIsZero, &[200, 128, 9], &[ALPHA, FURTHER], &[227], 1),
+        (WhiteIsZero, &[200], &[], &[55], 0),
+        (WhiteIsZero, &[200, 128], &[ALPHA], &[155], 1),
+        (WhiteIsZero, &[200, 128], &[], &[155], 1),
+        (WhiteIsZero, &[200, 9], &[FURTHER], &[55], 0),
+        (WhiteIsZero, &[200, 128, 9], &[ALPHA, FURTHER], &[155], 1),
+        (RGB, &[200, 100, 50], &[], &[200, 100, 50], 0),
+        (RGB, &[200, 100, 50, 128], &[ALPHA], &[227, 177, 152], 1),
+        (RGB, &[200, 100, 50, 128], &[], &[227, 177, 152], 1),
+        (RGB, &[100, 50, 25, 128], &[MULTIPLIED], &[227, 177, 152], 1),
+        (RGB, &[200, 100, 50, 9], &[FURTHER], &[200, 100, 50], 0),
+        (
+            RGB,
+            &[200, 100, 50, 128, 9],
+            &[ALPHA, FURTHER],
+            &[227, 177, 152],
+            1,
+        ),
+    ];
+    let at_16_bits = rows.map(|(color, pixel, extra, seen, rounding)| {
+        let deep: Vec<_> = pixel
+            .iter()
+            .map(|sample| wide(sample.to_le_bytes()[0]))
+            .collect();
+        (Strip::of(color, 16, &deep, extra), seen.to_vec(), rounding)
+    });
+    rows.map(|row| kind(8, row))
+        .into_iter()
+        .chain(at_16_bits)
+        .collect()
+}
+
+/// Images of fewer bits, and those of a palette, each of one byte repeated.
+fn of_few_bits() -> Vec<Kind> {
+    use PhotometricInterpretation::{BlackIsZero, RGBPalette, WhiteIsZero};
+    let rows = [
+        (BlackIsZero, 1, 0b1111_1111, 192, &[255][..]),
+        (WhiteIsZero, 1, 0b1111_1111, 192, &[0]),
+        (BlackIsZero, 2, 0b1010_1010, 384, &[170]),
+        (WhiteIsZero, 2, 0b1010_1010, 384, &[85]),
+        (BlackIsZero, 4, 0b0010_0010, 768, &[34]),
+        (WhiteIsZero, 4, 0b0010_0010, 768, &[221]),
+        (RGBPalette, 1, 0b1111_1111, 192, &[1, 254, 128]),
+        (RGBPalette, 2, 0b1010_1010, 384, &[2, 253, 64]),
+        (RGBPalette, 4, 0b0010_0010, 768, &[2, 253, 64]),
+        (RGBPalette, 8, 0b0000_0010, 1536, &[2, 253, 64]),
+    ];
+    rows.map(|(color, bits, byte, length, seen)| {
+        let strip = Strip {
+            data: vec![byte; length],
+            ..Strip::of(color, bits, &[0], &[])
+        };
+        (strip, seen.to_vec(), 0)
+    })
+    .into()
+}
+
+/// CMYK. What `vips colourspace` makes of it, and of the Lab kinds, is that of
+/// libvips 8.19.0: a version that makes another colour fails here until this
+/// one is recorded again.
+fn of_ink() -> Vec<Kind> {
+    use PhotometricInterpretation::CMYK;
+    let at_8_bits: [Row; 5] = [
+        (CMYK, &[10, 60, 110, 20], &[], &[224, 176, 136], 0),
+        (CMYK, &[10, 60, 110, 20, 9], &[FURTHER], &[224, 176, 136], 0),
+        (CMYK, &[10, 60, 110, 20, 128], &[ALPHA], &[239, 215, 195], 1),
+        (
+            CMYK,
+            &[5, 30, 55, 10, 128],
+            &[MULTIPLIED],
+            &[239, 215, 195],
+            1,
+        ),
+        (
+            CMYK,
+            &[10, 60, 110, 20, 128, 9],
+            &[ALPHA, FURTHER],
+            &[239, 215, 195],
+            1,
+        ),
+    ];
+    let at_16_bits: [Row; 2] = [
+        (
+            CMYK,
+            &[2570, 15_420, 28_270, 5140],
+            &[],
+            &[224, 176, 136],
+            0,
+        ),
+        (
+            CMYK,
+            &[2570, 15_420, 28_270, 5140, 9],
+            &[FURTHER],
+            &[224, 176, 136],
+            0,
+        ),
+    ];
+    let deep = at_16_bits.map(|row| kind(16, row));
+    at_8_bits
+        .map(|row| kind(8, row))
+        .into_iter()
+        .chain(deep)
+        .collect()
+}
+
+/// Lab in its several numbers, see [`of_ink`].
+fn of_lab() -> Vec<Kind> {
+    use PhotometricInterpretation::{CIELab, IccLab};
+    // L 39.2, a 40 and b -56, then L 45.8, a 11.7 and b -21.6.
+    let violet: Row = (CIELab, &[100, 40, 200], &[], &[100, 71, 185], 0);
+    let slate: Row = (CIELab, &[30_000, 3000, 60_000], &[], &[109, 104, 145], 0);
+    let signed = |(strip, seen, rounding)| {
+        let format = SampleFormat::Int;
+        (Strip { format, ..strip }, seen, rounding)
+    };
+    let of_float = |pixel: &[f32], extra: &[u16]| {
+        let bytes: Vec<_> = pixel
+            .iter()
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect();
+        let strip = Strip {
+            bits: 32,
+            format: SampleFormat::IEEEFP,
+            data: bytes.repeat(48 * 32),
+            ..Strip::of(CIELab, 8, &vec![0; pixel.len()], extra)
+        };
+        (strip, vec![101, 71, 185], 0)
+    };
+    vec![
+        kind(8, violet),
+        signed(kind(8, violet)),
+        kind(
+            8,
+            (CIELab, &[100, 40, 200, 9], &[FURTHER], &[101, 71, 185], 0),
+        ),
+        kind(16, slate),
+        signed(kind(16, slate)),
+        kind(
+            16,
+            (
+                CIELab,
+                &[30_000, 3000, 60_000, 9],
+                &[FURTHER],
+                &[109, 104, 145],
+                0,
+            ),
+        ),
+        of_float(&[39.2, 40.0, -56.0], &[]),
+        of_float(&[39.2, 40.0, -56.0, 9.0], &[FURTHER]),
+        // The first colour again, the zero of its a and b at 128.
+        kind(8, (IccLab, &[100, 168, 72], &[], &[101, 71, 185], 0)),
+    ]
+}
+
+/// Lab with alpha, which its own steps read, at several alphas.
+fn of_lab_over_white() -> Vec<Kind> {
+    use PhotometricInterpretation::CIELab;
+    let rows: [Row; 7] = [
+        (CIELab, &[100, 40, 200, 255], &[ALPHA], &[100, 71, 185], 1),
+        (CIELab, &[100, 40, 200, 200], &[ALPHA], &[133, 111, 200], 1),
+        (CIELab, &[100, 40, 200, 128], &[ALPHA], &[177, 163, 220], 1),
+        (CIELab, &[100, 40, 200, 127], &[ALPHA], &[178, 163, 220], 1),
+        (CIELab, &[100, 40, 200, 100], &[], &[194, 183, 228], 1),
+        (CIELab, &[100, 40, 200, 1], &[ALPHA], &[254, 254, 255], 1),
+        (CIELab, &[100, 40, 200, 0], &[ALPHA], &[255, 255, 255], 0),
+    ];
+    rows.map(|row| kind(8, row)).into()
+}
+
+/// Check that the commands of each kind's refusal make a copy of its colour.
+fn assert_copied(kinds: &[Kind]) {
+    for (strip, colour, rounding) in kinds {
+        let copy = copy_of(&strip.file());
+        let off = furthest(copy.data(), &colour.repeat(48 * 32));
+        assert!(
+            off <= *rounding,
+            "{:?}, {} samples of {} {:?} bits, {:?}: {off} from {colour:?}",
+            strip.color,
+            strip.samples,
+            strip.bits,
+            strip.format,
+            strip.extra
         );
     }
 }
 
 #[test]
-fn samples_vips_may_not_read_are_made_plain_first() {
-    use PhotometricInterpretation::{BlackIsZero, RGB, RGBPalette, YCbCr};
-    let plain = "make it 8-bit gray or sRGB first, then ";
-    for (color, stored, first) in [
-        (BlackIsZero, (1, 1), ""),
-        (BlackIsZero, (1, 16), ""),
-        (RGB, (3, 16), ""),
-        (YCbCr, (3, 8), ""),
-        (BlackIsZero, (1, 12), plain),
-        (RGB, (3, 4), plain),
-        (YCbCr, (3, 16), plain),
-        (RGBPalette, (1, 16), plain),
+fn a_refusals_commands_make_a_servable_copy() {
+    let kinds = [
+        gray_and_rgb(),
+        of_few_bits(),
+        of_ink(),
+        of_lab(),
+        of_lab_over_white(),
+    ]
+    .concat();
+    // Each command is a process that mostly starts and ends.
+    thread::scope(|scope| {
+        for some in kinds.chunks(8) {
+            scope.spawn(|| assert_copied(some));
+        }
+    });
+
+    // A JPEG in a TIFF, old-style and not, holds luma and chroma.
+    let (stream, colour) = plain_jpeg();
+    let strip = |compression| {
+        Strip {
+            compression,
+            data: stream.clone(),
+            ..Strip::of(PhotometricInterpretation::YCbCr, 8, &[0, 0, 0], &[])
+        }
+        .file()
+    };
+    for (file, what) in [
+        (strip(CompressionMethod::ModernJPEG), "in a strip"),
+        (strip(CompressionMethod::JPEG), "old-style, in a strip"),
+        (file_of(&[old_jpeg_tile(&stream)]), "old-style, in a tile"),
     ] {
+        assert!(furthest(copy_of(&file).data(), &colour) <= 1, "{what}");
+    }
+}
+
+/// The TIFF file of `images`.
+fn file_of(images: &[TiledImage]) -> Vec<u8> {
+    tiled_tiff(images).expect("the TIFF encodes")
+}
+
+/// A JPEG of 48×32 pixels that are all the same, and those pixels decoded.
+fn plain_jpeg() -> (Vec<u8>, Vec<u8>) {
+    let raster = Raster::new(48, 32, Layout::Rgb8, [200, 100, 50].repeat(48 * 32));
+    let picture = Picture::Opaque(raster.expect("the raster is whole"));
+    let stream = encode(&picture, Format::Jpg).expect("the raster encodes");
+    let mut master = open_master(Cursor::new(stream.clone())).expect("the JPEG opens");
+    let colour = whole(master.as_mut()).data().to_vec();
+    (stream, colour)
+}
+
+/// An image of 48×32 pixels in one tile, which is a whole JPEG `stream`.
+fn old_jpeg_tile(stream: &[u8]) -> TiledImage {
+    TiledImage {
+        tile: (48, 32),
+        color: PhotometricInterpretation::YCbCr,
+        samples: 3,
+        compression: CompressionMethod::JPEG,
+        tiles: vec![stream.to_vec()],
+        ..TiledImage::gray((48, 32), |_, _| 0)
+    }
+}
+
+/// A TIFF of a CMYK image whose every pixel is 10, 60, 110 and 20, in tiles
+/// whose bytes are compressed.
+fn cmyk(size: (u16, u16), tile: (u16, u16), planes: PlanarConfiguration) -> Vec<u8> {
+    let count = |(width, height): (u16, u16)| {
+        let pixels = pixel_count(width.into(), height.into());
+        usize::try_from(pixels).expect("it fits in memory")
+    };
+    let tiles = count((size.0.div_ceil(tile.0), size.1.div_ceil(tile.1)));
+    let held: &[&[u8]] = if planes == PlanarConfiguration::Planar {
+        &[&[10], &[60], &[110], &[20]]
+    } else {
+        &[&[10, 60, 110, 20]]
+    };
+    let compressed = held.iter().map(|samples| {
+        let mut stream = Vec::new();
+        Deflate::default()
+            .write_to(&mut stream, &samples.repeat(count(tile)))
+            .expect("the tile compresses");
+        stream
+    });
+    file_of(&[TiledImage {
+        size,
+        tile,
+        color: PhotometricInterpretation::CMYK,
+        samples: 4,
+        planes,
+        compression: CompressionMethod::Deflate,
+        tiles: compressed.flat_map(|stream| vec![stream; tiles]).collect(),
+        ..TiledImage::gray((16, 16), |_, _| 0)
+    }])
+}
+
+/// Check that a TIFF is told to be made plain first, and then the plain
+/// conversion.
+fn assert_told_in_words(file: &[u8], what: &str) {
+    assert_eq!(
+        remedy_of(refused(file)).to_string(),
+        "make it 8-bit gray or sRGB first, then convert with: vips tiffsave in.tif out.tif \
+        --tile --pyramid --compression deflate",
+        "{what}"
+    );
+}
+
+#[test]
+fn a_kind_with_no_proven_conversion_is_told_in_words() {
+    use PhotometricInterpretation::{
+        BlackIsZero, CIELab, CMYK, IccLab, ItuLab, RGB, RGBPalette, YCbCr,
+    };
+    let rows = [
+        (ItuLab, 8, &[100, 168, 72][..], &[][..]),
+        (IccLab, 16, &[25_700, 43_176, 18_504], &[]),
+        (IccLab, 8, &[100, 168, 72, 200], &[ALPHA]),
+        (CIELab, 16, &[30_000, 3000, 60_000, 51_400], &[ALPHA]),
+        // libvips divides the colour by the alpha it misreads.
+        (CIELab, 8, &[50, 20, 228, 128], &[MULTIPLIED]),
+        (CIELab, 8, &[100, 40, 200, 200, 9], &[ALPHA, FURTHER]),
+        // `vips colourspace` takes any 16-bit alpha for an opaque one.
+        (CMYK, 16, &[2570, 15_420, 28_270, 5140, 32_896], &[ALPHA]),
+        // libvips takes luma and chroma for RGB.
+        (YCbCr, 8, &[100, 90, 200], &[]),
+        (YCbCr, 16, &[25_700, 23_130, 51_400], &[]),
+        (RGBPalette, 8, &[2, 9], &[FURTHER]),
+        (RGBPalette, 16, &[2], &[]),
+        (RGB, 4, &[2, 2, 2], &[]),
+        (RGB, 12, &[2, 2, 2], &[]),
+    ];
+    for (color, bits, pixel, extra) in rows {
+        let file = Strip::of(color, bits, pixel, extra).file();
+        assert_told_in_words(&file, &format!("{color:?}, {bits} bits, {extra:?}"));
+    }
+    for format in [SampleFormat::Int, SampleFormat::IEEEFP] {
+        let strip = Strip {
+            format,
+            ..Strip::of(RGB, 16, &[1, 2, 3], &[])
+        };
+        assert_told_in_words(&strip.file(), &format!("{format:?}"));
+    }
+    let gray = Strip {
+        compression: CompressionMethod::JPEG,
+        ..Strip::of(BlackIsZero, 8, &[0], &[])
+    };
+    assert_told_in_words(&gray.file(), "old-style JPEG, gray");
+    assert_told_in_words(&half_chroma(), "subsampled chroma, no JPEG");
+
+    // The layout alone is in the way of these.
+    for file in [
+        cmyk((100, 90), (128, 128), PlanarConfiguration::Planar),
+        cmyk((100, 90), (8192, 8192), PlanarConfiguration::Chunky),
+    ] {
+        assert_eq!(remedy_of(refused(&file)).first, Some(STORED_PLAINLY));
+    }
+}
+
+/// A TIFF whose luma is 100 and whose chroma, 90 and 200, is stored once to
+/// every two by two pixels, in a tile that no JPEG compresses.
+fn half_chroma() -> Vec<u8> {
+    let mut file = file_of(&[TiledImage {
+        tile: (32, 32),
+        color: PhotometricInterpretation::YCbCr,
+        samples: 3,
+        tiles: vec![[100, 100, 100, 100, 90, 200].repeat(256)],
+        ..TiledImage::gray((32, 32), |_, _| 0)
+    }]);
+    // The tag, its type and the count of its two numbers, which are one.
+    let [first, second] = Tag::ChromaSubsampling.to_u16().to_le_bytes();
+    let entry = [first, second, 3, 0, 2, 0, 0, 0, 1, 0, 1, 0];
+    let start = file.windows(12).position(|run| run == entry);
+    file.get_mut(start.expect("the file has the tag")..)
+        .and_then(|rest| rest.first_chunk_mut())
+        .map(|tag| *tag = [first, second, 3, 0, 2, 0, 0, 0, 2, 0, 2, 0])
+        .expect("the tag is whole");
+    file
+}
+
+#[test]
+fn the_words_follow_what_libvips_reads_of_a_layout() {
+    use PlanarConfiguration::{Chunky, Planar};
+    let first_of = |file: &[u8]| remedy_of(refused(file)).first;
+    for (size, read, unread) in [
+        // A side over twice the image's longer one, rounded up to 256.
+        ((100, 90), (256, 256), (272, 272)),
+        ((90, 100), (256, 16), (272, 16)),
+        ((700, 500), (1536, 1536), (1552, 1552)),
+        ((500, 700), (16, 1536), (16, 1552)),
+        // A side over 8192.
+        ((5000, 16), (8192, 16), (8208, 16)),
+        // A side that is not a multiple of 16.
+        ((100, 90), (32, 32), (24, 24)),
+        ((100, 90), (32, 32), (24, 32)),
+        ((100, 90), (32, 32), (32, 24)),
+        // 99,999,744 bytes to a tile, and 100,320,256: no CMYK tile of sides
+        // that are multiples of 16 has 100,000,000.
+        ((2600, 2600), (5008, 4992), (5008, 5008)),
+    ] {
+        let copy = copy_of(&cmyk(size, read, Chunky));
+        let (width, height) = (copy.width(), copy.height());
+        assert_eq!((width, height), (size.0.into(), size.1.into()));
+        let (pixels, _) = copy.data().as_chunks();
+        assert!(
+            pixels.iter().all(|pixel| *pixel == [224, 176, 136]),
+            "{size:?} in {read:?}"
+        );
+        let unread_file = cmyk(size, unread, Chunky);
         assert_eq!(
-            said_of(color, stored, &[]),
-            format!(
-                "{first}convert with: vips tiffsave in.tif out.tif --tile --pyramid \
-                --compression deflate"
-            ),
-            "{color:?}, {stored:?}"
+            first_of(&unread_file),
+            Some(STORED_PLAINLY),
+            "{size:?} in {unread:?}"
+        );
+    }
+    for (planes, first) in [(Chunky, None), (Planar, Some(STORED_PLAINLY))] {
+        let file = cmyk((100, 90), (128, 128), planes);
+        assert_eq!(first_of(&file), first, "{planes:?}");
+    }
+}
+
+#[test]
+fn an_old_jpegs_tile_is_as_large_as_libvips_reads_it() {
+    let stored = Stored {
+        color: PhotometricInterpretation::YCbCr,
+        samples: 3,
+        extra: Vec::new(),
+        bits: 8,
+        format: SampleFormat::Uint,
+        planes: PlanarConfiguration::Chunky,
+        compression: CompressionMethod::JPEG,
+    };
+    // Four bytes to a pixel, the fourth an alpha: 99,999,744 bytes, and
+    // 100,320,256.
+    for (height, is_read) in [(4992, true), (5008, false)] {
+        let tile = Some((5008, height));
+        assert_eq!(stored.is_layout_read((8000, 8000), tile), is_read);
+    }
+}
+
+#[test]
+fn a_conversion_compresses_and_keeps_the_pixels() {
+    // No two rows or columns are alike.
+    let sample = |x: u16, y: u16| x.to_le_bytes()[0] ^ y.to_le_bytes()[0];
+    let own: Vec<u8> = (0..90)
+        .flat_map(|y| (0..100).map(move |x| sample(x, y)))
+        .collect();
+    // An image after it that is no version of it, or is one of another
+    // colour.
+    let inked = TiledImage {
+        color: PhotometricInterpretation::CMYK,
+        samples: 4,
+        ..TiledImage::reduced((50, 45), 0)
+    };
+    for second in [TiledImage::gray((16, 16), |_, _| 7), inked] {
+        let file = file_of(&[TiledImage::gray((100, 90), sample), second]);
+        assert_eq!(copy_of(&file).data(), own);
+        let copy = copied(&file, &remedy_of(refused(&file)));
+        let compression = Decoder::new(Cursor::new(copy))
+            .and_then(|mut decoder| decoder.get_tag_unsigned::<u16>(Tag::Compression));
+        assert_eq!(
+            compression.expect("the copy is a TIFF"),
+            CompressionMethod::Deflate.to_u16()
         );
     }
 }
