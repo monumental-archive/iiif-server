@@ -501,8 +501,8 @@ the stillness is intentional.
 - **M7 — hardening.** Local fuzz burn-in, limit tuning, load-tested
   backpressure.
 - **M8 — naming + packaging + launch.** Name sweep and decision; org
-  creation/transfer; static binaries (not published, see [One artifact
-  class](release-engineering.md#the-deliverable)); scratch image; trust bundle
+  creation/transfer; static binaries (published with each release, see [The
+  deliverable](release-engineering.md#the-deliverable)); scratch image; trust bundle
   (SBOM, reproducible-build verification, cosign); docs and deployment recipes
   (proxy auth, CDN, TLS); **OSS-Fuzz enrollment under the real name**. First
   public announcement happens here and not before.

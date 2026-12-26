@@ -81,6 +81,9 @@ Set up a clone with the once-per-clone lines in the
 - `mise run image:check <ref>` — what the release asserts about a built
   image: it serves, stops cleanly and is under its size ceiling (needs
   Docker)
+- `mise run binary:check <directory> <target>` — what the release
+  asserts about a built binary: it reports its version, serves and stops
+  cleanly
 - `mise run audit:deny` / `audit:links` — advisory feed, link liveness
 
 Nothing is fingerprinted any more: the gate is cheap enough to run whole,
@@ -176,7 +179,8 @@ Three product crates:
 A fourth, `crates/harness` (iiif-harness), is test tooling and never
 shipped: it runs the official IIIF validators, from the locked project in
 `tools/iiif-validator/`, against a running server or a container image,
-the release's own checks of a built image (`image:check`), and the
+the release's own checks of a built image (`image:check`) and of a built
+binary (`binary:check`), and the
 comparison of speed with the last release (`audit:speed`).
 Validator tests that are broken in the validator itself are expected to
 fail, by name, and the match is exact: one that starts to pass is red
@@ -200,9 +204,17 @@ records. Raw spike output is gitignored.
 
 ## What is published
 
-One artifact class: the container image, `ghcr.io/monumental-archive/
-iiif-server`, built per architecture on native hardware, smoke-tested
-before and after publication, signed and attested through the org signer.
-The workspace crates are `publish = false` and no standalone binary is
-distributed — declaring a second class would mean owing evidence for an
-artifact nobody pulls.
+Two artifact classes, by one rule: the container image, and a signed
+binary for every platform the gate tests.
+
+- `oci-image`: `ghcr.io/monumental-archive/iiif-server`, built per
+  architecture on native hardware and smoke-tested before and after
+  publication (`image:check`).
+- `rust-binary`: an archive for each of the canon's four targets on the
+  release, each built and smoke-tested on its own hardware
+  (`binary:check`).
+
+Both are signed and attested through the org signer. A platform that
+joins `shards.toml` joins the release in the same change, or the change
+says which issue adds it.
+The workspace crates are `publish = false`.

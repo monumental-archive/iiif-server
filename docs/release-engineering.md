@@ -20,15 +20,31 @@ delivered by a shared file.
 
 | Artifact | Where | Who it is for |
 | --- | --- | --- |
-| Container image, multi-architecture | `ghcr.io/monumental-archive/iiif-server` | deployment — and it is the whole distribution |
+| Container image, multi-architecture | `ghcr.io/monumental-archive/iiif-server` | deployment in containers |
+| Binary, one archive a platform | the release's assets, `iiif-server-<version>-<target>.tar.gz` | a host without containers, or trying the server |
 
-**One artifact class, `oci-image`.** Standalone binaries, their
-checksums, `install.sh` and the attached validator report were published
-by the pre-import pipeline and are not published now. An artifact class
-is a standing promise of evidence — provenance, an SBOM, a signature,
-a reproducibility check, per release, forever — and a class whose
-artifacts nobody pulls is evidence owed for nothing. Declaring a second
-class later is additive and costs no history.
+**Two artifact classes, `oci-image` and `rust-binary`, by one rule:** a
+release is the container image, and a signed binary for every platform the
+gate tests. An artifact class is a standing promise of evidence —
+provenance, an SBOM, a signature, a reproducibility check, per release,
+forever — and a platform the suite runs on is one that promise can be made
+for. A platform that joins [`shards.toml`](../shards.toml) joins the release
+in the same change, or the change says which issue adds it.
+
+The binaries are the organisation's four targets: Linux on x64 and arm64,
+statically linked with musl, and macOS on arm64 and x64. The gate does not
+run on macOS on x64. The release does: it builds and checks every target on
+that target's own hardware.
+
+`binary:check` is that class's smoke test, as `image:check` is the image's.
+It asserts what `image:check` does, less what is a container's: the released
+version, `/healthz`, a level 2 `info.json`, a JPEG derivative, and status 0
+on SIGTERM. The checks the two share are written once, in
+`crates/harness/src/released.rs`.
+
+There is no installer script: it would be a second thing to sign, and a
+download is verified with the release's own evidence
+([deployment.md](deployment.md#a-binary)).
 
 Nothing is published to crates.io. See below — a standing decision, not
 a naming delay.

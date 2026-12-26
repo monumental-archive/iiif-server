@@ -77,14 +77,43 @@ gh attestation verify oci://ghcr.io/monumental-archive/iiif-server:v0.2.0 \
     --deny-self-hosted-runners
 ```
 
-### There is no binary download
+### A binary
 
-From v0.2.0 the image is the only published artifact. Standalone
-binaries, their checksums and the installer script are not published: an
-artifact class is a standing promise of evidence, and a second one whose
-artifacts nobody pulls is evidence owed for nothing. Run the container,
-or build from source with the pinned toolchain (`mise install && cargo
-build --release --locked --bin iiif-server`).
+Each release after 0.3.4 has the server as a single binary for every platform
+the tests run on, and for macOS on x64:
+
+| Platform | Target |
+| --- | --- |
+| Linux, x64 | `x86_64-unknown-linux-musl` |
+| Linux, arm64 | `aarch64-unknown-linux-musl` |
+| macOS, arm64 | `aarch64-apple-darwin` |
+| macOS, x64 | `x86_64-apple-darwin` |
+
+Download the archive of a platform, check that the organisation's signer
+attested it for that tag and that it is the release's own asset, and unpack it:
+
+```bash
+version=<version>
+target=x86_64-unknown-linux-musl
+archive="iiif-server-${version}-${target}.tar.gz"
+gh release download "v${version}" --repo monumental-archive/iiif-server \
+    --pattern "${archive}"
+gh attestation verify "${archive}" \
+    --owner monumental-archive \
+    --signer-workflow monumental-archive/signer/.github/workflows/sign.yml \
+    --source-ref "refs/tags/v${version}" \
+    --deny-self-hosted-runners
+gh release verify-asset "v${version}" "${archive}" \
+    --repo monumental-archive/iiif-server
+tar -xzf "${archive}"
+```
+
+The organisation's runbook has more ways to check a release, offline and by
+checksum among them: [Verifying, as a consumer
+would](https://github.com/monumental-archive/.github/blob/main/docs/runbook.md#verifying-as-a-consumer-would).
+
+There is no installer script. To build from source instead, use the pinned
+toolchain: `mise install && cargo build --release --locked --bin iiif-server`.
 
 The invocations are the same either way:
 
@@ -312,5 +341,5 @@ NoNewPrivileges=yes
 ```
 
 The binary is static (musl) and needs no shared libraries, no config
-file, and no writable filesystem — copy it out of the container image, or
-build it from source.
+file, and no writable filesystem. [Download it](#a-binary) for the host's
+architecture. For an object store it reads the host's own trusted certificates.

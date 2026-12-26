@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Each program refuses a command line it does not take: one image, or
-//! nothing for `compare-speed`.
+//! Each program refuses a command line it does not take: one image, a
+//! directory and a target for `check-binary`, or nothing for
+//! `compare-speed`.
 
 use std::process::Command;
 
@@ -17,6 +18,19 @@ fn started(program: &str, arguments: &[&str]) -> Result<(Option<i32>, String), S
     let ran = output(Command::new(program).args(arguments))?;
     let said = String::from_utf8_lossy(&ran.stderr).into_owned();
     Ok((ran.status.code(), said))
+}
+
+#[test]
+fn check_binary_takes_a_directory_and_a_target() {
+    for arguments in [&[][..], &["one"], &["one", "two", "three"]] {
+        assert_eq!(
+            started(env!("CARGO_BIN_EXE_check-binary"), arguments),
+            Ok((
+                Some(1_i32),
+                "usage: check-binary <directory> <target>\n".to_owned()
+            ))
+        );
+    }
 }
 
 #[test]

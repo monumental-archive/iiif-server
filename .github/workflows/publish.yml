@@ -30,12 +30,12 @@ jobs:
   publish:
     uses: monumental-archive/.github/.github/workflows/publish.yml@4c884103a9887461fab287f2906f901df358b6af # v5.1.1
     with:
-      # One class. The published artifact is the container image and
-      # nothing else: the crates are workspace-internal (`publish =
-      # false`) and no binary is distributed on its own, so declaring
-      # rust-binary would be a class owing evidence for an artifact
-      # nobody pulls. Adding one later is additive.
-      classes: oci-image
+      # Two classes: the container image, and a binary for each platform
+      # the gate tests (docs/release-engineering.md, "The deliverable").
+      # The crates are workspace-internal (`publish = false`), so no
+      # class publishes them. `binary-targets` is left out: the canon's
+      # four targets hold every platform shards.toml names.
+      classes: oci-image,rust-binary
       # The compile lives OUTSIDE the Dockerfile (.github#295) — and it
       # is DECLARED, not scripted (.github#775). The class builds this
       # crate through the same definition the rust-binary class uses,
@@ -54,6 +54,10 @@ jobs:
       # official validators run in the gate, on the built server, and in
       # audit:iiif-validate, on the published image.
       smoke-test: mise-tasks/image/check
+      # Run on every target's own hardware before its binary is signed:
+      # the binary reports the released version, serves IIIF, and ends
+      # with status 0 on SIGTERM.
+      binary-smoke-test: mise-tasks/binary/check
       # An image server that libraries, museums and archives run should
       # be citable by the people who document that infrastructure in
       # papers and dataset descriptions. Licence and creators come from

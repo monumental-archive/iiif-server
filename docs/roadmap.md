@@ -22,7 +22,7 @@ validators gate every pull request and run again every week against the
 published container image.
 
 M8 — packaging and launch — is partly done. A signed, attested container
-image publishes from a tagged release, and it is the only artifact. What
+image and a signed binary for each platform publish from a tagged release. What
 remains of M8 is naming and the launch work below.
 
 ## Will do
