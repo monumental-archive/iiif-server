@@ -429,18 +429,20 @@ the image's.
   and every output format as a tile, as a whole photograph and at the largest
   size the default limits allow. A kind or a format without a case fails a test.
   `mise run bench` times them from opening the master to the encoded response,
-  compares them with nothing and holds them to no limit. Three scheduled checks
+  compares them with nothing and holds them to no limit. Four scheduled checks
   time a server over HTTP. `mise run audit:speed` compares every case with the
   last release, both built and timed on one machine, and is red past 1.25 times
   as long. `mise run audit:formats` compares the output formats with each other,
   for what was slow when it first shipped: one picture at one size, red on a
   format that takes more than 4 times what JPEG takes. `mise run audit:load`
   asks for more than the server admits, and is red on any answer but a 200, or a
-  503 with `Retry-After`; the figures it prints are held to nothing. The M2
-  comparison with libvips, the gate it was held to and its result are a dated
-  record, [bench/libvips-gate.md](bench/libvips-gate.md). The M0 allocator
-  bench came first so that the comparison measured our pipeline, not musl's
-  malloc.
+  503 with `Retry-After`; the figures it prints are held to nothing. `mise run
+  audit:scoreboard` times the server beside others anyone can run, as
+  [bench/scoreboard.md](bench/scoreboard.md) says, and is red on a missing
+  figure, never on a row this server loses. The M2 comparison with libvips, the
+  gate it was held to and its result are a dated record,
+  [bench/libvips-gate.md](bench/libvips-gate.md). The M0 allocator bench came
+  first so that the comparison measured our pipeline, not musl's malloc.
 
 ## Maintenance policy — scope-freeze, stated loudly
 

@@ -51,6 +51,7 @@ library is absent (see Findings). Two cache postures: derivative cache
 off (decode vs decode) and on (its deployed posture: the sample
 properties file ships with the filesystem derivative cache enabled).
 
+The same comparison now runs every week: [scoreboard.md](scoreboard.md).
 This is a dated record. Its method is in the tree at commit `b845e6c`:
 the Cantaloupe build recipe (Dockerfile + both properties files), the
 corpus generator, the harness `bench_cantaloupe.sh`, and Cantaloupe's

@@ -7,7 +7,7 @@
 use std::{
     fs::File,
     io::{self, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -34,6 +34,19 @@ impl Findings {
     }
 }
 
+/// Build this tree's server as it is released, and return its path.
+///
+/// # Errors
+///
+/// It cannot be built.
+pub(crate) fn build(run: Run<'_>) -> Result<PathBuf, String> {
+    value(
+        run,
+        Command::new("cargo").args(["build", "--release", "--locked", "-p", "iiif-server"]),
+    )?;
+    Ok(repository("target/release/iiif-server"))
+}
+
 /// Build this tree's server, and start it with `options` on the fixtures.
 ///
 /// # Errors
@@ -47,13 +60,10 @@ pub(crate) fn serve<P, O>(
 where
     O: Read + Send + 'static,
 {
-    value(
-        run,
-        Command::new("cargo").args(["build", "--release", "--locked", "-p", "iiif-server"]),
-    )?;
+    let server = build(run)?;
     local::start(
         spawn,
-        Command::new(repository("target/release/iiif-server"))
+        Command::new(server)
             .arg("serve")
             .arg(repository("tests/fixtures"))
             .args(options),

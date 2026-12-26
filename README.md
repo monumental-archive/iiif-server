@@ -105,10 +105,12 @@ before any user could hit them — two upstream decoder bugs and
 a 25 GB decompression bomb
 ([session report](docs/session-report-2026-07-26.md)).
 
-How this stacks up against the incumbent server — latency,
-conformance, and ops, measured with the same no-subtractions
-methodology and including where the incumbent wins — is in
-[docs/bench/cantaloupe-eval.md](docs/bench/cantaloupe-eval.md).
+How fast this is beside the other servers is measured every week, and
+the table includes the rows this server loses: it is in the summary of
+each [own-audits run][scoreboard], and
+[docs/bench/scoreboard.md](docs/bench/scoreboard.md) says how it is made.
+
+[scoreboard]: https://github.com/monumental-archive/iiif-server/actions/workflows/own-audits.yml
 
 ## Building and developing
 
