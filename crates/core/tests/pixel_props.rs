@@ -219,7 +219,7 @@ proptest! {
         let (width, height) = opened.dimensions();
         let side = NonZero::new(LARGEST).expect("the largest side is not zero");
         let limits = Limits::new(side, side, NonZero::<u64>::MAX);
-        match evaluate(&request, width, height, limits) {
+        match evaluate(&request, width, height, opened.layout(), limits) {
             Ok(plan) => {
                 let answer = execute(opened.as_mut(), &plan);
                 prop_assert!(answer.is_ok(), "{name}/{request}: {:?}", answer.err());

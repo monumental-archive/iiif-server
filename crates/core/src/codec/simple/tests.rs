@@ -54,8 +54,9 @@ fn a_large_master_is_advised_to_become_a_pyramid() {
 fn a_master_of_four_million_pixels_is_not_large() {
     for (width, advised) in [(4_000_000, 0), (4_000_001, 1)] {
         let remedy = Remedy::made_plain_first(PNG_INPUT);
-        let master = SimpleMaster::opened((width, 1), Encoded::Png(Vec::new()), remedy)
-            .expect("the size is under the ceiling");
+        let master =
+            SimpleMaster::opened((width, 1), Encoded::Png(Vec::new()), Layout::Gray8, remedy)
+                .expect("the size is under the ceiling");
         assert_eq!(master.advisories().len(), advised, "{width}\u{d7}1");
     }
 }
@@ -666,7 +667,7 @@ fn a_jpeg_without_its_end_is_made_whole_by_its_command() {
         let endless = file.strip_suffix(b"\xFF\xD9").expect("an end marker");
         let err = jpeg(endless)
             .encoded
-            .decode(1, 1)
+            .decode(Layout::Rgb8, 1, 1)
             .expect_err("the image data has no end");
         let pixels = whole(&mut jpeg(file));
         let commands = after_the_words(&remedy_of(err));

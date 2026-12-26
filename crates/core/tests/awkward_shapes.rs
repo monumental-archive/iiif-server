@@ -479,7 +479,7 @@ fn opened(master: &AwkwardMaster) -> Result<Box<dyn Master>, CodecError> {
 fn answered(master: &mut dyn Master, path: &str) -> Result<(Answer, Vec<u8>), Box<dyn Error>> {
     let request = ImageRequest::parse(path)?;
     let (width, height) = master.dimensions();
-    let plan = match evaluate(&request, width, height, limits()?) {
+    let plan = match evaluate(&request, width, height, master.layout(), limits()?) {
         Ok(plan) => plan,
         Err(reason) => return Ok((Err(reason), Vec::new())),
     };
