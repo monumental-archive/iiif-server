@@ -59,7 +59,8 @@ fn to_htj2k(layout: Layout) -> Remedy {
 /// such a file.
 ///
 /// They do not where its colour is luma and chroma, or its chroma is
-/// subsampled: `opj_decompress` 2.5.4 rounds the RGB of those another way.
+/// subsampled: `opj_decompress` 2.5.4 rounds the RGB of those another way. Of
+/// a lossy file, one build of it decodes other samples than another build.
 fn is_kept_by_htj2k(support: &J2kSupportInfo) -> bool {
     let is_proven = support.components.first().is_some_and(|first| {
         !first.signed
@@ -76,7 +77,11 @@ fn is_kept_by_htj2k(support: &J2kSupportInfo) -> bool {
                 Some(J2kColorSpec::Enumerated { value: 16 | 17 })
             )
     });
-    is_proven && is_plain
+    let is_lossless = matches!(
+        support.transfer_syntax,
+        CompressedTransferSyntax::Jpeg2000Lossless | CompressedTransferSyntax::HtJpeg2000Lossless
+    );
+    is_lossless && is_proven && is_plain
 }
 
 /// Why a master is served from its full size alone, though its codestream

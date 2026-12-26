@@ -275,8 +275,10 @@ audit.
   advises on a master of more than 4,000,000 pixels that has no reduced level: a
   plain JPEG or PNG, a tiled TIFF without a pyramid, and a JP2 with a single
   resolution level or served from its full size alone. It also advises an HTJ2K
-  copy of a lossless classic JP2 past that size, where the tests show that the
-  copy holds the same pixels.
+  copy of a lossless classic JP2 past that size. It names the command for such a
+  copy, there and for one resolution level, only for a kind of lossless file
+  whose copy the tests show to hold the same pixels. One of another kind, or
+  lossy, is told with one level to be encoded again from its source.
   Converts the incumbent's #1 support burden into setup-time advice. Operator
   tooling, not spec surface.
 

@@ -122,9 +122,9 @@ iiif-server check ./images
 
 A lossless JP2 in the classic coding can be copied to HTJ2K, which holds the
 same pixels and decodes faster, in a larger file. `check` advises it for such a
-master of more than 4,000,000 pixels. It advises the same command for a JP2 past
-that size, of either coding, that has a single resolution level. With OpenJPEG
-and OpenJPH:
+master of more than 4,000,000 pixels. It advises the same command for a lossless
+JP2 past that size, of either coding, that has a single resolution level. With
+OpenJPEG and OpenJPH:
 
 ```bash
 opj_decompress -i in.jp2 -o plain.ppm && ojph_compress -i plain.ppm -o out.j2c -reversible true -num_decomps 5 -tile_size "{1024,1024}"
@@ -135,7 +135,7 @@ gray image from a `.ppm`. The quotes keep a shell from expanding the braces. The
 copy has six resolution levels and 1024 px tiles.
 
 `check` names the command only for the kinds of file whose copy the tests
-compare with the master, pixel for pixel: gray or sRGB with no channel
+compare with the master, pixel for pixel: lossless, gray or sRGB with no channel
 definition box, or a codestream alone, of 1, 4, 8, 10, 12 or 16 bits to an
 unsigned sample, every component sampled alike, at each point of the grid or at
 every second one both ways. For a file in sYCC, or with subsampled chroma, the
@@ -154,8 +154,11 @@ Measured 2026-12-25 on macOS arm64, with OpenJPEG 2.5.4 and OpenJPH 0.30.1, on a
 | `full/max` | 215 to 225 ms | 129 to 132 ms |
 | size of the file | 4,258,719 bytes | 7,749,616 bytes |
 
-A lossy JP2 that has resolution levels is not advised it: a lossless copy is
-many times its size, and a lossy one loses again.
+A lossy JP2 is never advised it. What OpenJPEG decodes one to depends on how it
+was built: of an 8192×8192 master, 5,279 of 201,326,592 samples differ by one
+between OpenJPEG 2.5.4 for x86-64 and for arm64. With resolution levels it is
+served as it is, and a lossless copy would be many times its size. With one
+level, encode it again from its source.
 
 ## TLS + caching: any CDN or reverse proxy
 
