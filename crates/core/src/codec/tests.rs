@@ -732,6 +732,21 @@ fn a_file_shorter_than_any_signature_is_unrecognized() {
     }
 }
 
+#[test]
+fn a_jp2_with_a_mapping_and_no_palette_is_refused() {
+    let file = include_bytes!("../../../../tests/fixtures/jp2_mapping_alone.jp2");
+    assert_eq!(
+        open_master(Cursor::new(file))
+            .map(|master| master.dimensions())
+            .map_err(|err| err.to_string()),
+        Err(
+            "corrupt master: JP2 parse: a component mapping box (cmap) with no palette box \
+            (pclr) to map"
+                .to_owned()
+        )
+    );
+}
+
 /// A TIFF of one image in one strip.
 #[derive(Clone)]
 struct Strip {
