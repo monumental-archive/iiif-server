@@ -79,11 +79,11 @@ Set up a clone with the once-per-clone lines in the
   last release's server, both built and timed here (cron); a case more
   than twice as slow is red
 - `mise run image:check <ref>` — what the release asserts about a built
-  image: it serves, stops cleanly and is under its size ceiling (needs
-  Docker)
+  image: it is of this tree's version, serves, stops cleanly and is under
+  its size ceiling (needs Docker)
 - `mise run binary:check <directory> <target>` — what the release
-  asserts about a built binary: it reports its version, serves and stops
-  cleanly
+  asserts about a built binary: it is of this tree's version, serves and
+  stops cleanly
 - `mise run audit:deny` / `audit:links` — advisory feed, link liveness
 
 Nothing is fingerprinted any more: the gate is cheap enough to run whole,

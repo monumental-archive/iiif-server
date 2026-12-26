@@ -48,9 +48,9 @@ jobs:
       binary-crate: crates/server
       # Run on the loaded image before anything is published, and again
       # on the bytes pulled back from the registry by digest: the image
-      # reports its version, serves IIIF under the hardened flags
-      # docs/deployment.md gives, reaches healthy, stops on SIGTERM and
-      # is under its size ceiling. Conformance is not checked here: the
+      # reports the released version, serves IIIF under the hardened
+      # flags docs/deployment.md gives, reaches healthy, stops on SIGTERM
+      # and is under its size ceiling. Conformance is not checked here: the
       # official validators run in the gate, on the built server, and in
       # audit:iiif-validate, on the published image.
       smoke-test: mise-tasks/image/check
