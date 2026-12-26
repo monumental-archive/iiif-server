@@ -7,11 +7,13 @@
 use core::{net::SocketAddr, time::Duration};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
-    process::{Child, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdout, Command, ExitStatus, Stdio},
     sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     thread,
     time::Instant,
 };
+
+use crate::{Run, health, value};
 
 /// A server that answers, stopped when it is dropped.
 #[derive(Debug)]
@@ -35,6 +37,28 @@ impl<P> Server<P> {
     #[inline]
     pub const fn process(&self) -> &P {
         &self.process
+    }
+}
+
+impl Server {
+    /// Ask the server to stop with SIGTERM, as an orchestrator does, and
+    /// return the status it ends with, up to `limit` later.
+    ///
+    /// # Errors
+    ///
+    /// The signal cannot be sent, or the server still runs after `limit`; it
+    /// is then killed.
+    #[inline]
+    pub fn stop(mut self, run: Run<'_>, limit: Duration) -> Result<ExitStatus, String> {
+        let child = &mut self.process.0;
+        value(
+            run,
+            Command::new("kill").args(["-TERM", &child.id().to_string()]),
+        )?;
+        health::until("stopped", limit, || {
+            let ended = child.try_wait().map_err(|err| err.to_string())?;
+            Ok(ended.ok_or_else(|| "SIGTERM did not end it".to_owned()))
+        })
     }
 }
 
@@ -182,7 +206,7 @@ mod tests {
     use std::ffi::OsStr;
 
     use super::*;
-    use crate::{health::LIMIT, line, output, value};
+    use crate::{failed, health::LIMIT, line, output};
 
     /// A program that only records that it was stopped.
     struct Recorded<'stopped>(&'stopped Cell<bool>);
@@ -339,6 +363,46 @@ mod tests {
         assert_eq!(
             command.get_envs().collect::<Vec<_>>(),
             [(OsStr::new("RUST_LOG"), Some(OsStr::new("info")))]
+        );
+    }
+
+    /// Start the shell program `script`, which says where it listens.
+    fn stand_in(script: &str) -> Server {
+        start(
+            &|_| spawn(Command::new("sh").args(["-c", script])),
+            &mut Command::new("iiif-server"),
+            LIMIT,
+        )
+        .expect("the stand-in says where it listens")
+    }
+
+    #[test]
+    fn a_stopped_server_gives_the_status_it_ended_with() {
+        let server = stand_in(
+            "trap 'exit 3' TERM; echo 'listening on http://127.0.0.1:1, x'; \
+             while :; do sleep 0.1; done",
+        );
+        let status = server.stop(&output, LIMIT).expect("it ends");
+        assert_eq!(status.code(), Some(3_i32));
+    }
+
+    /// An ignored signal stays ignored in the program `exec` starts.
+    #[test]
+    fn a_server_that_ignores_the_signal_is_refused_at_the_limit() {
+        let server =
+            stand_in("trap '' TERM; echo 'listening on http://127.0.0.1:1, x'; exec sleep 30");
+        assert_eq!(
+            server.stop(&output, Duration::ZERO),
+            Err("not stopped after 0 s: SIGTERM did not end it".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_signal_that_cannot_be_sent_is_the_error() {
+        let server = stand_in("echo 'listening on http://127.0.0.1:1, x'; exec sleep 30");
+        assert_eq!(
+            server.stop(&|_| Ok(failed("no such process")), LIMIT),
+            Err("kill ended with exit status: 1: no such process".to_owned())
         );
     }
 

@@ -6,7 +6,10 @@
 
 extern crate alloc;
 
-use alloc::sync::Arc;
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 use core::{
     net::SocketAddr,
     sync::atomic::{AtomicUsize, Ordering},
@@ -28,8 +31,8 @@ use s3s::{
     S3, S3Error, S3Request, S3Response, S3Result,
     auth::SimpleAuth,
     dto::{
-        ETag, GetObjectInput, GetObjectOutput, HeadObjectInput, HeadObjectOutput, Range,
-        StreamingBlob, Timestamp,
+        CommonPrefix, ETag, GetObjectInput, GetObjectOutput, HeadObjectInput, HeadObjectOutput,
+        ListObjectsV2Input, ListObjectsV2Output, Object as Listed, Range, StreamingBlob, Timestamp,
     },
     s3_error,
     service::S3ServiceBuilder,
@@ -81,9 +84,9 @@ pub(crate) type Objects = HashMap<(&'static str, &'static str), Object>;
 /// What an endpoint holds, and has done.
 struct State {
     objects: Mutex<Objects>,
-    /// `HEAD` and `GET` requests, and bytes of objects, since they were last
-    /// asked for.
-    heads: AtomicUsize,
+    /// Requests that read no object, which are `HEAD`s and listings, `GET`
+    /// requests, and bytes of objects, since they were last asked for.
+    unread: AtomicUsize,
     gets: AtomicUsize,
     bytes: AtomicUsize,
     /// `GET` requests that wait for an answer, and the most there have been.
@@ -140,13 +143,57 @@ impl S3 for Store {
         &self,
         request: S3Request<HeadObjectInput>,
     ) -> S3Result<S3Response<HeadObjectOutput>> {
-        self.0.heads.fetch_add(1, Ordering::SeqCst);
+        self.0.unread.fetch_add(1, Ordering::SeqCst);
         let object = self.object(&request.input.bucket, &request.input.key)?;
         Ok(S3Response::new(HeadObjectOutput {
             content_length: i64::try_from(object.bytes.len()).ok(),
             e_tag: Some(object.tag()),
             last_modified: object.modified(),
             ..HeadObjectOutput::default()
+        }))
+    }
+
+    async fn list_objects_v2(
+        &self,
+        request: S3Request<ListObjectsV2Input>,
+    ) -> S3Result<S3Response<ListObjectsV2Output>> {
+        self.0.unread.fetch_add(1, Ordering::SeqCst);
+        let under = request.input.prefix.unwrap_or_default();
+        let objects = self.objects().clone();
+        // In the order of their keys, as a store lists them.
+        let held: BTreeMap<_, _> = objects
+            .into_iter()
+            .filter(|((bucket, _), _)| *bucket == request.input.bucket)
+            .map(|((_, key), object)| (key, object))
+            .collect();
+        let mut folders = BTreeSet::new();
+        let mut contents = Vec::new();
+        for (key, object) in held {
+            let Some(rest) = key.strip_prefix(&*under) else {
+                continue;
+            };
+            if let Some((folder, _)) = rest.split_once('/') {
+                folders.insert(format!("{under}{folder}/"));
+            } else {
+                contents.push(Listed {
+                    key: Some(key.to_owned()),
+                    size: i64::try_from(object.bytes.len()).ok(),
+                    e_tag: Some(object.tag()),
+                    last_modified: object.modified(),
+                    ..Listed::default()
+                });
+            }
+        }
+        let common_prefixes = folders
+            .into_iter()
+            .map(|folder| CommonPrefix {
+                prefix: Some(folder),
+            })
+            .collect();
+        Ok(S3Response::new(ListObjectsV2Output {
+            contents: Some(contents),
+            common_prefixes: Some(common_prefixes),
+            ..ListObjectsV2Output::default()
         }))
     }
 
@@ -193,12 +240,12 @@ impl Endpoint {
         self.address
     }
 
-    /// The `HEAD` requests, the `GET` requests and the bytes it has served
-    /// since this was last asked.
+    /// The requests that read no object, which are `HEAD`s and listings, the
+    /// `GET` requests and the bytes it has served since this was last asked.
     pub(crate) fn served(&self) -> (usize, usize, usize) {
         let taken = |count: &AtomicUsize| count.swap(0, Ordering::SeqCst);
         let done = &self.store.0;
-        (taken(&done.heads), taken(&done.gets), taken(&done.bytes))
+        (taken(&done.unread), taken(&done.gets), taken(&done.bytes))
     }
 
     /// The most `GET` requests that have waited for an answer at once.
@@ -226,7 +273,7 @@ impl Endpoint {
 pub(crate) async fn start(objects: Objects) -> io::Result<Endpoint> {
     let store = Store(Arc::new(State {
         objects: Mutex::new(objects),
-        heads: AtomicUsize::new(0),
+        unread: AtomicUsize::new(0),
         gets: AtomicUsize::new(0),
         bytes: AtomicUsize::new(0),
         waiting: AtomicUsize::new(0),

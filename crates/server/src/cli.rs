@@ -9,7 +9,7 @@
 
 extern crate alloc;
 
-use alloc::collections::BTreeMap;
+use alloc::{collections::BTreeMap, sync::Arc};
 use core::{
     error::Error,
     fmt::{self, Display},
@@ -23,6 +23,7 @@ use core::{
 use std::{
     collections::HashSet,
     env::VarError,
+    ffi::OsString,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -42,11 +43,13 @@ use iiif_core::{
     info::Limits,
     pipeline::execute,
 };
-use iiif_sources::{LocalFile, StoreKind, store_kind};
+use iiif_sources::{
+    BlockCache, ListError, LocalFile, ObjectEntry, ObjectRoot, StoreKind, store_kind,
+};
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     net::TcpStream,
-    runtime,
+    runtime::{self, Handle, Runtime},
     time::timeout,
 };
 
@@ -56,7 +59,7 @@ use crate::{REVISION, app::Roots, pool::Pool};
 const USAGE: &str = "usage: iiif-server serve <root> | <name>=<root>... [--bind ADDR] \
 [--max-width N] [--max-height N] [--max-area N] [--workers N] [--queue-depth N] \
 [--public-base URL] [--endpoint URL] [--source-cache BYTES]
-    iiif-server check <file-or-directory>...
+    iiif-server check <root>... [--endpoint URL]
     iiif-server healthcheck [ADDR]
     iiif-server --version | --help
 
@@ -71,7 +74,8 @@ A master in an object store is read by range, and the parts read last are
 kept in memory for the next request: 268435456 bytes of them, or as many as
 --source-cache gives. 0 keeps none.
 
-`check` inspects masters offline and prints serving advice. A file whose name
+`check` inspects the masters under each <root>, or the one it names, and prints
+serving advice. It opens no connection for a local path. A file whose name
 starts with -- is written with its path: ./--name.
 
 `healthcheck` probes a running server's /healthz (default 127.0.0.1:6363) and
@@ -82,8 +86,9 @@ Each flag of `serve` can be set by an environment variable instead:
 IIIF_SERVER_BIND, IIIF_SERVER_MAX_WIDTH, IIIF_SERVER_MAX_HEIGHT,
 IIIF_SERVER_MAX_AREA, IIIF_SERVER_WORKERS, IIIF_SERVER_QUEUE_DEPTH,
 IIIF_SERVER_PUBLIC_BASE, IIIF_SERVER_ENDPOINT, IIIF_SERVER_SOURCE_CACHE. A
-flag holds over its variable. The container image's command gives --bind, so
-IIIF_SERVER_BIND does nothing there unless that command is replaced.";
+flag holds over its variable, for `check` too, whose one flag is --endpoint.
+The container image's command gives --bind, so IIIF_SERVER_BIND does nothing
+there unless that command is replaced.";
 
 /// The flags of `serve`. Each has a variable, which [`variable_of`] names.
 const FLAGS: [&str; 9] = [
@@ -132,14 +137,24 @@ const STATUS_LINE_LIMIT: u64 = 128;
 enum Command {
     /// `serve <roots> [flags]`: run the server.
     Serve(Config),
-    /// `check <file-or-directory>...`: inspect masters offline.
-    Check(Vec<PathBuf>),
+    /// `check <root>... [--endpoint URL]`: inspect masters.
+    Check(Targets),
     /// `healthcheck [ADDR]`: probe a running server.
     Healthcheck(SocketAddr),
     /// `--version`: print the version.
     Version,
     /// `--help`: print [`USAGE`].
     Help,
+}
+
+/// What `check` inspects.
+#[derive(Debug, PartialEq, Eq)]
+struct Targets {
+    /// Where each is: a local path, or the address of an object store, as a
+    /// root of `serve` is given.
+    locations: Vec<String>,
+    /// As [`Config::endpoint`].
+    endpoint: Option<String>,
 }
 
 /// Deployment knobs, all optional but the roots. Parsed by hand: a handful
@@ -268,7 +283,7 @@ where
 {
     let code = match parse_args(args, variable, exists) {
         Ok(Command::Serve(config)) => return Ok(ControlFlow::Continue(config)),
-        Ok(Command::Check(paths)) => run_check(paths, out, err)?,
+        Ok(Command::Check(targets)) => run_check(&targets, out, err)?,
         Ok(Command::Healthcheck(addr)) => run_healthcheck(addr, err)?,
         Ok(Command::Version) => {
             writeln!(out, "{}", version_line(REVISION))?;
@@ -307,15 +322,76 @@ fn parse_args(
             .parse()
             .map(Command::Healthcheck)
             .map_err(|err| format!("healthcheck: {raw}: {err}")),
-        ["check", paths @ ..]
-            if !paths.is_empty() && paths.iter().all(|path| !path.starts_with("--")) =>
-        {
-            Ok(Command::Check(paths.iter().map(PathBuf::from).collect()))
+        ["check", locations @ .., "--endpoint", url] if are_locations(locations) => {
+            parse_check(locations, Some(url), variable).map(Command::Check)
+        }
+        ["check", locations @ ..] if are_locations(locations) => {
+            parse_check(locations, None, variable).map(Command::Check)
         }
         ["serve", rest @ ..] => {
             parse_serve(rest.iter().copied(), variable, exists).map(Command::Serve)
         }
         _ => Err(USAGE.to_owned()),
+    }
+}
+
+/// Whether `args` are what `check` inspects: one or more, none of them a flag.
+fn are_locations(args: &[&str]) -> bool {
+    !args.is_empty() && args.iter().all(|arg| !arg.starts_with("--"))
+}
+
+/// Parse what follows `check`: `locations`, and the endpoint that `flag` or
+/// else its variable gives.
+///
+/// # Errors
+///
+/// The variable is not UTF-8, or there is an endpoint and no location is in
+/// S3.
+fn parse_check(
+    locations: &[&str],
+    flag: Option<&str>,
+    variable: impl Fn(&str) -> Result<String, VarError>,
+) -> Result<Targets, String> {
+    let set = from_variable("--endpoint", variable).transpose()?;
+    let given = flag.map(|url| ("--endpoint".to_owned(), url.to_owned()));
+    let endpoint = given.or_else(|| set.map(|setting| (setting.name, setting.value)));
+    if let Some((name, _)) = &endpoint {
+        needs_s3(name, locations, &locations.join(" "))?;
+    }
+    Ok(Targets {
+        locations: locations
+            .iter()
+            .map(|&location| location.to_owned())
+            .collect(),
+        endpoint: endpoint.map(|(_, url)| url),
+    })
+}
+
+/// Whether one of `locations` is in an object store of a kind that `wanted`
+/// takes.
+///
+/// # Errors
+///
+/// One is the address of no object store this server reads.
+fn some_is_in(locations: &[&str], wanted: fn(StoreKind) -> bool) -> Result<bool, String> {
+    let kinds = locations
+        .iter()
+        .map(|location| store_kind(location))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(kinds.into_iter().flatten().any(wanted))
+}
+
+/// Refuse the endpoint that `name` gave where none of `locations` is in S3.
+/// `given` is how the command line has them.
+///
+/// # Errors
+///
+/// That refusal, or as [`some_is_in`].
+fn needs_s3(name: &str, locations: &[&str], given: &str) -> Result<(), String> {
+    if some_is_in(locations, |kind| kind == StoreKind::S3)? {
+        Ok(())
+    } else {
+        Err(format!("{name} is for an S3 root, not {given}"))
     }
 }
 
@@ -461,24 +537,15 @@ fn parse_serve<'args>(
             other => return Err(format!("unknown flag {other}\n{USAGE}")),
         }
     }
-    let some_root_is = |wanted: fn(StoreKind) -> bool| {
-        let locations = match &roots {
-            Roots::One(location) => vec![location],
-            Roots::Named(locations) => locations.values().collect(),
-        };
-        let kinds = locations
-            .into_iter()
-            .map(|location| store_kind(location))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok::<_, String>(kinds.into_iter().flatten().any(wanted))
+    let locations: Vec<&str> = match &roots {
+        Roots::One(location) => vec![location],
+        Roots::Named(named) => named.values().map(String::as_str).collect(),
     };
-    if let Some((_, endpoint_name)) = &endpoint
-        && !some_root_is(|kind| kind == StoreKind::S3)?
-    {
-        return Err(format!("{endpoint_name} is for an S3 root, not {roots}"));
+    if let Some((_, endpoint_name)) = &endpoint {
+        needs_s3(endpoint_name, &locations, &roots.to_string())?;
     }
     if let Some((_, cache_name)) = &source_cache
-        && !some_root_is(|_| true)?
+        && !some_is_in(&locations, |_| true)?
     {
         return Err(format!(
             "{cache_name} is for an object-store root, not {roots}"
@@ -604,23 +671,173 @@ async fn probe_health(addr: SocketAddr) -> Result<(), String> {
     }
 }
 
-/// `iiif-server check <file-or-directory>...`: offline master inspection —
-/// the operator tool that turns serving-time surprises into setup-time advice.
+/// `iiif-server check <root>...`: master inspection — the operator tool that
+/// turns serving-time surprises into setup-time advice.
 ///
 /// # Errors
 ///
 /// As [`inspect`].
-fn run_check<O, E>(paths: Vec<PathBuf>, out: &mut O, err: &mut E) -> io::Result<ExitCode>
+fn run_check<O, E>(targets: &Targets, out: &mut O, err: &mut E) -> io::Result<ExitCode>
 where
     O: Write,
     E: Write,
 {
-    let tally = inspect(paths, out, err)?;
+    // Started for the first target in a store, and kept to the end: what
+    // reads an object needs it.
+    let mut runtime = None;
+    let places = match places(targets, &mut runtime) {
+        Ok(places) => places,
+        Err(message) => {
+            writeln!(err, "{message}")?;
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+    let tally = inspect(places, out, err)?;
     Ok(if tally.failures == 0 {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     })
+}
+
+/// Where `targets` are. One in an object store starts `runtime`, and local
+/// ones alone leave it.
+///
+/// # Errors
+///
+/// One is the address of no object store this server reads, or a client of
+/// that store cannot be built, or the runtime does not start.
+fn places(targets: &Targets, runtime: &mut Option<Runtime>) -> Result<Vec<Place>, String> {
+    let cache = Arc::new(BlockCache::new(DEFAULT_SOURCE_CACHE));
+    targets
+        .locations
+        .iter()
+        .map(|location| {
+            if store_kind(location)?.is_none() {
+                return Ok(Place::Disk(PathBuf::from(location)));
+            }
+            let root = ObjectRoot::new(location, targets.endpoint.as_deref(), Arc::clone(&cache))?;
+            let started = match runtime {
+                Some(started) => started,
+                // The walk is on this thread, and a store's requests on
+                // another: a runtime with no thread of its own would stand
+                // still while the walk waits for them.
+                None => runtime.insert(
+                    runtime::Builder::new_multi_thread()
+                        .worker_threads(1)
+                        .enable_all()
+                        .build()
+                        .map_err(|cause| format!("runtime startup failed: {cause}"))?,
+                ),
+            };
+            Ok(Place::Store(
+                root.folder(),
+                Arc::new(Store {
+                    address: location.trim_end_matches('/').to_owned(),
+                    root,
+                    runtime: started.handle().clone(),
+                }),
+            ))
+        })
+        .collect()
+}
+
+/// An object store that `check` was given the address of.
+struct Store {
+    /// The address, with no slash at its end.
+    address: String,
+    /// What is under it.
+    root: ObjectRoot,
+    /// Where its requests run.
+    runtime: Handle,
+}
+
+/// A file or a directory, wherever it is kept.
+enum Place {
+    /// On the local disk.
+    Disk(PathBuf),
+    /// An object or a folder of a store.
+    Store(ObjectEntry, Arc<Store>),
+}
+
+/// The path, or the address, that a line of `check` starts with.
+impl Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Disk(path) => path.display().fmt(f),
+            Self::Store(entry, store) => {
+                f.write_str(&store.address)?;
+                let key = store.root.key_of(entry);
+                if key.is_empty() {
+                    Ok(())
+                } else {
+                    write!(f, "/{key}")
+                }
+            }
+        }
+    }
+}
+
+impl Place {
+    /// What no other place shares: the real path, or the address. A folder's
+    /// ends with a slash, since a store can hold an object of the same name.
+    ///
+    /// # Errors
+    ///
+    /// The path names nothing.
+    fn identity(&self) -> io::Result<OsString> {
+        match self {
+            Self::Disk(path) => fs::canonicalize(path).map(PathBuf::into_os_string),
+            Self::Store(entry, _) if entry.is_folder() => Ok(format!("{self}/").into()),
+            Self::Store(..) => Ok(self.to_string().into()),
+        }
+    }
+
+    /// The places directly in this one, in name order, or `None` where it is
+    /// no directory.
+    ///
+    /// # Errors
+    ///
+    /// The directory cannot be read, or its listing fails part-way: what to
+    /// tell the operator.
+    fn children(&self) -> Option<Result<Vec<Self>, String>> {
+        match self {
+            Self::Disk(path) => path.is_dir().then(|| {
+                let children = children(path).map_err(unreadable)?;
+                Ok(children.into_iter().map(Self::Disk).collect())
+            }),
+            Self::Store(entry, store) => entry.is_folder().then(|| {
+                let children = store.runtime.block_on(store.root.list(entry)).map_err(
+                    |refusal| match refusal {
+                        ListError::UnnamedKey(cause) => format!(
+                            "the masters in it and below it were not inspected, and each can be \
+                             checked by its own address: {cause}"
+                        ),
+                        other @ (ListError::Io(_) | _) => unreadable(other),
+                    },
+                )?;
+                Ok(children
+                    .into_iter()
+                    .map(|child| Self::Store(child, Arc::clone(store)))
+                    .collect())
+            }),
+        }
+    }
+
+    /// Open the master here as the server does.
+    ///
+    /// # Errors
+    ///
+    /// It cannot be opened as a regular file or found as an object, or is not
+    /// a servable master.
+    fn open(&self) -> Result<Box<dyn Master>, Box<dyn Error>> {
+        Ok(match self {
+            Self::Disk(path) => open_master(LocalFile::open(path)?.into_std_file())?,
+            Self::Store(entry, store) => {
+                open_master(store.runtime.block_on(store.root.open(entry))?)?
+            }
+        })
+    }
 }
 
 /// What `check` counted; its display is the command's last line.
@@ -642,24 +859,14 @@ impl Display for Tally {
     }
 }
 
-/// Open the master at `path` as the server does.
-///
-/// # Errors
-///
-/// `path` cannot be opened as a regular file, or is not a servable master.
-fn open(path: &Path) -> Result<Box<dyn Master>, Box<dyn Error>> {
-    let file = LocalFile::open(path)?.into_std_file();
-    Ok(open_master(file)?)
-}
-
-/// Open the master at `path`, and decode it where any request would decode it
+/// Open the master at `place`, and decode it where any request would decode it
 /// whole.
 ///
 /// # Errors
 ///
-/// As [`open`], or the image data does not decode.
-fn vet(path: &Path) -> Result<Box<dyn Master>, Box<dyn Error>> {
-    let mut master = open(path)?;
+/// As [`Place::open`], or the image data does not decode.
+fn vet(place: &Place) -> Result<Box<dyn Master>, Box<dyn Error>> {
+    let mut master = place.open()?;
     // A master that describes no tiles is a plain JPEG or PNG, which any request
     // decodes whole: the smallest, one pixel, finds what every other would.
     if master.describe().tiles.is_empty() {
@@ -674,6 +881,18 @@ fn vet(path: &Path) -> Result<Box<dyn Master>, Box<dyn Error>> {
         execute(master.as_mut(), &plan)?;
     }
     Ok(master)
+}
+
+/// What to say of a directory that `cause` kept from being listed.
+fn unreadable(cause: impl Display) -> String {
+    format!("unreadable directory: {cause}")
+}
+
+/// `cause` as the end of one line. An object store's error quotes the answer
+/// it got, which has lines of its own.
+fn in_one_line(cause: impl Display) -> String {
+    let said = cause.to_string();
+    said.lines().collect::<Vec<_>>().join(" ")
 }
 
 /// The entries of the directory at `path`, in name order.
@@ -696,14 +915,14 @@ fn in_name_order(entries: impl Iterator<Item = io::Result<PathBuf>>) -> io::Resu
     Ok(paths)
 }
 
-/// Inspect each of `paths`, or every file under it, writing a verdict for
+/// Inspect each of `places`, or every file under it, writing a verdict for
 /// each file to `out`, and then the tally. A directory that cannot be read is
 /// written to `err`.
 ///
-/// One walk takes the paths in the order given. It is depth first and in name
-/// order below each, and follows links, so what it walks is a graph: a real
-/// path is taken once, under the name it is first reached by, and any
-/// arrangement of links ends.
+/// One walk takes the places in the order given, on the disk or in a store.
+/// It is depth first and in name order below each, and follows links, so what
+/// it walks is a graph: a real path is taken once, under the name it is first
+/// reached by, and any arrangement of links ends.
 ///
 /// # Errors
 ///
@@ -712,7 +931,7 @@ fn in_name_order(entries: impl Iterator<Item = io::Result<PathBuf>>) -> io::Resu
     clippy::arithmetic_side_effects,
     reason = "counters over a directory listing."
 )]
-fn inspect<O, E>(paths: Vec<PathBuf>, out: &mut O, err: &mut E) -> io::Result<Tally>
+fn inspect<O, E>(places: Vec<Place>, out: &mut O, err: &mut E) -> io::Result<Tally>
 where
     O: Write,
     E: Write,
@@ -720,26 +939,28 @@ where
     let mut tally = Tally::default();
     let mut taken = HashSet::new();
     // The last one is the next one walked.
-    let mut walk: Vec<_> = paths.into_iter().rev().collect();
-    while let Some(entry) = walk.pop() {
-        let resolved = fs::canonicalize(&entry);
-        if let Ok(real) = &resolved {
-            if !taken.insert(real.clone()) {
+    let mut walk: Vec<_> = places.into_iter().rev().collect();
+    while let Some(place) = walk.pop() {
+        let identity = place.identity();
+        if let Ok(own) = &identity {
+            if !taken.insert(own.clone()) {
                 continue;
             }
-            if real.is_dir() {
-                match children(&entry) {
-                    Ok(children) => walk.extend(children.into_iter().rev()),
-                    Err(cause) => {
-                        writeln!(err, "{}: unreadable directory: {cause}", entry.display())?;
-                        tally.failures += 1;
-                    }
+            match place.children() {
+                Some(Ok(children)) => {
+                    walk.extend(children.into_iter().rev());
+                    continue;
                 }
-                continue;
+                Some(Err(cause)) => {
+                    writeln!(err, "{place}: {}", in_one_line(cause))?;
+                    tally.failures += 1;
+                    continue;
+                }
+                None => {}
             }
         }
         tally.checked += 1;
-        match resolved.map_err(Into::into).and_then(|real| vet(&real)) {
+        match identity.map_err(Into::into).and_then(|_| vet(&place)) {
             Ok(master) => {
                 let (width, height) = master.dimensions();
                 let structure = master.describe().tiles.first().map_or_else(
@@ -751,17 +972,13 @@ where
                         )
                     },
                 );
-                writeln!(
-                    out,
-                    "{}: OK — {width}×{height}, {structure}",
-                    entry.display()
-                )?;
+                writeln!(out, "{place}: OK — {width}×{height}, {structure}")?;
                 for advisory in master.advisories() {
                     writeln!(out, "  advice: {advisory}")?;
                 }
             }
             Err(cause) => {
-                writeln!(out, "{}: REJECTED — {cause}", entry.display())?;
+                writeln!(out, "{place}: REJECTED — {}", in_one_line(cause))?;
                 tally.failures += 1;
             }
         }
@@ -792,6 +1009,15 @@ mod tests {
 
     /// A master `check` accepts, as a path in the repository.
     const MASTER: &str = "tests/fixtures/rgb_pyramid.tif";
+
+    /// Open the master at `path`, as `check` does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Place::open`].
+    fn open(path: &Path) -> Result<Box<dyn Master>, Box<dyn Error>> {
+        Place::Disk(path.to_path_buf()).open()
+    }
 
     /// The arguments of a literal command line.
     fn owned(args: &[&str]) -> Vec<String> {
@@ -982,10 +1208,90 @@ mod tests {
         for paths in [&["images"][..], &["b", "a", "b"], &["./--name", "-"]] {
             assert_eq!(
                 parse(&[&["check"], paths].concat()),
-                Ok(Command::Check(paths.iter().map(PathBuf::from).collect())),
+                Ok(Command::Check(Targets {
+                    locations: owned(paths),
+                    endpoint: None,
+                })),
                 "{paths:?}"
             );
         }
+    }
+
+    #[test]
+    fn check_takes_an_endpoint_for_an_s3_address() {
+        const URL: &str = "http://127.0.0.1:9000";
+        let root = "s3://bucket/prefix";
+        let with = |endpoint: &str| {
+            Ok(Command::Check(Targets {
+                locations: owned(&["images", root]),
+                endpoint: Some(endpoint.to_owned()),
+            }))
+        };
+        let variable = [("IIIF_SERVER_ENDPOINT", "http://127.0.0.1:1")];
+        assert_eq!(
+            parse(&["check", "images", root, "--endpoint", URL]),
+            with(URL)
+        );
+        assert_eq!(
+            parse_with(&["check", "images", root], &variable),
+            with("http://127.0.0.1:1")
+        );
+        assert_eq!(
+            parse_with(&["check", "images", root, "--endpoint", URL], &variable),
+            with(URL)
+        );
+    }
+
+    #[test]
+    fn check_refuses_an_endpoint_beside_no_s3_address() {
+        let locations = ["check", "images", "gs://bucket"];
+        assert_eq!(
+            parse(&[&locations[..], &["--endpoint", "http://127.0.0.1:9000"]].concat()),
+            Err("--endpoint is for an S3 root, not images gs://bucket".to_owned())
+        );
+        assert_eq!(
+            parse_with(
+                &locations,
+                &[("IIIF_SERVER_ENDPOINT", "http://127.0.0.1:9000")]
+            ),
+            Err("IIIF_SERVER_ENDPOINT is for an S3 root, not images gs://bucket".to_owned())
+        );
+    }
+
+    #[test]
+    fn check_refuses_an_address_of_no_store_it_reads() {
+        assert_eq!(
+            ran(&["check", "ftp://host/masters"]),
+            (
+                ControlFlow::Break(ExitCode::FAILURE),
+                String::new(),
+                format!(
+                    "{}\n",
+                    store_kind("ftp://host/masters").expect_err("no such store")
+                )
+            )
+        );
+    }
+
+    #[test]
+    fn a_cause_of_several_lines_is_said_in_one() {
+        assert_eq!(
+            in_one_line("403 Forbidden: <?xml version=\"1.0\"?>\n<Error>\n</Error>"),
+            "403 Forbidden: <?xml version=\"1.0\"?> <Error> </Error>"
+        );
+    }
+
+    #[test]
+    fn a_local_path_starts_no_runtime() {
+        let mut started = None;
+        let targets = |location: &str| Targets {
+            locations: owned(&[location]),
+            endpoint: None,
+        };
+        places(&targets("images"), &mut started).expect("a path is a place");
+        assert!(started.is_none(), "a runtime for a directory");
+        places(&targets("s3://bucket"), &mut started).expect("an address is a place");
+        assert!(started.is_some(), "no runtime for a store");
     }
 
     #[test]
@@ -1094,6 +1400,9 @@ mod tests {
             &["check"],
             &["check", "--help"],
             &["check", "a", "--x"],
+            &["check", "s3://a", "--endpoint"],
+            &["check", "--endpoint", "http://127.0.0.1:1"],
+            &["check", "s3://a", "--workers", "1"],
         ] {
             assert_eq!(
                 ran(args),

@@ -62,8 +62,8 @@ docker run --rm -p 6363:6363 -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
 [Object stores](#object-stores) has the address and the credentials of each
 kind.
 
-Before deploying, audit a collection with the offline inspector — no server,
-no config:
+Before deploying, audit a collection with the inspector — no server, no
+config:
 
 ```bash
 docker run --rm -v ./masters:/imageroot:ro \
@@ -85,14 +85,43 @@ gh attestation verify oci://ghcr.io/monumental-archive/iiif-server:v0.2.0 \
     --deny-self-hosted-runners
 ```
 
-### There is no binary download
+### A binary
 
-From v0.2.0 the image is the only published artifact. Standalone
-binaries, their checksums and the installer script are not published: an
-artifact class is a standing promise of evidence, and a second one whose
-artifacts nobody pulls is evidence owed for nothing. Run the container,
-or build from source with the pinned toolchain (`mise install && cargo
-build --release --locked --bin iiif-server`).
+Each release after 0.3.4 has the server as a single binary for every platform
+the tests run on, and for macOS on x64:
+
+| Platform | Target |
+| --- | --- |
+| Linux, x64 | `x86_64-unknown-linux-musl` |
+| Linux, arm64 | `aarch64-unknown-linux-musl` |
+| macOS, arm64 | `aarch64-apple-darwin` |
+| macOS, x64 | `x86_64-apple-darwin` |
+
+Download the archive of a platform, check that the organisation's signer
+attested it for that tag and that it is the release's own asset, and unpack it:
+
+```bash
+version=<version>
+target=x86_64-unknown-linux-musl
+archive="iiif-server-${version}-${target}.tar.gz"
+gh release download "v${version}" --repo monumental-archive/iiif-server \
+    --pattern "${archive}"
+gh attestation verify "${archive}" \
+    --owner monumental-archive \
+    --signer-workflow monumental-archive/signer/.github/workflows/sign.yml \
+    --source-ref "refs/tags/v${version}" \
+    --deny-self-hosted-runners
+gh release verify-asset "v${version}" "${archive}" \
+    --repo monumental-archive/iiif-server
+tar -xzf "${archive}"
+```
+
+The organisation's runbook has more ways to check a release, offline and by
+checksum among them: [Verifying, as a consumer
+would](https://github.com/monumental-archive/.github/blob/main/docs/runbook.md#verifying-as-a-consumer-would).
+
+There is no installer script. To build from source instead, use the pinned
+toolchain: `mise install && cargo build --release --locked --bin iiif-server`.
 
 The invocations are the same either way:
 
@@ -131,17 +160,31 @@ names the flag or the variable it came from.
 Endpoints: `/iiif/3/…` (Image API 3.0), `/iiif/2/…` (Image API 2.1),
 `/healthz`, `/metrics` (Prometheus text).
 
-Before pointing the server at a collection, run the offline inspector —
-it prints per-master serving advice with copy-paste fixes:
+Before pointing the server at a collection, run the inspector — it prints
+per-master serving advice with copy-paste fixes. It takes what `serve` takes as
+a root, a path or the address of an object store:
 
 ```bash
 iiif-server check ./images
 ```
 
-It is `iiif-server check <file-or-directory>...`: every path given is checked,
-a file reached twice once, and the last line counts them all. The status is 0
-only where nothing was rejected. An argument that starts with `--` is not a
-path: a file of such a name is written `./--name`.
+```bash
+iiif-server check s3://bucket/prefix --endpoint https://objects.example.com
+```
+
+It is `iiif-server check <root>... [--endpoint URL]`: every root given is
+checked, a file reached twice once, and the last line counts them all. The
+status is 0 only where nothing was rejected. A local path opens no connection.
+In a store it lists and reads, and changes nothing: each object under the
+address is a line that names it by the address and its key, and an address that
+is one object's is that object. The credentials, and `IIIF_SERVER_ENDPOINT`, are
+`serve`'s ([Object stores](#object-stores)). A store that does not answer, or
+refuses the listing, is one line on the error stream and counts as rejected. So
+is a folder that holds a key whose path has an empty, `.` or `..` segment, such
+as `a//b`: the client then lists none of the folder, and nothing in it or below
+it is inspected. Its other masters are served, and each is checked by its own
+address. An argument that starts with `--` is not a path: a file of such a name
+is written `./--name`.
 
 ## Several roots
 
@@ -375,5 +418,5 @@ NoNewPrivileges=yes
 ```
 
 The binary is static (musl) and needs no shared libraries, no config
-file, and no writable filesystem — copy it out of the container image, or
-build it from source.
+file, and no writable filesystem. [Download it](#a-binary) for the host's
+architecture. For an object store it reads the host's own trusted certificates.
