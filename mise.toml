@@ -89,7 +89,7 @@ description = "The workspace doc tests, all features, against the reviewed lockf
 file = "mise-tasks/test/doc"
 
 [tasks.bench]
-description = "Time eight image requests on committed masters, open to encoded response"
+description = "Time the requests of speed.toml on committed masters, open to encoded response"
 # Not test, lint:* or audit:*, so neither the gate nor the cron collects
 # it: its figures are those of the machine it runs on.
 file = "mise-tasks/bench"
@@ -129,14 +129,17 @@ description = "The official IIIF validators (v3 + v2.1, every level) against the
 # IMAGE=iiif-server:local mise run audit:iiif-validate.
 file = "mise-tasks/audit/iiif-validate"
 
-[tasks."audit:speed"]
-description = "Eight image requests, no more than twice as slow as in the last release — builds two servers and times them, never the gate"
-# audit:*, not lint:*: timing is not deterministic, and the last release's
-# tag comes over the network. The Monday own-audits run collects it.
-#
-# Both servers are built and timed in the same run, so the ratio does not
-# depend on the machine. The release is the one of this workspace's own
-# version, so there is no pin to bump, and the Rust it is built with is
-# the one its own mise.toml names first: a slower compiler shows as well.
-# The cases are the benchmark's, in crates/harness/src/speed.rs.
-file = "mise-tasks/audit/speed"
+[tasks."audit:formats"]
+description = "One picture in every output format, none more than 4 times as slow as JPEG — builds a server and times it, never the gate"
+# audit:*, not lint:*: timing is not deterministic. The Monday own-audits
+# run collects it. The nightly speed check compares each request with the
+# last release, so it never finds a format that was slow from the start;
+# this one compares the formats with each other, in one run of one server.
+file = "mise-tasks/audit/formats"
+
+[tasks."audit:load"]
+description = "More clients than the server admits: every answer is a 200, or a 503 with Retry-After — builds a server and loads it, never the gate"
+# audit:*, not lint:*: it takes every processor for most of a minute. The
+# Monday own-audits run collects it. The figures it prints are those of the
+# machine it runs on, and are held to nothing.
+file = "mise-tasks/audit/load"

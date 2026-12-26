@@ -424,11 +424,19 @@ the image's.
   reproducible builds · SBOM per release · releases signed by the organisation's
   signer · `FROM scratch` image containing one static binary, its licence and a
   certificate bundle.
-- **Benchmark honesty, with numbers:** our own figures are produced by
-  `mise run bench`: eight requests on committed TIFF, JP2 and PNG masters, timed
-  from opening the master to the encoded response. It compares them with
-  nothing and holds them to no limit; the weekly `mise run audit:speed` is red
-  on a request more than twice as slow as in the last release. The M2
+- **Benchmark honesty, with numbers:** what is timed is listed once, in
+  `speed.toml`: requests on a committed master of every kind the server opens,
+  and every output format as a tile, as a whole photograph and at the largest
+  size the default limits allow. A kind or a format without a case fails a test.
+  `mise run bench` times them from opening the master to the encoded response,
+  compares them with nothing and holds them to no limit. Three scheduled checks
+  time a server over HTTP. `mise run audit:speed` compares every case with the
+  last release, both built and timed on one machine, and is red past 1.25 times
+  as long. `mise run audit:formats` compares the output formats with each other,
+  for what was slow when it first shipped: one picture at one size, red on a
+  format that takes more than 4 times what JPEG takes. `mise run audit:load`
+  asks for more than the server admits, and is red on any answer but a 200, or a
+  503 with `Retry-After`; the figures it prints are held to nothing. The M2
   comparison with libvips, the gate it was held to and its result are a dated
   record, [bench/libvips-gate.md](bench/libvips-gate.md). The M0 allocator
   bench came first so that the comparison measured our pipeline, not musl's
