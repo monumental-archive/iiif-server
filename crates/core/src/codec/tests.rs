@@ -2019,3 +2019,37 @@ fn a_file_of_no_supported_kind_is_read_no_further_than_its_header() {
     );
     assert_eq!(reads, [12]);
 }
+
+/// A master that says it is longer than any memory.
+struct Overstated(Cursor<&'static [u8]>);
+
+impl Read for Overstated {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Seek for Overstated {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        if pos == SeekFrom::End(0) {
+            return Ok(1 << 62_u32);
+        }
+        self.0.seek(pos)
+    }
+}
+
+#[test]
+fn a_length_there_is_no_memory_for_is_an_error() {
+    let png = include_bytes!("../../../../tests/fixtures/rgb_plain.png");
+    let refused = open_master(Overstated(Cursor::new(png)))
+        .map(|_| ())
+        .map_err(|err| err.to_string());
+    assert_eq!(
+        refused,
+        Err(
+            "corrupt master: cannot read master: memory allocation failed because the memory \
+            allocator returned an error"
+                .to_owned()
+        )
+    );
+}

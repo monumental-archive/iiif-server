@@ -343,6 +343,10 @@ async fn with_no_cache_each_request_fetches_what_it_reads() {
     assert_eq!(tile, Ok(StatusCode::OK));
     // The decoder reads a few bytes at a time, and no such read is a request.
     assert!((1..=10).contains(&first.1), "{first:?}");
+    assert!(
+        first.2 < 1_272_754,
+        "{first:?}, more than all of the master"
+    );
     let again = tile_status(server.address(), PYRAMID).await;
     assert_eq!((again, endpoint.served()), (Ok(StatusCode::OK), first));
 }

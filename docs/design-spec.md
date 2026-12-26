@@ -247,15 +247,14 @@ audit.
   only if reality demands.
 - **Bounded blocking-worker pool** for every request that opens a master, an
   image or an info.json, with explicit queue depth; overflow → 503 +
-  `Retry-After`. Pool size and queue depth are the two
-  tuning knobs of the DoS posture, alongside always-published
-  `maxWidth`/`maxHeight`/`maxArea` and the decompression-bomb guards: a pixel
-  ceiling on plain JPEG and PNG, which decode whole, and the TIFF and JP2
-  decoders' own allocation limits. `j2k` may use its internal threads while a
-  worker is free and runs serially when the pool is full. An info.json request
-  takes a worker as an image does, since opening a JP2, a JPEG or a PNG reads
-  the whole file, though it decodes no pixel. One that `If-None-Match` answers
-  with a 304 opens no master and takes none.
+  `Retry-After`. Pool size and queue depth are the two tuning knobs of the DoS
+  posture, alongside always-published `maxWidth`/`maxHeight`/`maxArea` and the
+  decompression-bomb guards: a pixel ceiling on plain JPEG and PNG, which decode
+  whole, and the TIFF and JP2 decoders' own allocation limits. `j2k` may use its
+  internal threads while a worker is free and runs serially when the pool is
+  full. An info.json request takes a worker as an image does, since opening a
+  JP2, a JPEG or a PNG reads the whole file, though it decodes no pixel. One
+  that `If-None-Match` answers with a 304 opens no master and takes none.
 - **Threat model, explicit:** source masters are operator-curated (semi-trusted;
   a malicious master is an availability problem, not RCE, because every decoder
   is memory-safe Rust) · request URLs are hostile (fuzzed grammar + identifier

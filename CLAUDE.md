@@ -165,10 +165,9 @@ Three product crates:
   what it needs of a master, whatever holds it.
 - **`crates/sources` (iiif-sources)** — storage backends: local
   filesystem, and S3-compatible object stores, Google Cloud Storage and
-  Azure Blob Storage (a master is read by range, through one bounded block
-  cache). The tests of the last two start their emulators, and need the mise
-  tools
-  (`github:fsouza/fake-gcs-server`, `npm:azurite`).
+  Azure Blob Storage (a master is read by range, through one bounded
+  block cache). The tests of the last two start their emulators, and
+  need the mise tools (`github:fsouza/fake-gcs-server`, `npm:azurite`).
 - **`crates/server` (iiif-server)** — the HTTP layer on hyper 1.x
   directly: routing/headers/conneg
   ([app.rs](crates/server/src/app.rs)), bounded decode pool with 503 +

@@ -189,7 +189,9 @@ where
 ///
 /// # Errors
 ///
-/// [`CodecError::Corrupt`] where the reader fails, or ends before that length.
+/// [`CodecError::Corrupt`] where the reader fails or ends before that length,
+/// or there is no memory for it: the length is what the file or the store
+/// says, and a wrong one is no reason to end the process.
 fn read_whole<R>(mut reader: R) -> Result<Vec<u8>, CodecError>
 where
     R: Read + Seek,
@@ -197,7 +199,10 @@ where
     let mut read = || {
         let length = reader.seek(SeekFrom::End(0))?;
         reader.seek(SeekFrom::Start(0))?;
-        let mut bytes = vec![0; usize::try_from(length).map_err(io::Error::other)?];
+        let size = usize::try_from(length).map_err(io::Error::other)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(size).map_err(io::Error::other)?;
+        bytes.resize(size, 0);
         reader.read_exact(&mut bytes)?;
         Ok(bytes)
     };
