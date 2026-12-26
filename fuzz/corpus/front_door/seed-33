@@ -1,0 +1,2 @@
+GET /iiif/3/rgb_pyramid.tif/info.json
+accept: text/html;a="\", application/json, "

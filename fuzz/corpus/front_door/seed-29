@@ -1,0 +1,2 @@
+GET /iiif/3/rgb_pyramid.tif/info.json
+accept: application/ld+json;q=0.5, application/json;q=0.8

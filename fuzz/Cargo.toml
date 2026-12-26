@@ -15,7 +15,11 @@ workspace = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+hyper.workspace = true
 iiif-core.workspace = true
+iiif-server.workspace = true
+iiif-sources.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
 
 [[bin]]
 name = "url_grammar"
@@ -41,6 +45,13 @@ bench = false
 [[bin]]
 name = "master_open"
 path = "fuzz_targets/master_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "front_door"
+path = "fuzz_targets/front_door.rs"
 test = false
 doc = false
 bench = false

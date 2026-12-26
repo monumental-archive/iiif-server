@@ -1,26 +1,39 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Every decoder boundary: hostile bytes may be rejected, never panic.
-//! Successful opens additionally serve one bounded crop through the full
-//! pipeline (decode → resize → encode).
+//! Every decoder boundary: hostile bytes may be rejected, never panic. A
+//! master that opens is served through the full pipeline (decode → resize →
+//! mirror → rotate → quality → encode).
+//!
+//! The input is a master, and its last eight bytes are also the request made
+//! of it. A TIFF, a JPEG, a PNG and a bare codestream are read the same with
+//! eight bytes after them; a JP2 file holds them in a `free` box at its end.
 #![no_main]
 
 use core::num::NonZero;
 use std::io;
 
-use iiif_core::codec::open_master;
-use iiif_core::eval::evaluate;
-use iiif_core::grammar::ImageRequest;
-use iiif_core::info::Limits;
-use iiif_core::pipeline::execute;
+use iiif_core::{
+    codec::open_master,
+    eval::evaluate,
+    grammar::{Format, ImageRequest, Quality, Region, Rotation, Size, SizeKind},
+    info::Limits,
+    pipeline::execute,
+};
 use libfuzzer_sys::fuzz_target;
 
-/// Pixel budget for one fuzzed master; the decompression-bomb guard
-/// mirrors the server's limits.
+/// The most pixels a master may have. The harness's own limit, so that one
+/// input stays quick.
 const MAX_PIXELS: u64 = 16_000_000;
 
+/// The longest side of an output. The harness's own limit, so that every
+/// output stays small.
+const MAX_SIDE: NonZero<u32> = NonZero::<u32>::MIN.saturating_add(255);
+
 fuzz_target!(|data: &[u8]| {
+    let Some(&[x, y, across, down, wide, high, resizing, output]) = data.last_chunk() else {
+        return;
+    };
     let Ok(mut master) = open_master(io::Cursor::new(data.to_vec())) else {
         return;
     };
@@ -30,11 +43,58 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     drop(master.describe());
-    // The request asks for 64 pixels at most; the limits need only let it.
-    let limits = Limits::new(width, height, area);
-    let Ok(request) = ImageRequest::parse("full/!64,64/90/gray.png") else {
-        return;
+
+    // A corner is 0 to 255 parts of a side in 256, and a length 1 to 256.
+    let parts = |byte: u8| u32::from(byte).saturating_add(1);
+    let pixels = |side: NonZero<u32>, share: u32| side.get().saturating_mul(share) / 256;
+    let percent = |share: u32| f64::from(share) * 100.0_f64 / 256.0_f64;
+    let region = match output & 3 {
+        0 => Region::Full,
+        1 => Region::Square,
+        2 => Region::Pixels {
+            x: pixels(width, x.into()),
+            y: pixels(height, y.into()),
+            width: pixels(width, parts(across)).max(1),
+            height: pixels(height, parts(down)).max(1),
+        },
+        _ => Region::Percent {
+            x: percent(x.into()),
+            y: percent(y.into()),
+            width: percent(parts(across)),
+            height: percent(parts(down)),
+        },
     };
+    let kind = match resizing & 7 {
+        0 => SizeKind::Width(parts(wide)),
+        1 => SizeKind::Height(parts(high)),
+        2 => SizeKind::Percent(parts(wide).into()),
+        3 => SizeKind::WidthHeight(parts(wide), parts(high)),
+        4 => SizeKind::Confined(parts(wide), parts(high)),
+        _ => SizeKind::Max,
+    };
+    // The grammar takes a percentage over 100 with the `^` flag alone.
+    let enlarges = matches!(kind, SizeKind::Percent(share) if share > 100.0_f64);
+    let size = Size::new(resizing & 8 != 0 || enlarges, kind);
+    let sixteenths = f64::from(resizing >> 4);
+    let rotation = Rotation::new(output & 4 != 0, sixteenths * 22.5_f64);
+    let quality = match output >> 3 & 3 {
+        0 => Quality::Default,
+        1 => Quality::Color,
+        2 => Quality::Gray,
+        _ => Quality::Bitonal,
+    };
+    let format = match output >> 5 {
+        0 => Format::Jpg,
+        1 => Format::Tif,
+        2 => Format::Png,
+        3 => Format::Gif,
+        4 => Format::Jp2,
+        5 => Format::Pdf,
+        _ => Format::Webp,
+    };
+
+    let limits = Limits::new(MAX_SIDE, MAX_SIDE, NonZero::<u64>::MAX);
+    let request = ImageRequest::new(region, size, rotation, quality, format);
     if let Ok(plan) = evaluate(&request, width, height, limits) {
         drop(execute(master.as_mut(), &plan));
     }
