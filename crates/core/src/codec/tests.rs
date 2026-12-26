@@ -81,6 +81,12 @@ pub(super) fn remedy_of(refusal: CodecError) -> Remedy {
     .expect("the refusal names a remedy")
 }
 
+/// The one piece of advice a master carries.
+pub(super) fn advice_of(master: &dyn Master) -> Advice {
+    let [advice] = <[Advice; 1]>::try_from(master.advisories()).expect("one piece of advice");
+    advice
+}
+
 /// Every pixel of a master, at its full size.
 pub(super) fn whole(master: &mut dyn Master) -> Raster {
     let (width, height) = master.dimensions();
@@ -1559,6 +1565,45 @@ fn a_conversion_compresses_and_keeps_the_pixels() {
             CompressionMethod::Deflate.to_u16()
         );
     }
+}
+
+#[test]
+fn a_large_tiled_tiff_with_one_level_is_advised() {
+    let what = "large TIFF with one level: zoomed-out requests decode every tile they cover";
+    // No two rows or columns next to each other are alike.
+    let sample = |x: u16, y: u16| x.to_le_bytes()[0] ^ y.to_le_bytes()[0];
+    let opened = |image: TiledImage| {
+        let file = file_of(&[image]);
+        let master = open_master(Cursor::new(file.clone())).expect("the master is served");
+        (file, master)
+    };
+    let (file, mut large) = opened(TiledImage::gray((2001, 2000), sample));
+    let advice = advice_of(large.as_ref());
+    assert_eq!(advice.what, what);
+    let mut copy = remedied(&file, &advice.remedy);
+    let levels = copy.describe().sizes.len();
+    assert!(levels > 1, "the copy has {levels} level");
+    assert!(
+        whole(copy.as_mut()) == whole(large.as_mut()),
+        "a pixel of the copy is another"
+    );
+
+    // Four million pixels exactly are not large.
+    let (_, small) = opened(TiledImage::gray((2000, 2000), sample));
+    assert_eq!(small.advisories(), []);
+
+    // libvips reads no planes in tiles, so the operator joins them first.
+    let plane = TiledImage::gray((2001, 2000), sample);
+    let (_, planar) = opened(TiledImage {
+        color: PhotometricInterpretation::RGB,
+        samples: 3,
+        planes: PlanarConfiguration::Planar,
+        tiles: [plane.tiles.as_slice(); 3].concat(),
+        ..plane
+    });
+    let in_words = advice_of(planar.as_ref());
+    assert_eq!(in_words.what, what);
+    assert_eq!(in_words.remedy.first, Some(STORED_PLAINLY));
 }
 
 #[test]

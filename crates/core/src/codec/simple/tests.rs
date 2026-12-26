@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::{
-    codec::tests::{copied, remedied, remedy_of, whole},
+    codec::tests::{advice_of, copied, remedied, remedy_of, whole},
     encode::encode,
     grammar::Format,
     image::Picture,
@@ -28,7 +28,7 @@ fn a_large_master_is_advised_to_become_a_pyramid() {
     for (format, open, input) in kinds {
         let bytes = encode(&picture, format).expect("the raster encodes");
         let mut master = open(bytes.clone()).expect("the master opens");
-        let [advice] = <[Advice; 1]>::try_from(master.advisories()).expect("one piece of advice");
+        let advice = advice_of(&master);
         assert_eq!(
             advice.to_string(),
             format!(

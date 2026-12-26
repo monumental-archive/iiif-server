@@ -61,6 +61,7 @@ rust = [
 # fail where its tool is missing; nothing shipped links or runs these.
 "conda:libvips" = "8.19.0"
 "conda:openjpeg" = "2.5.4"
+"conda:openjph" = "0.30.1"
 
 # Tasks are files (.github#2189): each task's shell is an executable in
 # mise-tasks/, mise's own task directory, named for the task, starting

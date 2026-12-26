@@ -505,6 +505,9 @@ fn nearest_multiple(
         .and_then(NonZeroU32::new)
 }
 
+/// The most pixels of an image that is served well from its full size alone.
+const SMALL: u64 = 4_000_000;
+
 /// A master's resolution levels, stated once, when it is opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Ladder {
@@ -553,6 +556,12 @@ impl Ladder {
             base,
             reduced,
         }
+    }
+
+    /// Whether the image is large and has no reduced level, so that a small
+    /// picture of it is drawn from every pixel there is.
+    fn is_large_with_one_level(&self) -> bool {
+        self.reduced.is_empty() && pixel_count(self.base.width, self.base.height) > SMALL
     }
 
     /// The level numbered `index`, the full-resolution one being 0.
@@ -800,6 +809,8 @@ pub struct TiffPyramid<R: Read + Seek> {
     ladder: Ladder,
     /// How each level is stored, in the ladder's order.
     tilings: Vec<Tiling>,
+    /// What makes a pyramid of the first image.
+    remedy: Remedy,
     /// IFD index the decoder currently points at, to avoid useless seeks.
     current_ifd: usize,
 }
@@ -861,6 +872,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
             decoder,
             ladder,
             tilings,
+            remedy,
             current_ifd,
         })
     }
@@ -1545,13 +1557,16 @@ fn interleaved([reds, greens, blues]: [Vec<u8>; 3]) -> Vec<u8> {
 }
 
 impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
-    /// A pyramidal TIFF carries no advisory: the pyramid is what makes
-    /// region decoding cheap, so there is nothing to warn an operator
-    /// about.
     #[inline]
     fn advisories(&self) -> Vec<Advice> {
-        // mutants:equivalent replace <impl Master for TiffPyramid<R>>::advisories -> Vec<Advice> with vec![]: another spelling of the same empty list
-        Vec::new()
+        if !self.ladder.is_large_with_one_level() {
+            return Vec::new();
+        }
+        vec![Advice {
+            what: "large TIFF with one level: zoomed-out requests decode every tile they cover"
+                .to_owned(),
+            remedy: self.remedy.clone(),
+        }]
     }
 
     /// No-op: the TIFF decoder has no internal thread pool to gate.

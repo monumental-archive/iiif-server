@@ -21,7 +21,7 @@ use zune_jpeg::{
 
 use crate::{
     eval::CropRect,
-    image::{AlphaRaster, CopyRect, Layout, Raster, pixel_count},
+    image::{AlphaRaster, CopyRect, Layout, Raster},
     info::ImageDescription,
 };
 
@@ -35,10 +35,8 @@ use crate::{
           the interface."
 )]
 pub struct SimpleMaster {
-    /// Width in pixels, by the header.
-    width: u32,
-    /// Height in pixels, by the header.
-    height: u32,
+    /// The one level these formats have, its size by the header.
+    ladder: Ladder,
     /// The file.
     encoded: Encoded,
     /// The whole image, from the first crop on: these formats carry no
@@ -149,8 +147,7 @@ impl SimpleMaster {
     fn opened(width: u32, height: u32, encoded: Encoded) -> Result<Self, CodecError> {
         guard_resident_pixels(width, height, encoded.input())?;
         Ok(Self {
-            width,
-            height,
+            ladder: Ladder::new(width, height),
             encoded,
             raster: None,
         })
@@ -306,38 +303,34 @@ impl Master for SimpleMaster {
 
     #[inline]
     fn dimensions(&self) -> (u32, u32) {
-        (self.width, self.height)
+        (self.ladder.base.width, self.ladder.base.height)
     }
 
     #[inline]
     fn describe(&self) -> ImageDescription {
         // No pyramid, no tiles: sizes lists the one complete size. Honest
         // structure — viewers fall back to whole-image requests.
-        Ladder::new(self.width, self.height).describe(None)
+        self.ladder.describe(None)
     }
 
     #[inline]
     fn advisories(&self) -> Vec<Advice> {
-        if pixel_count(self.width, self.height) <= 4_000_000 {
+        if !self.ladder.is_large_with_one_level() {
             return Vec::new();
         }
-        let input = self.encoded.input();
+        let (width, height) = self.dimensions();
         vec![Advice {
-            what: format!(
-                "untiled {}×{} master decodes whole on every request",
-                self.width, self.height
-            ),
-            remedy: Remedy::commands(Commands::direct(input)),
+            what: format!("untiled {width}×{height} master decodes whole on every request"),
+            remedy: Remedy::commands(Commands::direct(self.encoded.input())),
         }]
     }
 
     #[inline]
     fn decode_crop(&mut self, crop: CropRect, _output: (u32, u32)) -> Result<Raster, CodecError> {
+        let (width, height) = self.dimensions();
         let raster = match &self.raster {
             Some(raster) => raster,
-            None => self
-                .raster
-                .insert(self.encoded.decode(self.width, self.height)?),
+            None => self.raster.insert(self.encoded.decode(width, height)?),
         };
         let mut out = raster.zeroed_like(crop.width, crop.height)?;
         out.blit(

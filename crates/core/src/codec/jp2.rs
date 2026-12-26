@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     eval::CropRect,
-    image::{Layout, Raster, pixel_count},
+    image::{Layout, Raster},
     info::ImageDescription,
 };
 
@@ -316,8 +316,7 @@ impl Master for Jp2Master {
 
     #[inline]
     fn advisories(&self) -> Vec<Advice> {
-        let (width, height) = self.dimensions();
-        if !self.ladder.reduced.is_empty() || pixel_count(width, height) <= 4_000_000 {
+        if !self.ladder.is_large_with_one_level() {
             return Vec::new();
         }
         // More resolution levels would be no use to the first two.

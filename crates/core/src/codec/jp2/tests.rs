@@ -8,7 +8,7 @@ use core::iter;
 
 use super::*;
 use crate::{
-    codec::tests::{remedied, remedy_of, whole},
+    codec::tests::{advice_of, remedied, remedy_of, whole},
     encode::encode,
     grammar::Format,
     image::Picture,
@@ -432,12 +432,6 @@ fn only_a_large_master_without_a_pyramid_is_advised_to_grow_one() {
             "{width}×2000, {resolution_levels} levels"
         );
     }
-}
-
-/// The one piece of advice a master carries.
-fn advice_of(master: &Jp2Master) -> Advice {
-    let [advice] = <[Advice; 1]>::try_from(master.advisories()).expect("one piece of advice");
-    advice
 }
 
 #[test]

@@ -5006,6 +5006,132 @@ conda_deps = [
     "liblzma-5.8.5-h6590445_0@ad2b2c719e3bc119b59a76c9f466fc27",
 ]
 
+[[tools."conda:openjph"]]
+version = "0.30.1"
+backend = "conda:openjph"
+
+[tools."conda:openjph".options]
+channel = "conda-forge"
+
+[tools."conda:openjph"."platforms.linux-arm64"]
+checksum = "sha256:12f6ac15e3bd4de872a28f096817c6c66bd9a058e7d684ee1e57aff118004d42"
+url = "https://conda.anaconda.org/conda-forge/linux-aarch64/openjph-0.30.1-h55827e0_0.conda"
+conda_deps = [
+    "libstdcxx-16.2.0-hef695bb_8@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libgcc-16.2.0-h205dda4_8@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libtiff-4.7.2-he0136db_4@c0a10c7ebd82c33a94bf80669094e8e6",
+    "zstd-1.6.0-hb4c5c4e_0@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libdeflate-1.27-h479e24b_0@c0a10c7ebd82c33a94bf80669094e8e6",
+    "lerc-4.3.0-h0e9b339_0@c0a10c7ebd82c33a94bf80669094e8e6",
+    "_openmp_mutex-4.5-20_gnu@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libgomp-16.2.0-h8acb6b2_8@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libjpeg-turbo-3.2.2-h29ee22c_1@c0a10c7ebd82c33a94bf80669094e8e6",
+    "liblzma-5.8.5-h5bc82ec_0@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libwebp-base-1.6.0-ha2e29f5_1@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libzlib-1.3.2-hef77f89_4@c0a10c7ebd82c33a94bf80669094e8e6",
+]
+
+[tools."conda:openjph"."platforms.linux-arm64-musl"]
+checksum = "sha256:12f6ac15e3bd4de872a28f096817c6c66bd9a058e7d684ee1e57aff118004d42"
+url = "https://conda.anaconda.org/conda-forge/linux-aarch64/openjph-0.30.1-h55827e0_0.conda"
+conda_deps = [
+    "libstdcxx-16.2.0-hef695bb_8@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libgcc-16.2.0-h205dda4_8@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libtiff-4.7.2-he0136db_4@c0a10c7ebd82c33a94bf80669094e8e6",
+    "zstd-1.6.0-hb4c5c4e_0@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libdeflate-1.27-h479e24b_0@c0a10c7ebd82c33a94bf80669094e8e6",
+    "lerc-4.3.0-h0e9b339_0@c0a10c7ebd82c33a94bf80669094e8e6",
+    "_openmp_mutex-4.5-20_gnu@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libgomp-16.2.0-h8acb6b2_8@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libjpeg-turbo-3.2.2-h29ee22c_1@c0a10c7ebd82c33a94bf80669094e8e6",
+    "liblzma-5.8.5-h5bc82ec_0@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libwebp-base-1.6.0-ha2e29f5_1@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libzlib-1.3.2-hef77f89_4@c0a10c7ebd82c33a94bf80669094e8e6",
+]
+
+[tools."conda:openjph"."platforms.linux-x64"]
+checksum = "sha256:e405a62cc16604c4274d1d64387fa62ba5466cc65fa087ae45451d0150f4b698"
+url = "https://conda.anaconda.org/conda-forge/linux-64/openjph-0.30.1-h8d634f6_0.conda"
+conda_deps = [
+    "libstdcxx-16.2.0-h934c35e_8@5ccb58a007fe5626d5765256a0c18b6f",
+    "libgcc-16.2.0-ha9f2e26_8@5ccb58a007fe5626d5765256a0c18b6f",
+    "libtiff-4.7.2-h57b6509_4@5ccb58a007fe5626d5765256a0c18b6f",
+    "zstd-1.6.0-h5c3369b_0@5ccb58a007fe5626d5765256a0c18b6f",
+    "libdeflate-1.27-h3e2fecd_0@5ccb58a007fe5626d5765256a0c18b6f",
+    "lerc-4.3.0-he78707d_0@5ccb58a007fe5626d5765256a0c18b6f",
+    "_openmp_mutex-4.5-20_gnu@5ccb58a007fe5626d5765256a0c18b6f",
+    "libgomp-16.2.0-he0feb66_8@5ccb58a007fe5626d5765256a0c18b6f",
+    "libjpeg-turbo-3.2.2-hebe6cf0_1@5ccb58a007fe5626d5765256a0c18b6f",
+    "liblzma-5.8.5-h7cc23a3_0@5ccb58a007fe5626d5765256a0c18b6f",
+    "libwebp-base-1.6.0-hd42ef1d_1@5ccb58a007fe5626d5765256a0c18b6f",
+    "libzlib-1.3.2-hc0fcb76_4@5ccb58a007fe5626d5765256a0c18b6f",
+]
+
+[tools."conda:openjph"."platforms.linux-x64-musl"]
+checksum = "sha256:e405a62cc16604c4274d1d64387fa62ba5466cc65fa087ae45451d0150f4b698"
+url = "https://conda.anaconda.org/conda-forge/linux-64/openjph-0.30.1-h8d634f6_0.conda"
+conda_deps = [
+    "libstdcxx-16.2.0-h934c35e_8@5ccb58a007fe5626d5765256a0c18b6f",
+    "libgcc-16.2.0-ha9f2e26_8@5ccb58a007fe5626d5765256a0c18b6f",
+    "libtiff-4.7.2-h57b6509_4@5ccb58a007fe5626d5765256a0c18b6f",
+    "zstd-1.6.0-h5c3369b_0@5ccb58a007fe5626d5765256a0c18b6f",
+    "libdeflate-1.27-h3e2fecd_0@5ccb58a007fe5626d5765256a0c18b6f",
+    "lerc-4.3.0-he78707d_0@5ccb58a007fe5626d5765256a0c18b6f",
+    "_openmp_mutex-4.5-20_gnu@5ccb58a007fe5626d5765256a0c18b6f",
+    "libgomp-16.2.0-he0feb66_8@5ccb58a007fe5626d5765256a0c18b6f",
+    "libjpeg-turbo-3.2.2-hebe6cf0_1@5ccb58a007fe5626d5765256a0c18b6f",
+    "liblzma-5.8.5-h7cc23a3_0@5ccb58a007fe5626d5765256a0c18b6f",
+    "libwebp-base-1.6.0-hd42ef1d_1@5ccb58a007fe5626d5765256a0c18b6f",
+    "libzlib-1.3.2-hc0fcb76_4@5ccb58a007fe5626d5765256a0c18b6f",
+]
+
+[tools."conda:openjph"."platforms.macos-arm64"]
+checksum = "sha256:d4022be925a3d6ad3e4d482da914a98076b2031737b0ca79b2bcc2db9f162963"
+url = "https://conda.anaconda.org/conda-forge/osx-arm64/openjph-0.30.1-h2a4d681_0.conda"
+conda_deps = [
+    "libcxx-23.1.7-hc645fd0_0@c1b73878875fcef502c3d18f6926f84c",
+    "libtiff-4.7.2-h9c541d4_4@c1b73878875fcef502c3d18f6926f84c",
+    "zstd-1.6.0-hc9dc16f_0@c1b73878875fcef502c3d18f6926f84c",
+    "libdeflate-1.27-h62135d0_0@c1b73878875fcef502c3d18f6926f84c",
+    "lerc-4.3.0-h0699d0c_0@c1b73878875fcef502c3d18f6926f84c",
+    "libjpeg-turbo-3.2.2-h4c53d1a_1@c1b73878875fcef502c3d18f6926f84c",
+    "liblzma-5.8.5-hd9a3630_0@c1b73878875fcef502c3d18f6926f84c",
+    "libwebp-base-1.6.0-h202fb40_1@c1b73878875fcef502c3d18f6926f84c",
+    "libzlib-1.3.2-hd9a3630_4@c1b73878875fcef502c3d18f6926f84c",
+]
+
+[tools."conda:openjph"."platforms.macos-x64"]
+checksum = "sha256:90b68fc33e81033b7d5be79566d79e78bbd8c626d7a7a52d265e07d671a7f32a"
+url = "https://conda.anaconda.org/conda-forge/osx-64/openjph-0.30.1-h2c0e27e_0.conda"
+conda_deps = [
+    "libcxx-23.1.7-h88b51c2_0@981feda30d3822e8472ce1f0b2a75abb",
+    "libtiff-4.7.2-h7b9c49f_4@981feda30d3822e8472ce1f0b2a75abb",
+    "zstd-1.6.0-h7710f1d_0@981feda30d3822e8472ce1f0b2a75abb",
+    "libdeflate-1.27-h2cdcf78_0@981feda30d3822e8472ce1f0b2a75abb",
+    "lerc-4.3.0-h64318d8_0@981feda30d3822e8472ce1f0b2a75abb",
+    "libjpeg-turbo-3.2.2-h5a9b756_1@981feda30d3822e8472ce1f0b2a75abb",
+    "liblzma-5.8.5-ha1762fc_0@981feda30d3822e8472ce1f0b2a75abb",
+    "libwebp-base-1.6.0-hb276fe9_1@981feda30d3822e8472ce1f0b2a75abb",
+    "libzlib-1.3.2-ha1762fc_4@981feda30d3822e8472ce1f0b2a75abb",
+]
+
+[tools."conda:openjph"."platforms.windows-x64"]
+checksum = "sha256:5deaf995e476e6928dedced3254025b568a70a905f04ad23fd150d9abe558b91"
+url = "https://conda.anaconda.org/conda-forge/win-64/openjph-0.30.1-hf13a347_0.conda"
+conda_deps = [
+    "vc-14.5-h17caf24_46@ad2b2c719e3bc119b59a76c9f466fc27",
+    "vc14_runtime-14.52.37029-h0e191be_46@ad2b2c719e3bc119b59a76c9f466fc27",
+    "vcomp14-14.52.37029-h54d7a3b_46@ad2b2c719e3bc119b59a76c9f466fc27",
+    "ucrt-10.0.28000.0-h57928b3_0@ad2b2c719e3bc119b59a76c9f466fc27",
+    "libtiff-4.7.2-h6a3b6d3_4@ad2b2c719e3bc119b59a76c9f466fc27",
+    "zstd-1.6.0-h49982e4_0@ad2b2c719e3bc119b59a76c9f466fc27",
+    "libdeflate-1.27-h22eda64_0@ad2b2c719e3bc119b59a76c9f466fc27",
+    "lerc-4.3.0-hd936e49_0@ad2b2c719e3bc119b59a76c9f466fc27",
+    "libjpeg-turbo-3.2.2-h7a3f0e1_1@ad2b2c719e3bc119b59a76c9f466fc27",
+    "liblzma-5.8.5-h6590445_0@ad2b2c719e3bc119b59a76c9f466fc27",
+    "libzlib-1.3.2-h6590445_4@ad2b2c719e3bc119b59a76c9f466fc27",
+]
+
 [[tools."github:rust-secure-code/cargo-auditable"]]
 version = "0.7.8"
 backend = "github:rust-secure-code/cargo-auditable"
