@@ -264,9 +264,10 @@ level, encode it again from its source.
 ## The address in the documents
 
 A viewer builds the address of every tile from the `id` of `info.json`, so it
-has to be the address clients use. It starts with `--public-base` where that is
-set. Otherwise the scheme and the host are read from the request, each from the
-first of these that gives it:
+has to be the address clients use. The canonical link of an image and the
+redirect from an image's base URI to its `info.json` hold it too. It starts with
+`--public-base` where that is set. Otherwise the scheme and the host are read
+from the request, each from the first of these that gives it:
 
 1. `Forwarded`, its first element's `proto` and `host`;
 2. `X-Forwarded-Proto` and `X-Forwarded-Host`, the first value of each;

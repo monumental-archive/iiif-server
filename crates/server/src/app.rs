@@ -60,7 +60,7 @@ const LD_JSON_V2: &str = "application/ld+json;profile=\"http://iiif.io/api/image
 /// job is correct revalidation semantics.
 const CACHE_CONTROL_VALUE: &str = "public, max-age=3600";
 
-/// The request header an info.json is negotiated on.
+/// The request header every info.json is negotiated on.
 const NEGOTIATED: &str = "Accept";
 
 /// The request headers an info.json depends on where its base comes from the
@@ -167,10 +167,7 @@ impl Validators {
             .status(status)
             .header(ETAG, &self.etag)
             .header(CACHE_CONTROL, CACHE_CONTROL_VALUE);
-        match self.vary {
-            Some(name) => answer.header(VARY, name),
-            None => answer,
-        }
+        varying(answer, self.vary)
     }
 
     /// The 304 of a client that holds the document already.
@@ -442,6 +439,14 @@ fn negotiated(accept: &str, preferred: MediaType, other: MediaType) -> MediaType
 /// pool those threads would only contend with the other workers.
 fn worker_is_free(decode_permits: &Semaphore) -> bool {
     decode_permits.available_permits() > 0
+}
+
+/// An `answer` that varies with these headers of the request, if with any.
+fn varying(answer: Builder, headers: Option<&'static str>) -> Builder {
+    match headers {
+        Some(names) => answer.header(VARY, names),
+        None => answer,
+    }
 }
 
 /// Finish a response builder whose inputs are statically valid.
@@ -758,28 +763,32 @@ impl App {
                         .body(Full::new(Bytes::from(body))),
                 )
             }
-            Route::BaseRedirect(Target {
-                version,
-                identifier,
-            }) => Identifier::decode(identifier).map_or_else(
-                |_| error(StatusCode::NOT_FOUND, "unknown identifier"),
-                |id| match self.base(req, host) {
-                    Ok(_) => built(
-                        Response::builder()
-                            .status(StatusCode::SEE_OTHER)
-                            .header(
-                                LOCATION,
-                                format!("/{}/{}/info.json", version.prefix(), id.encoded()),
-                            )
-                            .body(Full::new(Bytes::new())),
-                    ),
-                    Err(message) => error(StatusCode::BAD_REQUEST, &message),
-                },
-            ),
+            Route::BaseRedirect(target) => self.redirect(&target, req, host),
             Route::InfoJson(target) => self.info_json(target, req, host).await,
             Route::Image(target, rest) => self.image(target, rest, req, host).await,
             Route::None => error(StatusCode::NOT_FOUND, "no such resource"),
         }
+    }
+
+    /// Lead from the base URI of an image to its info.json.
+    fn redirect<B>(
+        &self,
+        target: &Target<'_>,
+        req: &Request<B>,
+        host: Option<Authority>,
+    ) -> Response<Full<Bytes>> {
+        let Ok(id) = Identifier::decode(target.identifier) else {
+            return error(StatusCode::NOT_FOUND, "unknown identifier");
+        };
+        let base = match self.base(req, host) {
+            Ok(base) => base,
+            Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+        };
+        let document = format!("{}/info.json", base.uri_of(target.version, &id));
+        let answer = Response::builder()
+            .status(StatusCode::SEE_OTHER)
+            .header(LOCATION, document);
+        built(varying(answer, base.read_from).body(Full::new(Bytes::new())))
     }
 
     /// Serve an info.json for one identifier, at either API version.
@@ -803,7 +812,7 @@ impl App {
             Err(err) => return source_error(&err),
         };
         let media_type = version.media_type(&list_of(req, &ACCEPT));
-        let Base { address, vary } = match self.base(req, host) {
+        let base = match self.base(req, host) {
             Ok(base) => base,
             Err(message) => return error(StatusCode::BAD_REQUEST, &message),
         };
@@ -814,9 +823,9 @@ impl App {
             version,
             media_type,
             limits: self.limits,
-            base: address.as_str(),
+            base: base.address.as_str(),
         });
-        let validators = Validators::of(&document, Some(vary));
+        let validators = Validators::of(&document, Some(base.read_from.unwrap_or(NEGOTIATED)));
         if validators.named_by(&list_of(req, &IF_NONE_MATCH)) {
             return validators.not_modified();
         }
@@ -827,7 +836,7 @@ impl App {
             Ok(Err(err)) => return codec_error(&err),
             Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "decode task failed"),
         };
-        let document_id = format!("{}/{}/{}", address.as_str(), version.prefix(), id.encoded());
+        let document_id = base.uri_of(version, &id);
         let body = match version {
             Version::V3 => Info::new(document_id, &description, self.limits).to_json(),
             Version::V2 => v2::info_json(&document_id, &description, self.limits),
@@ -914,10 +923,8 @@ impl App {
                 pipeline::execute(master.as_mut(), &plan).map_err(ImageFailure::Pipeline)?;
             // Optional features `canonicalLinkHeader` + `profileLinkHeader`.
             let link = format!(
-                "<{}/{}/{}/{canonical_path}>;rel=\"canonical\", {}",
-                base.address.as_str(),
-                version.prefix(),
-                id.encoded(),
+                "<{}/{canonical_path}>;rel=\"canonical\", {}",
+                base.uri_of(version, &id),
                 version.profile_link()
             );
             Ok::<_, ImageFailure>(validators.ok(
@@ -944,12 +951,12 @@ impl App {
         if let Some(address) = &self.public_base {
             return Ok(Base {
                 address: address.clone(),
-                vary: NEGOTIATED,
+                read_from: None,
             });
         }
         address_of(req, host).map(|address| Base {
             address,
-            vary: NEGOTIATED_AND_ADDRESSED,
+            read_from: Some(NEGOTIATED_AND_ADDRESSED),
         })
     }
 }
@@ -958,8 +965,22 @@ impl App {
 struct Base {
     /// The address.
     address: PublicBase,
-    /// The request headers an info.json that holds it depends on.
-    vary: &'static str,
+    /// What a response that holds it varies with, where it was read from the
+    /// request.
+    read_from: Option<&'static str>,
+}
+
+impl Base {
+    /// The URI of the image `id` in this `version`: the `id` of its info.json,
+    /// which is a path further, as its pictures are.
+    fn uri_of(&self, version: Version, id: &Identifier) -> String {
+        format!(
+            "{}/{}/{}",
+            self.address.as_str(),
+            version.prefix(),
+            id.encoded()
+        )
+    }
 }
 
 /// Failures on the image path, unified for status mapping.

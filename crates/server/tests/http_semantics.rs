@@ -153,7 +153,7 @@ async fn base_uri_redirects_to_info() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         header(&response, "location"),
-        Some("/iiif/3/rgb_pyramid.tif/info.json")
+        Some("https://images.example.org/iiif/3/rgb_pyramid.tif/info.json")
     );
     assert_eq!(header(&response, "access-control-allow-origin"), Some("*"));
 }
@@ -338,6 +338,46 @@ async fn the_address_a_proxy_forwards_is_the_documents() {
             .await
             .expect("the documents are served");
         assert_eq!(found, [base; 4], "{headers:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_redirect_of_a_base_uri_leads_to_the_document() {
+    let told = Arc::new(App {
+        public_base: Some(
+            PublicBase::new("--public-base", "https://example.org/images").expect("an address"),
+        ),
+        ..unshared_app().expect("the fixture root opens")
+    });
+    let untold = app_without_a_base().expect("the fixture root opens");
+    let read = "Accept, Forwarded, X-Forwarded-Proto, X-Forwarded-Host, Host";
+    let secure = [("x-forwarded-proto", "https")];
+    for (app, start, vary) in [
+        (&told, "https://example.org/images/", None),
+        (&untold, "https://127.0.0.1:6363/", Some(read)),
+    ] {
+        for (version, name) in [("3", "id"), ("2", "@id")] {
+            let image = format!("/iiif/{version}/rgb_pyramid.tif");
+            let redirect = get_with(app, &image, &secure)
+                .await
+                .expect("a valid request");
+            assert_eq!(redirect.status(), StatusCode::SEE_OTHER);
+            assert_eq!(header(&redirect, "vary"), vary, "{image}");
+            let info = get_with(app, &format!("{image}/info.json"), &secure)
+                .await
+                .expect("a valid request");
+            let document: Value =
+                serde_json::from_slice(&body_of(info).await).expect("info.json is JSON");
+            let id = document
+                .get(name)
+                .and_then(Value::as_str)
+                .expect("the document has an id");
+            assert!(id.starts_with(start), "{id}");
+            assert_eq!(
+                header(&redirect, "location"),
+                Some(format!("{id}/info.json").as_str())
+            );
+        }
     }
 }
 
@@ -922,7 +962,7 @@ async fn v2_endpoint_semantics() {
         .expect("a valid request");
     assert_eq!(
         header(&redirect, "location"),
-        Some("/iiif/2/rgb_pyramid.tif/info.json")
+        Some("https://images.example.org/iiif/2/rgb_pyramid.tif/info.json")
     );
 
     // sizeAboveFull: upscaling without ^ is legal in v2 …
