@@ -1,0 +1,3 @@
+GET /iiif/3/rgb_pyramid.tif/info.json
+accept: */*;q=0, application/*, application/json;q=0.5
+host: localhost

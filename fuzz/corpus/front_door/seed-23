@@ -1,0 +1,2 @@
+GET /iiif/2/rgb_pyramid.tif/full/1200,/0/default.jpg
+host: localhost

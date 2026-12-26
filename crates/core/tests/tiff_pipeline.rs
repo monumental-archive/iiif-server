@@ -94,10 +94,7 @@ fn info_json_derives_from_actual_pyramid() {
                 "canonicalLinkHeader",
                 "mirroring",
                 "profileLinkHeader",
-                "regionSquare",
                 "rotationArbitrary",
-                "sizeByConfinedWh",
-                "sizeByWh",
                 "sizeUpscaling"
             ]
         }"#,
@@ -149,8 +146,14 @@ fn one_real_tile_decoded_resized_encoded() {
     let request = ImageRequest::parse(path).expect("the request parses");
     let (width, height) = pyramid().expect("the pyramid opens").dimensions();
     assert_eq!((width.get(), height.get()), (1024, 768));
-    let plan = evaluate(&request, width, height, limits().expect("no limit is zero"))
-        .expect("the request evaluates");
+    let plan = evaluate(
+        &request,
+        width,
+        height,
+        Layout::Rgb8,
+        limits().expect("no limit is zero"),
+    )
+    .expect("the request evaluates");
     assert_eq!((plan.out_w.get(), plan.out_h.get()), (128, 128));
 
     let png = serve(MASTER, path).expect("the tile is served");

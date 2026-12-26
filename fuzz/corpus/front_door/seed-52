@@ -1,0 +1,4 @@
+GET /iiif/3/rgb_pyramid.tif/info.json
+host: 127.0.0.1:6363
+x-forwarded-proto: https
+x-forwarded-host: images.example.org

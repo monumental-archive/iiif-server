@@ -31,6 +31,13 @@ impl<P> Server<P> {
     pub const fn address(&self) -> SocketAddr {
         self.address
     }
+
+    /// What runs it.
+    #[must_use]
+    #[inline]
+    pub const fn process(&self) -> &P {
+        &self.process
+    }
 }
 
 impl Server {
@@ -58,6 +65,15 @@ impl Server {
 /// A running program, killed and waited for when it is dropped.
 #[derive(Debug)]
 pub struct Process(Child);
+
+impl Process {
+    /// What the system knows it by.
+    #[must_use]
+    #[inline]
+    pub fn id(&self) -> u32 {
+        self.0.id()
+    }
+}
 
 impl Drop for Process {
     #[inline]
@@ -394,7 +410,7 @@ mod tests {
     fn a_dropped_program_has_ended() {
         let (process, _) = spawn(Command::new("sleep").arg("30")).expect("sleep starts");
         let mut alive = Command::new("kill");
-        alive.args(["-0", &process.0.id().to_string()]);
+        alive.args(["-0", &process.id().to_string()]);
         value(&output, &mut alive).expect("the program runs until it is dropped");
         drop(process);
         value(&output, &mut alive).expect_err("the program has ended");

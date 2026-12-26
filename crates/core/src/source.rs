@@ -4,36 +4,13 @@
 //! The source-read seam — a founding interface (see design spec,
 //! Architecture).
 //!
-//! [`ByteRangeSource`] is the ranged read of a master image, and
-//! [`SourceError`] the failure every backend in `iiif-sources` maps to.
-//! Decoders are sync and bridge at the boundary.
+//! A master image is anything that is `Read + Seek + Send + 'static`: a
+//! decoder reads what it needs of one, on a thread that may block, and
+//! never learns what holds the bytes. [`SourceError`] is the failure every
+//! backend in `iiif-sources` maps to.
 
-use core::{error::Error, fmt, future::Future, pin::Pin};
+use core::{error::Error, fmt};
 use std::io;
-
-use bytes::Bytes;
-
-/// Boxed future alias: the trait must be dyn-safe (sources are chosen at
-/// runtime), so methods return boxed futures rather than using AFIT.
-pub type BoxFuture<'fut, T> = Pin<Box<dyn Future<Output = T> + Send + 'fut>>;
-
-/// A byte-addressable, immutable-for-the-duration source of one master
-/// image file.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "the trait name states the contract — a source served by BYTE \
-          RANGE, which is the whole seam. `source::Source` would say \
-          nothing, and dropping `Source` would leave `ByteRange`, which \
-          names a value type rather than a capability."
-)]
-pub trait ByteRangeSource: Send + Sync {
-    /// Read exactly `len` bytes starting at `offset`. Short reads are
-    /// errors: callers always know the byte layout they are asking for.
-    fn read_range(&self, offset: u64, len: u64) -> BoxFuture<'_, Result<Bytes, SourceError>>;
-
-    /// Total length of the source in bytes.
-    fn length(&self) -> BoxFuture<'_, Result<u64, SourceError>>;
-}
 
 /// Source-layer failure. `NotFound` maps to HTTP 404; everything else is a
 /// 5xx (the master exists but could not be read).
@@ -51,16 +28,6 @@ pub trait ByteRangeSource: Send + Sync {
 pub enum SourceError {
     /// The identifier resolves to nothing in this source.
     NotFound,
-    /// The requested range extends beyond the end of the source — always a
-    /// caller bug or a truncated/changed master, never a client error.
-    OutOfRange {
-        /// Requested start offset.
-        offset: u64,
-        /// Requested byte count.
-        len: u64,
-        /// Actual source length.
-        source_len: u64,
-    },
     /// Underlying I/O failure.
     Io(io::Error),
 }
@@ -70,14 +37,6 @@ impl fmt::Display for SourceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound => f.write_str("source not found"),
-            Self::OutOfRange {
-                offset,
-                len,
-                source_len,
-            } => write!(
-                f,
-                "range {offset}+{len} out of bounds for source of {source_len} bytes"
-            ),
             Self::Io(err) => write!(f, "source I/O error: {err}"),
         }
     }
@@ -123,18 +82,8 @@ mod tests {
 
     #[test]
     fn each_failure_says_what_happened_and_names_its_cause() {
-        let out_of_range = SourceError::OutOfRange {
-            offset: 6,
-            len: 5,
-            source_len: 10,
-        };
         for (err, message, cause) in [
             (SourceError::NotFound, "source not found", None),
-            (
-                out_of_range,
-                "range 6+5 out of bounds for source of 10 bytes",
-                None,
-            ),
             (
                 SourceError::Io(io::Error::other("disk gone")),
                 "source I/O error: disk gone",

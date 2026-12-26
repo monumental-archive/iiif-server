@@ -19,6 +19,10 @@ docker run --rm -p 6363:6363 -v ./masters:/imageroot:ro \
     ghcr.io/monumental-archive/iiif-server
 ```
 
+Behind a proxy, `info.json` names the address the proxy forwards, or the one
+the server is told: see [The address in the
+documents](#the-address-in-the-documents).
+
 Compose, digest-pinned as a deployment should be. Renovate keeps the digest
 current:
 
@@ -31,6 +35,8 @@ services:
     ports: ["6363:6363"]
     environment:
       IIIF_SERVER_MAX_AREA: "16777216"
+      # Behind a proxy: the address clients ask the proxy for.
+      # IIIF_SERVER_PUBLIC_BASE: "https://images.example.org"
     # All true of this image, and worth asserting: the server is stateless,
     # needs no writable filesystem, and drops every capability.
     read_only: true
@@ -41,7 +47,9 @@ services:
 The image declares its own `HEALTHCHECK`, which is why `iiif-server
 healthcheck` exists: there is no shell in the image for a probe to use, so the
 binary probes itself. Under Kubernetes use an ordinary `httpGet` probe against
-`/healthz` instead — that needs nothing inside the container.
+`/healthz` instead — that needs nothing inside the container. A probe written by
+hand sends a `Host` header, as every HTTP client and `healthcheck` itself do: an
+HTTP/1.1 request without one is a 400, for `/healthz` too.
 
 Object storage works the same way, with credentials from the environment:
 
@@ -132,13 +140,14 @@ stores](#object-stores). The only other knobs:
 | Flag | Variable | Default | Meaning |
 | --- | --- | --- | --- |
 | `--bind` | `IIIF_SERVER_BIND` | `127.0.0.1:6363` | listen address |
-| `--public-base` | `IIIF_SERVER_PUBLIC_BASE` | from Host header | `http://` or `https://`, a host and an optional path prefix: what `id`/`@id` and canonical links start with |
+| `--public-base` | `IIIF_SERVER_PUBLIC_BASE` | from the request | `http://` or `https://`, a host and an optional path prefix: what `id`/`@id` and canonical links start with |
 | `--max-width` | `IIIF_SERVER_MAX_WIDTH` | 8192 | published and enforced width limit, at least 1 |
 | `--max-height` | `IIIF_SERVER_MAX_HEIGHT` | 8192 | published and enforced height limit, at least 1 |
 | `--max-area` | `IIIF_SERVER_MAX_AREA` | 33554432 (32 MP) | published and enforced area limit, at least 1 |
 | `--workers` | `IIIF_SERVER_WORKERS` | CPU count | concurrent decode bound, at least 1; each has a thread |
 | `--queue-depth` | `IIIF_SERVER_QUEUE_DEPTH` | 64 | admitted waiters beyond the workers; overflow → 503 + Retry-After |
 | `--endpoint` | `IIIF_SERVER_ENDPOINT` | — | S3-compatible endpoint URL, for every S3 root; needs one |
+| `--source-cache` | `IIIF_SERVER_SOURCE_CACHE` | 268435456 (256 MiB) | bytes of masters in object stores kept in memory, for all such roots together; 0 keeps none; needs an object-store root |
 
 Each flag can be set by its environment variable instead, and a flag given on
 the command line holds over its variable. The image's own command gives
@@ -244,6 +253,23 @@ every `s3://` root, and is refused where none of the roots is one. The other
 two take a custom endpoint from their own variables: `GOOGLE_BASE_URL`, and
 `AZURE_STORAGE_ENDPOINT`, which needs `AZURE_ALLOW_HTTP=true` for plain HTTP.
 
+### What is fetched, and what is held in memory
+
+A master is read by range, in blocks of 65,536 bytes, and only where a request
+needs it. A pyramidal TIFF is read at its directories and at the tiles a request
+covers. A JP2, a JPEG or a PNG is read whole. A master is not downloaded ahead
+of its turn: only a request that has a worker reads one.
+
+The blocks read last are kept for the next request, up to `--source-cache`
+bytes. Each request still asks the store once whether the master changed; one
+that did is read anew. A master that is replaced while a request reads it is a
+500 for that request, and the next is answered from the new one.
+
+Memory for masters in object stores is bounded by the source cache, and for each
+worker one master of a kind that is read whole, held once, with one block and
+one chunk of an answer as it arrives. A budget smaller than such a master never
+holds it, and every request for it downloads it again.
+
 ## HTJ2K copies of JPEG 2000 masters
 
 A lossless JP2 in the classic coding can be copied to HTJ2K, which holds the
@@ -286,6 +312,29 @@ between OpenJPEG 2.5.4 for x86-64 and for arm64. With resolution levels it is
 served as it is, and a lossless copy would be many times its size. With one
 level, encode it again from its source.
 
+## The address in the documents
+
+A viewer builds the address of every tile from the `id` of `info.json`, so it
+has to be the address clients use. The canonical link of an image and the
+redirect from an image's base URI to its `info.json` hold it too. It starts with
+`--public-base` where that is set. Otherwise the scheme and the host are read
+from the request, each from the first of these that gives it:
+
+1. `Forwarded`, its first element's `proto` and `host`;
+2. `X-Forwarded-Proto` and `X-Forwarded-Host`, the first value of each;
+3. `http`, and the `Host` header, or the host of the request's target where that
+   is an absolute address.
+
+A request that gives a scheme other than `http` or `https`, or something that is
+no host, is a 400 that names the header. So is one that names no host at all, as
+one of HTTP/1.0 may, where its answer would hold an address. `Vary` names all of
+these headers, for a cache to keep one document for each address.
+
+A deployment with a fixed public address sets `--public-base`: no request can
+then move the address, and `info.json` varies with `Accept` alone. Any client
+can send these headers, as it can send any `Host`. A deployment under a path
+prefix has to set it, because no prefix is read from a request.
+
 ## TLS + caching: any CDN or reverse proxy
 
 Derivatives are immutable per canonical URL and carry strong ETags, so
@@ -300,6 +349,9 @@ server {
 
     location /iiif/ {
         proxy_pass http://127.0.0.1:6363;
+        # The address clients ask for, which `info.json` names.
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_cache iiif;
         proxy_cache_valid 200 30d;
         proxy_cache_use_stale error timeout updating;
@@ -322,6 +374,8 @@ nginx `auth_request` sketch:
 location /iiif/ {
     auth_request /_authz;
     proxy_pass http://127.0.0.1:6363;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
 }
 
 location = /_authz {
