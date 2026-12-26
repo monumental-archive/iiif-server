@@ -158,6 +158,11 @@ it prints per-master serving advice with copy-paste fixes:
 iiif-server check ./images
 ```
 
+It is `iiif-server check <file-or-directory>...`: every path given is checked,
+a file reached twice once, and the last line counts them all. The status is 0
+only where nothing was rejected. An argument that starts with `--` is not a
+path: a file of such a name is written `./--name`.
+
 ## Several roots
 
 One server can serve masters from several places, each under a name:
@@ -216,6 +221,10 @@ iiif-server serve az://container/prefix
 
 Azure's own form, `https://<account>.blob.core.windows.net/<container>/prefix`,
 is read too, and names the account.
+
+An identifier, once decoded and without its root's name where the server has
+[several](#several-roots), is the object's key under the root's prefix, byte for
+byte.
 
 Credentials come from the environment. `object_store` reads it, each kind of
 store its own way:

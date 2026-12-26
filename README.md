@@ -138,6 +138,10 @@ mise run ci                  # exactly what CI runs, same tools, same order
 mise run audit:iiif-validate # official IIIF validators against an image
 ```
 
+A bare `cargo build` or `cargo test` at the root covers the three shipped
+crates, `iiif-core`, `iiif-server` and `iiif-sources`. `mise run test`
+covers the whole workspace, the test tooling and the fuzz harness too.
+
 On every pull request the test suite runs on x86-64 Linux, arm64 Linux
 and arm64 macOS, the platforms [shards.toml](shards.toml) names.
 
