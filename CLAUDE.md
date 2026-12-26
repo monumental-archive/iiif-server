@@ -117,8 +117,10 @@ changed.
   `audit:fuzz` runs them under AddressSanitizer on the dated nightly
   toolchain, every night (`deep-tests.yml`).
   Each target's corpus is committed under `fuzz/corpus/<target>/`:
-  `master_open` links to the image fixtures, and the grammar targets
-  hold `seed-NN` files curated from the tests' own literals. A crash
+  `master_open` links to the image fixtures, and holds `request_*`
+  files, each a small fixture followed by the eight bytes that are its
+  image request (in a `free` box in a JP2 file); the other targets hold
+  `seed-NN` files curated from the tests' own literals. A crash
   input the fuzzer finds is committed beside them as a regression seed.
 - **A new Rust or shell file carries the same two-line SPDX header every
   other one carries** — a copyright line and a licence-identifier line
@@ -188,8 +190,8 @@ published image on the cron, golden/differential
 tests pinning pixels against libvips/libjpeg/OpenJPEG (masters
 and goldens are committed under `tests/fixtures/`, and
 [PROVENANCE.md](tests/fixtures/PROVENANCE.md) records how each was
-made), and property tests over the grammar. Correctness fixes want a
-failing test first.
+made), and property tests over the grammar and over random requests
+served to pixels. Correctness fixes want a failing test first.
 
 `mise run bench` times five image requests on committed masters
 ([serve.rs](crates/core/benches/serve.rs)); no gate or cron runs it. The
