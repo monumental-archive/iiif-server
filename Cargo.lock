@@ -1019,6 +1019,8 @@ dependencies = [
 name = "iiif-harness"
 version = "0.3.4"
 dependencies = [
+ "iiif-core",
+ "serde",
  "serde_json",
  "tempfile",
  "toml",
