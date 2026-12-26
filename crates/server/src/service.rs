@@ -10,6 +10,8 @@ use alloc::sync::Arc;
 use iiif_server::{cli::Config, lifecycle::Status};
 use tokio::sync::Notify;
 use tracing::error;
+use tracing_layer_win_eventlog::EventLogLayer;
+use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _};
 use windows_service::{
     Error, define_windows_service,
     service::{
@@ -20,7 +22,10 @@ use windows_service::{
     service_dispatcher,
 };
 
-/// The name the manager is answered under. It reads none from a process
+use crate::{levels, log_to_output};
+
+/// The name the manager is answered under, and the source of the events in
+/// the Application event log. The manager reads none from a process
 /// that is one service, so the service can be installed under any.
 const NAME: &str = "iiif-server";
 
@@ -43,6 +48,7 @@ pub(crate) fn run(config: &Config) -> Option<ExitCode> {
         Ok(()) => Some(ExitCode::SUCCESS),
         Err(Error::Winapi(err)) if err.raw_os_error() == Some(NOT_A_SERVICE) => None,
         Err(err) => {
+            log_to_output();
             error!("the service manager cannot be answered: {err}");
             Some(ExitCode::FAILURE)
         }
@@ -54,6 +60,12 @@ fn service_main(_arguments: Vec<OsString>) {
     let Some(config) = CONFIG.get() else {
         return;
     };
+    // A service has no standard output. One whose events the system refuses
+    // still serves.
+    tracing_subscriber::registry()
+        .with(levels())
+        .with(EventLogLayer::new(NAME).ok())
+        .init();
     let asked = Arc::new(Notify::new());
     let stop = Arc::clone(&asked);
     let registered = register(NAME, move |control| match control {

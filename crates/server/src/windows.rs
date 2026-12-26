@@ -8,13 +8,16 @@ use std::process::ExitCode;
 use iiif_server::cli::Config;
 use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_shutdown};
 
-use crate::{arrival, service};
+use crate::{arrival, log_to_output, service};
 
 /// Serve as `config` says, as a service where the Service Control Manager
 /// started this process and as a console program anywhere else, and return
 /// the process's exit code.
 pub(crate) fn run(config: &Config) -> ExitCode {
-    service::run(config).unwrap_or_else(|| crate::run(config, shutdown_signal(), || ()))
+    service::run(config).unwrap_or_else(|| {
+        log_to_output();
+        crate::run(config, shutdown_signal(), || ())
+    })
 }
 
 /// Resolves when the process is asked to stop: by Ctrl-C or Ctrl-Break, or

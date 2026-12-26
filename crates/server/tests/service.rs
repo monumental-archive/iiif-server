@@ -111,15 +111,24 @@ fn a_service_runs_until_the_manager_stops_it() {
     assert_eq!(is_healthy(address), Ok(false));
 }
 
-/// 1066 is the system's code for an error of the service's own.
+/// 1066 is the system's code for an error of the service's own. What the
+/// error was is in the event log.
 #[test]
 fn a_service_that_cannot_serve_does_not_start() {
+    let absent = repository("tests/fixtures/absent");
     let service = Installed::new(
         "iiif-server-test-fails",
-        &repository("tests/fixtures/absent"),
+        &absent,
         free_address().expect("a free port"),
     )
     .expect("the service is installed");
     powershell(&format!("Start-Service {}", service.0)).expect_err("there is no such root");
     assert_eq!(service.state().as_deref(), Ok("Stopped 1066 1"));
+    // The other test's service writes under this source too.
+    let events = powershell(
+        "(Get-EventLog -LogName Application -Source iiif-server -Newest 20).ReplacementStrings",
+    )
+    .expect("the event log has the source");
+    let cause = format!("source root {}: ", absent.display());
+    assert!(events.contains(&cause), "{events}");
 }

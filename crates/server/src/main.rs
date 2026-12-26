@@ -34,6 +34,7 @@ use tokio::{
     time::timeout,
 };
 use tracing::{error, info};
+use tracing_subscriber::EnvFilter;
 
 #[cfg(windows)]
 mod service;
@@ -67,6 +68,22 @@ async fn arrival<S>(name: &str, handler: io::Result<S>, next: impl AsyncFnOnce(S
     }
 }
 
+/// The levels to log at: what `RUST_LOG` says, or `info`.
+fn levels() -> EnvFilter {
+    EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
+}
+
+/// Log to the standard output.
+fn log_to_output() {
+    let log = tracing_subscriber::fmt().with_env_filter(levels());
+    if io::stdout().is_terminal() {
+        // In colour, unless `NO_COLOR` is set.
+        log.init();
+    } else {
+        log.with_ansi(false).init();
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let config = match cli::run(
@@ -79,16 +96,6 @@ fn main() -> ExitCode {
         ControlFlow::Continue(config) => config,
         ControlFlow::Break(code) => return code,
     };
-    let log = tracing_subscriber::fmt().with_env_filter(
-        tracing_subscriber::EnvFilter::try_from_default_env()
-            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-    );
-    if io::stdout().is_terminal() {
-        // In colour, unless `NO_COLOR` is set.
-        log.init();
-    } else {
-        log.with_ansi(false).init();
-    }
     platform::run(&config)
 }
 
