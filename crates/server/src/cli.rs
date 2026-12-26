@@ -77,8 +77,8 @@ Each flag of `serve` can be set by an environment variable instead:
 IIIF_SERVER_BIND, IIIF_SERVER_MAX_WIDTH, IIIF_SERVER_MAX_HEIGHT,
 IIIF_SERVER_MAX_AREA, IIIF_SERVER_WORKERS, IIIF_SERVER_QUEUE_DEPTH,
 IIIF_SERVER_PUBLIC_BASE, IIIF_SERVER_ENDPOINT, IIIF_SERVER_SOURCE_CACHE. A
-flag holds over its variable. The container image's command gives --bind, so IIIF_SERVER_BIND
-does nothing there unless that command is replaced.";
+flag holds over its variable. The container image's command gives --bind, so
+IIIF_SERVER_BIND does nothing there unless that command is replaced.";
 
 /// The flags of `serve`. Each has a variable, which [`variable_of`] names.
 const FLAGS: [&str; 9] = [
