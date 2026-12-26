@@ -150,14 +150,150 @@ Two consequences:
   this. Without it the SBOM would be durable, digest-attached and
   completely useless, while *looking* like diligence.
 
-## Owner-side prerequisites
+## When one of this repository's checks is red
 
-The pre-import list — `RELEASE_TOKEN`, a hand-made tag ruleset — is
-gone: tags are minted by the organisation's App under org-level rulesets
-that cover a repository the moment it lands, and the release path holds
-its own credentials. What is left is one thing nobody else can do:
+Four checks here belong to this repository and not to the shared pipeline.
+Two stop a release, and two run every Monday on what is already on `main` or
+published.
 
-- **GHCR package visibility** set to public after the first publish.
+| Check | Where it runs | A red one stops a release |
+| --- | --- | --- |
+| [`image:check`](#the-image-imagecheck) | in the publish run, on each architecture's image before anything is published, and on the bytes pulled back from the registry | yes |
+| [`binary:check`](#a-binary-binarycheck) | in the publish run, on each target's own hardware, before anything is published | yes |
+| [`audit:iiif-validate`](#the-weekly-validators-auditiiif-validate) | the weekly `own-audits` run, on the published image | no |
+| [`audit:speed`](#the-weekly-speed-audit-auditspeed) | the weekly `own-audits` run, on `main` and the last release | no |
+
+What happens next is the organisation's, in [When something goes
+wrong](https://github.com/monumental-archive/.github/blob/main/docs/runbook.md#when-something-goes-wrong)
+of its runbook. The sections below name the case of it that applies. The
+choice is always the same one:
+
+- **The cause is in the tree:** fix it on `main` and release the next version.
+  A dispatch builds the tree at the tag, so it cannot pick the fix up.
+- **The cause is not in the tree** (a runner, the registry, the network):
+  dispatch the publish workflow again on the tag.
+
+### What both smoke tests assert
+
+`image:check` and `binary:check` stop at the first of these that does not
+hold. The parts in angle brackets vary.
+
+| It prints | It means |
+| --- | --- |
+| `--version printed "<what it printed>", expected iiif-server <version>` | the server was not built from this tree |
+| `<url>: curl ended with exit status: <code>: <curl's words>` | the server started and did not answer that request, or answered it with an error status; for `/healthz`, it serves nothing |
+| `info.json is not JSON: <why>: <the answer>` | `info.json` is broken |
+| `info.json: <field> is <value>, expected <value>: <the answer>` | the server does not claim level 2, or read the master's size wrongly |
+| `info.json has no <field>, expected <value>: <the answer>` | the same, with the field left out |
+| `derivative: <status>:<type>:<bytes>, expected 200:image/jpeg: and more than 1000 bytes` | the decode or the encode of a real master failed |
+
+Every row but the second is a fault of the tree. So is the second, unless
+`curl`'s words name the runner's network.
+
+### The image: `image:check`
+
+It asserts what is above, and:
+
+| It prints | It means |
+| --- | --- |
+| `not healthy after <limit> s: <the last answer>` | with `starting` or `unhealthy`, the server answers and the image's own `HEALTHCHECK` does not pass; with anything else, the server never came up, and its log follows |
+| `docker stop: the container exited <code> (137 means it was killed, not stopped)` | the server did not end by itself on SIGTERM, so requests in flight were cut off |
+| `size: <bytes> bytes uncompressed, over the ceiling of 25000000. …` | the image grew past what the README claims |
+| `the exported filesystem is empty` | Docker exported nothing: the runner, not the image |
+| `docker ended with exit status: <code>: <Docker's words>` | Docker itself refused a command; its words say whether the image or the runner is at fault |
+
+What to do:
+
+- **Before anything is published**, a fault of the tree is the runbook's "A
+  cell of a matrix class failed": the version is spent, and the next one
+  carries the fix. Any other cause is its "Publish run failed before anything
+  published": dispatch again on the tag.
+- **On the bytes pulled back**, the same bytes had passed once, so look at the
+  registry and the runner first. That is the runbook's "Half-published":
+  dispatch again on the tag. A cause in the tree is still fixed on `main` and
+  released as the next version. The image is neither signed nor tagged yet, so
+  nobody was given it.
+- **Over the ceiling**, `docker history` on a local build shows which layer
+  grew. Growth nobody meant is a fault of the tree. Growth that is real is
+  answered by raising `CEILING` in `crates/harness/src/image.rs`, in a reviewed
+  change that also updates the figures in `README.md`, `docs/deployment.md` and
+  wherever else its comment names. That is what the ceiling is for. Either way
+  the next version carries it.
+
+### A binary: `binary:check`
+
+It asserts what is above, and:
+
+| It prints | It means |
+| --- | --- |
+| `<program>: ended before it was listening: <its log>` | the server did not start; its log says why |
+| `<program>: not listening after <limit> s: <its log>` | the server started and never said where it listens |
+| `SIGTERM: the server ended with <status>, expected exit status: 0` | the server did not end cleanly; `signal: 15 (SIGTERM)` is a server that does not handle the signal |
+| `not stopped after <limit> s: SIGTERM did not end it` | the server took the signal and still runs |
+
+What to do: repeat it on a machine of the red target, with `mise run
+binary:check <directory> <target>`. The first target to fail stops the others,
+so one red target does not say that the rest would pass. A fault that repeats is
+in the tree, and is the runbook's "A cell of a matrix class failed": fix it on
+`main` and release the next version. One that does not was the runner's, and is
+"Publish run failed before anything published": dispatch again on the tag. No
+binary was signed or published in either case.
+
+### The weekly validators: `audit:iiif-validate`
+
+The official validators run against the published image of the current
+release. Each line that makes it red starts with the version of the API:
+
+| It prints | It means |
+| --- | --- |
+| `<test> failed` | a validator test that should pass did not |
+| `<test> did not fail: delete its entry from the expected failures (it was there because <reason>)` | a test that is broken in the validator now passes |
+| `the validator did not finish:` and its log | the validator stopped early: a tool, not the image |
+
+To tell a fault in the published image from one in the audit's own tools, look
+at the same validators in the gate, which run on the server built from the tree
+(`crates/server/tests/conformance.rs`), from the same locked project:
+
+- **They pass in the gate, and a test failed here:** the fault is in the
+  published image. Either `main` has fixed it since the release, or the request
+  is one the gate does not make: the audit draws its sizes, regions and
+  rotations at random, and the gate's are fixed. The log holds the URL. Ask a
+  server built from `main` for it, and fix that server if it answers wrongly too.
+- **They fail in the gate as well**, or the validator did not finish: the fault
+  is in the tools or in the tree, and the published image is not shown to be
+  wrong. Fix it on `main`.
+- **A test did not fail:** delete its entry in
+  `crates/harness/src/validator.rs`, as the message says.
+
+A published release cannot be changed, so a fault in the image is fixed on
+`main` and released as the next version: the rules at the top of the runbook's
+section. There is nothing to dispatch. The audit stays red until that release.
+
+### The weekly speed audit: `audit:speed`
+
+It builds the last release and `main` on one machine and times five requests
+on both. It stops no release.
+
+| It prints | It means |
+| --- | --- |
+| `<request> is more than twice as slow as in the last release` | this tree, a dependency or the compiler made that request slower |
+| `<request>: <url>: <answer>, expected 200 and a time` | a server did not answer the request with an image: not a finding about speed |
+| `the last release, v<version>, cannot be fetched: <git's words>` | the tag is missing or the network failed: not a finding about speed |
+
+A slow request asks for its cause before the next release: `mise run
+audit:speed` repeats the comparison. Fix it on `main`, or decide in a reviewed
+change that the cost is worth it. The next release becomes what later runs
+compare with, so a slowdown that is released is no longer seen. For the other
+two, run the `own-audits` workflow again, and look at the tree if it stays red.
+
+### The owner's step
+
+One thing in a release nobody else can do. After the **first** publish of a
+container package, GitHub keeps it private, and nobody outside the organisation
+can pull it. On the organisation's page: **Packages**, the package, **Package
+settings**, then under **Danger Zone** **Change visibility**, **Public**. It is
+done for `iiif-server` and is not repeated for later versions. The binaries need
+no such step: they are assets of the release.
 
 ## History
 

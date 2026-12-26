@@ -77,10 +77,6 @@ says where it stands. None has a date.
 
 - Refuse the arguments a command now drops in silence ([#452])
 
-### Operating a release
-
-- Say what to do when one of our own checks stops a release ([#70])
-
 ### What depends on other projects
 
 - Choose which limits of our dependencies to take upstream ([#460])
@@ -145,7 +141,6 @@ to move. If the two ever disagree, the design spec wins.
 [#45]: https://github.com/monumental-archive/iiif-server/issues/45
 [#46]: https://github.com/monumental-archive/iiif-server/issues/46
 [#48]: https://github.com/monumental-archive/iiif-server/issues/48
-[#70]: https://github.com/monumental-archive/iiif-server/issues/70
 [#73]: https://github.com/monumental-archive/iiif-server/issues/73
 [#220]: https://github.com/monumental-archive/iiif-server/issues/220
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
