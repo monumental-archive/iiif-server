@@ -20,8 +20,8 @@ official validators gate every pull request and run again every week
 against the published container image.
 
 M8 — packaging and launch — is partly done. A signed, attested container
-image publishes from a tagged release, and it is the only artifact today.
-What remains of M8 is naming, and the binaries and launch work below.
+image and a signed binary for each platform publish from a tagged release. What
+remains of M8 is naming and the launch work below.
 
 ## Will do
 
@@ -46,11 +46,10 @@ says where it stands. None has a date.
 - GIF, WebP, BMP and PNM ([#463])
 - JPEG XL ([#464])
 
-### Windows and binaries
+### Windows
 
 - Build, run and test the server on Windows ([#44])
-- Publish a signed binary for every platform the gate tests ([#467])
-- Publish one for Windows ([#468])
+- Publish a signed binary for Windows ([#468])
 
 ### Outputs and speed
 
@@ -142,7 +141,6 @@ to move. If the two ever disagree, the design spec wins.
 [#462]: https://github.com/monumental-archive/iiif-server/issues/462
 [#463]: https://github.com/monumental-archive/iiif-server/issues/463
 [#464]: https://github.com/monumental-archive/iiif-server/issues/464
-[#467]: https://github.com/monumental-archive/iiif-server/issues/467
 [#468]: https://github.com/monumental-archive/iiif-server/issues/468
 [#473]: https://github.com/monumental-archive/iiif-server/issues/473
 [#474]: https://github.com/monumental-archive/iiif-server/issues/474
