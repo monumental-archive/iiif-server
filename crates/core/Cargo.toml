@@ -22,6 +22,7 @@ num-traits = "0.2"
 fast_image_resize = "6"
 jpeg-encoder = "0.7"
 gif = "0.14"
+color_quant = "1.1"
 image-webp = "0.2"
 
 [dev-dependencies]
