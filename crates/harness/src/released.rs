@@ -25,15 +25,27 @@ const SMALLEST_DERIVATIVE: u64 = 1000;
 ///
 /// # Errors
 ///
-/// It does not name the server and the version of this tree, which is the
-/// one a release is of. A build revision may follow.
+/// It does not name the server.
 pub(crate) fn version(printed: String) -> Result<String, String> {
+    if printed.starts_with("iiif-server ") {
+        Ok(printed)
+    } else {
+        Err(format!("--version printed {printed:?}"))
+    }
+}
+
+/// Judge the line [`version`] accepted against the version of this tree,
+/// which is the one a release is of, and return it. A build revision may
+/// follow the version.
+///
+/// # Errors
+///
+/// It is of another version.
+pub(crate) fn of_this_tree(line: String) -> Result<String, String> {
     let expected = concat!("iiif-server ", env!("CARGO_PKG_VERSION"));
-    match printed.strip_prefix(expected) {
-        Some(after) if after.is_empty() || after.starts_with(' ') => Ok(printed),
-        _ => Err(format!(
-            "--version printed {printed:?}, expected {expected}"
-        )),
+    match line.strip_prefix(expected) {
+        Some(after) if after.is_empty() || after.starts_with(' ') => Ok(line),
+        _ => Err(format!("--version printed {line:?}, expected {expected}")),
     }
 }
 
@@ -170,26 +182,33 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_version_of_this_tree_is_accepted_with_and_without_a_revision() {
-        for after in ["", " (0123abc)"] {
-            let told = format!("iiif-server {}{after}", env!("CARGO_PKG_VERSION"));
-            assert_eq!(version(told.clone()), Ok(told));
-        }
+    fn output_that_does_not_name_the_server_is_refused() {
+        assert_eq!(
+            version("iiif-serverless 1.0".to_owned()),
+            Err("--version printed \"iiif-serverless 1.0\"".to_owned())
+        );
     }
 
     #[test]
-    fn another_name_or_version_is_refused() {
-        let expected = env!("CARGO_PKG_VERSION");
-        for told in [
-            "iiif-server 0.0.0".to_owned(),
-            format!("iiif-server {expected}0"),
-            format!("iiif-serverless {expected}"),
-        ] {
+    fn the_version_of_this_tree_is_accepted_without_a_revision() {
+        let told = concat!("iiif-server ", env!("CARGO_PKG_VERSION"));
+        assert_eq!(of_this_tree(told.to_owned()), Ok(told.to_owned()));
+    }
+
+    #[test]
+    fn the_version_of_this_tree_is_accepted_with_a_revision() {
+        let told = concat!("iiif-server ", env!("CARGO_PKG_VERSION"), " (0123abc)");
+        assert_eq!(of_this_tree(told.to_owned()), Ok(told.to_owned()));
+    }
+
+    #[test]
+    fn another_version_is_refused() {
+        let expected = concat!("iiif-server ", env!("CARGO_PKG_VERSION"));
+        // The second only begins with the right one.
+        for told in ["iiif-server 0.0.0".to_owned(), format!("{expected}0")] {
             assert_eq!(
-                version(told.clone()),
-                Err(format!(
-                    "--version printed {told:?}, expected iiif-server {expected}"
-                ))
+                of_this_tree(told.clone()),
+                Err(format!("--version printed {told:?}, expected {expected}"))
             );
         }
     }

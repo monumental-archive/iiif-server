@@ -37,10 +37,10 @@ run on macOS on x64. The release does: it builds and checks every target on
 that target's own hardware.
 
 `binary:check` is that class's smoke test, as `image:check` is the image's.
-It asserts what `image:check` does, less what is a container's: the released
-version, `/healthz`, a level 2 `info.json`, a JPEG derivative, and status 0
-on SIGTERM. The checks the two share are written once, in
-`crates/harness/src/released.rs`.
+It asserts that `--version` prints the version this tree releases, that
+`/healthz` answers, that `info.json` is a level 2 document, that a derivative
+is a JPEG, and that the server ends with status 0 on SIGTERM. What it shares
+with `image:check` is written once, in `crates/harness/src/released.rs`.
 
 There is no installer script: it would be a second thing to sign, and a
 download is verified with the release's own evidence

@@ -40,7 +40,10 @@ where
     O: Read + Send + 'static,
 {
     let binary = binaries.join("iiif-server");
-    let version = released::version(value(run, Command::new(&binary).arg("--version"))?)?;
+    let version = released::of_this_tree(released::version(value(
+        run,
+        Command::new(&binary).arg("--version"),
+    )?)?)?;
     let server = local::start(
         spawn,
         Command::new(&binary)
