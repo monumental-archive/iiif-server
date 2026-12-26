@@ -348,7 +348,7 @@ fn parse_serve<'args>(
         thread::available_parallelism().map_or(4, NonZero::get),
         "--workers".to_owned(),
     );
-    let mut queue_depth = 64;
+    let mut queue_depth = (64, "--queue-depth".to_owned());
     let mut public_base = None;
     let mut endpoint = None;
     let settings = FLAGS
@@ -363,7 +363,7 @@ fn parse_serve<'args>(
             "--max-height" => max_height = parse_value(&name, &value)?,
             "--max-area" => max_area = parse_value(&name, &value)?,
             "--workers" => workers = (parse_value(&name, &value)?, name),
-            "--queue-depth" => queue_depth = parse_value(&name, &value)?,
+            "--queue-depth" => queue_depth = (parse_value(&name, &value)?, name),
             "--public-base" => public_base = Some(PublicBase::new(&name, &value)?),
             "--endpoint" => endpoint = Some(value),
             other => return Err(format!("unknown flag {other}\n{USAGE}")),
@@ -373,13 +373,14 @@ fn parse_serve<'args>(
     let (count, workers_name) = workers;
     let some_workers =
         NonZero::new(count).ok_or_else(|| format!("{workers_name} must be at least 1"))?;
+    let (waiting, queue_depth_name) = queue_depth;
     Ok(Config {
         root,
         bind,
         max_width,
         max_height,
         max_area,
-        pool: Pool::new(some_workers, queue_depth)?,
+        pool: Pool::new((some_workers, &workers_name), (waiting, &queue_depth_name))?,
         public_base,
         endpoint,
     })
@@ -731,8 +732,11 @@ mod tests {
 
     /// A pool the server can run with.
     fn pool(workers: usize, queue_depth: usize) -> Pool {
-        Pool::new(NonZero::new(workers).expect("not zero"), queue_depth)
-            .expect("within the ceiling")
+        Pool::new(
+            (NonZero::new(workers).expect("not zero"), "--workers"),
+            (queue_depth, "--queue-depth"),
+        )
+        .expect("within the ceiling")
     }
 
     /// The workers of a server that is not told how many.
@@ -1029,6 +1033,12 @@ mod tests {
                 "IIIF_SERVER_WORKERS",
                 "0",
                 "IIIF_SERVER_WORKERS must be at least 1",
+            ),
+            (
+                "IIIF_SERVER_QUEUE_DEPTH",
+                "2305843009213693952",
+                "--workers and IIIF_SERVER_QUEUE_DEPTH together must be at most \
+                 2305843009213693951",
             ),
             (
                 "IIIF_SERVER_PUBLIC_BASE",

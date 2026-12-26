@@ -64,7 +64,11 @@ fn limits(width: u32) -> Option<Limits> {
 
 /// A pool the server can run with; `None` where it could not.
 fn pool(workers: usize, queue_depth: usize) -> Option<Pool> {
-    Pool::new(NonZero::new(workers)?, queue_depth).ok()
+    Pool::new(
+        (NonZero::new(workers)?, "--workers"),
+        (queue_depth, "--queue-depth"),
+    )
+    .ok()
 }
 
 /// The application [`app`] shares, for a test that changes a field first.
