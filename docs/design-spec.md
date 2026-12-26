@@ -262,6 +262,15 @@ audit.
   object-store client its credentials and region, and the log its filter
   (`RUST_LOG`) and, at a terminal, no colour (`NO_COLOR`). Anti-pattern on
   record: Cantaloupe's ~200-key properties file.
+- **The address in a document** needs no setting either. What `id` and the
+  canonical link start with is `--public-base` where it is set, and nothing of
+  the request is then read. Otherwise the scheme and the host each come from the
+  first of these that gives one: `proto` and `host` of the first element of
+  `Forwarded` (RFC 7239); the first value of `X-Forwarded-Proto` and of
+  `X-Forwarded-Host`; `http` and the `Host` header. A scheme that is not `http`
+  or `https`, or a host that is none, is a 400 that names the header. `Vary` on
+  an info.json names all of these headers where the request is read. No path
+  prefix is read from a request.
 - **One root, or several named ones:** `<binary> serve ./images` serves one.
   `<binary> serve maps=./maps photos=s3://bucket/p` serves two, and the first
   segment of an identifier is the name of its root: `maps%2Fsheet1.tif` in a URI

@@ -20,12 +20,15 @@ use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{
     Method, Request, Response, StatusCode,
-    header::HOST,
     header::{
         ACCEPT, ALLOW, CACHE_CONTROL, CONTENT_TYPE, ETAG, HeaderName, HeaderValue, IF_NONE_MATCH,
         LINK, LOCATION, RETRY_AFTER, VARY,
     },
-    http::{Result as HttpResult, response::Builder},
+    http::{
+        Result as HttpResult,
+        response::Builder,
+        uri::{Authority, Scheme},
+    },
 };
 use iiif_core::{
     codec::{CodecError, Master, open_master},
@@ -56,6 +59,15 @@ const LD_JSON_V2: &str = "application/ld+json;profile=\"http://iiif.io/api/image
 /// window — the CDN/proxy in front owns long-lived caching policy; our
 /// job is correct revalidation semantics.
 const CACHE_CONTROL_VALUE: &str = "public, max-age=3600";
+
+/// The request header an info.json is negotiated on.
+const NEGOTIATED: &str = "Accept";
+
+/// The request headers an info.json depends on where its base comes from the
+/// request. Each is named whichever of them gave it: one that is absent has
+/// decided too, by leaving it to the next (RFC 9110, section 12.5.5).
+const NEGOTIATED_AND_ADDRESSED: &str =
+    "Accept, Forwarded, X-Forwarded-Proto, X-Forwarded-Host, Host";
 
 /// The methods this server answers, as a 405 and a preflight name them.
 const ALLOWED_METHODS: &str = "GET, HEAD, OPTIONS";
@@ -127,19 +139,17 @@ fn etag_for(document: &Document<'_>) -> String {
 struct Validators {
     /// The strong tag.
     etag: String,
-    /// The request header the document was negotiated on, if any.
+    /// The request headers the document's bytes depend on, if any.
     vary: Option<&'static str>,
 }
 
 impl Validators {
-    /// The validators of one document.
-    fn of(document: &Document<'_>) -> Self {
+    /// The validators of one document, whose bytes `vary` with these headers
+    /// of the request.
+    fn of(document: &Document<'_>, vary: Option<&'static str>) -> Self {
         Self {
             etag: etag_for(document),
-            vary: match document {
-                Document::Info(_) => Some("Accept"),
-                Document::Image(_) => None,
-            },
+            vary,
         }
     }
 
@@ -229,6 +239,126 @@ fn split_unquoted(value: &str, separator: char) -> impl Iterator<Item = &str> {
         }
         character == separator && !quoted
     })
+}
+
+/// The lines of a header, which a request may have none of.
+///
+/// # Errors
+///
+/// One of them is not text; the message names the header.
+fn lines_of<'request, B>(
+    req: &'request Request<B>,
+    name: &str,
+) -> Result<Vec<&'request str>, String> {
+    req.headers()
+        .get_all(name)
+        .iter()
+        .map(|line| line.to_str().map_err(|err| format!("{name}: {err}")))
+        .collect()
+}
+
+/// The first member of a list-valued header, where it has one: what the proxy
+/// nearest the client says.
+///
+/// # Errors
+///
+/// As [`lines_of`].
+fn first_of<B>(req: &Request<B>, name: &str) -> Result<Option<String>, String> {
+    let list = lines_of(req, name)?.join(",");
+    Ok(split_unquoted(&list, ',')
+        .map(str::trim)
+        .find(|member| !member.is_empty())
+        .map(str::to_owned))
+}
+
+/// The parameter `name` of an element of `Forwarded`, out of the quotes it may
+/// stand in (RFC 7239, section 4).
+fn parameter(element: &str, name: &str) -> Option<String> {
+    let (_, value) = split_unquoted(element, ';')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(given, _)| given.trim().eq_ignore_ascii_case(name))?;
+    let text = value.trim();
+    let Some(quoted) = text
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    else {
+        return Some(text.to_owned());
+    };
+    let mut escapes = false;
+    let unescaped = quoted.chars().filter(|&character| {
+        escapes = character == '\\' && !escapes;
+        !escapes
+    });
+    Some(unescaped.collect())
+}
+
+/// The scheme the header `name` gives.
+///
+/// # Errors
+///
+/// It is neither `http` nor `https`; the message names the header.
+fn scheme_of(name: &str, text: &str) -> Result<Scheme, String> {
+    [Scheme::HTTP, Scheme::HTTPS]
+        .into_iter()
+        .find(|scheme| scheme.as_str().eq_ignore_ascii_case(text))
+        .ok_or_else(|| format!("{name} needs http or https"))
+}
+
+/// The host the header `name` gives, with a port or without.
+///
+/// # Errors
+///
+/// It is not one; the message names the header.
+fn host_of(name: &str, text: &str) -> Result<Authority, String> {
+    let is_port = |rest: &str| {
+        rest.strip_prefix(':')
+            .is_some_and(|digits| digits.bytes().all(|digit| digit.is_ascii_digit()))
+    };
+    text.parse::<Authority>()
+        .ok()
+        .filter(|given| {
+            // A user before the host is no part of it, and stands first.
+            !given.host().is_empty()
+                && given
+                    .as_str()
+                    .strip_prefix(given.host())
+                    .is_some_and(|rest| rest.is_empty() || is_port(rest))
+        })
+        .ok_or_else(|| format!("{name} needs a host, with a port or without"))
+}
+
+/// The address a request says it was sent to: by `Forwarded`, or by
+/// `X-Forwarded-Proto` and `X-Forwarded-Host`, or by `http` and `Host`, each of
+/// scheme and host by the first of them that gives it.
+///
+/// # Errors
+///
+/// What gives one gives no scheme or no host; the message names the header.
+fn address_of<B>(req: &Request<B>) -> Result<PublicBase, String> {
+    let forwarded = first_of(req, "Forwarded")?;
+    let given = |of_forwarded, header| {
+        let first = forwarded
+            .as_deref()
+            .and_then(|element| parameter(element, of_forwarded))
+            .map(|value| ("Forwarded", value));
+        match first {
+            Some(_) => Ok(first),
+            None => first_of(req, header).map(|member| member.map(|value| (header, value))),
+        }
+    };
+    let scheme = match given("proto", "X-Forwarded-Proto")? {
+        Some((name, text)) => scheme_of(name, &text)?,
+        None => Scheme::HTTP,
+    };
+    let host = match given("host", "X-Forwarded-Host")? {
+        Some((name, text)) => host_of(name, &text)?,
+        None => match lines_of(req, "Host")?.as_slice() {
+            [] => Authority::from_static("localhost"),
+            [text] => host_of("Host", text)?,
+            _ => return Err("Host is given more than once".to_owned()),
+        },
+    };
+    Ok(PublicBase::from_parts(&scheme, &host))
 }
 
 /// A weight in thousandths, where it is written as RFC 9110 section 12.4.2
@@ -518,8 +648,8 @@ pub struct App {
     pub roots: Roots,
     /// Deployment size limits, published in info.json and enforced.
     pub limits: Limits,
-    /// What `id` values start with, derived from the request's `Host`
-    /// header when absent.
+    /// What `id` values start with. When absent, each is read from its
+    /// request.
     pub public_base: Option<PublicBase>,
     /// As many permits as the pool admits requests: a failed try-acquire
     /// means the queue is full → 503 with Retry-After.
@@ -644,16 +774,20 @@ impl App {
             Err(err) => return source_error(&err),
         };
         let media_type = version.media_type(&list_of(req, &ACCEPT));
-        let base = self.base_uri(req);
+        let Base { address, vary } = match self.base(req) {
+            Ok(base) => base,
+            Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+        };
         // Validators first: a revalidation hit never opens the master.
-        let validators = Validators::of(&Document::Info(InfoInputs {
+        let document = Document::Info(InfoInputs {
             identifier: id.as_path(),
             source_version: source.source_version(),
             version,
             media_type,
             limits: self.limits,
-            base: &base,
-        }));
+            base: address.as_str(),
+        });
+        let validators = Validators::of(&document, Some(vary));
         if validators.named_by(&list_of(req, &IF_NONE_MATCH)) {
             return validators.not_modified();
         }
@@ -664,7 +798,7 @@ impl App {
             Ok(Err(err)) => return codec_error(&err),
             Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "decode task failed"),
         };
-        let document_id = format!("{base}/{}/{}", version.prefix(), id.encoded());
+        let document_id = format!("{}/{}/{}", address.as_str(), version.prefix(), id.encoded());
         let body = match version {
             Version::V3 => Info::new(document_id, &description, self.limits).to_json(),
             Version::V2 => v2::info_json(&document_id, &description, self.limits),
@@ -704,6 +838,10 @@ impl App {
             Ok(source) => source,
             Err(err) => return source_error(&err),
         };
+        let base = match self.base(req) {
+            Ok(base) => base,
+            Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+        };
         // Backpressure: admission bounds the queue (full → 503),
         // execution bounds concurrent decode work.
         let Ok(admission) = Arc::clone(&self.admission).try_acquire_owned() else {
@@ -715,7 +853,6 @@ impl App {
         let limits = self.limits;
         let spare_worker = worker_is_free(&self.decode_permits);
         let source_version = source.source_version();
-        let base = self.base_uri(req);
         let candidates = list_of(req, &IF_NONE_MATCH);
         task::spawn_blocking(move || {
             let _permit = permit; // held for the duration of the decode
@@ -732,13 +869,14 @@ impl App {
             // The tag is of the canonical path, so every spelling of the
             // same request revalidates against it — and a hit skips all
             // pixel work.
-            let validators = Validators::of(&Document::Image(ImageInputs {
+            let document = Document::Image(ImageInputs {
                 identifier: id.as_path(),
                 source_version,
                 canonical_path: &canonical_path,
                 width: plan.out_w.get(),
                 height: plan.out_h.get(),
-            }));
+            });
+            let validators = Validators::of(&document, None);
             if validators.named_by(&candidates) {
                 return Ok(validators.not_modified());
             }
@@ -746,7 +884,8 @@ impl App {
                 pipeline::execute(master.as_mut(), &plan).map_err(ImageFailure::Pipeline)?;
             // Optional features `canonicalLinkHeader` + `profileLinkHeader`.
             let link = format!(
-                "<{base}/{}/{}/{canonical_path}>;rel=\"canonical\", {}",
+                "<{}/{}/{}/{canonical_path}>;rel=\"canonical\", {}",
+                base.address.as_str(),
                 version.prefix(),
                 id.encoded(),
                 version.profile_link()
@@ -764,19 +903,32 @@ impl App {
         )
     }
 
-    /// What the response's `id`/`@id` are built from —
-    /// `--public-base` when set, otherwise the request's `Host`.
-    fn base_uri<B>(&self, req: &Request<B>) -> String {
-        if let Some(base) = &self.public_base {
-            return base.as_str().to_owned();
+    /// What the response's `id`/`@id` and canonical link are built from:
+    /// `--public-base` when set, otherwise the request.
+    ///
+    /// # Errors
+    ///
+    /// As [`address_of`].
+    fn base<B>(&self, req: &Request<B>) -> Result<Base, String> {
+        if let Some(address) = &self.public_base {
+            return Ok(Base {
+                address: address.clone(),
+                vary: NEGOTIATED,
+            });
         }
-        let host = req
-            .headers()
-            .get(HOST)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("localhost");
-        format!("http://{host}")
+        address_of(req).map(|address| Base {
+            address,
+            vary: NEGOTIATED_AND_ADDRESSED,
+        })
     }
+}
+
+/// What the addresses in a response start with.
+struct Base {
+    /// The address.
+    address: PublicBase,
+    /// The request headers an info.json that holds it depends on.
+    vary: &'static str,
 }
 
 /// Failures on the image path, unified for status mapping.

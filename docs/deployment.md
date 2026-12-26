@@ -19,6 +19,10 @@ docker run --rm -p 6363:6363 -v ./masters:/imageroot:ro \
     ghcr.io/monumental-archive/iiif-server
 ```
 
+Behind a proxy, `info.json` names the address the proxy forwards, or the one
+the server is told: see [The address in the
+documents](#the-address-in-the-documents).
+
 Compose, digest-pinned as a deployment should be. Renovate keeps the digest
 current:
 
@@ -31,6 +35,8 @@ services:
     ports: ["6363:6363"]
     environment:
       IIIF_SERVER_MAX_AREA: "16777216"
+      # Behind a proxy: the address clients ask the proxy for.
+      # IIIF_SERVER_PUBLIC_BASE: "https://images.example.org"
     # All true of this image, and worth asserting: the server is stateless,
     # needs no writable filesystem, and drops every capability.
     read_only: true
@@ -103,7 +109,7 @@ stores](#object-stores). The only other knobs:
 | Flag | Variable | Default | Meaning |
 | --- | --- | --- | --- |
 | `--bind` | `IIIF_SERVER_BIND` | `127.0.0.1:6363` | listen address |
-| `--public-base` | `IIIF_SERVER_PUBLIC_BASE` | from Host header | `http://` or `https://`, a host and an optional path prefix: what `id`/`@id` and canonical links start with |
+| `--public-base` | `IIIF_SERVER_PUBLIC_BASE` | from the request | `http://` or `https://`, a host and an optional path prefix: what `id`/`@id` and canonical links start with |
 | `--max-width` | `IIIF_SERVER_MAX_WIDTH` | 8192 | published and enforced width limit, at least 1 |
 | `--max-height` | `IIIF_SERVER_MAX_HEIGHT` | 8192 | published and enforced height limit, at least 1 |
 | `--max-area` | `IIIF_SERVER_MAX_AREA` | 33554432 (32 MP) | published and enforced area limit, at least 1 |
@@ -253,6 +259,26 @@ between OpenJPEG 2.5.4 for x86-64 and for arm64. With resolution levels it is
 served as it is, and a lossless copy would be many times its size. With one
 level, encode it again from its source.
 
+## The address in the documents
+
+A viewer builds the address of every tile from the `id` of `info.json`, so it
+has to be the address clients use. It starts with `--public-base` where that is
+set. Otherwise the scheme and the host are read from the request, each from the
+first of these that gives it:
+
+1. `Forwarded`, its first element's `proto` and `host`;
+2. `X-Forwarded-Proto` and `X-Forwarded-Host`, the first value of each;
+3. `http`, and the `Host` header.
+
+A request that gives a scheme other than `http` or `https`, or something that is
+no host, is a 400 that names the header. `Vary` names all of these headers, for
+a cache to keep one document for each address.
+
+A deployment with a fixed public address sets `--public-base`: no request can
+then move the address, and `info.json` varies with `Accept` alone. Any client
+can send these headers, as it can send any `Host`. A deployment under a path
+prefix has to set it, because no prefix is read from a request.
+
 ## TLS + caching: any CDN or reverse proxy
 
 Derivatives are immutable per canonical URL and carry strong ETags, so
@@ -267,6 +293,9 @@ server {
 
     location /iiif/ {
         proxy_pass http://127.0.0.1:6363;
+        # The address clients ask for, which `info.json` names.
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_cache iiif;
         proxy_cache_valid 200 30d;
         proxy_cache_use_stale error timeout updating;
@@ -289,6 +318,8 @@ nginx `auth_request` sketch:
 location /iiif/ {
     auth_request /_authz;
     proxy_pass http://127.0.0.1:6363;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
 }
 
 location = /_authz {

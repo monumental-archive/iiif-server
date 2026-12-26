@@ -7,7 +7,7 @@
 extern crate alloc;
 
 use alloc::{collections::BTreeSet, sync::Arc};
-use core::{num::NonZero, str, time::Duration};
+use core::{error::Error, num::NonZero, str, time::Duration};
 use std::{
     fs::{self, File},
     io,
@@ -188,6 +188,236 @@ async fn info_json_uses_public_base() {
         Some(&json!("https://images.example.org/iiif/3/rgb_pyramid.tif"))
     );
     assert_eq!(document.get("profile"), Some(&json!("level2")));
+}
+
+/// The application of a server that was told no `--public-base`.
+///
+/// # Errors
+///
+/// The fixture directory is missing.
+fn app_without_a_base() -> io::Result<Arc<App>> {
+    Ok(Arc::new(App {
+        public_base: None,
+        ..unshared_app()?
+    }))
+}
+
+/// Answer a `GET` of `path` with these headers.
+///
+/// # Errors
+///
+/// The path is not a URI, or a header is not one.
+async fn get_with(
+    app: &Arc<App>,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> HttpResult<Response<Full<Bytes>>> {
+    let request = headers
+        .iter()
+        .fold(Request::get(path), |request, &(name, value)| {
+            request.header(name, value)
+        });
+    send(app, request).await
+}
+
+/// What the `id` and the canonical link start with, in either version, where a
+/// request has these headers.
+///
+/// # Errors
+///
+/// A request is malformed, or its answer has no `id` or no link.
+async fn addresses(
+    app: &Arc<App>,
+    headers: &[(&str, &str)],
+) -> Result<Vec<String>, Box<dyn Error>> {
+    let mut found = Vec::new();
+    for (version, id) in [("3", "id"), ("2", "@id")] {
+        let image = format!("/iiif/{version}/rgb_pyramid.tif");
+        let info = get_with(app, &format!("{image}/info.json"), headers).await?;
+        let document: Value = serde_json::from_slice(&body_of(info).await)?;
+        let named = document.get(id).and_then(Value::as_str).ok_or("no id")?;
+        let tile = get_with(app, &format!("{image}/full/16,/0/default.png"), headers).await?;
+        let link = header(&tile, "link").ok_or("no link header")?;
+        for address in [named, link.trim_start_matches('<')] {
+            let (base, _) = address.split_once(&image).ok_or("another image")?;
+            found.push(base.to_owned());
+        }
+    }
+    Ok(found)
+}
+
+/// What a proxy that ends TLS sends beside the address it reaches this server
+/// at.
+const FORWARDED: [(&str, &str); 3] = [
+    ("host", "127.0.0.1:6363"),
+    ("x-forwarded-proto", "https"),
+    ("x-forwarded-host", "images.example.org"),
+];
+
+#[tokio::test]
+async fn the_address_a_proxy_forwards_is_the_documents() {
+    let app = app_without_a_base().expect("the fixture root opens");
+    let host = ("host", "127.0.0.1:6363");
+    for (headers, base) in [
+        (&FORWARDED[..], "https://images.example.org"),
+        (&[], "http://localhost"),
+        (&[host], "http://127.0.0.1:6363"),
+        (&[("host", "[::1]:6363")], "http://[::1]:6363"),
+        (
+            &[("host", "images.example.org:")],
+            "http://images.example.org:",
+        ),
+        // The scheme and the host may come from different headers.
+        (
+            &[
+                ("host", "images.example.org"),
+                ("x-forwarded-proto", "https"),
+            ],
+            "https://images.example.org",
+        ),
+        (
+            &[host, ("x-forwarded-host", "images.example.org:8443")],
+            "http://images.example.org:8443",
+        ),
+        (
+            &[host, ("forwarded", "proto=https;host=images.example.org")],
+            "https://images.example.org",
+        ),
+        (
+            &[
+                ("forwarded", "for=192.0.2.60; Proto=HTTPS"),
+                ("x-forwarded-proto", "http"),
+                ("x-forwarded-host", "images.example.org"),
+            ],
+            "https://images.example.org",
+        ),
+        // `Forwarded` holds over the others.
+        (
+            &[
+                FORWARDED[0],
+                FORWARDED[1],
+                FORWARDED[2],
+                ("forwarded", "host=other.example.org;proto=http"),
+            ],
+            "http://other.example.org",
+        ),
+        // Quoted, as a host with a port is, and with a quoted separator.
+        (
+            &[(
+                "forwarded",
+                r#"by="a;host=b,c";host="images\.example.org:8443", host=other.example.org"#,
+            )],
+            "http://images.example.org:8443",
+        ),
+        // The first of a list, over its lines, and past an empty member.
+        (
+            &[
+                ("x-forwarded-proto", ""),
+                ("x-forwarded-proto", " , https, http"),
+                ("x-forwarded-host", "images.example.org, 10.0.0.1"),
+                ("x-forwarded-host", "10.0.0.2"),
+            ],
+            "https://images.example.org",
+        ),
+    ] {
+        let found = addresses(&app, headers)
+            .await
+            .expect("the documents are served");
+        assert_eq!(found, [base; 4], "{headers:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_public_base_holds_over_what_a_request_says() {
+    let app = app().expect("the fixture root opens");
+    let base = "https://images.example.org";
+    for headers in [
+        &[("host", "a b")][..],
+        &[("x-forwarded-host", "other.example.org")],
+        &[("x-forwarded-proto", "ftp")],
+        &[("forwarded", "proto=http;host=other.example.org")],
+    ] {
+        let found = addresses(&app, headers)
+            .await
+            .expect("the documents are served");
+        assert_eq!(found, [base; 4], "{headers:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_info_json_varies_with_what_its_address_is_read_from() {
+    let path = "/iiif/3/rgb_pyramid.tif/info.json";
+    let told = app().expect("the fixture root opens");
+    let untold = app_without_a_base().expect("the fixture root opens");
+    let read = "Accept, Forwarded, X-Forwarded-Proto, X-Forwarded-Host, Host";
+    // A header that is absent has left the address to another.
+    for headers in [&FORWARDED[..], &[]] {
+        for (app, vary) in [(&told, "Accept"), (&untold, read)] {
+            let response = get_with(app, path, headers).await.expect("a valid request");
+            assert_eq!(header(&response, "vary"), Some(vary), "{headers:?}");
+        }
+    }
+    // No byte of an image depends on them.
+    let image = get(&untold, "/iiif/3/rgb_pyramid.tif/full/16,/0/default.png")
+        .await
+        .expect("a valid request");
+    assert_eq!(header(&image, "vary"), None);
+}
+
+#[tokio::test]
+async fn a_request_whose_address_is_none_is_refused_by_its_header() {
+    let app = app_without_a_base().expect("the fixture root opens");
+    let no_host = "needs a host, with a port or without";
+    let no_scheme = "needs http or https";
+    for (headers, refusal) in [
+        (&[("host", "a b")][..], format!("Host {no_host}")),
+        (&[("host", "h/../x")], format!("Host {no_host}")),
+        (&[("host", "x\"y")], format!("Host {no_host}")),
+        (&[("host", "")], format!("Host {no_host}")),
+        (&[("host", ":80")], format!("Host {no_host}")),
+        (&[("host", "user@h")], format!("Host {no_host}")),
+        (&[("host", "h:http")], format!("Host {no_host}")),
+        (
+            &[("host", "a"), ("host", "b")],
+            "Host is given more than once".to_owned(),
+        ),
+        (
+            &[("x-forwarded-proto", "ftp")],
+            format!("X-Forwarded-Proto {no_scheme}"),
+        ),
+        (
+            &[("x-forwarded-host", "h/images")],
+            format!("X-Forwarded-Host {no_host}"),
+        ),
+        (
+            &[("forwarded", r#"host="x y""#)],
+            format!("Forwarded {no_host}"),
+        ),
+        (
+            &[("forwarded", "proto=ftp")],
+            format!("Forwarded {no_scheme}"),
+        ),
+    ] {
+        for path in ["info.json", "full/16,/0/default.png"] {
+            let response = get_with(&app, &format!("/iiif/3/rgb_pyramid.tif/{path}"), headers)
+                .await
+                .expect("a valid request");
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{headers:?}");
+            assert_eq!(body_of(response).await, format!("{refusal}\n"));
+        }
+    }
+    // A header may hold bytes that are not text.
+    let garbled = send(
+        &app,
+        Request::get("/iiif/3/rgb_pyramid.tif/info.json").header("host", &b"h\xe9"[..]),
+    )
+    .await
+    .expect("a valid request");
+    assert_eq!(garbled.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_of(garbled).await,
+        "Host: failed to convert header to a str\n"
+    );
 }
 
 #[tokio::test]
