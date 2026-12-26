@@ -346,8 +346,11 @@ fn layouts_outside_the_matrix() -> [Refused; 10] {
             },
             "is RGB, 4\u{d7}8-bit (Uint, Chunky)",
             CONVERT,
-            "vips flatten \"in.tif[fail_on=warning]\" flatten.v --background 255 && \
-            vips tiffsave flatten.v out.tif --tile --pyramid --compression deflate",
+            "vips cast \"in.tif[fail_on=warning]\" float.v float && \
+            vips flatten float.v flatten.v --background 255 && \
+            vips round flatten.v round.v rint && \
+            vips cast round.v whole.v uchar && \
+            vips tiffsave whole.v out.tif --tile --pyramid --compression deflate",
         ),
         (
             TiledImage {

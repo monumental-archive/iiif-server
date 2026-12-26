@@ -4,9 +4,18 @@
 //! What opening a master that is decoded whole reads, the advice it carries,
 //! and the refusals of one that is not read.
 
+use core::iter;
+use std::collections::HashSet;
+
+use jpeg_encoder::{ColorType as Samples, SamplingFactor};
+use png::chunk::IDAT;
+use tiff::encoder::compression::{CompressionAlgorithm as _, Deflate};
+
 use super::*;
 use crate::{
-    codec::tests::{advice_of, copied, remedied, remedy_of, whole},
+    codec::tests::{
+        Held, advice_of, after_the_words, for_each_at_once, remedied, remedy_of, whole,
+    },
     encode::encode,
     grammar::Format,
     image::Picture,
@@ -36,18 +45,15 @@ fn a_large_master_is_advised_to_become_a_pyramid() {
                 with: vips tiffsave \"{input}[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
             )
         );
-        let mut copy = remedied(&bytes, &advice.remedy);
-        assert!(
-            whole(copy.as_mut()) == whole(&mut master),
-            "a pixel of the copy of {input} is another"
-        );
+        let pixels = whole(&mut master);
+        remedied(input, &bytes, &advice.remedy, &Held::Whole(&pixels));
     }
 }
 
 #[test]
 fn a_master_of_four_million_pixels_is_not_large() {
     for (width, advised) in [(4_000_000, 0), (4_000_001, 1)] {
-        let master = SimpleMaster::opened(width, 1, Encoded::Png(Vec::new()))
+        let master = SimpleMaster::opened((width, 1), Encoded::Png(Vec::new()), None)
             .expect("the size is under the ceiling");
         assert_eq!(master.advisories().len(), advised, "{width}\u{d7}1");
     }
@@ -55,17 +61,429 @@ fn a_master_of_four_million_pixels_is_not_large() {
 
 #[test]
 fn a_master_past_the_ceiling_is_made_a_pyramid_by_its_command() {
-    // One bit to a pixel, all of them black.
+    // One bit to a pixel. Eight side by side are a byte, the same in eight rows:
+    // the second lowest of their column's number times their row's.
+    let size = (20_000, 14_000);
+    let eight_at = |column: u32, row: u32| {
+        let [_, _, byte, _] = column.wrapping_mul(row / 8).to_be_bytes();
+        byte
+    };
+    let data: Vec<u8> = (0..size.1)
+        .flat_map(|row| (0..2500).map(move |column| eight_at(column, row)))
+        .collect();
     let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, 20_000, 14_000);
+    let mut encoder = png::Encoder::new(&mut bytes, size.0, size.1);
     encoder.set_depth(png::BitDepth::One);
     encoder
         .write_header()
-        .and_then(|mut writer| writer.write_image_data(&vec![0; 2500 * 14_000]))
+        .and_then(|mut writer| writer.write_image_data(&data))
         .expect("the image encodes");
     let err = SimpleMaster::from_png(bytes.clone()).expect_err("it is past the ceiling");
-    let copy = remedied(&bytes, &remedy_of(err));
-    assert_eq!(copy.dimensions(), (20_000, 14_000));
+
+    let (right, bottom) = (19_744, 13_744);
+    let regions = [
+        (0, 0),
+        (right, 0),
+        (0, bottom),
+        (right, bottom),
+        (9872, 6872),
+    ]
+    .map(|(x, y)| {
+        let region = CropRect {
+            x,
+            y,
+            width: 256,
+            height: 256,
+        };
+        let samples = (y..)
+            .take(256)
+            .flat_map(|row| (x..).take(256).map(move |column| (column, row)))
+            .map(|(column, row)| {
+                let is_white = eight_at(column / 8, row) << (column % 8) >= 128;
+                if is_white { 255 } else { 0 }
+            });
+        let pixels = Raster::new(256, 256, Layout::Gray8, samples.collect());
+        (region, pixels.expect("it is whole"))
+    });
+    let unlike: HashSet<_> = regions.iter().map(|(_, pixels)| pixels.data()).collect();
+    assert_eq!(unlike.len(), regions.len(), "no two are alike");
+    let held = Held::Regions(size, &regions);
+    remedied("a large PNG", &bytes, &remedy_of(err), &held);
+}
+
+/// Width and height of the masters of each kind below. The rows hold every
+/// colour with every alpha.
+const SIZE: (u32, u32) = (257, 256);
+
+/// The 8-bit sample of a `channel` at `x`, `y`: each row holds every one there
+/// is, and no two rows or columns next to each other are alike.
+fn sample_at(x: u32, y: u32, channel: u8) -> u8 {
+    let [sample, ..] = (x ^ y).to_le_bytes();
+    sample.wrapping_add(channel.wrapping_mul(85))
+}
+
+/// The lowest `count` bits of a `value`, the highest of them first.
+fn bits_of(value: i32, count: u32) -> impl Iterator<Item = bool> {
+    (0..count)
+        .rev()
+        .map(move |place| (value >> place) & 1_i32 == 1_i32)
+}
+
+/// `bits` as bytes, the first the highest, and the last byte filled up with
+/// `filler`.
+fn packed(bits: &[bool], filler: bool) -> Vec<u8> {
+    bits.chunks(8)
+        .map(|eight| {
+            let full = eight.iter().copied().chain(iter::repeat(filler)).take(8);
+            full.fold(0, |byte, bit| (byte << 1_i32) | u8::from(bit))
+        })
+        .collect()
+}
+
+/// A PNG of a colour type and a depth, plain or interlaced, with a `tRNS` chunk
+/// or without.
+#[derive(Debug, Clone, Copy)]
+struct PngKind {
+    /// What the samples of a pixel are.
+    color: png::ColorType,
+    /// Bits to a sample.
+    bits: u8,
+    /// Whether some of its colours are transparent by a `tRNS` chunk.
+    is_keyed: bool,
+    /// Whether its rows are in the seven passes of Adam7.
+    is_interlaced: bool,
+}
+
+impl PngKind {
+    /// The samples of the pixel at `x`, `y`. The last of a kind with alpha is
+    /// the row's number.
+    fn pixel(self, x: u32, y: u32) -> Vec<u16> {
+        let [row, ..] = y.to_le_bytes();
+        let channels = u8::try_from(self.color.samples()).expect("there are four at most");
+        let has_alpha = matches!(channels, 2 | 4);
+        (1..=channels)
+            .map(|channel| {
+                let sample = if has_alpha && channel == channels {
+                    row
+                } else {
+                    sample_at(x, y, channel)
+                };
+                if self.bits == 16 {
+                    // Colours that differ in their lower byte alone.
+                    u16::from_be_bytes([sample, row])
+                } else {
+                    u16::from(sample & self.most())
+                }
+            })
+            .collect()
+    }
+
+    /// What its `tRNS` chunk holds: the alpha of each colour of a palette but
+    /// the last, or the colour of the pixel at 9, 5.
+    fn transparent(self) -> Vec<u8> {
+        if self.color == png::ColorType::Indexed {
+            let but_the_last = 0..self.most();
+            return but_the_last.map(|index| index.wrapping_mul(37)).collect();
+        }
+        let colour = self.pixel(9, 5);
+        colour.into_iter().flat_map(u16::to_be_bytes).collect()
+    }
+
+    /// The most that a sample of 8 bits or fewer holds.
+    fn most(self) -> u8 {
+        u8::MAX >> 8_u8.saturating_sub(self.bits)
+    }
+
+    /// The file: [`SIZE`] pixels, and a palette whose colours are all unlike.
+    fn file(self) -> Vec<u8> {
+        // The first column and row of each pass, and the steps to the next.
+        let passes: &[(u32, u32, usize, usize)] = if self.is_interlaced {
+            &[
+                (0, 0, 8, 8),
+                (4, 0, 8, 8),
+                (0, 4, 4, 8),
+                (2, 0, 4, 4),
+                (0, 2, 2, 4),
+                (1, 0, 2, 2),
+                (0, 1, 1, 2),
+            ]
+        } else {
+            &[(0, 0, 1, 1)]
+        };
+        let (width, height) = SIZE;
+        let mut rows = Vec::new();
+        for &(left, top, across, down) in passes {
+            for y in (top..height).step_by(down) {
+                let bits: Vec<_> = (left..width)
+                    .step_by(across)
+                    .flat_map(|x| self.pixel(x, y))
+                    .flat_map(|sample| bits_of(sample.into(), self.bits.into()))
+                    .collect();
+                // No filter.
+                rows.push(0);
+                rows.extend(packed(&bits, false));
+            }
+        }
+        let mut stream = Vec::new();
+        Deflate::default()
+            .write_to(&mut stream, &rows)
+            .expect("the rows compress");
+
+        let mut info = png::Info::with_size(width, height);
+        info.color_type = self.color;
+        info.bit_depth = png::BitDepth::from_u8(self.bits).expect("there is such a depth");
+        info.interlaced = self.is_interlaced;
+        info.trns = self.is_keyed.then(|| self.transparent().into());
+        info.palette = (self.color == png::ColorType::Indexed).then(|| {
+            (0..=self.most())
+                .flat_map(|index| [index.wrapping_mul(73), !index, index.wrapping_mul(151)])
+                .collect()
+        });
+        let mut file = Vec::new();
+        png::Encoder::with_info(&mut file, info)
+            .and_then(png::Encoder::write_header)
+            .and_then(|mut writer| {
+                writer.write_chunk(IDAT, &stream)?;
+                writer.finish()
+            })
+            .expect("the PNG encodes");
+        file
+    }
+}
+
+/// Every kind of PNG there is.
+fn png_kinds() -> Vec<PngKind> {
+    use png::ColorType::{Grayscale, GrayscaleAlpha, Indexed, Rgb, Rgba};
+    // Each colour type, its depths, and whether it may have a `tRNS` chunk.
+    let kinds: [(_, &[u8], &[bool]); 5] = [
+        (Grayscale, &[1, 2, 4, 8, 16], &[false, true]),
+        (Rgb, &[8, 16], &[false, true]),
+        (Indexed, &[1, 2, 4, 8], &[false, true]),
+        (GrayscaleAlpha, &[8, 16], &[false]),
+        (Rgba, &[8, 16], &[false]),
+    ];
+    let mut all = Vec::new();
+    for (color, depths, keyed) in kinds {
+        for &bits in depths {
+            for &is_keyed in keyed {
+                all.extend([false, true].map(|is_interlaced| PngKind {
+                    color,
+                    bits,
+                    is_keyed,
+                    is_interlaced,
+                }));
+            }
+        }
+    }
+    all
+}
+
+/// The marker that starts the frame of a JPEG of each coding this server reads
+/// (ITU-T T.81, Table B.1).
+const BASELINE: u8 = 0xC0;
+/// See [`BASELINE`].
+const EXTENDED: u8 = 0xC1;
+/// See [`BASELINE`].
+const BY_STEPS: u8 = 0xC2;
+/// See [`BASELINE`].
+const WITHOUT_LOSS: u8 = 0xC3;
+
+/// The segment that says that the three components of a JPEG are RGB: Adobe's,
+/// its transform 0.
+const ADOBE_RGB: &[u8] = b"\xFF\xEE\0\x0EAdobe\0\x64\0\0\0\0\0";
+
+/// The samples of an image of [`SIZE`], so many `channels` to a pixel.
+fn samples(channels: u8) -> Vec<u8> {
+    (0..SIZE.1)
+        .flat_map(|y| (0..SIZE.0).map(move |x| (x, y)))
+        .flat_map(|(x, y)| (0..channels).map(move |channel| sample_at(x, y, channel)))
+        .collect()
+}
+
+/// A JPEG of the [`samples`] of so many channels, taken for these, in a
+/// `coding` with loss.
+fn lossy((channels, taken_for): (u8, Samples), sampling: SamplingFactor, coding: u8) -> Vec<u8> {
+    let [width, height] = <[u32; 2]>::from(SIZE).map(|side| side.try_into().expect("it is short"));
+    let mut file = Vec::new();
+    let mut encoder = jpeg_encoder::Encoder::new(&mut file, 90);
+    encoder.set_sampling_factor(sampling);
+    encoder.set_progressive(coding == BY_STEPS);
+    encoder
+        .encode(&samples(channels), width, height, taken_for)
+        .expect("the samples encode");
+    if coding == EXTENDED {
+        // A baseline frame is an extended one that has no use for the more it
+        // may have.
+        let frame = file
+            .array_windows()
+            .position(|pair| *pair == [0xFF, BASELINE]);
+        let marker = file.iter_mut().skip(frame.expect("a frame")).nth(1);
+        *marker.expect("it is two bytes") = EXTENDED;
+    }
+    file
+}
+
+/// `jpeg`, whose three components its first segment, JFIF's, says are luma and
+/// chroma, said to be RGB.
+fn said_to_be_rgb(jpeg: &[u8]) -> Vec<u8> {
+    let rest = jpeg
+        .strip_prefix(b"\xFF\xD8\xFF\xE0\0\x10")
+        .and_then(|segment| segment.get(14..))
+        .expect("a JFIF segment comes first");
+    [b"\xFF\xD8", ADOBE_RGB, rest].concat()
+}
+
+/// A lossless JPEG of the [`samples`] of components of these `names`, each
+/// predicted from the one before it in its row (ITU-T T.81, annex H).
+fn lossless(names: &[u8]) -> Vec<u8> {
+    let channels = u8::try_from(names.len()).expect("there are three at most");
+    let samples = samples(channels);
+    let row_length = usize::try_from(SIZE.0)
+        .expect("it fits")
+        .saturating_mul(names.len());
+    let mut bits = Vec::new();
+    let mut above = vec![128; names.len()];
+    for row in samples.chunks(row_length) {
+        for (predicted, sample) in above.iter().chain(row).zip(row) {
+            let step = i32::from(*sample).saturating_sub((*predicted).into());
+            let length = u32::BITS.saturating_sub(step.unsigned_abs().leading_zeros());
+            // The code of a length is the length itself, in four bits.
+            bits.extend(bits_of(length.try_into().expect("it is eight at most"), 4));
+            let below = i32::from(step < 0_i32);
+            bits.extend(bits_of(step.saturating_sub(below), length));
+        }
+        above = row.iter().take(names.len()).copied().collect();
+    }
+    // A byte of ones is followed by one of zeros, or it would be a marker.
+    let data = packed(&bits, true).into_iter().flat_map(|byte| {
+        let stuffed = (byte == 0xFF).then_some(0);
+        iter::once(byte).chain(stuffed)
+    });
+
+    let [width, height] =
+        <[u32; 2]>::from(SIZE).map(|side| u16::try_from(side).expect("it is short").to_be_bytes());
+    let frame_length = channels.saturating_mul(3).saturating_add(8);
+    let scan_length = channels.saturating_mul(2).saturating_add(6);
+    let table =
+        b"\xFF\xC4\0\x1C\0\0\0\0\x09\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\x02\x03\x04\x05\x06\x07\x08";
+    [
+        b"\xFF\xD8".as_slice(),
+        &[0xFF, WITHOUT_LOSS, 0, frame_length, 8],
+        &height,
+        &width,
+        &[channels],
+        &names
+            .iter()
+            .flat_map(|name| [*name, 0x11, 0])
+            .collect::<Vec<_>>(),
+        table,
+        &[0xFF, 0xDA, 0, scan_length, channels],
+        &names.iter().flat_map(|name| [*name, 0]).collect::<Vec<_>>(),
+        &[1, 0, 0],
+        &data.collect::<Vec<_>>(),
+        b"\xFF\xD9",
+    ]
+    .concat()
+}
+
+/// A kind of plain master: what it is, what opens it, and a file of it.
+type Kind = (String, Open, Vec<u8>);
+
+/// Each PNG that `is_wanted` picks.
+fn pngs(is_wanted: impl Fn(PngKind) -> bool) -> Vec<Kind> {
+    png_kinds()
+        .into_iter()
+        .filter(|kind| is_wanted(*kind))
+        .map(|kind| {
+            let open: Open = SimpleMaster::from_png;
+            (format!("{kind:?}"), open, kind.file())
+        })
+        .collect()
+}
+
+/// The JPEGs whose copy has their pixels: gray and RGB in each coding, and luma
+/// and chroma in each with loss, the chroma sampled in every way.
+fn jpegs() -> Vec<Kind> {
+    use SamplingFactor::{F_1_1, F_1_2, F_1_4, F_2_1, F_2_2, F_2_4, F_4_1, F_4_2};
+    let mut files = vec![
+        ("gray, without loss".to_owned(), lossless(&[1])),
+        ("RGB, without loss".to_owned(), lossless(b"RGB")),
+    ];
+    for coding in [BASELINE, EXTENDED, BY_STEPS] {
+        let gray = lossy((1, Samples::Luma), F_1_1, coding);
+        files.push((format!("gray, coding {coding:X}"), gray));
+        for sampling in [F_1_1, F_1_2, F_1_4, F_2_1, F_2_2, F_2_4, F_4_1, F_4_2] {
+            let what = format!("coding {coding:X}, {sampling:?}");
+            let file = lossy((3, Samples::Ycbcr), sampling, coding);
+            files.push((format!("RGB, {what}"), said_to_be_rgb(&file)));
+            files.push((format!("YCbCr, {what}"), file));
+        }
+    }
+    files
+        .into_iter()
+        .map(|(what, file)| {
+            let open: Open = SimpleMaster::from_jpeg;
+            (what, open, file)
+        })
+        .collect()
+}
+
+/// What `master` is advised to do once it is said to be large.
+fn told(mut master: SimpleMaster) -> Remedy {
+    master.ladder = Ladder::new(2001, 2000);
+    advice_of(&master).remedy
+}
+
+/// Whether a PNG has 16 bits of alpha to a pixel, whose copy is not named.
+fn has_deep_alpha(kind: PngKind) -> bool {
+    use png::ColorType::{GrayscaleAlpha, Rgba};
+    kind.bits == 16 && matches!(kind.color, GrayscaleAlpha | Rgba)
+}
+
+#[test]
+fn a_plain_masters_command_makes_a_copy_of_its_pixels() {
+    let kinds = [jpegs(), pngs(|kind| !has_deep_alpha(kind))].concat();
+    for_each_at_once(&kinds, |(what, open, bytes)| {
+        let mut master = open(bytes.clone()).expect("the master opens");
+        let pixels = whole(&mut master);
+        remedied(what, bytes, &told(master), &Held::Whole(&pixels));
+    });
+}
+
+#[test]
+fn a_plain_kind_with_no_proven_conversion_is_told_in_words() {
+    let one_to_one = SamplingFactor::F_1_1;
+    let jpegs = [
+        ("CMYK", lossy((4, Samples::Cmyk), one_to_one, BASELINE)),
+        (
+            "YCCK",
+            lossy((4, Samples::CmykAsYcck), one_to_one, BASELINE),
+        ),
+        ("YCbCr, without loss", lossless(&[1, 2, 3])),
+    ]
+    .map(|(what, bytes)| {
+        let open: Open = SimpleMaster::from_jpeg;
+        (what.to_owned(), open, bytes)
+    });
+    // Gray and RGB, interlaced or not.
+    let pngs = pngs(has_deep_alpha);
+    assert_eq!(pngs.len(), 4);
+    for (what, open, bytes) in jpegs.into_iter().chain(pngs) {
+        let mut master = open(bytes).expect("the master opens");
+        // Of a size this server decodes: it is served all the same.
+        assert_eq!(whole(&mut master).width(), SIZE.0, "{what}");
+        let input = master.encoded.input();
+        let remedy = told(master);
+        let expected = remedy_of(outside_the_matrix("a plain master", input));
+        assert_eq!(remedy, expected, "{what}");
+        // Made 8-bit sRGB, it is one of the kinds whose command is run.
+        let plain = if input == JPEG_INPUT {
+            jpeg(JPEG)
+        } else {
+            SimpleMaster::from_png(PNG.to_vec()).expect("the master opens")
+        };
+        assert_eq!(after_the_words(&remedy), told(plain), "{what}");
+    }
 }
 
 /// A sound JPEG of a kind that is not read: lossless, each colour in a scan
@@ -212,8 +630,10 @@ fn a_jpeg_without_its_end_is_made_whole_by_its_command() {
             .encoded
             .decode(1, 1)
             .expect_err("the image data has no end");
-        let copy = copied(endless, &remedy_of(err));
-        assert!(copy == file, "the copy is another file");
+        let pixels = whole(&mut jpeg(file));
+        let commands = after_the_words(&remedy_of(err));
+        let copy = remedied("no end", endless, &commands, &Held::Whole(&pixels));
+        assert!(copy.file == file, "the copy is another file");
     }
 }
 
