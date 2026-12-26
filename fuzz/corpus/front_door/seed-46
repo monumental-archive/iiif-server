@@ -1,1 +1,2 @@
 GET /iiif/3/rgb_pyramid.jp2/full/!300,300/0/default.jpg
+host: localhost

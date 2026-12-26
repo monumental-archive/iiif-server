@@ -1,1 +1,2 @@
 GET /iiif/3/jp2_gray.jp2/full/max/0/default.jp2
+host: localhost

@@ -1,1 +1,2 @@
 GET /iiif/3/..%2Fsecret/full/max/0/default.jpg
+host: localhost

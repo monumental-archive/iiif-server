@@ -1,1 +1,2 @@
 GET /iiif/3/missing.tif/info.json
+host: localhost
