@@ -129,6 +129,11 @@ it prints per-master serving advice with copy-paste fixes:
 iiif-server check ./images
 ```
 
+It is `iiif-server check <file-or-directory>...`: every path given is checked,
+a file reached twice once, and the last line counts them all. The status is 0
+only where nothing was rejected. An argument that starts with `--` is not a
+path: a file of such a name is written `./--name`.
+
 ## Several roots
 
 One server can serve masters from several places, each under a name:
