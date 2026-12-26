@@ -15,7 +15,7 @@ pub mod serving;
 #[path = "support/tiled_tiff.rs"]
 pub mod tiled_tiff;
 
-use core::error::Error;
+use core::{error::Error, num::NonZeroU32};
 use std::{fs::File, io};
 
 use iiif_core::{
@@ -110,7 +110,13 @@ fn info_json_derives_from_actual_pyramid() {
 fn full_region_decode_matches_pattern() {
     let mut tiff = pyramid().expect("the pyramid opens");
     let raster = tiff
-        .decode_region(0, 0, 0, 1024, 768)
+        .decode_region(
+            0,
+            0,
+            0,
+            NonZeroU32::new(1024).expect("not zero"),
+            NonZeroU32::new(768).expect("not zero"),
+        )
         .expect("the region decodes");
     assert_eq!((raster.width(), raster.height()), (1024, 768));
     assert_eq!(raster.layout(), Layout::Rgb8, "fixture is RGB");
@@ -122,7 +128,13 @@ fn sub_tile_region_decode_is_exact() {
     let mut tiff = pyramid().expect("the pyramid opens");
     // A region straddling four tiles: (200..520, 200..460).
     let raster = tiff
-        .decode_region(0, 200, 200, 320, 260)
+        .decode_region(
+            0,
+            200,
+            200,
+            NonZeroU32::new(320).expect("not zero"),
+            NonZeroU32::new(260).expect("not zero"),
+        )
         .expect("the region decodes");
     assert_eq!((raster.width(), raster.height()), (320, 260));
     assert_eq!(raster.layout(), Layout::Rgb8, "fixture is RGB");
@@ -135,9 +147,11 @@ fn one_real_tile_decoded_resized_encoded() {
     // and PNG.
     let path = "256,256,256,256/128,/0/default.png";
     let request = ImageRequest::parse(path).expect("the request parses");
-    let plan = evaluate(&request, 1024, 768, limits().expect("no limit is zero"))
+    let (width, height) = pyramid().expect("the pyramid opens").dimensions();
+    assert_eq!((width.get(), height.get()), (1024, 768));
+    let plan = evaluate(&request, width, height, limits().expect("no limit is zero"))
         .expect("the request evaluates");
-    assert_eq!((plan.out_w, plan.out_h), (128, 128));
+    assert_eq!((plan.out_w.get(), plan.out_h.get()), (128, 128));
 
     let png = serve(MASTER, path).expect("the tile is served");
     let (info, samples) = decode_png(io::Cursor::new(&png)).expect("the answer is a PNG");
@@ -287,7 +301,13 @@ fn ycbcr_samples_become_rgb() {
     }])
     .expect("the pyramid opens");
     let raster = tiff
-        .decode_region(0, 0, 0, 16, 16)
+        .decode_region(
+            0,
+            0,
+            0,
+            NonZeroU32::new(16).expect("not zero"),
+            NonZeroU32::new(16).expect("not zero"),
+        )
         .expect("the region decodes");
     assert_eq!(raster.layout(), Layout::Rgb8);
     assert_eq!(raster.data(), [201, 62, 33].repeat(256));

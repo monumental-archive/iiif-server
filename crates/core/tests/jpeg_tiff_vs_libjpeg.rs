@@ -10,7 +10,7 @@
 #[path = "support/golden.rs"]
 pub mod golden;
 
-use core::error::Error;
+use core::{error::Error, num::NonZeroU32};
 use std::fs::File;
 
 use iiif_core::codec::{Master as _, TiffPyramid};
@@ -51,7 +51,13 @@ fn compare_variant(variant: &str) -> Result<Comparison, Box<dyn Error>> {
     let mut tiff = open_variant(variant)?;
     let mut regions = Vec::new();
     for (x, y, width, height) in [(192, 192, 384, 384), (0, 0, 256, 256)] {
-        let raster = tiff.decode_region(0, x, y, width, height)?;
+        let raster = tiff.decode_region(
+            0,
+            x,
+            y,
+            NonZeroU32::new(width).ok_or("an empty region")?,
+            NonZeroU32::new(height).ok_or("an empty region")?,
+        )?;
         let name = format!("{variant}_{x}_{y}_{width}_{height}");
         let (golden_header, golden) = read_ppm(&format!("jpeg_tiff_libjpeg_{name}.ppm"))?;
         regions.push(Region {
@@ -61,8 +67,9 @@ fn compare_variant(variant: &str) -> Result<Comparison, Box<dyn Error>> {
             difference: difference(raster.data(), &golden).ok_or("an empty region")?,
         });
     }
+    let (width, height) = tiff.dimensions();
     Ok(Comparison {
-        dimensions: tiff.dimensions(),
+        dimensions: (width.get(), height.get()),
         levels: tiff.describe().sizes.len(),
         regions,
     })
@@ -113,7 +120,13 @@ fn ycbcr_420_subsampled_matches_libjpeg_golden() {
 fn full_level_decodes_at_native_size() {
     let mut tiff = open_variant("ycbcr420").expect("the master is a pyramid");
     let raster = tiff
-        .decode_region(0, 0, 0, 2048, 1536)
+        .decode_region(
+            0,
+            0,
+            0,
+            NonZeroU32::new(2048).expect("not zero"),
+            NonZeroU32::new(1536).expect("not zero"),
+        )
         .expect("the level decodes");
     assert_eq!((raster.width(), raster.height()), (2048, 1536));
 }

@@ -8,11 +8,12 @@
 //! `check` advises converting large ones to pyramids; small images are fine
 //! here.
 
+use core::num::NonZeroU32;
 use std::io;
 
 use super::{
     Advice, CodecError, Commands, Ladder, Master, Preparation, Remedy, guard_resident_pixels,
-    outside_the_matrix,
+    outside_the_matrix, sides,
 };
 use zune_jpeg::{
     ImageInfo, JpegDecoder,
@@ -156,19 +157,21 @@ impl SimpleMaster {
     ///
     /// # Errors
     ///
+    /// [`CodecError::Corrupt`] when there are none;
     /// [`CodecError::LimitExceeded`] when they are too many to decode whole.
     fn opened(
         (width, height): (u32, u32),
         encoded: Encoded,
         preparation: Option<Preparation>,
     ) -> Result<Self, CodecError> {
+        let size = sides(width, height)?;
         let remedy = preparation.map_or_else(
             || Remedy::made_plain_first(encoded.input()),
             |steps| Remedy::commands(steps.pyramid()),
         );
         guard_resident_pixels(width, height, &remedy)?;
         Ok(Self {
-            ladder: Ladder::new(width, height),
+            ladder: Ladder::new(size),
             encoded,
             remedy,
             raster: None,
@@ -354,8 +357,8 @@ impl Master for SimpleMaster {
     fn set_internal_parallelism(&mut self, _allow: bool) {}
 
     #[inline]
-    fn dimensions(&self) -> (u32, u32) {
-        (self.ladder.base.width, self.ladder.base.height)
+    fn dimensions(&self) -> (NonZeroU32, NonZeroU32) {
+        self.ladder.size
     }
 
     #[inline]
@@ -378,20 +381,26 @@ impl Master for SimpleMaster {
     }
 
     #[inline]
-    fn decode_crop(&mut self, crop: CropRect, _output: (u32, u32)) -> Result<Raster, CodecError> {
+    fn decode_crop(
+        &mut self,
+        crop: CropRect,
+        _output: (NonZeroU32, NonZeroU32),
+    ) -> Result<Raster, CodecError> {
         let (width, height) = self.dimensions();
         let raster = match &self.raster {
             Some(raster) => raster,
-            None => self.raster.insert(self.encoded.decode(width, height)?),
+            None => self
+                .raster
+                .insert(self.encoded.decode(width.get(), height.get())?),
         };
-        let mut out = raster.zeroed_like(crop.width, crop.height)?;
+        let mut out = raster.zeroed_like(crop.width.get(), crop.height.get())?;
         out.blit(
             raster,
             CopyRect {
                 src_x: crop.x,
                 src_y: crop.y,
-                width: crop.width,
-                height: crop.height,
+                width: crop.width.get(),
+                height: crop.height.get(),
             },
             0,
             0,

@@ -14,7 +14,7 @@ use tiff::encoder::compression::{CompressionAlgorithm as _, Deflate};
 use super::*;
 use crate::{
     codec::tests::{
-        Held, advice_of, after_the_words, for_each_at_once, remedied, remedy_of, whole,
+        Held, advice_of, after_the_words, for_each_at_once, nonzero, remedied, remedy_of, whole,
     },
     encode::encode,
     grammar::Format,
@@ -92,8 +92,8 @@ fn a_master_past_the_ceiling_is_made_a_pyramid_by_its_command() {
         let region = CropRect {
             x,
             y,
-            width: 256,
-            height: 256,
+            width: nonzero(256),
+            height: nonzero(256),
         };
         let samples = (y..)
             .take(256)
@@ -107,7 +107,7 @@ fn a_master_past_the_ceiling_is_made_a_pyramid_by_its_command() {
     });
     let unlike: HashSet<_> = regions.iter().map(|(_, pixels)| pixels.data()).collect();
     assert_eq!(unlike.len(), regions.len(), "no two are alike");
-    let held = Held::Regions(size, &regions);
+    let held = Held::Regions((nonzero(size.0), nonzero(size.1)), &regions);
     remedied("a large PNG", &bytes, &remedy_of(err), &held);
 }
 
@@ -430,7 +430,7 @@ fn jpegs() -> Vec<Kind> {
 
 /// What `master` is advised to do once it is said to be large.
 fn told(mut master: SimpleMaster) -> Remedy {
-    master.ladder = Ladder::new(2001, 2000);
+    master.ladder = Ladder::new((nonzero(2001), nonzero(2000)));
     advice_of(&master).remedy
 }
 
@@ -495,7 +495,7 @@ const LOSSLESS: &[u8] = include_bytes!("../../../../../tests/fixtures/layout_los
 /// # Errors
 ///
 /// The words they are refused with.
-fn opened(bytes: &[u8]) -> Result<(u32, u32), String> {
+fn opened(bytes: &[u8]) -> Result<(NonZeroU32, NonZeroU32), String> {
     SimpleMaster::from_jpeg(bytes.to_vec())
         .map(|master| master.dimensions())
         .map_err(|err| err.to_string())
@@ -695,8 +695,9 @@ fn opening_reads_the_header_and_no_pixel() {
         ),
     ] {
         let master = opened.expect("the header is whole");
-        assert_eq!(master.dimensions(), (width, height));
-        assert_eq!(master.describe(), Ladder::new(width, height).describe(None));
+        let size = (nonzero(width), nonzero(height));
+        assert_eq!(master.dimensions(), size);
+        assert_eq!(master.describe(), Ladder::new(size).describe(None));
         assert_eq!(decoded(master), Err(refusal.to_owned()));
     }
 }
@@ -707,16 +708,16 @@ fn every_crop_is_cut_from_one_decode() {
     let corner = CropRect {
         x: 0,
         y: 0,
-        width: 2,
-        height: 2,
+        width: nonzero(2),
+        height: nonzero(2),
     };
     let first = master
-        .decode_crop(corner, (2, 2))
+        .decode_crop(corner, (nonzero(2), nonzero(2)))
         .expect("the crop decodes");
     // With the file gone, only the pixels already decoded can answer.
     master.encoded = Encoded::Png(Vec::new());
     let again = master
-        .decode_crop(corner, (2, 2))
+        .decode_crop(corner, (nonzero(2), nonzero(2)))
         .expect("the image is decoded already");
     assert_eq!(again, first);
 }

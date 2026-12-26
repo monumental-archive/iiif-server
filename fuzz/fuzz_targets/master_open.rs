@@ -25,16 +25,13 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let (width, height) = master.dimensions();
-    let (Some(full_w), Some(full_h)) = (NonZero::new(width), NonZero::new(height)) else {
-        return;
-    };
-    let area = NonZero::<u64>::from(full_w).saturating_mul(full_h.into());
+    let area = NonZero::<u64>::from(width).saturating_mul(height.into());
     if area.get() > MAX_PIXELS {
         return;
     }
     drop(master.describe());
     // The request asks for 64 pixels at most; the limits need only let it.
-    let limits = Limits::new(full_w, full_h, area);
+    let limits = Limits::new(width, height, area);
     let Ok(request) = ImageRequest::parse("full/!64,64/90/gray.png") else {
         return;
     };

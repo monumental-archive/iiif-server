@@ -168,6 +168,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        codec::tests::nonzero,
         eval::evaluate,
         info::{SizeEntry, TileSet},
     };
@@ -182,7 +183,12 @@ mod tests {
     ///
     /// The path does not parse, or does not evaluate.
     fn plan(path: &str) -> Result<Plan, Box<dyn Error>> {
-        Ok(evaluate(&parse_image_request(path)?, 1000, 800, LIMITS)?)
+        Ok(evaluate(
+            &parse_image_request(path)?,
+            nonzero(1000),
+            nonzero(800),
+            LIMITS,
+        )?)
     }
 
     #[test]
@@ -204,7 +210,7 @@ mod tests {
             "full/pct:150/0/default.jpg",
         ] {
             let plan = plan(path).expect("the request evaluates");
-            assert_eq!((plan.out_w, plan.out_h), (1500, 1200), "{path}");
+            assert_eq!((plan.out_w.get(), plan.out_h.get()), (1500, 1200), "{path}");
         }
     }
 
@@ -247,7 +253,8 @@ mod tests {
         ] {
             let parsed = parse_image_request(&format!("full/{size}/0/default.jpg"))
                 .expect("the request parses");
-            let plan = evaluate(&parsed, 1024, 768, LIMITS).expect("the request evaluates");
+            let plan = evaluate(&parsed, nonzero(1024), nonzero(768), LIMITS)
+                .expect("the request evaluates");
             assert_eq!(
                 canonical_path(&plan),
                 format!("full/{canonical}/0/default.jpg"),
@@ -259,8 +266,8 @@ mod tests {
     #[test]
     fn info_document_shape() {
         let description = ImageDescription {
-            width: 1024,
-            height: 768,
+            width: nonzero(1024),
+            height: nonzero(768),
             tiles: vec![TileSet {
                 width: 256,
                 height: None,
@@ -296,8 +303,8 @@ mod tests {
     fn sizes_and_tiles_stay_inside_the_limits() {
         // The limits are 4,000 a side and 16,000,000 pixels in all.
         let description = ImageDescription {
-            width: 8000,
-            height: 8000,
+            width: nonzero(8000),
+            height: nonzero(8000),
             tiles: vec![TileSet {
                 width: 4001,
                 height: Some(1),
@@ -323,8 +330,8 @@ mod tests {
     #[test]
     fn info_document_omits_empty_lists() {
         let description = ImageDescription {
-            width: 1024,
-            height: 768,
+            width: nonzero(1024),
+            height: nonzero(768),
             tiles: Vec::new(),
             sizes: Vec::new(),
         };

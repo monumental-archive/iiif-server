@@ -107,9 +107,9 @@ impl Limits {
 #[non_exhaustive]
 pub struct ImageDescription {
     /// Full-resolution image width in pixels.
-    pub width: u32,
+    pub width: NonZero<u32>,
     /// Full-resolution image height in pixels.
-    pub height: u32,
+    pub height: NonZero<u32>,
     /// Tile dimensions and pyramid scale factors derived from the master's
     /// actual structure; empty for untiled sources.
     pub tiles: Vec<TileSet>,
@@ -225,8 +225,8 @@ impl Info {
             type_: "ImageService3",
             protocol: PROTOCOL,
             profile: "level2",
-            width,
-            height,
+            width: width.get(),
+            height: height.get(),
             max_width: limits.width(),
             max_height: limits.height(),
             max_area: limits.area(),
@@ -261,6 +261,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::codec::tests::nonzero;
 
     const WIDTH: NonZero<u32> = NonZero::new(100).expect("not zero");
     const HEIGHT: NonZero<u32> = NonZero::new(80).expect("not zero");
@@ -270,8 +271,8 @@ mod tests {
     /// with these limits: 100 pixels wide, 80 high, 6,000 in all.
     fn document(sizes: Vec<SizeEntry>, tiles: Vec<TileSet>) -> Value {
         let image = ImageDescription {
-            width: 1024,
-            height: 768,
+            width: nonzero(1024),
+            height: nonzero(768),
             tiles,
             sizes,
         };

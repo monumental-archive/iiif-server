@@ -14,8 +14,8 @@ pub mod serving;
 #[path = "support/tiled_tiff.rs"]
 pub mod tiled_tiff;
 
-use core::error::Error;
-use std::io;
+use core::{error::Error, num::NonZeroU32};
+use std::io::{self, Read as _};
 
 use iiif_core::codec::{CodecError, Master, TiffPyramid, open_master};
 use tiff::{
@@ -71,10 +71,13 @@ fn crop_of(master: &mut dyn Master, path: &str) -> Result<Crop, Box<dyn Error>> 
 /// # Errors
 ///
 /// The answer is not a PNG.
-fn decoded(master: (u32, u32), png: Vec<u8>) -> Result<Crop, Box<dyn Error>> {
+fn decoded(
+    (width, height): (NonZeroU32, NonZeroU32),
+    png: Vec<u8>,
+) -> Result<Crop, Box<dyn Error>> {
     let (info, samples) = decode_png(io::Cursor::new(png))?;
     Ok(Crop {
-        master,
+        master: (width.get(), height.get()),
         size: (info.width, info.height),
         samples,
     })
@@ -107,7 +110,7 @@ fn jp2_exact_grid_master_serves_exact_pixels() {
 fn jp2_describe_exposes_resolution_ladder() {
     let file = fixture("rgb_pyramid.jp2").expect("the fixture is committed");
     let description = open_master(file).expect("the master opens").describe();
-    assert_eq!(description.width, 1024);
+    assert_eq!(description.width.get(), 1024);
     let tiles: Vec<_> = description
         .tiles
         .iter()
@@ -262,7 +265,15 @@ fn an_lzw_tile_the_edge_cuts_is_read() {
         });
     let refused: Vec<_> = tiles
         .filter_map(|(ifd, left, top, across, down)| {
-            let err = master.decode_region(ifd, left, top, across, down).err()?;
+            let err = master
+                .decode_region(
+                    ifd,
+                    left,
+                    top,
+                    NonZeroU32::new(across).expect("not zero"),
+                    NonZeroU32::new(down).expect("not zero"),
+                )
+                .err()?;
             Some((ifd, left, top, err.to_string()))
         })
         .collect();
@@ -466,10 +477,117 @@ fn a_plane_of_no_meaning_is_dropped_though_a_predictor_is_used() {
 /// # Errors
 ///
 /// It opens: its dimensions.
-fn refusal(file: Vec<u8>) -> Result<CodecError, (u32, u32)> {
+fn refusal(file: Vec<u8>) -> Result<CodecError, (NonZeroU32, NonZeroU32)> {
     match open_master(io::Cursor::new(file)) {
         Ok(master) => Err(master.dimensions()),
         Err(err) => Ok(err),
+    }
+}
+
+/// The fixture `name` with the header's bytes `sides`, which declare its width
+/// and its height, replaced by `edited`.
+///
+/// # Errors
+///
+/// The fixture cannot be read, or does not hold `sides`.
+fn redeclared(name: &str, sides: &[u8], edited: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut file = Vec::new();
+    fixture(name)?.read_to_end(&mut file)?;
+    let start = file
+        .windows(sides.len())
+        .position(|run| run == sides)
+        .ok_or("the header is not there")?;
+    file.splice(
+        start..start.saturating_add(sides.len()),
+        edited.iter().copied(),
+    );
+    Ok(file)
+}
+
+#[test]
+fn a_master_that_declares_no_pixels_does_not_open() {
+    const BAD_CODESTREAM: &str =
+        "corrupt master: JP2 parse: native JPEG 2000 backend failed: invalid image dimensions";
+    const BAD_BOX: &str =
+        "corrupt master: JP2 parse: native JPEG 2000 backend failed: invalid JP2 box";
+    // A fixture, the bytes of its header that hold its sides, and the same
+    // with a width and then with a height of zero, each with its refusal.
+    let rows: [(&str, &[u8], [(&[u8], &str); 2]); 5] = [
+        (
+            // The tags ImageWidth and ImageLength of the first image.
+            "rgb_pyramid.tif",
+            b"\0\x01\x03\0\x01\0\0\0\0\x04\0\0\x01\x01\x03\0\x01\0\0\0\0\x03",
+            [
+                (
+                    b"\0\x01\x03\0\x01\0\0\0\0\0\0\0\x01\x01\x03\0\x01\0\0\0\0\x03",
+                    "corrupt master: format error: invalid dimensions: 0x768",
+                ),
+                (
+                    b"\0\x01\x03\0\x01\0\0\0\0\x04\0\0\x01\x01\x03\0\x01\0\0\0\0\0",
+                    "corrupt master: format error: invalid dimensions: 1024x0",
+                ),
+            ],
+        ),
+        (
+            // The header chunk, with its checksum.
+            "rgb_plain.png",
+            b"IHDR\0\0\x02\0\0\0\x01\x80\x08\x02\0\0\0\x54\x42\x4D\xE8",
+            [
+                (
+                    b"IHDR\0\0\0\0\0\0\x01\x80\x08\x02\0\0\0\x0C\x2E\xF4\x29",
+                    "corrupt master: PNG decode: Invalid image dimensions",
+                ),
+                (
+                    b"IHDR\0\0\x02\0\0\0\0\0\x08\x02\0\0\0\xEC\x85\x52\x84",
+                    "corrupt master: PNG decode: Invalid image dimensions",
+                ),
+            ],
+        ),
+        (
+            // The frame header, which states the height first.
+            "rgb_plain.jpg",
+            b"\xFF\xC0\0\x11\x08\x03\0\x04\0",
+            [
+                (
+                    b"\xFF\xC0\0\x11\x08\x03\0\0\0",
+                    "corrupt master: JPEG headers: Image width or height is set to zero, cannot \
+                    continue",
+                ),
+                (
+                    b"\xFF\xC0\0\x11\x08\0\0\x04\0",
+                    "unsupported master: a JPEG whose height is not in its header but after its \
+                    image data (DNL) \u{2014} export it again from its source",
+                ),
+            ],
+        ),
+        (
+            // The size segment of the codestream.
+            "rgb_pyramid.jp2",
+            b"\xFF\x51\0\x2F\0\0\0\0\x04\0\0\0\x03\0",
+            [
+                (b"\xFF\x51\0\x2F\0\0\0\0\0\0\0\0\x03\0", BAD_CODESTREAM),
+                (b"\xFF\x51\0\x2F\0\0\0\0\x04\0\0\0\0\0", BAD_CODESTREAM),
+            ],
+        ),
+        (
+            // The file's header box, which states the height first.
+            "rgb_pyramid.jp2",
+            b"ihdr\0\0\x03\0\0\0\x04\0",
+            [
+                (b"ihdr\0\0\x03\0\0\0\0\0", BAD_BOX),
+                (b"ihdr\0\0\0\0\0\0\x04\0", BAD_BOX),
+            ],
+        ),
+    ];
+    for (name, sides, edits) in rows {
+        for (edited, words) in edits {
+            let file = redeclared(name, sides, edited).expect("the header is rewritten");
+            assert_eq!(
+                refusal(file).map(|err| err.to_string()),
+                Ok(words.to_owned()),
+                "{name}"
+            );
+        }
     }
 }
 

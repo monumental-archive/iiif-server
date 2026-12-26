@@ -4,12 +4,11 @@
 //! What a JP2 master decides from its header: the decoder's output, the
 //! resolution level a request is decoded at, and its advice.
 
-use core::iter;
 use std::fs;
 
 use super::*;
 use crate::{
-    codec::tests::{Held, advice_of, for_each_at_once, remedied, run, whole},
+    codec::tests::{Held, advice_of, for_each_at_once, nonzero, remedied, run, whole},
     encode::encode,
     grammar::Format,
     image::Picture,
@@ -22,7 +21,11 @@ const PYRAMID: &[u8] = include_bytes!("../../../../../tests/fixtures/rgb_pyramid
 /// The ladder of an image of this `size`, its first pixel at `origin`, whose
 /// codestream has so many `resolution_levels`, each read right.
 fn ladder_of(origin: (u32, u32), size: (u32, u32), resolution_levels: u8) -> Ladder {
-    Ladder::on_grid(origin, size, halvings(resolution_levels))
+    Ladder::on_grid(
+        origin,
+        (nonzero(size.0), nonzero(size.1)),
+        halvings(resolution_levels),
+    )
 }
 
 /// # Errors
@@ -38,8 +41,8 @@ fn a_crop_is_decoded_at_the_deepest_level_with_enough_detail() {
     let crop = CropRect {
         x: 512,
         y: 256,
-        width: 256,
-        height: 128,
+        width: nonzero(256),
+        height: nonzero(128),
     };
     for (output, size) in [
         ((256, 128), (256, 128)),
@@ -53,7 +56,8 @@ fn a_crop_is_decoded_at_the_deepest_level_with_enough_detail() {
         // The codestream has no fifth level.
         ((1, 1), (32, 16)),
     ] {
-        let raster = master.decode_crop(crop, output).expect("the crop decodes");
+        let wanted = (nonzero(output.0), nonzero(output.1));
+        let raster = master.decode_crop(crop, wanted).expect("the crop decodes");
         assert_eq!((raster.width(), raster.height()), size, "output {output:?}");
     }
 }
@@ -153,8 +157,8 @@ fn side(start: u32, end: u32, sampling: u8) -> Side {
 fn sizes(columns: Side, rows: Side) -> Vec<(u32, u32)> {
     let ((left, width), (top, height)) = (columns.samples(), rows.samples());
     let ladder = ladder_of((left, top), (width, height), 33);
-    iter::once(&ladder.base)
-        .chain(&ladder.reduced)
+    ladder
+        .levels()
         .map(|level| (level.width, level.height))
         .collect()
 }
@@ -259,11 +263,13 @@ fn a_gray_master_decodes_to_gray() {
     let whole = CropRect {
         x: 0,
         y: 0,
-        width: 2,
-        height: 1,
+        width: nonzero(2),
+        height: nonzero(1),
     };
     assert_eq!(
-        master.decode_crop(whole, (2, 1)).expect("the crop decodes"),
+        master
+            .decode_crop(whole, (nonzero(2), nonzero(1)))
+            .expect("the crop decodes"),
         gray
     );
 }
@@ -320,7 +326,7 @@ fn a_tile_is_published_in_samples() {
         (sampled(3, 3), (342, 256), (171, None)),
     ] {
         let described = Jp2Master::new(bytes).expect("the header parses").describe();
-        assert_eq!((described.width, described.height), size);
+        assert_eq!((described.width.get(), described.height.get()), size);
         let tiles: Vec<_> = described
             .tiles
             .iter()
@@ -360,11 +366,11 @@ fn the_output_is_chosen_from_the_channels_the_palette_makes() {
     let corner = CropRect {
         x: 0,
         y: 0,
-        width: 1,
-        height: 1,
+        width: nonzero(1),
+        height: nonzero(1),
     };
     let pixel = master
-        .decode_crop(corner, (1, 1))
+        .decode_crop(corner, (nonzero(1), nonzero(1)))
         .expect("the pixel decodes");
     assert_eq!(pixel.data(), [8, 55, 248]);
 }

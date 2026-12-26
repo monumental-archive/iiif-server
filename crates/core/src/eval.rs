@@ -7,7 +7,11 @@
 //!
 //! All the dimension-dependent rules the grammar could not check live here.
 
-use core::{error::Error, fmt};
+use core::{
+    error::Error,
+    fmt,
+    num::{NonZero, NonZeroU64},
+};
 
 use num_traits::cast::ToPrimitive as _;
 
@@ -59,15 +63,14 @@ impl Rounding {
     #[expect(
         clippy::arithmetic_side_effects,
         reason = "the product of two `u32` fits a `u64` with room for one more, \
-                  `from` is a side of a region, which is never empty, and a \
-                  remainder is less than its divisor."
+                  and a remainder is less than its divisor."
     )]
-    fn scaled(self, length: u32, from: u32, to: u32) -> u32 {
+    fn scaled(self, length: u32, from: NonZero<u32>, to: u32) -> u32 {
         let product = u64::from(length) * u64::from(to);
-        let divisor = u64::from(from);
+        let divisor = NonZeroU64::from(from);
         let rest = product % divisor;
         let goes_up = match self {
-            Self::Nearest => rest >= divisor - rest,
+            Self::Nearest => rest >= divisor.get() - rest,
             Self::Down => false,
         };
         u32::try_from(product / divisor + u64::from(goes_up)).unwrap_or(u32::MAX)
@@ -75,16 +78,15 @@ impl Rounding {
 }
 
 /// `length` scaled as `from` is to `to`, to the nearest pixel.
-fn in_proportion(length: u32, from: u32, to: u32) -> u32 {
+fn in_proportion(length: u32, from: NonZero<u32>, to: u32) -> u32 {
     Rounding::Nearest.scaled(length, from, to)
 }
 
 /// `length` pixels from `start`, cut at the image's edge, or `None` when
 /// that leaves none.
-fn clipped(start: u32, length: u32, full: u32) -> Option<u32> {
-    full.checked_sub(start)
-        .map(|room| length.min(room))
-        .filter(|&left| left > 0)
+fn clipped(start: u32, length: u32, full: NonZero<u32>) -> Option<NonZero<u32>> {
+    let room = full.get().checked_sub(start)?;
+    NonZero::new(length.min(room))
 }
 
 /// The extracted region in full-resolution pixel coordinates, already
@@ -97,9 +99,9 @@ pub struct CropRect {
     /// Top edge in full-resolution pixels.
     pub y: u32,
     /// Width in full-resolution pixels.
-    pub width: u32,
+    pub width: NonZero<u32>,
     /// Height in full-resolution pixels.
-    pub height: u32,
+    pub height: NonZero<u32>,
 }
 
 /// A fully evaluated request: everything the pipeline needs, nothing the
@@ -116,9 +118,9 @@ pub struct Plan {
     /// Region to extract, clipped, in full-resolution pixels.
     pub crop: CropRect,
     /// Output dimensions after scaling (before rotation swaps them).
-    pub out_w: u32,
+    pub out_w: NonZero<u32>,
     /// Output height after scaling (before rotation swaps them).
-    pub out_h: u32,
+    pub out_h: NonZero<u32>,
     /// Mirror before rotation.
     pub mirror: bool,
     /// Clockwise degrees, normalized to `0.0..360.0`.
@@ -134,9 +136,9 @@ pub struct Plan {
     /// for this region or, for an upscale, what `^max` gives.
     is_largest: bool,
     /// Full image width, kept for canonical-form decisions.
-    full_w: u32,
+    full_w: NonZero<u32>,
     /// Full image height, kept for canonical-form decisions.
-    full_h: u32,
+    full_h: NonZero<u32>,
 }
 
 /// Spec-mandated evaluation failures and their HTTP statuses.
@@ -191,25 +193,20 @@ impl Error for EvalError {}
 /// # Errors
 ///
 /// Every [`EvalError`] maps to HTTP 400 per the spec's region/size rules.
-///
-/// # Panics
-///
-/// It may, when `full_w` or `full_h` is zero. No master has such a side: a
-/// file whose header declares one does not open.
 #[inline]
 pub fn evaluate(
     request: &ImageRequest,
-    full_w: u32,
-    full_h: u32,
+    full_w: NonZero<u32>,
+    full_h: NonZero<u32>,
     limits: Limits,
 ) -> Result<Plan, EvalError> {
     let crop = resolve_region(request.region, full_w, full_h)?;
     let bounds = Bounds::from(limits);
-    let (out_w, out_h, upscales) = resolve_size(request.size, crop.width, crop.height, bounds)?;
-    if out_w == 0 || out_h == 0 {
-        return Err(EvalError::BelowOnePixel);
-    }
-    if !limits.admit(out_w, out_h) {
+    let (width, height, upscales) = resolve_size(request.size, crop.width, crop.height, bounds)?;
+    let (out_w, out_h) = NonZero::new(width)
+        .zip(NonZero::new(height))
+        .ok_or(EvalError::BelowOnePixel)?;
+    if !limits.admit(width, height) {
         return Err(EvalError::ExceedsLimits);
     }
     Ok(Plan {
@@ -221,7 +218,7 @@ pub fn evaluate(
         quality: request.quality,
         format: request.format,
         upscales,
-        is_largest: (out_w, out_h) == best_fit(crop.width, crop.height, upscales, bounds),
+        is_largest: (width, height) == best_fit(crop.width, crop.height, upscales, bounds),
         full_w,
         full_h,
     })
@@ -235,7 +232,11 @@ pub fn evaluate(
 /// [`EvalError::RegionOutOfBounds`] when the region lies entirely
 /// outside the image, or rounds to no pixels, which is a 400 rather than
 /// an empty result.
-fn resolve_region(region: Region, full_w: u32, full_h: u32) -> Result<CropRect, EvalError> {
+fn resolve_region(
+    region: Region,
+    full_w: NonZero<u32>,
+    full_h: NonZero<u32>,
+) -> Result<CropRect, EvalError> {
     let clip_region = |x: u32, y: u32, width: u32, height: u32| {
         clipped(x, width, full_w)
             .zip(clipped(y, height, full_h))
@@ -257,8 +258,8 @@ fn resolve_region(region: Region, full_w: u32, full_h: u32) -> Result<CropRect, 
         Region::Square => {
             let side = full_w.min(full_h);
             Ok(CropRect {
-                x: full_w.saturating_sub(side) / 2,
-                y: full_h.saturating_sub(side) / 2,
+                x: full_w.get().saturating_sub(side.get()) / 2,
+                y: full_h.get().saturating_sub(side.get()) / 2,
                 width: side,
                 height: side,
             })
@@ -275,10 +276,10 @@ fn resolve_region(region: Region, full_w: u32, full_h: u32) -> Result<CropRect, 
             width,
             height,
         } => clip_region(
-            percent_of(x, full_w),
-            percent_of(y, full_h),
-            percent_of(width, full_w),
-            percent_of(height, full_h),
+            percent_of(x, full_w.get()),
+            percent_of(y, full_h.get()),
+            percent_of(width, full_w.get()),
+            percent_of(height, full_h.get()),
         ),
     }
 }
@@ -296,8 +297,8 @@ fn resolve_region(region: Region, full_w: u32, full_h: u32) -> Result<CropRect, 
 /// and the grammar stops `pct:n` at 100.
 fn resolve_size(
     size: Size,
-    region_w: u32,
-    region_h: u32,
+    region_w: NonZero<u32>,
+    region_h: NonZero<u32>,
     bounds: Bounds,
 ) -> Result<(u32, u32, bool), EvalError> {
     let (out_w, out_h) = match size.kind {
@@ -308,12 +309,15 @@ fn resolve_size(
             size.upscale,
             bounds.narrowed(width, height),
         ),
-        SizeKind::Width(width) => (width, in_proportion(region_h, region_w, width)),
-        SizeKind::Height(height) => (in_proportion(region_w, region_h, height), height),
-        SizeKind::Percent(pct) => (percent_of(pct, region_w), percent_of(pct, region_h)),
+        SizeKind::Width(width) => (width, in_proportion(region_h.get(), region_w, width)),
+        SizeKind::Height(height) => (in_proportion(region_w.get(), region_h, height), height),
+        SizeKind::Percent(pct) => (
+            percent_of(pct, region_w.get()),
+            percent_of(pct, region_h.get()),
+        ),
         SizeKind::WidthHeight(width, height) => (width, height),
     };
-    let upscales = out_w > region_w || out_h > region_h;
+    let upscales = out_w > region_w.get() || out_h > region_h.get();
     if upscales && !size.upscale {
         return Err(EvalError::UpscaleWithoutFlag);
     }
@@ -358,18 +362,23 @@ impl Bounds {
 /// Each side goes to the nearest pixel, or both go down where the nearest
 /// ones pass the area. Neither is less than one pixel, so neither is longer
 /// than the area.
-fn best_fit(region_w: u32, region_h: u32, upscale: bool, bounds: Bounds) -> (u32, u32) {
+fn best_fit(
+    region_w: NonZero<u32>,
+    region_h: NonZero<u32>,
+    upscale: bool,
+    bounds: Bounds,
+) -> (u32, u32) {
     let within = if upscale {
         bounds
     } else {
-        bounds.narrowed(region_w, region_h)
+        bounds.narrowed(region_w.get(), region_h.get())
     };
     let area = within.area.to_f64().unwrap_or(f64::MAX);
     let fit = |rounding: Rounding| {
-        let side = |bound: u32, along: u32, other_bound: u32, across: u32| {
-            let by_area = (area * f64::from(along) / f64::from(across)).sqrt();
+        let side = |bound: u32, along: NonZero<u32>, other_bound: u32, across: NonZero<u32>| {
+            let by_area = (area * f64::from(along.get()) / f64::from(across.get())).sqrt();
             bound
-                .min(rounding.scaled(other_bound, across, along))
+                .min(rounding.scaled(other_bound, across, along.get()))
                 .min(rounding.whole(by_area.min(area)))
                 .max(1)
         };
@@ -393,8 +402,8 @@ impl Plan {
     pub const fn is_full_region(&self) -> bool {
         self.crop.x == 0
             && self.crop.y == 0
-            && self.crop.width == self.full_w
-            && self.crop.height == self.full_h
+            && self.crop.width.get() == self.full_w.get()
+            && self.crop.height.get() == self.full_h.get()
     }
 
     /// Whether the output is what `max` gives for this region.
@@ -404,7 +413,7 @@ impl Plan {
 
     /// Whether the output height is the one `w,` gives for the output width.
     pub(crate) fn keeps_aspect(&self) -> bool {
-        self.out_h == in_proportion(self.crop.height, self.crop.width, self.out_w)
+        self.out_h.get() == in_proportion(self.crop.height.get(), self.crop.width, self.out_w.get())
     }
 
     /// The canonical request path (region/size/rotation/quality.format)
@@ -416,7 +425,7 @@ impl Plan {
         let kind = if self.is_largest {
             SizeKind::Max
         } else {
-            SizeKind::WidthHeight(self.out_w, self.out_h)
+            SizeKind::WidthHeight(self.out_w.get(), self.out_h.get())
         };
         self.path_with_size(&Size::new(self.upscales, kind).to_string())
     }
@@ -430,8 +439,8 @@ impl Plan {
             Region::Pixels {
                 x: self.crop.x,
                 y: self.crop.y,
-                width: self.crop.width,
-                height: self.crop.height,
+                width: self.crop.width.get(),
+                height: self.crop.height.get(),
             }
         };
         let rotation = Rotation::new(self.mirror, self.degrees);
@@ -444,10 +453,11 @@ impl Plan {
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZero;
-
     use super::*;
-    use crate::grammar::{Format, ParseError};
+    use crate::{
+        codec::tests::nonzero,
+        grammar::{Format, ParseError},
+    };
 
     const LIMITS: Limits = limits_of(10_000, 10_000, 100_000_000);
 
@@ -460,6 +470,11 @@ mod tests {
         )
     }
 
+    /// The width and height of a plan's output.
+    fn output(plan: &Plan) -> (u32, u32) {
+        (plan.out_w.get(), plan.out_h.get())
+    }
+
     /// Evaluate a request path against an image `width` × `height`.
     ///
     /// # Errors
@@ -467,7 +482,12 @@ mod tests {
     /// The path does not parse. The evaluation's own refusal is the inner
     /// result, which is what the tests are about.
     fn eval(path: &str, width: u32, height: u32) -> Result<Result<Plan, EvalError>, ParseError> {
-        Ok(evaluate(&ImageRequest::parse(path)?, width, height, LIMITS))
+        Ok(evaluate(
+            &ImageRequest::parse(path)?,
+            nonzero(width),
+            nonzero(height),
+            LIMITS,
+        ))
     }
 
     /// Every image up to 120×120 with every third width up to its own, as
@@ -494,7 +514,7 @@ mod tests {
         height: u32,
     ) -> Result<Result<(u32, u32), EvalError>, ParseError> {
         let evaluated = eval(&format!("full/{size}/0/default.jpg"), width, height)?;
-        Ok(evaluated.map(|plan| (plan.out_w, plan.out_h)))
+        Ok(evaluated.map(|plan| output(&plan)))
     }
 
     #[test]
@@ -507,11 +527,11 @@ mod tests {
             CropRect {
                 x: 0,
                 y: 0,
-                width: 6000,
-                height: 4000
+                width: nonzero(6000),
+                height: nonzero(4000)
             }
         );
-        assert_eq!((plan.out_w, plan.out_h), (6000, 4000));
+        assert_eq!(output(&plan), (6000, 4000));
         assert!(!plan.upscales);
         assert_eq!(plan.canonical_path(), "full/max/0/default.jpg");
     }
@@ -521,16 +541,18 @@ mod tests {
         // 20k×20k image: maxArea 100M forces scale sqrt(100e6/400e6)=0.5.
         let limits = limits_of(20_000, 20_000, 100_000_000);
         let request = ImageRequest::parse("full/max/0/default.jpg").expect("the request parses");
-        let plan = evaluate(&request, 20_000, 20_000, limits).expect("the request evaluates");
-        assert_eq!((plan.out_w, plan.out_h), (10_000, 10_000));
+        let plan = evaluate(&request, nonzero(20_000), nonzero(20_000), limits)
+            .expect("the request evaluates");
+        assert_eq!(output(&plan), (10_000, 10_000));
     }
 
     #[test]
     fn max_respects_the_height_limit() {
         let limits = limits_of(10_000, 1000, 100_000_000);
         let request = ImageRequest::parse("full/max/0/default.jpg").expect("the request parses");
-        let plan = evaluate(&request, 6000, 4000, limits).expect("the request evaluates");
-        assert_eq!((plan.out_w, plan.out_h), (1500, 1000));
+        let plan = evaluate(&request, nonzero(6000), nonzero(4000), limits)
+            .expect("the request evaluates");
+        assert_eq!(output(&plan), (1500, 1000));
     }
 
     #[test]
@@ -547,7 +569,7 @@ mod tests {
             let request = ImageRequest::parse(&format!("full/{size}/0/default.jpg"))
                 .expect("the request parses");
             assert_eq!(
-                evaluate(&request, 1000, 1000, limits).map(|plan| (plan.out_w, plan.out_h)),
+                evaluate(&request, nonzero(1000), nonzero(1000), limits).map(|plan| output(&plan)),
                 expected,
                 "{size}"
             );
@@ -564,8 +586,8 @@ mod tests {
             CropRect {
                 x: 1000,
                 y: 0,
-                width: 4000,
-                height: 4000
+                width: nonzero(4000),
+                height: nonzero(4000)
             }
         );
         // Portrait, with an odd pixel left over: it goes below the crop.
@@ -577,8 +599,8 @@ mod tests {
             CropRect {
                 x: 0,
                 y: 102,
-                width: 400,
-                height: 400
+                width: nonzero(400),
+                height: nonzero(400)
             }
         );
     }
@@ -593,8 +615,8 @@ mod tests {
             CropRect {
                 x: 5000,
                 y: 3000,
-                width: 1000,
-                height: 1000
+                width: nonzero(1000),
+                height: nonzero(1000)
             }
         );
         // Canonical region is the clipped rectangle.
@@ -625,11 +647,12 @@ mod tests {
 
     #[test]
     fn clipped_refuses_a_run_with_no_pixels_left() {
-        assert_eq!(clipped(4, 9, 10), Some(6));
-        assert_eq!(clipped(4, 5, 10), Some(5));
-        assert_eq!(clipped(4, 0, 10), None, "no length");
-        assert_eq!(clipped(10, 1, 10), None, "at the edge");
-        assert_eq!(clipped(11, 1, 10), None, "past the edge");
+        let full = nonzero(10);
+        assert_eq!(clipped(4, 9, full), Some(nonzero(6)));
+        assert_eq!(clipped(4, 5, full), Some(nonzero(5)));
+        assert_eq!(clipped(4, 0, full), None, "no length");
+        assert_eq!(clipped(10, 1, full), None, "at the edge");
+        assert_eq!(clipped(11, 1, full), None, "past the edge");
     }
 
     #[test]
@@ -642,8 +665,8 @@ mod tests {
             CropRect {
                 x: 1500,
                 y: 1000,
-                width: 3000,
-                height: 2000
+                width: nonzero(3000),
+                height: nonzero(2000)
             }
         );
     }
@@ -653,7 +676,7 @@ mod tests {
         let plan = eval("full/300,/0/default.jpg", 6000, 4000)
             .expect("the request parses")
             .expect("the request evaluates");
-        assert_eq!((plan.out_w, plan.out_h), (300, 200));
+        assert_eq!(output(&plan), (300, 200));
         assert_eq!(plan.canonical_path(), "full/300,200/0/default.jpg");
     }
 
@@ -662,7 +685,7 @@ mod tests {
         let plan = eval("full/,200/0/default.jpg", 6000, 4000)
             .expect("the request parses")
             .expect("the request evaluates");
-        assert_eq!((plan.out_w, plan.out_h), (300, 200));
+        assert_eq!(output(&plan), (300, 200));
         assert_eq!(plan.canonical_path(), "full/300,200/0/default.jpg");
     }
 
@@ -708,8 +731,9 @@ mod tests {
     fn a_side_in_proportion_stops_at_the_largest_u32() {
         let limits = limits_of(u32::MAX, u32::MAX, u64::MAX);
         let request = ImageRequest::parse("full/^2,/0/default.jpg").expect("the request parses");
-        let plan = evaluate(&request, 1, 4_000_000_000, limits).expect("the request evaluates");
-        assert_eq!((plan.out_w, plan.out_h), (2, u32::MAX));
+        let plan = evaluate(&request, nonzero(1), nonzero(4_000_000_000), limits)
+            .expect("the request evaluates");
+        assert_eq!(output(&plan), (2, u32::MAX));
     }
 
     #[test]
@@ -730,7 +754,7 @@ mod tests {
             let plan = eval(&format!("full/{size}/0/default.jpg"), 6000, 4000)
                 .expect("the request parses")
                 .expect("the request evaluates");
-            assert_eq!((plan.out_w, plan.out_h), (6000, 4000), "{size}");
+            assert_eq!(output(&plan), (6000, 4000), "{size}");
             assert!(!plan.upscales, "{size}");
         }
     }
@@ -740,7 +764,7 @@ mod tests {
         let plan = eval("full/^7500,/0/default.jpg", 6000, 4000)
             .expect("the request parses")
             .expect("the request evaluates");
-        assert_eq!((plan.out_w, plan.out_h), (7500, 5000));
+        assert_eq!(output(&plan), (7500, 5000));
         assert!(plan.upscales);
         assert_eq!(plan.canonical_path(), "full/^7500,5000/0/default.jpg");
         // Larger on one side only is an upscale too.
@@ -767,7 +791,7 @@ mod tests {
             .expect("the request evaluates");
         // Fit: width 10000/500=20, height 10000/250=40, area sqrt(1e8/125e3)≈28.28 →
         // 20.
-        assert_eq!((plan.out_w, plan.out_h), (10_000, 5_000));
+        assert_eq!(output(&plan), (10_000, 5_000));
         assert!(plan.upscales);
         assert_eq!(plan.canonical_path(), "full/^max/0/default.jpg");
     }
@@ -777,25 +801,25 @@ mod tests {
         let plan = eval("full/!300,300/0/default.jpg", 6000, 4000)
             .expect("the request parses")
             .expect("the request evaluates");
-        assert_eq!((plan.out_w, plan.out_h), (300, 200));
+        assert_eq!(output(&plan), (300, 200));
         // A box larger than the region on both axes: the region at its
         // own size, not an upscale.
         let whole = eval("full/!9000,9000/0/default.jpg", 6000, 4000)
             .expect("the request parses")
             .expect("the request evaluates");
-        assert_eq!((whole.out_w, whole.out_h), (6000, 4000));
+        assert_eq!(output(&whole), (6000, 4000));
         assert!(!whole.upscales);
         // Larger on one axis only: the other axis bounds the fit.
         let wide = eval("full/!9000,100/0/default.jpg", 6000, 4000)
             .expect("the request parses")
             .expect("the request evaluates");
-        assert_eq!((wide.out_w, wide.out_h), (150, 100));
+        assert_eq!(output(&wide), (150, 100));
         assert!(!wide.upscales);
         // With ^ it scales up to the box.
         let enlarged = eval("full/^!9000,9000/0/default.jpg", 6000, 4000)
             .expect("the request parses")
             .expect("the request evaluates");
-        assert_eq!((enlarged.out_w, enlarged.out_h), (9000, 6000));
+        assert_eq!(output(&enlarged), (9000, 6000));
         assert!(enlarged.upscales);
     }
 
@@ -850,7 +874,8 @@ mod tests {
             let request = ImageRequest::parse(&format!("full/{size}/0/default.jpg"))
                 .expect("the request parses");
             assert_eq!(
-                evaluate(&request, region_w, region_h, limits).map(|plan| (plan.out_w, plan.out_h)),
+                evaluate(&request, nonzero(region_w), nonzero(region_h), limits)
+                    .map(|plan| output(&plan)),
                 Ok(expected),
                 "{size} of {region_w}x{region_h}"
             );
@@ -885,8 +910,9 @@ mod tests {
         let request = ImageRequest::parse("full/max/0/default.jpg").expect("the request parses");
         // 4.40 x 2.73: the nearest pixels are the 12 allowed, one side
         // rounded up.
-        let plan = evaluate(&request, 1000, 620, limits).expect("the request evaluates");
-        assert_eq!((plan.out_w, plan.out_h), (4, 3));
+        let plan =
+            evaluate(&request, nonzero(1000), nonzero(620), limits).expect("the request evaluates");
+        assert_eq!(output(&plan), (4, 3));
     }
 
     #[test]
@@ -898,7 +924,8 @@ mod tests {
         {
             let limits = limits_of(width, height, 5);
             assert_eq!(
-                evaluate(&request, region_w, region_h, limits).map(|plan| (plan.out_w, plan.out_h)),
+                evaluate(&request, nonzero(region_w), nonzero(region_h), limits)
+                    .map(|plan| output(&plan)),
                 Ok(expected),
                 "{region_w}x{region_h}"
             );
@@ -918,7 +945,8 @@ mod tests {
             let request = ImageRequest::parse(&format!("full/{size}/0/default.jpg"))
                 .expect("the request parses");
             assert_eq!(
-                evaluate(&request, region_w, region_h, limits).map(|plan| (plan.out_w, plan.out_h)),
+                evaluate(&request, nonzero(region_w), nonzero(region_h), limits)
+                    .map(|plan| output(&plan)),
                 Ok(expected),
                 "{size} of {region_w}x{region_h}"
             );
@@ -930,11 +958,11 @@ mod tests {
         let plan = eval("full/pct:50/0/default.jpg", 6000, 4000)
             .expect("the request parses")
             .expect("the request evaluates");
-        assert_eq!((plan.out_w, plan.out_h), (3000, 2000));
+        assert_eq!(output(&plan), (3000, 2000));
         let enlarged = eval("full/^pct:150/0/default.jpg", 6000, 4000)
             .expect("the request parses")
             .expect("the request evaluates");
-        assert_eq!((enlarged.out_w, enlarged.out_h), (9000, 6000));
+        assert_eq!(output(&enlarged), (9000, 6000));
     }
 
     #[test]
@@ -994,7 +1022,7 @@ mod tests {
         let plan = eval("full/300,300/0/default.jpg", 6000, 4000)
             .expect("the request parses")
             .expect("the request evaluates");
-        assert_eq!((plan.out_w, plan.out_h), (300, 300));
+        assert_eq!(output(&plan), (300, 300));
     }
 
     #[test]
