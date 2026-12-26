@@ -69,7 +69,6 @@ says where it stands. None has a date.
 
 - Compare every decoder with references, on the fuzz corpus too ([#46])
 - Refuse a JP2 that the reference decoders refuse ([#469])
-- Hold the answers for masters of awkward shapes ([#73])
 - Clear the mutants that survive the weekly run ([#220])
 - Drop each expected validator failure once its test is fixed ([#351])
 
@@ -146,7 +145,6 @@ to move. If the two ever disagree, the design spec wins.
 [#46]: https://github.com/monumental-archive/iiif-server/issues/46
 [#48]: https://github.com/monumental-archive/iiif-server/issues/48
 [#70]: https://github.com/monumental-archive/iiif-server/issues/70
-[#73]: https://github.com/monumental-archive/iiif-server/issues/73
 [#220]: https://github.com/monumental-archive/iiif-server/issues/220
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
 [#381]: https://github.com/monumental-archive/iiif-server/issues/381
