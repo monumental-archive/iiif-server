@@ -11,10 +11,10 @@
 # (#1666): a leg it names that a run measures nothing of is red, and a
 # leg leaves it only through a line `dropped: <leg> <why>`.
 #
-# derived: v0.3.4
+# derived: v0.4.0
 # legs: rust
 #
-# rust measured: 94.0
+# rust measured: 96.4
 rust 90
 #
 # rust-branches: measured off the gate and held by

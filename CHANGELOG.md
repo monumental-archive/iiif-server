@@ -12,6 +12,55 @@ over the surface named in [MAINTENANCE.md](MAINTENANCE.md) — the HTTP API, the
 CLI flags and their variables, and the container contract. Internal Rust APIs
 are not covered: nothing in this workspace is published to a registry.
 
+## [0.4.0](https://github.com/monumental-archive/iiif-server/compare/v0.3.4...v0.4.0) - 2026-12-26
+
+### Breaking
+
+- **core:** a tiled TIFF whose smaller images are not marked as reduced versions (NewSubfileType bit 0) is refused when opened, where it was served. `iiif-server check` names each such file and gives the `vips tiffsave --tile --pyramid` command that converts it. ([#410](https://github.com/monumental-archive/iiif-server/pull/410))
+- **core:** two kinds of TIFF that could be served are refused when they are opened, each with the commands that convert it: one compressed with LZW whose tiles hold whole pixels with an extra sample of no stated meaning, and one whose tiles, counted at their whole width, are past the decoder's limit of 256 MiB, such as a small image in very large tiles. ([#417](https://github.com/monumental-archive/iiif-server/pull/417))
+- **core:** a JPEG whose height is not in its header but after its image data (DNL) is refused when it is opened. Export it again from its source. ([#419](https://github.com/monumental-archive/iiif-server/pull/419))
+- **core:** a JPEG whose image data is cut short, or that lacks its end marker, is refused when its pixels are asked for, where it was served. Copy it again from its source. ([#420](https://github.com/monumental-archive/iiif-server/pull/420))
+- **core:** a lossless JPEG of three components that no marker and no component name says are RGB is refused. Before, it was answered 200: in the wrong colours where the file names no colour, and in the right ones where a marker says YCbCr. `check` rejects it, where it said OK. For a file that names no colour it prints a command whose copy has the right colours; a file marked YCbCr has to be made 8-bit sRGB with another tool, for libvips does not read it. ([#451](https://github.com/monumental-archive/iiif-server/pull/451))
+- **server:** `serve a=b`, for a directory called `a=b`, is refused at start, because it now also means the directory `b` under the name `a`. Write it `./a=b`. `serve --dir`, for a directory called `--dir`, is refused too, because the roots stand before the first flag. Write it `./--dir`. ([#454](https://github.com/monumental-archive/iiif-server/pull/454))
+- **sources:** `--endpoint` beside a root that is not in S3, a local directory included, is refused at start, where it was ignored. Remove the flag. An `s3://` root with an empty segment in its prefix, as in `s3://bucket/a//`, is refused too. Write it with single slashes. ([#445](https://github.com/monumental-archive/iiif-server/pull/445))
+
+### Added
+
+- **core:** serve the listed source formats, refuse the rest ([#414](https://github.com/monumental-archive/iiif-server/pull/414))
+- **server:** each flag of `serve` can be set by an environment variable: `IIIF_SERVER_MAX_WIDTH=4096` does what `--max-width 4096` does. A flag holds over its variable, and a message about a bad value names the one that gave it. In the container image every variable takes effect but `IIIF_SERVER_BIND`, because the image's command gives `--bind`. ([#444](https://github.com/monumental-archive/iiif-server/pull/444))
+- **server:** one server can serve several roots, each under a name: `serve maps=./maps photos=s3://bucket/prefix`. The name is the first segment of the identifier, so `sheet1.tif` in `./maps` is `/iiif/3/maps%2Fsheet1.tif/info.json`. A server with one root is unchanged. ([#454](https://github.com/monumental-archive/iiif-server/pull/454))
+- **sources:** `serve` reads masters from Google Cloud Storage (`gs://bucket/prefix`) and Azure Blob Storage (`az://container/prefix`), with credentials from the environment. Before, such a root was taken for a directory that does not exist. ([#445](https://github.com/monumental-archive/iiif-server/pull/445))
+
+### Changed
+
+- **core:** carry an image's sides as nonzero numbers ([#453](https://github.com/monumental-archive/iiif-server/pull/453))
+
+### Fixed
+
+- **core:** state a master's levels once, when it is opened ([#410](https://github.com/monumental-archive/iiif-server/pull/410))
+- **core:** place a JP2 on its reference grid ([#416](https://github.com/monumental-archive/iiif-server/pull/416))
+- **core:** read lzw tiles that the image's edge cuts ([#417](https://github.com/monumental-archive/iiif-server/pull/417))
+- **core:** read only the header when a plain master is opened ([#419](https://github.com/monumental-archive/iiif-server/pull/419))
+- **core:** refuse a JPEG whose image data is cut short ([#420](https://github.com/monumental-archive/iiif-server/pull/420))
+- **core:** scale a side in whole numbers ([#429](https://github.com/monumental-archive/iiif-server/pull/429))
+- **core:** name a conversion command only where a test proves it ([#437](https://github.com/monumental-archive/iiif-server/pull/437))
+- **core:** advise on large one-level tiffs and lossless jp2s ([#439](https://github.com/monumental-archive/iiif-server/pull/439))
+- **core:** `check` and the refusal of a master too large to decode whole name a command that works for a PNG with transparency. Before, it was `vips tiffsave "in.png[fail_on=warning]" out.tif --tile --pyramid --compression deflate`, whose copy the server refused. Now `vips cast`, `vips flatten`, `vips round` and `vips cast` come before it, and the copy has the pixels served from the PNG. ([#446](https://github.com/monumental-archive/iiif-server/pull/446))
+- **core:** a large CMYK, YCCK or lossless YCbCr JPEG, and a PNG with 16-bit alpha, is told "make it 8-bit gray or sRGB first, then convert with" and the command. Before, it was told the command alone, whose copy was refused, failed or had other colours. ([#446](https://github.com/monumental-archive/iiif-server/pull/446))
+- **core:** the commands for a TIFF with alpha round to the nearest. Before, `vips flatten` alone made a copy up to 1 darker in each sample. ([#446](https://github.com/monumental-archive/iiif-server/pull/446))
+- **core:** a JP2 whose subsampled component starts late is told "encode it again from its source, at the grid's origin or with no component subsampled". Before, it was told `opj_decompress -i in.jp2 -o plain.ppm` and `vips tiffsave`, whose copy was 1 off in places. ([#446](https://github.com/monumental-archive/iiif-server/pull/446))
+- **core:** refuse a lossless jpeg that is not said to be rgb ([#451](https://github.com/monumental-archive/iiif-server/pull/451))
+- **core:** a TIFF in CIELab of 8 or 16 bits, in 8-bit CMYK multiplied by its alpha, or in RGB compressed as JPEG 2000, is told "make it 8-bit gray or sRGB first, then convert with" and the command. Before, it was told commands alone, whose copy was off in colour: by up to 89 of 255 for 8-bit CIELab, and by 1 to 3 for the others. ([#455](https://github.com/monumental-archive/iiif-server/pull/455))
+- **core:** a large PNG with 16-bit alpha is told commands that make a copy with its pixels: `vips msb`, and then those of an 8-bit one. Before, it was told to be made 8-bit gray or sRGB first. ([#455](https://github.com/monumental-archive/iiif-server/pull/455))
+- **core:** the commands that lay a picture over white begin with `vips cast` to `double`. Before, it was to `float`, and a copy of a TIFF with 16-bit alpha was 1 off in a few samples of a million. ([#455](https://github.com/monumental-archive/iiif-server/pull/455))
+- **server:** read every line of a list-valued header ([#427](https://github.com/monumental-archive/iiif-server/pull/427))
+- **server:** report a directory whose listing fails part-way ([#426](https://github.com/monumental-archive/iiif-server/pull/426))
+
+### Documentation
+
+- drop counts of the tree from the assurance case ([#425](https://github.com/monumental-archive/iiif-server/pull/425))
+- state the fuzz evidence without figures that move ([#428](https://github.com/monumental-archive/iiif-server/pull/428))
+
 ## [0.3.4](https://github.com/monumental-archive/iiif-server/compare/v0.3.3...v0.3.4) - 2026-12-25
 
 ### Changed
