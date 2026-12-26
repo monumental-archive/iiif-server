@@ -26,7 +26,7 @@ use iiif_server::{
     cli::{self, Config},
     metrics::Metrics,
 };
-use iiif_sources::{LocalRoot, ObjectRoot, store_kind};
+use iiif_sources::{BlockCache, LocalRoot, ObjectRoot, store_kind};
 use tokio::{
     net::TcpListener,
     signal::{
@@ -127,14 +127,19 @@ fn main() -> ExitCode {
     }
 }
 
-/// Open the root at `location`, in the backend its form names.
+/// Open the root at `location`, in the backend its form names. An object
+/// store's blocks are kept in `cache`.
 ///
 /// # Errors
 ///
 /// `location` is no directory, or no object store a client can be built for.
-fn open_root(location: &str, endpoint: Option<&str>) -> Result<SourceRoot, String> {
+fn open_root(
+    location: &str,
+    endpoint: Option<&str>,
+    cache: &Arc<BlockCache>,
+) -> Result<SourceRoot, String> {
     if store_kind(location)?.is_some() {
-        ObjectRoot::new(location, endpoint).map(SourceRoot::Object)
+        ObjectRoot::new(location, endpoint, Arc::clone(cache)).map(SourceRoot::Object)
     } else {
         LocalRoot::new(Path::new(location))
             .map(SourceRoot::Local)
@@ -154,9 +159,10 @@ fn open_root(location: &str, endpoint: Option<&str>) -> Result<SourceRoot, Strin
               deliberately keep the name of what they clone."
 )]
 async fn serve(config: Config) -> Result<(), String> {
+    let cache = Arc::new(BlockCache::new(config.source_cache));
     let roots = config
         .roots
-        .try_map(|location| open_root(location, config.endpoint.as_deref()))?;
+        .try_map(|location| open_root(location, config.endpoint.as_deref(), &cache))?;
     let admission = Arc::new(Semaphore::new(config.pool.admitted()));
     let app = Arc::new(App {
         roots,

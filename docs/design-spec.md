@@ -131,11 +131,11 @@ by deployment.
   JP2.
   - **Risk register (eyes open):** young (0.x, single org `frames-sg`, low
     download count) · input model is `&[u8]`, so a JP2 master is read whole,
-    from a local root as from an object store; a bounded source-chunk cache is
-    not built ([#3]) · internal rayon parallelism is set for each decode through
-    its `CpuDecodeParallelism` setting (see the worker pool in Architecture) ·
-    decomposition-level metadata for info.json `tiles`/`sizes` is exposed by its
-    API, so no marker parse of our own is needed.
+    from a local root as from an object store, whose blocks the bounded source
+    cache keeps (see Architecture) · internal rayon parallelism is set for each
+    decode through its `CpuDecodeParallelism` setting (see the worker pool in
+    Architecture) · decomposition-level metadata for info.json `tiles`/`sizes`
+    is exposed by its API, so no marker parse of our own is needed.
   - **Fallback ladder:** all codecs sit behind a trait in `core`. Plan B is
     vendored-FFI OpenJPEG (battle-tested, upstream CVE tracking, costs the zero-C
     headline) — a contained swap, verifiable against
@@ -148,9 +148,10 @@ by deployment.
   and Azure Blob Storage. The tests run it against an S3 server inside the test
   process and against an emulator of each of the other two. The local
   filesystem is read with the standard library. We consume a builder for each
-  store and one call, `get`, so its 0.x breaking majors are mechanical renames
-  absorbed at bump time; in exchange it owns the credential swamp (access keys,
-  IMDS, IRSA). A hand-rolled S3 client was evaluated and rejected.
+  store and two calls, `head` and a ranged `get_opts`, so its 0.x breaking
+  majors are mechanical renames absorbed at bump time; in exchange it owns the
+  credential swamp (access keys, IMDS, IRSA). A hand-rolled S3 client was
+  evaluated and rejected.
 - **TLS roots:** the image carries the certificate bundle as a file, and
   `SSL_CERT_FILE` points `rustls` at it: a `FROM scratch` image has no system
   root store. Bundle refreshes are routine Renovate items. The plan of
@@ -205,7 +206,7 @@ majors, absorbed at bump time). Sorting the tree by that metric:
 | Class | Members | Policy |
 | --- | --- | --- |
 | **Tracked** (security watch, forever) | `hyper`, `tokio`, `rustls`, `object_store`, `tiff`, `zune-jpeg`, `png`, `j2k` | Renovate + advisory response within the MAINTENANCE.md window. Eight crates, all Rust — memory safety demotes decoder advisories from RCE-class to mostly DoS-class. `moxcms` joins them with colour management ([#45]). `ring`, the crypto provider under `rustls`, is C and assembly, ruled on above |
-| **Pin-forever** (no hostile bytes, pure compute) | `fast_image_resize`, `jpeg-encoder`, `gif`, `color_quant`, `image-webp`, PDF writer, all geometry/rotation/canonicalization math | Pinned at known-good versions; never forced to update. `fast_image_resize` being at major v6 is irrelevant — nobody sends an attack payload through a resampler |
+| **Pin-forever** (no hostile bytes, pure compute) | `fast_image_resize`, `jpeg-encoder`, `gif`, `color_quant`, `image-webp`, PDF writer, all geometry/rotation/canonicalization math, `lru` (which block of a master to evict) | Pinned at known-good versions; never forced to update. `fast_image_resize` being at major v6 is irrelevant — nobody sends an attack payload through a resampler |
 
 Honesty note, on the record: apart from hyper/tokio, the tracked class is 0.x
 (versions as inspected 2026-07-26: tiff 0.11.3, zune-jpeg 0.5.15, png 0.18.1,
@@ -222,37 +223,45 @@ audit.
   caching is the CDN/reverse-proxy's job. (Cantaloupe's derivative-cache
   machinery is a pre-CDN artifact.)
   - **One precise carve-out, decided now so it can't be lawyered later:** a
-    **bounded in-memory source-metadata cache** (TIFF headers/IFDs/tile indexes,
-    JP2 headers, optionally bounded JP2 source chunks) is allowed. The cache is
-    not built ([#3]): every request to an object store fetches the whole master.
+    **bounded in-memory source cache** is allowed. It holds blocks of 65,536
+    bytes of the masters in object stores, whatever is in them: TIFF headers,
+    IFDs and tile indexes, tiles, or a JP2. One cache serves every object root,
+    `--source-cache` is its budget, and the block unused for longest is evicted.
     This is not derivative caching: the CDN can never cache source reads.
-    Bounded, in-memory, evicting — no disk, no invalidation protocol.
-- **The source-read seam is a founding interface, not an M4 discovery:** `core`
-  defines an async byte-range trait (`read_range`/`length`) from M0. Decoders
-  are sync and bridge at the boundary. A local file implements the trait with
-  positional reads, but the server does not read through it: a decoder is given
-  the open file, or the bytes of an object fetched whole. Ranged, coalesced
-  object reads are not built ([#3]).
+    Bounded, in-memory, evicting — no disk, no invalidation protocol. A block
+    is kept under the version of its object (ETag, time modified, size), so one
+    of an older version is never found, and ages out.
+- **The source-read seam is `Read + Seek`:** a master's bytes are read by its
+  decoder, on demand and under a pool permit, from whatever holds it: the open
+  file, or an object. Resolving an identifier reads none of them; for an object
+  it is one `head`. An object is read by range: a read takes the blocks it spans
+  from the source cache, and fetches those the cache lacks, from the first to
+  the last, in one request. Each answer names the version of the object it is
+  from. One that is not the version resolved ends the request in a 500, so no
+  request decodes bytes of two versions. (M0 defined an asynchronous byte-range
+  trait here. Every decoder is synchronous, nothing was ever read through it,
+  and it is deleted.)
 - **No TLS in-process.** Terminate at the proxy/CDN; documented deployment
   recipe.
 - **No auth in the engine.** Access control = reverse proxy (`auth_request` /
   forward-auth pattern), documented as a recipe. Seam exists; revisit post-1.0
   only if reality demands.
-- **Bounded blocking-worker pool** for image requests with explicit queue
-  depth; overflow → 503 + `Retry-After`. Pool size and queue depth are the two
-  tuning knobs of the DoS posture, alongside always-published
-  `maxWidth`/`maxHeight`/`maxArea` and the decompression-bomb guards: a pixel
-  ceiling on plain JPEG and PNG, which decode whole, and the TIFF and JP2
-  decoders' own allocation limits. `j2k` may use its internal threads while a
-  worker is free and runs serially when the pool is full. An info.json request
-  runs outside the pool: it opens the master, which reads its header and decodes
-  no pixel.
+- **Bounded blocking-worker pool** for every request that opens a master, an
+  image or an info.json, with explicit queue depth; overflow → 503 +
+  `Retry-After`. Pool size and queue depth are the two tuning knobs of the DoS
+  posture, alongside always-published `maxWidth`/`maxHeight`/`maxArea` and the
+  decompression-bomb guards: a pixel ceiling on plain JPEG and PNG, which decode
+  whole, and the TIFF and JP2 decoders' own allocation limits. `j2k` may use its
+  internal threads while a worker is free and runs serially when the pool is
+  full. An info.json request takes a worker as an image does, since opening a
+  JP2, a JPEG or a PNG reads the whole file, though it decodes no pixel. One
+  that `If-None-Match` answers with a 304 opens no master and takes none.
 - **Threat model, explicit:** source masters are operator-curated (semi-trusted;
   a malicious master is an availability problem, not RCE, because every decoder
   is memory-safe Rust) · request URLs are hostile (fuzzed grammar + identifier
-  resolution) · resource exhaustion is the primary live threat (limits +
-  backpressure above). This is why zero-C-parsing-untrusted-input is a security
-  property, not an aesthetic.
+  resolution, and whole requests at the front door) · resource exhaustion is the
+  primary live threat (limits + backpressure above). This is why
+  zero-C-parsing-untrusted-input is a security property, not an aesthetic.
 - **Identifier resolution is a named security component:** exactly one
   percent-decode pass (spec rules: encoded slashes and `/ ? # [ ] @ %`), no
   re-decode, canonical-path traversal rejection. Directly fuzzed.
@@ -380,7 +389,8 @@ the image's.
 ## Quality regime
 
 - **Spec-derived property tests** on URL grammar and canonicalization (including
-  float-formatting rules); parse↔print round-trips.
+  float-formatting rules); parse↔print round-trips. The same random requests are
+  served from sound masters, and held to the pixels and the size asked for.
 - **Golden-tile corpus**, compared pixel for pixel: exactly, or within a stated
   tolerance where the reference is another decoder — codec/resample regressions
   cannot land silently. Test masters, and the reference decoders' output for
@@ -400,10 +410,13 @@ the image's.
   holds — the PyPI package is stale (2019). A run passes when exactly the tests
   that are broken in the validator itself fail ([#351]). The validator is the
   conformance *floor*: one leg of three (validator = spec conformance, goldens =
-  pixel correctness, property tests = grammar correctness).
-- **Fuzzing as the security posture:** `cargo-fuzz` targets for URL parser,
-  identifier resolution, and every decoder boundary, all run every night under
-  AddressSanitizer; **OSS-Fuzz enrollment lands after M8** — it requires the
+  pixel correctness, property tests = grammar correctness, and random requests
+  on sound masters held to the size and the pixels asked for).
+- **Fuzzing as the security posture:** `cargo-fuzz` targets for the URL grammars
+  of both API versions, identifier resolution, every decoder boundary with the
+  image request taken from the input too, and the front door: a whole HTTP
+  request handed to the function the listener calls. They run every night under
+  AddressSanitizer. **OSS-Fuzz enrollment lands after M8** — it requires the
   public name (moved from M7; enrolling under a placeholder then renaming is
   churn in a third-party repo).
 - **Supply chain (the monumental-archive gate discipline):** committed lockfile
@@ -487,8 +500,9 @@ the stillness is intentional.
   ICLA-derived text granting the maintainer relicensing rights — enforced on
   every external PR via the CLA-assistant GitHub app), tooling standup (mise,
   Task, Renovate, lefthook, cargo-deny — pattern-match the edtf and
-  monumental-archive repos). Typed URL grammar, property-tested. **The async
-  byte-range source trait defined in `core` from day one.** info.json for one
+  monumental-archive repos). Typed URL grammar, property-tested. **The
+  source-read seam defined in `core` from day one** (now `Read + Seek`, see
+  Architecture). info.json for one
   local TIFF. One real tile decoded → resized → encoded. Official validator
   wired from git. Allocator bench (musl vs mimalloc). **Object-store
   mini-spike:** S3 range-read latency profile against Hetzner (not built,
@@ -510,7 +524,7 @@ the stillness is intentional.
   green.
 - **M4 — object_store sources.** S3-compatible custom endpoint (Hetzner) as a
   first-class test (not built, [#424]); GCS and Azure, each tested against its
-  emulator; metadata cache tuned with M0 spike data (not built, [#3]). (The seam
+  emulator; ranged reads through the bounded source cache. (The seam
   already exists — this milestone adds backends, not architecture.)
 - **M5 — HTTP caching correctness.** ETags (definition above), conditionals,
   immutability — headers, not machinery.
@@ -566,7 +580,6 @@ rest on these versions: `j2k`/`j2k-native` 0.7.5 · `hayro-jpeg2000` 0.4.0 ·
 (PyPI package stale at 2019). v2.1 feature names enumerated from
 `iiif.io/api/image/2.1/compliance/`.
 
-[#3]: https://github.com/monumental-archive/iiif-server/issues/3
 [#45]: https://github.com/monumental-archive/iiif-server/issues/45
 [#46]: https://github.com/monumental-archive/iiif-server/issues/46
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351

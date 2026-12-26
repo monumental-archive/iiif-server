@@ -12,13 +12,17 @@ pub mod s3_endpoint;
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::{error::Error, net::SocketAddr, str::FromStr as _};
-use std::{collections::HashMap, fs, io};
+use core::{error::Error, iter, net::SocketAddr, str::FromStr as _};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{self, Read as _, Seek as _, SeekFrom},
+};
 
 use bytes::Bytes;
 use iiif_core::{ident::Identifier, source::SourceError};
 use iiif_harness::repository;
-use iiif_sources::{ObjectRoot, init_tls};
+use iiif_sources::{BlockCache, ObjectMaster, ObjectRoot, init_tls};
 use object_store::{
     ObjectStore, RetryConfig,
     aws::{AmazonS3, AmazonS3Builder},
@@ -27,11 +31,11 @@ use object_store::{
     path::Path,
 };
 use rustls::crypto::CryptoProvider;
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, task::spawn_blocking};
 
 use crate::{
     emulators::Settings,
-    s3_endpoint::{ACCESS_KEY, Object, SECRET_KEY},
+    s3_endpoint::{ACCESS_KEY, Endpoint, Object, SECRET_KEY},
 };
 
 /// Serve the `masters` bucket on a local port until the test ends.
@@ -60,7 +64,8 @@ async fn endpoint() -> io::Result<SocketAddr> {
             object(b"under a prefix", "a", 2_000),
         ),
     ]);
-    s3_endpoint::start(objects).await
+    let started = s3_endpoint::start(objects).await?;
+    Ok(started.address())
 }
 
 /// The client of the `masters` bucket at `address`, its requests signed with
@@ -93,6 +98,7 @@ fn s3_root(address: SocketAddr, prefix: &str, secret: &str) -> object_store::Res
     Ok(ObjectRoot::from_store(
         Arc::new(s3_store(address, secret)?),
         Path::parse(prefix)?,
+        Arc::new(BlockCache::new(0)),
     ))
 }
 
@@ -130,7 +136,32 @@ fn azure_store(settings: &Settings) -> object_store::Result<MicrosoftAzure> {
 ///
 /// The identifier is refused, or does not resolve.
 async fn resolve(root: &ObjectRoot, id: &str) -> Result<(Bytes, (u64, u64)), Box<dyn Error>> {
-    Ok(root.resolve(&Identifier::decode(id)?).await?)
+    let mut master = root.resolve(&Identifier::decode(id)?).await?;
+    let version = master.source_version();
+    let read = spawn_blocking(move || {
+        let mut bytes = Vec::new();
+        master.read_to_end(&mut bytes).map(|_| bytes)
+    });
+    Ok((read.await??.into(), version))
+}
+
+/// `length` bytes of `master` from `start` on, read as a decoder reads them.
+///
+/// # Errors
+///
+/// The bytes cannot be read, or end before that.
+async fn read_at(
+    mut master: ObjectMaster,
+    start: u64,
+    length: usize,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let read = spawn_blocking(move || {
+        master.seek(SeekFrom::Start(start))?;
+        let mut bytes = vec![0; length];
+        master.read_exact(&mut bytes)?;
+        Ok::<_, io::Error>(bytes)
+    });
+    Ok(read.await??)
 }
 
 /// Keys, each with the prefix of the root it is asked of and the identifier
@@ -173,7 +204,7 @@ async fn each_store_gives_a_master() {
     .expect("the endpoint starts");
     let gcs = emulators::gcs(&objects).expect("fake-gcs-server starts");
     let azure = emulators::azure(&objects).await.expect("Azurite starts");
-    let s3_client = s3_store(s3, SECRET_KEY).expect("the client is built");
+    let s3_client = s3_store(s3.address(), SECRET_KEY).expect("the client is built");
     let gcs_client = gcs_store(gcs.settings()).expect("the client is built");
     let azure_client = azure_store(azure.settings()).expect("the client is built");
     let clients: [(&str, Arc<dyn ObjectStore>); 3] = [
@@ -184,13 +215,18 @@ async fn each_store_gives_a_master() {
     for (store, client) in clients {
         let under = |prefix| {
             let path = Path::parse(prefix).expect("a path");
-            ObjectRoot::from_store(Arc::clone(&client), path)
+            ObjectRoot::from_store(Arc::clone(&client), path, Arc::new(BlockCache::new(0)))
         };
         let root = under("collection");
         let (bytes, version) = resolve(&root, "rgb_pyramid.tif").await.expect(store);
         // Not `assert_eq!`: a failure would print two whole images.
         assert!(bytes == master, "{store} gives other bytes");
         assert_eq!(usize::try_from(version.1), Ok(master.len()), "{store}");
+        // A part of it, in the version `head` named.
+        let pyramid = Identifier::decode("rgb_pyramid.tif").expect("an identifier");
+        let resolved = root.resolve(&pyramid).await.expect(store);
+        let part = read_at(resolved, 20_000, 1_000).await.expect(store);
+        assert_eq!(Some(&*part), master.get(20_000..21_000), "{store}");
         let (_, again) = resolve(&root, "rgb_pyramid.tif").await.expect(store);
         assert_eq!(version, again, "{store}");
         let refused = resolve(&root, "missing.tif")
@@ -215,10 +251,10 @@ async fn each_store_gives_a_master() {
 async fn a_percent_encoded_key_is_named_by_its_own_letters() {
     const KEY: &str = "%C3%A9.tif";
     let object = Object::new(Bytes::from_static(b"encoded"), "encoded", 1_000);
-    let address = s3_endpoint::start(HashMap::from([(("masters", KEY), object)]))
+    let encoded = s3_endpoint::start(HashMap::from([(("masters", KEY), object)]))
         .await
         .expect("the endpoint starts");
-    let root = s3_root(address, "", SECRET_KEY).expect("the root is built");
+    let root = s3_root(encoded.address(), "", SECRET_KEY).expect("the root is built");
     // Decoded, this is `é.tif`, which the bucket does not hold.
     let refused = resolve(&root, "%C3%A9.tif")
         .await
@@ -308,8 +344,12 @@ async fn the_version_pair_follows_the_etag_and_the_modification_time() {
 
 #[test]
 fn a_root_from_an_address_shows_its_prefix() {
-    let root = ObjectRoot::new("s3://masters/collection/", Some("http://127.0.0.1:9"))
-        .expect("the root is built");
+    let root = ObjectRoot::new(
+        "s3://masters/collection/",
+        Some("http://127.0.0.1:9"),
+        Arc::new(BlockCache::new(0)),
+    )
+    .expect("the root is built");
     assert_eq!(
         format!("{root:?}"),
         "ObjectRoot { prefix: Path { raw: \"collection\" }, .. }"
@@ -318,6 +358,172 @@ fn a_root_from_an_address_shows_its_prefix() {
 
 #[test]
 fn opening_an_object_root_installs_a_tls_provider() {
-    ObjectRoot::new("s3://masters", None).expect("the root is built");
+    ObjectRoot::new("s3://masters", None, Arc::new(BlockCache::new(0))).expect("the root is built");
     assert!(CryptoProvider::get_default().is_some());
+}
+
+/// Bytes in a block, the unit a master is fetched in.
+const BLOCK: usize = 64 * 1024;
+
+/// An object of four whole blocks and a short one, no two alike.
+fn five_blocks() -> Bytes {
+    (0_u8..5)
+        .flat_map(|index| iter::repeat_n(index, BLOCK))
+        .take(4 * BLOCK + 100)
+        .collect()
+}
+
+/// The endpoint that holds `bytes` as `a.tif`, and the root of its bucket,
+/// which keeps blocks in `cache`.
+///
+/// # Errors
+///
+/// The endpoint does not start, or the client cannot be built.
+async fn holding(
+    bytes: Bytes,
+    cache: Arc<BlockCache>,
+) -> Result<(Endpoint, ObjectRoot), Box<dyn Error>> {
+    let object = Object::new(bytes, "a", 1_000);
+    let endpoint = s3_endpoint::start(HashMap::from([(("masters", "a.tif"), object)])).await?;
+    let store = s3_store(endpoint.address(), SECRET_KEY)?;
+    let root = ObjectRoot::from_store(Arc::new(store), Path::default(), cache);
+    Ok((endpoint, root))
+}
+
+/// The object `a.tif` under `root`.
+///
+/// # Errors
+///
+/// It does not resolve.
+async fn a_tif(root: &ObjectRoot) -> Result<ObjectMaster, Box<dyn Error>> {
+    Ok(root.resolve(&Identifier::decode("a.tif")?).await?)
+}
+
+#[tokio::test]
+async fn resolving_an_object_reads_none_of_it() {
+    let (endpoint, root) = holding(five_blocks(), Arc::new(BlockCache::new(0)))
+        .await
+        .expect("the endpoint starts");
+    let _held = endpoint.hold().await;
+    let master = a_tif(&root).await.expect("the object resolves");
+    assert_eq!(endpoint.served(), (1, 0, 0));
+    assert_eq!(
+        format!("{master:?}"),
+        "ObjectMaster { path: Path { raw: \"a.tif\" }, position: 0, .. }"
+    );
+}
+
+#[tokio::test]
+async fn a_read_fetches_the_blocks_it_lacks_in_one_request() {
+    let bytes = five_blocks();
+    let (endpoint, root) = holding(bytes.clone(), Arc::new(BlockCache::new(1 << 20)))
+        .await
+        .expect("the endpoint starts");
+    // Where each read starts and ends, and the requests and bytes it takes.
+    for (start, end, gets, fetched) in [
+        // Inside the first block, and then in it again.
+        (10, 30, 1, BLOCK),
+        (500, 520, 0, 0),
+        // The last block, which is short.
+        (4 * BLOCK, 4 * BLOCK + 100, 1, 100),
+        // The third block, to its last byte.
+        (2 * BLOCK, 3 * BLOCK, 1, BLOCK),
+        // All of it: one request spans what is missing on both its sides.
+        (0, 4 * BLOCK + 100, 1, 3 * BLOCK),
+        (0, 4 * BLOCK + 100, 0, 0),
+    ] {
+        let expected = bytes.get(start..end).expect("it is in the object");
+        let master = a_tif(&root).await.expect("the object resolves");
+        let from = u64::try_from(start).expect("it is small");
+        let read = read_at(master, from, expected.len())
+            .await
+            .expect("the bytes are read");
+        // Not `assert_eq!`: a failure would print whole blocks.
+        assert!(expected == read, "{start}..{end}");
+        assert_eq!(endpoint.served(), (1, gets, fetched), "{start}..{end}");
+    }
+    assert_eq!(endpoint.most_waiting(), 1);
+}
+
+#[tokio::test]
+async fn a_run_longer_than_the_cache_evicts_nothing() {
+    let bytes = five_blocks();
+    let cache = Arc::new(BlockCache::new(2 * 0x1_0000));
+    let (endpoint, root) = holding(bytes.clone(), cache)
+        .await
+        .expect("the endpoint starts");
+    // The last block, a run of one more than the cache holds, and the last
+    // block again.
+    for (start, length, gets, fetched) in [
+        (4 * 0x1_0000, 100, 1, 100),
+        (0, 3 * BLOCK, 1, 3 * BLOCK),
+        (4 * 0x1_0000, 100, 0, 0),
+        (0, 3 * BLOCK, 1, 3 * BLOCK),
+    ] {
+        let master = a_tif(&root).await.expect("the object resolves");
+        read_at(master, start, length)
+            .await
+            .expect("the bytes are read");
+        assert_eq!(endpoint.served(), (1, gets, fetched), "{start}+{length}");
+    }
+}
+
+#[tokio::test]
+async fn small_reads_of_a_block_are_one_request_with_no_cache() {
+    let (endpoint, root) = holding(five_blocks(), Arc::new(BlockCache::new(0)))
+        .await
+        .expect("the endpoint starts");
+    let mut master = a_tif(&root).await.expect("the object resolves");
+    let read = spawn_blocking(move || {
+        let mut two = [0; 2];
+        // The third read is of the second block.
+        for start in [0, 0xFFFE, 0x1_0000, 0x1_0004] {
+            master.seek(SeekFrom::Start(start))?;
+            master.read_exact(&mut two)?;
+        }
+        Ok::<_, io::Error>(two)
+    });
+    let last = read.await.expect("the reads end").expect("the bytes");
+    assert_eq!(last, [1, 1]);
+    assert_eq!(endpoint.served(), (1, 2, 2 * BLOCK));
+}
+
+#[tokio::test]
+async fn a_master_replaced_after_it_resolved_is_not_read() {
+    let bytes = five_blocks();
+    let (endpoint, root) = holding(bytes.clone(), Arc::new(BlockCache::new(0)))
+        .await
+        .expect("the endpoint starts");
+    for (what, other) in [
+        ("another tag", Object::new(bytes.clone(), "b", 1_000)),
+        ("another time", Object::new(bytes.clone(), "b", 2_000)),
+        (
+            "another size",
+            Object::new(bytes.slice(..BLOCK), "b", 2_000),
+        ),
+    ] {
+        let resolved = a_tif(&root).await.expect("the object resolves");
+        endpoint.replace("a.tif", other);
+        let refused = read_at(resolved, 0, 10).await.expect_err(what);
+        assert_eq!(
+            refused.to_string(),
+            "the master changed while it was read",
+            "{what}"
+        );
+        let again = a_tif(&root).await.expect("the object resolves");
+        assert_eq!(read_at(again, 0, 10).await.expect(what), [0; 10], "{what}");
+    }
+}
+
+#[tokio::test]
+async fn two_roots_share_a_cache_and_no_block() {
+    let cache = Arc::new(BlockCache::new(1 << 20));
+    for bytes in ["one", "two"] {
+        // One key and one version: only the root tells them apart.
+        let (_endpoint, root) = holding(bytes.into(), Arc::clone(&cache))
+            .await
+            .expect("the endpoint starts");
+        let (read, _) = resolve(&root, "a.tif").await.expect("the object resolves");
+        assert_eq!(read, bytes);
+    }
 }
