@@ -355,7 +355,7 @@
   "two_person_review_status": "Unmet",
   "updateable_reused_components_justification": "Reused components are cargo crates at exact versions in Cargo.lock and digest-pinned base images in the Dockerfile; updating is a Renovate pull request the gate verifies. https://github.com/monumental-archive/iiif-server/blob/main/renovate.json",
   "updateable_reused_components_status": "Met",
-  "version_semver_justification": "Semantic Versioning over a stated surface (HTTP, CLI flags, container contract), written in MAINTENANCE.md 'What a version number promises'. https://github.com/monumental-archive/iiif-server/blob/main/MAINTENANCE.md",
+  "version_semver_justification": "Semantic Versioning over a stated surface (HTTP, the CLI flags and their variables, container contract), written in MAINTENANCE.md 'What a version number promises'. https://github.com/monumental-archive/iiif-server/blob/main/MAINTENANCE.md",
   "version_semver_status": "Met",
   "version_tags_signed_justification": "Release tags are annotated tag objects signed keylessly (Sigstore) by the release workflow. Checked on v0.2.3: GitHub reports the tag object signed with reason no_user, which means the signer is a workflow identity, not an account. https://github.com/monumental-archive/iiif-server/releases/tag/v0.2.3",
   "version_tags_signed_status": "Met",

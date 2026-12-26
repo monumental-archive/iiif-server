@@ -91,7 +91,12 @@ async fn shutdown_signal() {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    let config = match cli::run(&args, io::stdout().lock(), io::stderr().lock()) {
+    let config = match cli::run(
+        &args,
+        |name| env::var(name),
+        io::stdout().lock(),
+        io::stderr().lock(),
+    ) {
         ControlFlow::Continue(config) => config,
         ControlFlow::Break(code) => return code,
     };
