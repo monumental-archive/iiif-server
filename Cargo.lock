@@ -1008,8 +1008,12 @@ dependencies = [
 name = "iiif-fuzz"
 version = "0.0.0"
 dependencies = [
+ "hyper",
  "iiif-core",
+ "iiif-server",
+ "iiif-sources",
  "libfuzzer-sys",
+ "tokio",
 ]
 
 [[package]]
