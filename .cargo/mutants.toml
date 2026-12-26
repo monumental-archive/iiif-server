@@ -1,8 +1,9 @@
 # Mutation testing (canon #1355, iiif-server #220): tracking this file
-# adopts the belt's `audit:mutants` Rust leg, run weekly by the canon's
-# repo-mutants.yml and never in the gate or the audit. Every workspace
-# member is in the run; the fuzz crate is one, and holds nothing
-# cargo-mutants changes.
+# adopts the belt's Rust mutation. The gate mutates what a pull request
+# changes (`test:rust-mutants`), unless the repository's Actions variable
+# GATE_MUTANTS is `off`; the canon's repo-mutants.yml mutates the whole
+# workspace weekly (`audit:mutants`). Every workspace member is in both;
+# the fuzz crate is one, and holds nothing cargo-mutants changes.
 #
 # The measure is no unexplained surviving mutant, never a score. A
 # survivor is first a question about the code, and takes the first of
