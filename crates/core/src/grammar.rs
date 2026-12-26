@@ -242,18 +242,17 @@ fn is_digits(input: &str) -> bool {
 /// Strict unsigned decimal integer: [`is_digits`], where `u32::from_str`
 /// alone would also take a leading `+`.
 ///
-/// Leading zeros are accepted (the canonical print normalizes them away);
-/// values that overflow `u32` are rejected — every legal pixel value fits.
+/// Leading zeros are accepted (the canonical print normalizes them away). A
+/// number past `u32` is read as the largest: a legal request may name one past
+/// every image, and what is compared with it is no larger.
 fn parse_u32(input: &str) -> Option<u32> {
-    if !is_digits(input) {
-        return None;
-    }
-    input.parse().ok()
+    is_digits(input).then(|| input.parse().unwrap_or(u32::MAX))
 }
 
 /// Strict non-negative decimal float per the spec's float rules: decimal
 /// digits and at most one `.`, with digits on both sides (`0.9`, not `.9`
-/// or `9.` or `+0.9` or `9e1`).
+/// or `9.` or `+0.9` or `9e1`). One past `f64::MAX` is read as that, as
+/// [`parse_u32`] reads one past its type.
 fn parse_f64(input: &str) -> Option<f64> {
     let valid = match input.split_once('.') {
         Some((int, frac)) => is_digits(int) && is_digits(frac),
@@ -265,7 +264,7 @@ fn parse_f64(input: &str) -> Option<f64> {
     // Grammar-valid decimal strings always parse, but one past `f64::MAX`
     // parses to infinity.
     let value: f64 = input.parse().ok()?;
-    value.is_finite().then_some(value)
+    Some(value.min(f64::MAX))
 }
 
 /// The four numbers of a region, each read by `number`, and nothing else.
@@ -744,7 +743,6 @@ mod tests {
             "pct:NaN,0,1,1",
             "pct:inf,0,1,1",
             "+1,0,1,1",
-            "4294967296,0,1,1",
             "pct:-0.1,0,1,1",
         ] {
             assert!(Region::parse(input).is_err(), "should reject {input:?}");
@@ -866,9 +864,6 @@ mod tests {
         ] {
             assert!(Size::parse(input).is_err(), "should reject {input:?}");
         }
-        // Digits alone, but past what an `f64` holds.
-        let enormous = format!("^pct:{}", "9".repeat(400));
-        assert!(Size::parse(&enormous).is_err(), "400 digits");
     }
 
     #[test]
@@ -994,6 +989,28 @@ mod tests {
                 Err(message.to_owned())
             );
         }
+    }
+
+    /// Digits alone, but past what a `u32` or an `f64` holds.
+    #[test]
+    fn a_number_past_its_type_is_its_largest() {
+        assert_eq!(
+            Region::parse("4294967296,4294967295,99999999999,1"),
+            Ok(Region::Pixels {
+                x: u32::MAX,
+                y: u32::MAX,
+                width: u32::MAX,
+                height: 1
+            })
+        );
+        assert_eq!(
+            Size::parse("!4294967296,1"),
+            Ok(Size::new(false, SizeKind::Confined(u32::MAX, 1)))
+        );
+        assert_eq!(
+            Size::parse(&format!("^pct:{}.5", "9".repeat(400))),
+            Ok(Size::new(true, SizeKind::Percent(f64::MAX)))
+        );
     }
 
     #[test]
