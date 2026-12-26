@@ -1160,14 +1160,11 @@ impl Stored {
             )
             && self.bits == 8
             && further == 0;
-        // WebP, and JPEG 2000 under libvips's own number.
-        let is_newer = matches!(
-            self.compression,
-            CompressionMethod::WebP | CompressionMethod::Unknown(33_004)
-        ) && matches!(self.color, Colour::RGB)
+        let is_webp = matches!(self.compression, CompressionMethod::WebP)
+            && matches!(self.color, Colour::RGB)
             && self.bits == 8
             && further == 0;
-        is_fitting && (is_lossless || is_plain || is_fax || is_jpeg || is_newer)
+        is_fitting && (is_lossless || is_plain || is_fax || is_jpeg || is_webp)
     }
 
     /// What `vips` does to such an image before it is made a pyramid, or
@@ -1194,11 +1191,12 @@ impl Stored {
                 .iter()
                 .skip(is_alpha.into())
                 .all(|sample| *sample == 0);
-        // It divides a colour that is multiplied by its alpha as it loads it,
-        // and these come out white.
-        let is_whitened = self.extra.first() == Some(&1)
-            && matches!(self.color, Colour::WhiteIsZero | Colour::CIELab);
-        if !is_stated || is_whitened || !self.is_decoded_by_vips(further) {
+        // It divides a colour that is multiplied by its alpha as it loads it.
+        // Gray whose zero is white comes out white, and ink is rounded to
+        // whole numbers before it is converted.
+        let is_divided_wrong = self.extra.first() == Some(&1)
+            && matches!(self.color, Colour::WhiteIsZero | Colour::CMYK);
+        if !is_stated || is_divided_wrong || !self.is_decoded_by_vips(further) {
             return None;
         }
         let source = Preparation::of(TIFF_INPUT);
@@ -1221,21 +1219,21 @@ impl Stored {
                 let inked = source.keeping(kept, self.samples);
                 Some(inked.into_srgb().over_white(is_alpha, 8))
             }
-            (Colour::CIELab, SampleFormat::Uint | SampleFormat::Int, 8 | 16)
-            | (Colour::CIELab, SampleFormat::IEEEFP, 32)
-                if !is_alpha =>
-            {
+            // libvips rounds samples of 8 or of 16 bits to other numbers as it
+            // loads them, and their sRGB is not that of the colours stored.
+            (Colour::CIELab, SampleFormat::IEEEFP, 32) if !is_alpha => {
                 Some(source.keeping(kept, self.samples).into_srgb())
-            }
-            (Colour::CIELab, SampleFormat::Uint, 8) if further == 1 => {
-                Some(Preparation::of_lab_with_alpha())
             }
             // Lightness is stored from 0 to 255 for 0 to 100, and the zero of
             // the other two at 128.
             (Colour::IccLab, SampleFormat::Uint, 8) if further == 0 => Some(
                 source
-                    .then("linear", "lab.v", "\"0.392156862745 1 1\" \"0 -128 -128\"")
-                    .then("copy", "labelled.v", "--interpretation lab")
+                    .then(
+                        "linear",
+                        "lab.v",
+                        &["\"0.392156862745 1 1\"", "\"0 -128 -128\""],
+                    )
+                    .then("copy", "labelled.v", &["--interpretation lab"])
                     .into_srgb(),
             ),
             _ => None,
@@ -1266,13 +1264,14 @@ impl Preparation {
 
     /// After these steps, a `vips` operation from what the last one writes to
     /// `output`, with the `arguments` that follow the two.
-    fn then(self, operation: &str, output: &str, arguments: &str) -> Self {
+    fn then(self, operation: &str, output: &str, arguments: &[&str]) -> Self {
         let Self {
             input,
             mut steps,
             prepared,
         } = self;
-        steps.push(format!("vips {operation} {prepared} {output} {arguments}"));
+        let command = ["vips", operation, &prepared, output];
+        steps.push([&command, arguments].concat().join(" "));
         Self {
             input,
             steps,
@@ -1284,7 +1283,8 @@ impl Preparation {
     /// alpha.
     fn keeping(self, kept: u16, samples: u16) -> Self {
         if samples > kept {
-            self.then("extract_band", "extract_band.v", &format!("0 --n {kept}"))
+            let first = format!("0 --n {kept}");
+            self.then("extract_band", "extract_band.v", &[&first])
         } else {
             self
         }
@@ -1292,12 +1292,17 @@ impl Preparation {
 
     /// The colours as sRGB, at 8 bits.
     fn into_srgb(self) -> Self {
-        self.then("colourspace", "colourspace.v", "srgb")
+        self.then("colourspace", "colourspace.v", &["srgb"])
+    }
+
+    /// The high byte of each sample of 16 bits, which is what is served of it.
+    fn high_bytes(self) -> Self {
+        self.then("msb", "msb.v", &[])
     }
 
     /// The picture over white, where it has alpha, in samples of 8 or of 16
     /// `bits`, each rounded to the nearest: `vips flatten` rounds whole numbers
-    /// down.
+    /// down, and a 32-bit float does not hold the product of two of 16 bits.
     fn over_white(self, is_alpha: bool, bits: u16) -> Self {
         if !is_alpha {
             return self;
@@ -1307,31 +1312,11 @@ impl Preparation {
         } else {
             (255, "uchar")
         };
-        self.then("cast", "float.v", "float")
-            .then("flatten", "flatten.v", &format!("--background {white}"))
-            .then("round", "round.v", "rint")
-            .then("cast", "whole.v", format)
-    }
-
-    /// The steps for 8-bit `CIELab` with alpha. libvips makes 16-bit signed
-    /// samples of all four, which the alpha does not fit, so the alpha is read
-    /// back as it was stored and joined to the converted colour.
-    fn of_lab_with_alpha() -> Self {
-        let source = strictly(TIFF_INPUT);
-        let steps = vec![
-            format!("vips extract_band {source} lab.v 0 --n 3"),
-            "vips colourspace lab.v rgb.v srgb".to_owned(),
-            format!("vips extract_band {source} alpha.v 3"),
-            "vips copy alpha.v alpha16.v --format ushort".to_owned(),
-            "vips msb alpha16.v alpha8.v".to_owned(),
-            "vips bandjoin \"rgb.v alpha8.v\" rgba.v".to_owned(),
-        ];
-        Self {
-            input: TIFF_INPUT,
-            steps,
-            prepared: "rgba.v".to_owned(),
-        }
-        .over_white(true, 8)
+        let background = format!("--background {white}");
+        self.then("cast", "double.v", &["double"])
+            .then("flatten", "flatten.v", &[&background])
+            .then("round", "round.v", &["rint"])
+            .then("cast", "whole.v", &[format])
     }
 
     /// These steps, and the pyramid.

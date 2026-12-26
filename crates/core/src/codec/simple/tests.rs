@@ -14,7 +14,8 @@ use tiff::encoder::compression::{CompressionAlgorithm as _, Deflate};
 use super::*;
 use crate::{
     codec::tests::{
-        Held, advice_of, after_the_words, for_each_at_once, remedied, remedy_of, run, whole,
+        Held, advice_of, after_the_words, for_each_at_once, remedied, remedy_of, run, sample_at,
+        whole,
     },
     encode::encode,
     grammar::Format,
@@ -26,9 +27,8 @@ type Open = fn(Vec<u8>) -> Result<SimpleMaster, CodecError>;
 
 #[test]
 fn a_large_master_is_advised_to_become_a_pyramid() {
-    // Two large images, of two colours each.
-    let samples = [[200, 200, 200], [60, 60, 60]].map(|pixel| pixel.repeat(2_001_000));
-    let raster = Raster::new(2001, 2000, Layout::Rgb8, samples.concat()).expect("it is whole");
+    let samples = samples((2001, 2000), 3);
+    let raster = Raster::new(2001, 2000, Layout::Rgb8, samples).expect("it is whole");
     let picture = Picture::Opaque(raster);
     let kinds: [(Format, Open, &str); 2] = [
         (Format::Png, SimpleMaster::from_png, "in.png"),
@@ -53,7 +53,8 @@ fn a_large_master_is_advised_to_become_a_pyramid() {
 #[test]
 fn a_master_of_four_million_pixels_is_not_large() {
     for (width, advised) in [(4_000_000, 0), (4_000_001, 1)] {
-        let master = SimpleMaster::opened((width, 1), Encoded::Png(Vec::new()), None)
+        let remedy = Remedy::made_plain_first(PNG_INPUT);
+        let master = SimpleMaster::opened((width, 1), Encoded::Png(Vec::new()), remedy)
             .expect("the size is under the ceiling");
         assert_eq!(master.advisories().len(), advised, "{width}\u{d7}1");
     }
@@ -112,15 +113,9 @@ fn a_master_past_the_ceiling_is_made_a_pyramid_by_its_command() {
 }
 
 /// Width and height of the masters of each kind below. The rows hold every
-/// colour with every alpha.
+/// sample with every alpha, and the last column is the first one again, but for
+/// the lower byte of its samples of 16 bits.
 const SIZE: (u32, u32) = (257, 256);
-
-/// The 8-bit sample of a `channel` at `x`, `y`: each row holds every one there
-/// is, and no two rows or columns next to each other are alike.
-fn sample_at(x: u32, y: u32, channel: u8) -> u8 {
-    let [sample, ..] = (x ^ y).to_le_bytes();
-    sample.wrapping_add(channel.wrapping_mul(85))
-}
 
 /// The lowest `count` bits of a `value`, the highest of them first.
 fn bits_of(value: i32, count: u32) -> impl Iterator<Item = bool> {
@@ -158,7 +153,7 @@ impl PngKind {
     /// The samples of the pixel at `x`, `y`. The last of a kind with alpha is
     /// the row's number.
     fn pixel(self, x: u32, y: u32) -> Vec<u16> {
-        let [row, ..] = y.to_le_bytes();
+        let ([row, ..], [_, repeat, ..]) = (y.to_le_bytes(), x.to_le_bytes());
         let channels = u8::try_from(self.color.samples()).expect("there are four at most");
         let has_alpha = matches!(channels, 2 | 4);
         (1..=channels)
@@ -170,7 +165,7 @@ impl PngKind {
                 };
                 if self.bits == 16 {
                     // Colours that differ in their lower byte alone.
-                    u16::from_be_bytes([sample, row])
+                    u16::from_be_bytes([sample, row.wrapping_add(repeat)])
                 } else {
                     u16::from(sample & self.most())
                 }
@@ -179,13 +174,13 @@ impl PngKind {
     }
 
     /// What its `tRNS` chunk holds: the alpha of each colour of a palette but
-    /// the last, or the colour of the pixel at 9, 5.
+    /// the last, or the colour of the pixel at 0, 5.
     fn transparent(self) -> Vec<u8> {
         if self.color == png::ColorType::Indexed {
             let but_the_last = 0..self.most();
             return but_the_last.map(|index| index.wrapping_mul(37)).collect();
         }
-        let colour = self.pixel(9, 5);
+        let colour = self.pixel(0, 5);
         colour.into_iter().flat_map(u16::to_be_bytes).collect()
     }
 
@@ -292,10 +287,10 @@ const WITHOUT_LOSS: u8 = 0xC3;
 /// its transform 0.
 const ADOBE_RGB: &[u8] = b"\xFF\xEE\0\x0EAdobe\0\x64\0\0\0\0\0";
 
-/// The samples of an image of [`SIZE`], so many `channels` to a pixel.
-fn samples(channels: u8) -> Vec<u8> {
-    (0..SIZE.1)
-        .flat_map(|y| (0..SIZE.0).map(move |x| (x, y)))
+/// The samples of an image of this size, so many `channels` to a pixel.
+fn samples((width, height): (u32, u32), channels: u8) -> Vec<u8> {
+    (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
         .flat_map(|(x, y)| (0..channels).map(move |channel| sample_at(x, y, channel)))
         .collect()
 }
@@ -309,7 +304,7 @@ fn lossy((channels, taken_for): (u8, Samples), sampling: SamplingFactor, coding:
     encoder.set_sampling_factor(sampling);
     encoder.set_progressive(coding == BY_STEPS);
     encoder
-        .encode(&samples(channels), width, height, taken_for)
+        .encode(&samples(SIZE, channels), width, height, taken_for)
         .expect("the samples encode");
     if coding == EXTENDED {
         // A baseline frame is an extended one that has no use for the more it
@@ -337,7 +332,7 @@ fn said_to_be_rgb(jpeg: &[u8]) -> Vec<u8> {
 /// predicted from the one before it in its row (ITU-T T.81, annex H).
 fn lossless(names: &[u8]) -> Vec<u8> {
     let channels = u8::try_from(names.len()).expect("there are three at most");
-    let samples = samples(channels);
+    let samples = samples(SIZE, channels);
     let row_length = usize::try_from(SIZE.0)
         .expect("it fits")
         .saturating_mul(names.len());
@@ -389,11 +384,10 @@ fn lossless(names: &[u8]) -> Vec<u8> {
 /// A kind of plain master: what it is, what opens it, and a file of it.
 type Kind = (String, Open, Vec<u8>);
 
-/// Each PNG that `is_wanted` picks.
-fn pngs(is_wanted: impl Fn(PngKind) -> bool) -> Vec<Kind> {
+/// A PNG of each kind there is.
+fn pngs() -> Vec<Kind> {
     png_kinds()
         .into_iter()
-        .filter(|kind| is_wanted(*kind))
         .map(|kind| {
             let open: Open = SimpleMaster::from_png;
             (format!("{kind:?}"), open, kind.file())
@@ -434,15 +428,9 @@ fn told(mut master: SimpleMaster) -> Remedy {
     advice_of(&master).remedy
 }
 
-/// Whether a PNG has 16 bits of alpha to a pixel, whose copy is not named.
-fn has_deep_alpha(kind: PngKind) -> bool {
-    use png::ColorType::{GrayscaleAlpha, Rgba};
-    kind.bits == 16 && matches!(kind.color, GrayscaleAlpha | Rgba)
-}
-
 #[test]
 fn a_plain_masters_command_makes_a_copy_of_its_pixels() {
-    let kinds = [jpegs(), pngs(|kind| !has_deep_alpha(kind))].concat();
+    let kinds = [jpegs(), pngs()].concat();
     for_each_at_once(&kinds, |(what, open, bytes)| {
         let mut master = open(bytes.clone()).expect("the master opens");
         let pixels = whole(&mut master);
@@ -453,35 +441,21 @@ fn a_plain_masters_command_makes_a_copy_of_its_pixels() {
 #[test]
 fn a_plain_kind_with_no_proven_conversion_is_told_in_words() {
     let one_to_one = SamplingFactor::F_1_1;
-    let jpegs = [
+    for (what, bytes) in [
         ("CMYK", lossy((4, Samples::Cmyk), one_to_one, BASELINE)),
         (
             "YCCK",
             lossy((4, Samples::CmykAsYcck), one_to_one, BASELINE),
         ),
-    ]
-    .map(|(what, bytes)| {
-        let open: Open = SimpleMaster::from_jpeg;
-        (what.to_owned(), open, bytes)
-    });
-    // Gray and RGB, interlaced or not.
-    let pngs = pngs(has_deep_alpha);
-    assert_eq!(pngs.len(), 4);
-    for (what, open, bytes) in jpegs.into_iter().chain(pngs) {
-        let mut master = open(bytes).expect("the master opens");
+    ] {
+        let mut master = jpeg(&bytes);
         // Of a size this server decodes: it is served all the same.
         assert_eq!(whole(&mut master).width(), SIZE.0, "{what}");
-        let input = master.encoded.input();
         let remedy = told(master);
-        let expected = remedy_of(outside_the_matrix("a plain master", input));
+        let expected = remedy_of(outside_the_matrix("a plain master", JPEG_INPUT));
         assert_eq!(remedy, expected, "{what}");
         // Made 8-bit sRGB, it is one of the kinds whose command is run.
-        let plain = if input == JPEG_INPUT {
-            jpeg(JPEG)
-        } else {
-            SimpleMaster::from_png(PNG.to_vec()).expect("the master opens")
-        };
-        assert_eq!(after_the_words(&remedy), told(plain), "{what}");
+        assert_eq!(after_the_words(&remedy), told(jpeg(JPEG)), "{what}");
     }
 }
 
