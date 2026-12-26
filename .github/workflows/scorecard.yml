@@ -92,7 +92,7 @@ jobs:
       # both on one SHA, moved with every other stub pin
       # (lint:template-pins).
       - name: Resolve the canon tree and the belt's Python
-        uses: monumental-archive/.github/.github/actions/canon@6752b77aeb74a830a822919149080564ba1d1159 # v5.3.0
+        uses: monumental-archive/.github/.github/actions/canon@c8f7d6ee742ba19f7bbacc3c89f55bc027f9d165 # v5.3.1
 
       # `!cancelled()` stops this step when the cancel lands while it
       # runs. A run cancelled earlier is read by belt/standing_issue.py:
@@ -101,5 +101,5 @@ jobs:
       # the issues (#2224), pinned at the SHA of the canon pin above.
       - name: Keep the red-check issue
         if: ${{ !cancelled() }}
-        uses: monumental-archive/.github/.github/actions/standing-issue@6752b77aeb74a830a822919149080564ba1d1159 # v5.3.0
+        uses: monumental-archive/.github/.github/actions/standing-issue@c8f7d6ee742ba19f7bbacc3c89f55bc027f9d165 # v5.3.1
 ...
