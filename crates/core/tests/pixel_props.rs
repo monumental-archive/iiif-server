@@ -65,18 +65,19 @@ const LOSSY: [&str; 4] = [
 /// choice, to keep each case small.
 const LARGEST: u32 = 400;
 
-/// An answer's pixels.
-#[derive(Debug, PartialEq)]
+/// The picture an answer holds.
 struct Pixels {
     width: usize,
     height: usize,
     /// Bytes to a row.
-    stride: usize,
+    row: usize,
+    /// Bytes to a pixel.
+    pixel: usize,
     samples: Vec<u8>,
 }
 
 impl Pixels {
-    /// The picture a PNG holds.
+    /// The picture a PNG of 8-bit samples holds.
     ///
     /// # Errors
     ///
@@ -86,28 +87,23 @@ impl Pixels {
         Ok(Self {
             width: info.width.try_into()?,
             height: info.height.try_into()?,
-            stride: info.line_size,
+            row: info.line_size,
+            pixel: info.color_type.samples(),
             samples,
         })
     }
 
-    /// The part `width` × `height` of the picture whose corner is `left`,
-    /// `top`; what lies outside the picture is left out.
-    fn cut(&self, (left, top): (usize, usize), (width, height): (usize, usize)) -> Self {
-        let pixel = self.stride / self.width;
-        Self {
-            width,
-            height,
-            stride: width * pixel,
-            samples: self
-                .samples
-                .chunks(self.stride)
-                .skip(top)
-                .take(height)
-                .flat_map(|row| row.iter().skip(left * pixel).take(width * pixel))
-                .copied()
-                .collect(),
-        }
+    /// The samples of the part `width` × `height` whose corner is `left`,
+    /// `top`.
+    fn cut(&self, (left, top): (usize, usize), (width, height): (usize, usize)) -> Vec<u8> {
+        self.samples
+            .chunks(self.row)
+            .skip(top)
+            .take(height)
+            .flat_map(|row| row.chunks(self.pixel).skip(left).take(width))
+            .flatten()
+            .copied()
+            .collect()
     }
 }
 
@@ -125,14 +121,15 @@ fn a_region_is_the_same_pixels_cut_from_the_whole() {
     )| {
         let (name, whole) = which.get(&wholes);
         let (left, top) = (corner.0.index(whole.width), corner.1.index(whole.height));
-        let width = far_corner.0.index(whole.width - left) + 1;
-        let height = far_corner.1.index(whole.height - top) + 1;
+        let width = far_corner.0.index(whole.width.saturating_sub(left)).saturating_add(1);
+        let height = far_corner.1.index(whole.height.saturating_sub(top)).saturating_add(1);
         let path = format!("{left},{top},{width},{height}/max/0/default.png");
         let answer = serve(name, &path).expect("a region inside the image is served");
         let region = Pixels::of_png(&answer).expect("the answer is a PNG");
+        prop_assert_eq!((region.width, region.height), (width, height), "{}/{}", name, path);
         // Not `prop_assert_eq!`, which would print every sample of both.
         prop_assert!(
-            region == whole.cut((left, top), (width, height)),
+            region.samples == whole.cut((left, top), (width, height)),
             "{name}/{path}"
         );
     });

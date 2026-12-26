@@ -77,7 +77,7 @@ fuzz_target!(|data: &[u8]| {
     let size = Size::new(resizing & 8 != 0 || enlarges, kind);
     let sixteenths = f64::from(resizing >> 4);
     let rotation = Rotation::new(output & 4 != 0, sixteenths * 22.5_f64);
-    let quality = match output >> 3 & 3 {
+    let quality = match (output >> 3) & 3 {
         0 => Quality::Default,
         1 => Quality::Color,
         2 => Quality::Gray,

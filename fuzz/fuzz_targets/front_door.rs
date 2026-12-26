@@ -113,14 +113,14 @@ fuzz_target!(|data: &[u8]| {
     let Some((method, path)) = lines.next().and_then(|line| line.split_once(' ')) else {
         return;
     };
-    let request = lines
+    let Ok(request) = lines
         .filter_map(|line| line.split_once(": "))
         .fold(
             Request::builder().method(method).uri(path),
             |request, (name, value)| request.header(name, value),
         )
-        .body(());
-    let Ok(request) = request else {
+        .body(())
+    else {
         return;
     };
     let (runtime, app) = &*SERVER;
