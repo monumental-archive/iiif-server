@@ -39,6 +39,7 @@ tokio = "1"
 # not reach it.
 [profile.dev]
 opt-level = 1
+debug = "none"
 
 # Lint canon: renovate-config templates/rust-lints/Cargo-lints.toml —
 # drift-audited, identical across the Rust repos; decisions recorded there.
