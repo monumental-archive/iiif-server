@@ -117,8 +117,10 @@ changed.
   `audit:fuzz` runs them under AddressSanitizer on the dated nightly
   toolchain, every night (`deep-tests.yml`).
   Each target's corpus is committed under `fuzz/corpus/<target>/`:
-  `master_open` links to the image fixtures, and the grammar targets
-  hold `seed-NN` files curated from the tests' own literals. A crash
+  `master_open` links to the image fixtures, and holds `request_*`
+  files, each a small fixture followed by the eight bytes that are its
+  image request (in a `free` box in a JP2 file); the other targets hold
+  `seed-NN` files curated from the tests' own literals. A crash
   input the fuzzer finds is committed beside them as a regression seed.
 - **A new Rust or shell file carries the same two-line SPDX header every
   other one carries** — a copyright line and a licence-identifier line
@@ -160,13 +162,14 @@ Three product crates:
   pipeline ([pipeline.rs](crates/core/src/pipeline.rs)), codec
   integrations under `codec/`, info.json generation
   ([info.rs](crates/core/src/info.rs)), and the 2.1 compatibility layer
-  ([v2.rs](crates/core/src/v2.rs)). The `Source` abstraction
-  ([source.rs](crates/core/src/source.rs)) is the seam to storage.
+  ([v2.rs](crates/core/src/v2.rs)). The seam to storage is
+  `Read + Seek` ([source.rs](crates/core/src/source.rs)): a decoder reads
+  what it needs of a master, whatever holds it.
 - **`crates/sources` (iiif-sources)** — storage backends: local
   filesystem, and S3-compatible object stores, Google Cloud Storage and
-  Azure Blob Storage (each master fetched whole). The tests of the last
-  two start their emulators, and need the mise tools
-  (`github:fsouza/fake-gcs-server`, `npm:azurite`).
+  Azure Blob Storage (a master is read by range, through one bounded
+  block cache). The tests of the last two start their emulators, and
+  need the mise tools (`github:fsouza/fake-gcs-server`, `npm:azurite`).
 - **`crates/server` (iiif-server)** — the HTTP layer on hyper 1.x
   directly: routing/headers/conneg
   ([app.rs](crates/server/src/app.rs)), bounded decode pool with 503 +
@@ -188,8 +191,8 @@ published image on the cron, golden/differential
 tests pinning pixels against libvips/libjpeg/OpenJPEG (masters
 and goldens are committed under `tests/fixtures/`, and
 [PROVENANCE.md](tests/fixtures/PROVENANCE.md) records how each was
-made), and property tests over the grammar. Correctness fixes want a
-failing test first.
+made), and property tests over the grammar and over random requests
+served to pixels. Correctness fixes want a failing test first.
 
 `mise run bench` times eight image requests on committed masters
 ([serve.rs](crates/core/benches/serve.rs)); no gate or cron runs it. The

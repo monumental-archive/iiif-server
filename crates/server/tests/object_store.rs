@@ -11,12 +11,17 @@ pub mod s3_endpoint;
 #[path = "support/server.rs"]
 pub mod server;
 
-use core::{error::Error, net::SocketAddr};
-use std::{collections::HashMap, fs, process::Command};
+use core::{error::Error, net::SocketAddr, time::Duration};
+use std::{collections::HashMap, fs, io, process::Command};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Empty};
-use hyper::{Request, StatusCode, client::conn::http1, header::HOST};
+use hyper::{
+    Request, Response, StatusCode,
+    body::Incoming,
+    client::conn::http1,
+    header::{ETAG, HOST, HeaderValue, IF_NONE_MATCH},
+};
 use hyper_util::rt::TokioIo;
 use iiif_harness::{
     health,
@@ -24,10 +29,13 @@ use iiif_harness::{
     repository,
 };
 use serde_json::Value;
-use tokio::net::TcpStream;
+use tokio::{
+    net::TcpStream,
+    time::{error::Elapsed, sleep, timeout},
+};
 
 use crate::{
-    s3_endpoint::{ACCESS_KEY, Object, SECRET_KEY},
+    s3_endpoint::{ACCESS_KEY, Endpoint, Object, SECRET_KEY},
     server::serve,
 };
 
@@ -36,26 +44,22 @@ use crate::{
 ///
 /// # Errors
 ///
-/// As [`beside_a_bucket`].
+/// The endpoint or the server does not start.
 async fn object_server(objects: s3_endpoint::Objects) -> Result<Server, Box<dyn Error>> {
-    beside_a_bucket(serve("s3://masters/collection"), objects).await
+    let endpoint = s3_endpoint::start(objects).await?;
+    beside_a_bucket(serve("s3://masters/collection"), &endpoint)
 }
 
-/// Serve `objects` from the bucket `masters`, and run `command`, a server
-/// with a root in that bucket.
+/// Run `command`, a server with a root in the bucket that `endpoint` holds.
 ///
 /// # Errors
 ///
-/// The endpoint or the server does not start.
-async fn beside_a_bucket(
-    mut command: Command,
-    objects: s3_endpoint::Objects,
-) -> Result<Server, Box<dyn Error>> {
-    let endpoint = s3_endpoint::start(objects).await?;
+/// The server does not start.
+fn beside_a_bucket(mut command: Command, endpoint: &Endpoint) -> Result<Server, Box<dyn Error>> {
     let server = start(
         &spawn,
         command
-            .args(["--endpoint", &format!("http://{endpoint}")])
+            .args(["--endpoint", &format!("http://{}", endpoint.address())])
             .env("AWS_ACCESS_KEY_ID", ACCESS_KEY)
             .env("AWS_SECRET_ACCESS_KEY", SECRET_KEY)
             .env("AWS_REGION", "us-east-1"),
@@ -64,20 +68,37 @@ async fn beside_a_bucket(
     Ok(server)
 }
 
+/// What the server at `address` answers a `GET` of `path` with, from a client
+/// that holds the document `tag` names, if any.
+///
+/// # Errors
+///
+/// The server does not answer.
+async fn answer(
+    address: SocketAddr,
+    path: &str,
+    tag: Option<&HeaderValue>,
+) -> Result<Response<Incoming>, Box<dyn Error>> {
+    let stream = TcpStream::connect(address).await?;
+    let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
+    tokio::spawn(connection);
+    let mut request = Request::get(path).header(HOST, address.to_string());
+    if let Some(held) = tag {
+        request = request.header(IF_NONE_MATCH, held);
+    }
+    Ok(sender
+        .send_request(request.body(Empty::<Bytes>::new())?)
+        .await?)
+}
+
 /// The status and body the server at `address` answers a `GET` of `path`
 /// with.
 ///
 /// # Errors
 ///
-/// The server does not answer.
+/// As [`answer`].
 async fn get(address: SocketAddr, path: &str) -> Result<(StatusCode, Bytes), Box<dyn Error>> {
-    let stream = TcpStream::connect(address).await?;
-    let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
-    tokio::spawn(connection);
-    let request = Request::get(path)
-        .header(HOST, address.to_string())
-        .body(Empty::<Bytes>::new())?;
-    let response = sender.send_request(request).await?;
+    let response = answer(address, path, None).await?;
     let status = response.status();
     Ok((status, response.into_body().collect().await?.to_bytes()))
 }
@@ -135,9 +156,10 @@ async fn a_directory_and_a_bucket_are_served_side_by_side() {
         ("masters", "collection/rgb_plain.png"),
         Object::new(master.into(), "rgb_plain.png", 1_000),
     )]);
-    let server = beside_a_bucket(command, objects)
+    let endpoint = s3_endpoint::start(objects)
         .await
-        .expect("the server starts on both roots");
+        .expect("the endpoint starts");
+    let server = beside_a_bucket(command, &endpoint).expect("the server starts on both roots");
     let image = |identifier: &str| format!("/iiif/3/{identifier}/full/max/0/default.png");
     let from_bucket = get(server.address(), &image("bucket%2Frgb_plain.png"))
         .await
@@ -229,4 +251,183 @@ async fn masters_in_another_store_are_served_as_local_ones_are() {
             .expect("an answer");
         assert_eq!(missing, StatusCode::NOT_FOUND, "{root}");
     }
+}
+
+/// A pyramidal TIFF of 1,272,754 bytes, by its name in the fixtures.
+const PYRAMID: &str = "jpeg_tiff_ycbcr444.tif";
+/// The key it has in the bucket.
+const PYRAMID_KEY: &str = "collection/jpeg_tiff_ycbcr444.tif";
+/// A JP2 of 428,669 bytes, which is read whole.
+const JP2: &str = "jp2_lossy.jp2";
+
+/// A fixture, as an object of the bucket.
+///
+/// # Errors
+///
+/// There is no such fixture.
+fn fixture(name: &'static str) -> io::Result<Object> {
+    let bytes = fs::read(repository("tests/fixtures").join(name))?;
+    Ok(Object::new(bytes.into(), name, 1_000))
+}
+
+/// The endpoint that holds [`PYRAMID`] and [`JP2`], and the server of that
+/// bucket, run with `flags`.
+///
+/// # Errors
+///
+/// The endpoint or the server does not start.
+async fn counted(flags: &[&str]) -> Result<(Endpoint, Server), Box<dyn Error>> {
+    let endpoint = s3_endpoint::start(HashMap::from([
+        (("masters", PYRAMID_KEY), fixture(PYRAMID)?),
+        (("masters", "collection/jp2_lossy.jp2"), fixture(JP2)?),
+    ]))
+    .await?;
+    let mut command = serve("s3://masters/collection");
+    command.args(flags);
+    let server = beside_a_bucket(command, &endpoint)?;
+    Ok((endpoint, server))
+}
+
+/// The request for the first tile of `master`.
+fn tile_of(master: &str) -> String {
+    format!("/iiif/3/{master}/0,0,256,256/max/0/default.png")
+}
+
+/// The status of the first tile of `master` at `address`.
+///
+/// # Errors
+///
+/// The server does not answer.
+async fn tile_status(address: SocketAddr, master: &str) -> Result<StatusCode, String> {
+    get(address, &tile_of(master))
+        .await
+        .map(|(status, _)| status)
+        .map_err(|err| err.to_string())
+}
+
+/// Wait until `endpoint` has been sent a `GET`.
+///
+/// # Errors
+///
+/// None comes in time.
+async fn first_get(endpoint: &Endpoint) -> Result<(), Elapsed> {
+    timeout(health::LIMIT, async {
+        while endpoint.most_waiting() == 0 {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_tile_from_a_bucket_fetches_the_blocks_it_reads() {
+    let (endpoint, server) = counted(&[]).await.expect("the server starts");
+    let tile = tile_status(server.address(), PYRAMID).await;
+    assert_eq!(tile, Ok(StatusCode::OK));
+    let (heads, gets, bytes) = endpoint.served();
+    assert_eq!(heads, 1);
+    assert!(gets > 0, "the tile came from nowhere");
+    // Ten blocks, of a master of 1,272,754 bytes.
+    assert!(bytes < 0xA_0000, "{bytes} bytes for one tile");
+    let again = tile_status(server.address(), PYRAMID).await;
+    assert_eq!((again, endpoint.served()), (Ok(StatusCode::OK), (1, 0, 0)));
+}
+
+#[tokio::test]
+async fn with_no_cache_each_request_fetches_what_it_reads() {
+    let (endpoint, server) = counted(&["--source-cache", "0"])
+        .await
+        .expect("the server starts");
+    let tile = tile_status(server.address(), PYRAMID).await;
+    let first = endpoint.served();
+    assert_eq!(tile, Ok(StatusCode::OK));
+    // The decoder reads a few bytes at a time, and no such read is a request.
+    assert!((1..=10).contains(&first.1), "{first:?}");
+    assert!(
+        first.2 < 1_272_754,
+        "{first:?}, more than all of the master"
+    );
+    let again = tile_status(server.address(), PYRAMID).await;
+    assert_eq!((again, endpoint.served()), (Ok(StatusCode::OK), first));
+}
+
+#[tokio::test]
+async fn a_jp2_is_fetched_whole_and_once() {
+    let (endpoint, server) = counted(&[]).await.expect("the server starts");
+    // Its first block, which says what it is, and then the rest.
+    for served in [(1, 2, 428_669), (1, 0, 0)] {
+        let tile = tile_status(server.address(), JP2).await;
+        assert_eq!((tile, endpoint.served()), (Ok(StatusCode::OK), served));
+    }
+}
+
+#[tokio::test]
+async fn an_info_json_a_client_holds_costs_no_byte_of_the_master() {
+    let (endpoint, server) = counted(&[]).await.expect("the server starts");
+    let path = format!("/iiif/3/{PYRAMID}/info.json");
+    let first = answer(server.address(), &path, None)
+        .await
+        .expect("an answer");
+    assert_eq!(first.status(), StatusCode::OK);
+    assert!(endpoint.served().1 > 0, "the document came from nowhere");
+    let tag = first.headers().get(ETAG).expect("a tag");
+    let again = answer(server.address(), &path, Some(tag))
+        .await
+        .expect("an answer");
+    assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(endpoint.served(), (1, 0, 0));
+}
+
+#[tokio::test]
+async fn the_pool_bounds_what_is_fetched_at_once() {
+    let (endpoint, server) = counted(&["--workers", "1", "--queue-depth", "0"])
+        .await
+        .expect("the server starts");
+    let address = server.address();
+    let held = endpoint.hold().await;
+    let first = tokio::spawn(tile_status(address, PYRAMID));
+    first_get(&endpoint).await.expect("the master is read");
+    let info = format!("/iiif/3/{PYRAMID}/info.json");
+    let tile = tile_of(JP2);
+    for path in [&tile, &info, &tile, &info, &tile, &info, &tile] {
+        let (status, _) = get(address, path).await.expect("an answer");
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+    }
+    // One `HEAD` for each of the eight, and the first one's `GET`.
+    assert_eq!(endpoint.served(), (8, 1, 0));
+    drop(held);
+    assert_eq!(first.await.expect("the request ends"), Ok(StatusCode::OK));
+    assert_eq!(endpoint.most_waiting(), 1);
+}
+
+#[tokio::test]
+async fn a_master_replaced_during_a_request_is_never_mixed() {
+    const OTHER: &str = "rgb_pyramid.tif";
+    let (endpoint, server) = counted(&[]).await.expect("the server starts");
+    let address = server.address();
+    let held = endpoint.hold().await;
+    let during = tokio::spawn(tile_status(address, PYRAMID));
+    first_get(&endpoint).await.expect("the master is read");
+    endpoint.replace(
+        PYRAMID_KEY,
+        fixture(OTHER).expect("the fixture is committed"),
+    );
+    drop(held);
+    assert_eq!(
+        during.await.expect("the request ends"),
+        Ok(StatusCode::INTERNAL_SERVER_ERROR)
+    );
+    let local = start(
+        &spawn,
+        &mut serve(repository("tests/fixtures")),
+        health::LIMIT,
+    )
+    .expect("the server starts on the fixtures");
+    let after = get(address, &tile_of(PYRAMID)).await.expect("an answer");
+    assert_eq!(after.0, StatusCode::OK);
+    let expected = get(local.address(), &tile_of(OTHER))
+        .await
+        .expect("an answer");
+    // Not `assert_eq!`: a failure would print two whole images.
+    assert!(after == expected, "it is not the new master");
 }

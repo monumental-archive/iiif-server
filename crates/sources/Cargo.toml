@@ -9,10 +9,13 @@ publish.workspace = true
 [dependencies]
 iiif-core.workspace = true
 bytes.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "rt"] }
+tokio = { workspace = true, features = ["rt"] }
 # Two constants std does not name: the flag that opens a named pipe without
 # waiting (O_NONBLOCK) and the error of a loop of links (ELOOP).
 libc = "0.2"
+# Pin-forever class (pure compute, no hostile bytes): which block of a master
+# to evict. Its default feature brings foldhash, whose licence is Zlib.
+lru = { version = "0.19.2", default-features = false }
 # Tracked class: owns the credential swamp (design spec, Sources decision).
 # The three -base features + ring: requests signed via ring, the crate that
 # is also the TLS crypto provider below. Its C is trusted compute (design
@@ -46,13 +49,16 @@ rustls = { version = "0.23", default-features = false, features = [
 # Runs an emulator for as long as a test needs it, and finds the fixtures.
 iiif-harness.workspace = true
 async-trait.workspace = true
+# Builds the body of an answer made by hand: one that fails part-way, and
+# one that is not as long as its range.
+futures-util = { version = "0.3", default-features = false }
 hyper-util = { workspace = true, features = ["http1", "server-auto", "tokio"] }
 proptest.workspace = true
 # The S3 protocol, served inside the test process: what the client signs,
 # sends and reads back is checked against a real server.
 s3s.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "net"] }
+tokio = { workspace = true, features = ["macros", "net", "sync"] }
 
 [package.metadata.cargo-machete]
 # reqwest is never `use`d here: the direct dependency exists solely to pin

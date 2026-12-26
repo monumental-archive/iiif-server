@@ -6,6 +6,11 @@
 //! [`LocalRoot`] serves masters from a directory, and [`ObjectRoot`] from
 //! an object store: an S3-compatible one, Google Cloud Storage or Azure
 //! Blob Storage.
+//!
+//! Resolving an identifier reads no byte of the master. The decoder does,
+//! through `Read` and `Seek`: from the open file, or from an
+//! [`ObjectMaster`], which fetches the blocks it is asked for and shares
+//! them through a [`BlockCache`].
 
 #![doc(test(attr(deny(warnings))))]
 
@@ -14,28 +19,35 @@ extern crate alloc;
 pub mod windows;
 
 use alloc::sync::Arc;
-use core::fmt;
+use core::{
+    fmt,
+    future::poll_fn,
+    hash::{Hash as _, Hasher as _},
+    mem,
+    num::NonZero,
+    sync::atomic::{AtomicU64, Ordering},
+};
 use std::{
     collections::hash_map::DefaultHasher,
     fs::{self, File},
-    io,
-    os::unix::fs::{FileExt as _, OpenOptionsExt as _},
+    io::{self, Cursor, Read, Seek, SeekFrom},
+    os::unix::fs::OpenOptionsExt as _,
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
+use lru::LruCache;
 use object_store::{
-    ObjectStore, ObjectStoreScheme, aws::AmazonS3Builder, azure::MicrosoftAzureBuilder,
+    GetOptions, GetRange, GetResult, ObjectMeta, ObjectStore, ObjectStoreExt as _,
+    ObjectStoreScheme, aws::AmazonS3Builder, azure::MicrosoftAzureBuilder,
     gcp::GoogleCloudStorageBuilder, path::Path as ObjectPath,
 };
 use rustls::crypto::ring;
-use tokio::task;
+use tokio::runtime::Handle;
 
 use bytes::Bytes;
-use iiif_core::{
-    ident::Identifier,
-    source::{BoxFuture, ByteRangeSource, SourceError},
-};
+use iiif_core::{ident::Identifier, source::SourceError};
 
 /// The failure to resolve or open a local path. A path that names no file
 /// is not found, whatever the reason; any other error is the operator's to
@@ -54,13 +66,11 @@ fn unopened(err: io::Error) -> SourceError {
     }
 }
 
-/// A regular local file opened for ranged reads. Reads happen on the
-/// blocking thread pool and are positional, so none moves the shared
-/// handle's cursor.
+/// A regular local file, open for a decoder to read.
 #[derive(Debug)]
 pub struct LocalFile {
-    /// The open handle, shared with the reads in flight.
-    file: Arc<File>,
+    /// The open handle.
+    file: File,
     /// Byte length at open time — one half of the source-version pair.
     len: u64,
     /// Modification time in whole seconds since the epoch — one half of
@@ -69,18 +79,11 @@ pub struct LocalFile {
 }
 
 impl LocalFile {
-    /// Surrender a plain `std::fs::File` for the sync decoder bridge.
-    /// Falls back to `try_clone` when other handles are still alive.
-    ///
-    /// # Errors
-    ///
-    /// Propagates the `try_clone` failure in the shared-handle case.
+    /// The open handle itself, which a decoder reads.
+    #[must_use]
     #[inline]
-    pub fn into_std_file(self) -> io::Result<File> {
-        match Arc::try_unwrap(self.file) {
-            Ok(file) => Ok(file),
-            Err(shared) => shared.try_clone(),
-        }
+    pub fn into_std_file(self) -> File {
+        self.file
     }
 
     /// Open `path`, which is a master only if it is a regular file.
@@ -120,7 +123,7 @@ impl LocalFile {
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |since| since.as_secs());
         Ok(Self {
-            file: Arc::new(file),
+            file,
             len,
             modified_secs,
         })
@@ -132,44 +135,6 @@ impl LocalFile {
     #[inline]
     pub const fn source_version(&self) -> (u64, u64) {
         (self.modified_secs, self.len)
-    }
-}
-
-impl ByteRangeSource for LocalFile {
-    #[inline]
-    fn read_range(&self, offset: u64, len: u64) -> BoxFuture<'_, Result<Bytes, SourceError>> {
-        let file = Arc::clone(&self.file);
-        let source_len = self.len;
-        Box::pin(async move {
-            let within = offset.checked_add(len).filter(|&end| end <= source_len);
-            let Some(size) = within.and_then(|_| usize::try_from(len).ok()) else {
-                return Err(SourceError::OutOfRange {
-                    offset,
-                    len,
-                    source_len,
-                });
-            };
-            let join = task::spawn_blocking(move || {
-                let mut buf = vec![0_u8; size];
-                // A short read is an error: the range was inside the file
-                // when it opened, so the master was changed or truncated
-                // under us.
-                file.read_exact_at(&mut buf, offset)?;
-                Ok::<_, io::Error>(Bytes::from(buf))
-            })
-            .await;
-            match join {
-                Ok(Ok(bytes)) => Ok(bytes),
-                Ok(Err(err)) => Err(SourceError::from(err)),
-                Err(err) => Err(SourceError::Io(io::Error::other(err))),
-            }
-        })
-    }
-
-    #[inline]
-    fn length(&self) -> BoxFuture<'_, Result<u64, SourceError>> {
-        let len = self.len;
-        Box::pin(async move { Ok(len) })
     }
 }
 
@@ -274,17 +239,370 @@ fn read_address(root: &str) -> Result<(StoreKind, ObjectPath), String> {
     Ok((kind, prefix))
 }
 
+/// Bytes in a block, the unit a master in an object store is fetched in.
+/// The last block of an object is as long as what is left of it.
+const BLOCK: usize = 64 * 1024;
+
+/// [`BLOCK`], as a position in an object counts bytes.
+#[expect(
+    clippy::as_conversions,
+    reason = "a small literal, and `u64::try_from` cannot run in a constant."
+)]
+const BLOCK_BYTES: u64 = BLOCK as u64;
+
+/// Which bytes an object holds, as its store names them in every answer.
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct ObjectVersion {
+    /// The store's tag for the bytes, if it gives one.
+    e_tag: Option<String>,
+    /// When they were stored.
+    modified: SystemTime,
+    /// How many there are.
+    size: u64,
+}
+
+impl From<ObjectMeta> for ObjectVersion {
+    fn from(meta: ObjectMeta) -> Self {
+        Self {
+            e_tag: meta.e_tag,
+            modified: meta.last_modified.into(),
+            size: meta.size,
+        }
+    }
+}
+
+/// One version of one object: what a block is a block of.
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct ObjectId {
+    /// The root it was resolved in, by the number its [`BlockCache`] gave it.
+    root: u64,
+    /// Its key in the store.
+    path: ObjectPath,
+    /// The version the store named when the identifier was resolved.
+    version: ObjectVersion,
+}
+
+/// A block's object, and its place in that object.
+type BlockKey = (Arc<ObjectId>, u64);
+
+/// The blocks of masters read last, held in memory for every object root of
+/// a server.
+///
+/// It has a budget and evicts the block unused for longest. Nothing in it is
+/// ever wrong: a block is kept under the version of its object, so one of an
+/// older version is not found, and ages out.
+#[derive(Debug)]
+pub struct BlockCache {
+    /// The blocks, or `None` where the budget is less than one.
+    blocks: Option<Mutex<LruCache<BlockKey, Bytes>>>,
+    /// How many roots have been given a number.
+    roots: AtomicU64,
+}
+
+impl BlockCache {
+    /// A cache that holds at most `budget` bytes of blocks. With less than
+    /// one block's worth, 65,536 bytes, it holds none.
+    #[must_use]
+    #[inline]
+    pub fn new(budget: u64) -> Self {
+        let capacity = usize::try_from(budget / BLOCK_BYTES).unwrap_or(usize::MAX);
+        Self {
+            blocks: NonZero::new(capacity).map(|most| {
+                // `LruCache::new` allocates for a full cache at once.
+                let mut blocks = LruCache::unbounded();
+                blocks.resize(most);
+                Mutex::new(blocks)
+            }),
+            roots: AtomicU64::new(0),
+        }
+    }
+
+    /// A number no other root of this cache has.
+    fn number_a_root(&self) -> u64 {
+        self.roots.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// The blocks, if there is room for any. A thread that panicked with the
+    /// lock left them sound: a block is only ever stored whole.
+    fn blocks(&self) -> Option<MutexGuard<'_, LruCache<BlockKey, Bytes>>> {
+        self.blocks
+            .as_ref()
+            .map(|blocks| blocks.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The block `key` names, which is then the one used last.
+    fn get(&self, key: &BlockKey) -> Option<Bytes> {
+        self.blocks()?.get(key).cloned()
+    }
+
+    /// Whether the block `key` names is held.
+    fn holds(&self, key: &BlockKey) -> bool {
+        self.blocks().is_some_and(|blocks| blocks.contains(key))
+    }
+
+    /// Whether `count` blocks fit. A run of more is not kept: it would evict
+    /// everything, and its own start.
+    fn has_room_for(&self, count: u64) -> bool {
+        self.blocks().is_some_and(|blocks| {
+            usize::try_from(count).is_ok_and(|wanted| wanted <= blocks.cap().get())
+        })
+    }
+
+    /// Keep `block` as the one `key` names, which is then the one used last.
+    fn keep(&self, key: BlockKey, block: Bytes) {
+        if let Some(mut blocks) = self.blocks() {
+            blocks.put(key, block);
+        }
+    }
+}
+
+/// How an answer that holds a run of blocks is taken apart, in bytes.
+#[derive(Debug, Clone, Copy)]
+struct Run {
+    /// How long the run is, so how long the answer has to be.
+    length: usize,
+    /// How much of its start is before what the reader asked for.
+    before_read: usize,
+    /// How much of its start is before the first block to fill.
+    before_blocks: usize,
+}
+
+/// What is left of `chunk` once the bytes still to be skipped are.
+fn unskipped<'chunk>(skip: &mut usize, chunk: &'chunk [u8]) -> &'chunk [u8] {
+    let (skipped, rest) = chunk.split_at(chunk.len().min(*skip));
+    *skip = skip.saturating_sub(skipped.len());
+    rest
+}
+
+/// Copy the bytes of `answer` as they arrive: into `buf`, until it is full,
+/// and into the block being filled, which goes to `filled` when it is whole
+/// or the run ends. Nothing else is held but the chunk that arrived. Gives
+/// how much of `buf` was read.
+///
+/// # Errors
+///
+/// The answer fails, or is longer or shorter than the run. `buf` holds what
+/// had arrived.
+async fn receive(
+    answer: GetResult,
+    run: Run,
+    buf: &mut [u8],
+    mut filled: impl FnMut(Bytes),
+) -> io::Result<usize> {
+    let Run {
+        length,
+        mut before_read,
+        mut before_blocks,
+    } = run;
+    let mut chunks = answer.into_stream();
+    let mut left = length;
+    let mut read = 0_usize;
+    let mut block = Vec::new();
+    while let Some(arrived) = poll_fn(|context| chunks.as_mut().poll_next(context)).await {
+        let chunk = arrived?;
+        left = left.checked_sub(chunk.len()).ok_or_else(|| {
+            io::Error::other(format!(
+                "the store sent more than the {length} bytes asked for"
+            ))
+        })?;
+        let mut unread = unskipped(&mut before_read, &chunk);
+        let free = buf.get_mut(read..).unwrap_or_default();
+        read = read.saturating_add(unread.read(free)?);
+        let mut unkept = unskipped(&mut before_blocks, &chunk);
+        while !unkept.is_empty() {
+            if block.is_empty() {
+                block.reserve_exact(BLOCK);
+            }
+            let room = BLOCK.saturating_sub(block.len());
+            let (next, later) = unkept.split_at(room.min(unkept.len()));
+            block.extend_from_slice(next);
+            unkept = later;
+            // Only the last block of an object is short, and it ends the run.
+            if block.len() == BLOCK || (unkept.is_empty() && left == 0) {
+                filled(mem::take(&mut block).into());
+            }
+        }
+    }
+    if left > 0 {
+        return Err(io::Error::other(format!(
+            "the store sent {left} bytes less than the {length} asked for"
+        )));
+    }
+    Ok(read)
+}
+
+/// A master in an object store, resolved and not yet read.
+///
+/// It is read as a file is, through [`Read`] and [`Seek`], by a thread that
+/// may block and that is not one of the runtime's own: the blocking pool. It
+/// takes the blocks a read spans from its root's [`BlockCache`], and fetches
+/// those the cache lacks, from the first to the last, in one request. What
+/// arrives is copied into the reader's buffer at once: beside that buffer it
+/// holds one block, and one chunk of an answer.
+pub struct ObjectMaster {
+    /// The store it is in.
+    store: Arc<dyn ObjectStore>,
+    /// Which bytes it is.
+    id: Arc<ObjectId>,
+    /// The blocks its root shares.
+    cache: Arc<BlockCache>,
+    /// The runtime the store's requests run on.
+    runtime: Handle,
+    /// Where the next read starts.
+    position: u64,
+    /// The block the last read ended in, and its index. Decoders read a few
+    /// bytes at a time, and these need no cache to come from one request.
+    held: Option<(u64, Bytes)>,
+}
+
+impl fmt::Debug for ObjectMaster {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ObjectMaster")
+            .field("path", &self.id.path)
+            .field("position", &self.position)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ObjectMaster {
+    /// The source-version pair for the `ETag`: a hash of the version its
+    /// store names, and the byte length.
+    #[must_use]
+    #[inline]
+    pub fn source_version(&self) -> (u64, u64) {
+        let mut hasher = DefaultHasher::new();
+        self.id.version.hash(&mut hasher);
+        (hasher.finish(), self.id.version.size)
+    }
+
+    /// The key of the block `index`.
+    fn key(&self, index: u64) -> BlockKey {
+        (Arc::clone(&self.id), index)
+    }
+
+    /// The block `index`, where no request is needed for it.
+    fn block(&mut self, index: u64) -> Option<Bytes> {
+        if let Some((held, block)) = &self.held
+            && *held == index
+        {
+            return Some(block.clone());
+        }
+        let block = self.cache.get(&self.key(index))?;
+        self.held = Some((index, block.clone()));
+        Some(block)
+    }
+
+    /// Read into `buf` from the blocks `first` to `last`, fetched in one
+    /// request, and keep them. Gives how much was read.
+    ///
+    /// # Errors
+    ///
+    /// The store does not answer with them, or answers with bytes of another
+    /// version than the one resolved.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "both are indices of blocks of the object, `position` is in \
+                  the first, and no sum is past the end of the last."
+    )]
+    fn fetch(&mut self, first: u64, last: u64, buf: &mut [u8]) -> io::Result<usize> {
+        let start = first * BLOCK_BYTES;
+        let end = ((last + 1) * BLOCK_BYTES).min(self.id.version.size);
+        let kept = self.cache.has_room_for(last - first + 1);
+        // Of a run that is not kept, the last block is still held here.
+        let mut index = if kept { first } else { last };
+        let bytes = |count: u64| usize::try_from(count).map_err(io::Error::other);
+        let run = Run {
+            length: bytes(end - start)?,
+            before_read: bytes(self.position - start)?,
+            before_blocks: bytes((index - first) * BLOCK_BYTES)?,
+        };
+        let id = &self.id;
+        let cache = &self.cache;
+        let held = &mut self.held;
+        *held = None;
+        let filled = |block: Bytes| {
+            if kept {
+                cache.keep((Arc::clone(id), index), block.clone());
+            }
+            *held = Some((index, block));
+            index += 1;
+        };
+        self.runtime.block_on(async {
+            let options = GetOptions::new().with_range(Some(GetRange::Bounded(start..end)));
+            let answer = self.store.get_opts(&id.path, options).await?;
+            if ObjectVersion::from(answer.meta.clone()) != id.version {
+                return Err(io::Error::other("the master changed while it was read"));
+            }
+            receive(answer, run, buf, filled).await
+        })
+    }
+}
+
+impl Read for ObjectMaster {
+    /// Read from one block that is at hand, or from one run of blocks that
+    /// is fetched.
+    #[inline]
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "`position` is below `end`, which is at most the object's \
+                  size."
+    )]
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let wanted = u64::try_from(buf.len()).unwrap_or(u64::MAX);
+        let end = self
+            .position
+            .saturating_add(wanted)
+            .min(self.id.version.size);
+        if end <= self.position {
+            return Ok(0);
+        }
+        let first = self.position / BLOCK_BYTES;
+        let read = if let Some(block) = self.block(first) {
+            let mut bytes = Cursor::new(block);
+            bytes.set_position(self.position % BLOCK_BYTES);
+            bytes.read(buf)?
+        } else {
+            let last = (first..=(end - 1) / BLOCK_BYTES)
+                .rfind(|index| !self.cache.holds(&self.key(*index)))
+                .unwrap_or(first);
+            self.fetch(first, last, buf)?
+        };
+        self.position += u64::try_from(read).map_err(io::Error::other)?;
+        Ok(read)
+    }
+}
+
+impl Seek for ObjectMaster {
+    #[inline]
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let position = match pos {
+            SeekFrom::Start(position) => Some(position),
+            SeekFrom::End(offset) => self.id.version.size.checked_add_signed(offset),
+            SeekFrom::Current(offset) => self.position.checked_add_signed(offset),
+        };
+        self.position = position.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a seek to before the start or past the largest position",
+            )
+        })?;
+        Ok(self.position)
+    }
+}
+
 /// An object-store root: a bucket or container, and the path in it that the
 /// masters are under.
-///
-/// Masters are fetched whole — the design spec's acknowledged model for JP2
-/// (`&[u8]` input).
 pub struct ObjectRoot {
     /// The configured backend; `dyn` because the kind of store is a runtime
     /// choice.
     store: Arc<dyn ObjectStore>,
     /// The path the masters are under, empty when the bucket is the root.
     prefix: ObjectPath,
+    /// The blocks this root shares with the others of the server.
+    cache: Arc<BlockCache>,
+    /// The number that tells its blocks from theirs.
+    number: u64,
 }
 
 impl fmt::Debug for ObjectRoot {
@@ -297,25 +615,40 @@ impl fmt::Debug for ObjectRoot {
 }
 
 impl ObjectRoot {
-    /// The masters under `prefix` in `store`.
+    /// The masters under `prefix` in `store`, their blocks kept in `cache`.
     #[must_use]
     #[inline]
-    pub const fn from_store(store: Arc<dyn ObjectStore>, prefix: ObjectPath) -> Self {
-        Self { store, prefix }
+    pub fn from_store(
+        store: Arc<dyn ObjectStore>,
+        prefix: ObjectPath,
+        cache: Arc<BlockCache>,
+    ) -> Self {
+        let number = cache.number_a_root();
+        Self {
+            store,
+            prefix,
+            cache,
+            number,
+        }
     }
 
     /// Open the store `root` is the address of. Credentials and region come
     /// from the environment, which each kind of store reads its own way (the
     /// credential swamp is `object_store`’s job). `s3_endpoint` is where an
     /// S3-compatible service answers, over plain HTTP if it says so; the
-    /// other kinds take theirs from the environment.
+    /// other kinds take theirs from the environment. The blocks of its masters
+    /// are kept in `cache`.
     ///
     /// # Errors
     ///
     /// Fails when `root` is the address of no store this server reads or the
     /// client cannot be constructed.
     #[inline]
-    pub fn new(root: &str, s3_endpoint: Option<&str>) -> Result<Self, String> {
+    pub fn new(
+        root: &str,
+        s3_endpoint: Option<&str>,
+        cache: Arc<BlockCache>,
+    ) -> Result<Self, String> {
         let (kind, prefix) = read_address(root)?;
         init_tls();
         let unbuilt = |err| format!("object store: {err}");
@@ -342,11 +675,12 @@ impl ObjectRoot {
                     .map_err(unbuilt)?,
             ),
         };
-        Ok(Self::from_store(store, prefix))
+        Ok(Self::from_store(store, prefix, cache))
     }
 
-    /// Fetch the master for `id` whole, returning its bytes and the
-    /// source-version pair for the `ETag` (store `ETag` hashed + length).
+    /// Find the master for `id`, in one request that fetches none of its
+    /// bytes. What it answers with reads them, on the runtime this runs on.
+    ///
     /// The decoded identifier is the object's key under the prefix, byte for
     /// byte.
     ///
@@ -355,34 +689,305 @@ impl ObjectRoot {
     /// [`SourceError::NotFound`] for missing objects; [`SourceError::Io`]
     /// for transport failures.
     #[inline]
-    pub async fn resolve(&self, id: &Identifier) -> Result<(Bytes, (u64, u64)), SourceError> {
-        use object_store::ObjectStoreExt as _;
+    pub async fn resolve(&self, id: &Identifier) -> Result<ObjectMaster, SourceError> {
         let name = ObjectPath::parse(id.as_path())
             .ok()
             .ok_or(SourceError::NotFound)?;
         let path = self.prefix.parts().chain(name.parts()).collect();
         // `object_store` converts its own error, keeping a missing object
         // as `ErrorKind::NotFound`, which `SourceError` reads back.
-        let result = self.store.get(&path).await.map_err(io::Error::from)?;
-        let meta = result.meta.clone();
-        let bytes = result
-            .bytes()
-            .await
-            .map_err(|err| SourceError::Io(io::Error::other(err)))?;
-        let version_hash = {
-            use core::hash::{Hash as _, Hasher as _};
-            let mut hasher = DefaultHasher::new();
-            meta.e_tag.hash(&mut hasher);
-            meta.last_modified.timestamp().hash(&mut hasher);
-            hasher.finish()
-        };
-        Ok((bytes, (version_hash, meta.size)))
+        let meta = self.store.head(&path).await.map_err(io::Error::from)?;
+        Ok(ObjectMaster {
+            store: Arc::clone(&self.store),
+            id: Arc::new(ObjectId {
+                root: self.number,
+                path,
+                version: meta.into(),
+            }),
+            cache: Arc::clone(&self.cache),
+            runtime: Handle::current(),
+            position: 0,
+            held: None,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use core::{iter, time::Duration};
+    use std::{panic, thread};
+
+    use futures_util::{StreamExt as _, stream};
+    use object_store::{Attributes, Extensions, GetResultPayload};
+
     use super::*;
+
+    /// The object `name`, of the version that `e_tag` names.
+    fn object(name: &str, e_tag: &str) -> Arc<ObjectId> {
+        Arc::new(ObjectId {
+            root: 0,
+            path: ObjectPath::parse(name).expect("a path"),
+            version: ObjectVersion {
+                e_tag: Some(e_tag.to_owned()),
+                modified: UNIX_EPOCH,
+                size: 0,
+            },
+        })
+    }
+
+    /// Which of the first `count` blocks of `id` are in `cache`.
+    fn held(cache: &BlockCache, id: &Arc<ObjectId>, count: u64) -> Vec<u64> {
+        (0..count)
+            .filter(|index| cache.holds(&(Arc::clone(id), *index)))
+            .collect()
+    }
+
+    /// Keep the blocks `indices` of `id` in `cache`, each holding its index.
+    fn keep(cache: &BlockCache, id: &Arc<ObjectId>, indices: &[u8]) {
+        for index in indices {
+            let block = Bytes::copy_from_slice(&[*index]);
+            cache.keep((Arc::clone(id), u64::from(*index)), block);
+        }
+    }
+
+    #[test]
+    fn a_cache_holds_as_many_blocks_as_its_budget_pays_for() {
+        for (budget, capacity) in [
+            (0, None),
+            (BLOCK_BYTES - 1, None),
+            (BLOCK_BYTES, Some(1)),
+            (3 * BLOCK_BYTES - 1, Some(2)),
+            (u64::MAX, usize::try_from(u64::MAX / BLOCK_BYTES).ok()),
+        ] {
+            let cache = BlockCache::new(budget);
+            let most = cache.blocks().map(|blocks| blocks.cap().get());
+            assert_eq!(most, capacity, "{budget}");
+        }
+    }
+
+    #[test]
+    fn the_block_unused_for_longest_is_evicted() {
+        let cache = BlockCache::new(2 * BLOCK_BYTES);
+        let id = object("a.tif", "a");
+        keep(&cache, &id, &[0, 1]);
+        assert_eq!(held(&cache, &id, 9), [0, 1]);
+        assert_eq!(
+            cache.get(&(Arc::clone(&id), 0)),
+            Some(Bytes::from_static(&[0]))
+        );
+        keep(&cache, &id, &[5]);
+        assert_eq!(held(&cache, &id, 9), [0, 5]);
+    }
+
+    #[test]
+    fn a_run_fits_where_all_of_it_does() {
+        let cache = BlockCache::new(2 * BLOCK_BYTES);
+        assert_eq!(
+            [1, 2, 3].map(|run| cache.has_room_for(run)),
+            [true, true, false]
+        );
+        assert!(!BlockCache::new(0).has_room_for(1));
+    }
+
+    #[test]
+    fn a_block_is_found_under_its_own_object_alone() {
+        let cache = BlockCache::new(8 * BLOCK_BYTES);
+        let id = object("a.tif", "a");
+        keep(&cache, &id, &[0]);
+        // The same object, resolved again.
+        assert_eq!(held(&cache, &object("a.tif", "a"), 1), [0]);
+        let version = || ObjectVersion {
+            e_tag: Some("a".to_owned()),
+            modified: UNIX_EPOCH,
+            size: 0,
+        };
+        let later = UNIX_EPOCH + Duration::from_secs(1);
+        for (what, root, path, changed) in [
+            ("a root", 1, "a.tif", version()),
+            ("a key", 0, "b.tif", version()),
+            (
+                "a tag",
+                0,
+                "a.tif",
+                ObjectVersion {
+                    e_tag: None,
+                    ..version()
+                },
+            ),
+            (
+                "a time",
+                0,
+                "a.tif",
+                ObjectVersion {
+                    modified: later,
+                    ..version()
+                },
+            ),
+            (
+                "a size",
+                0,
+                "a.tif",
+                ObjectVersion {
+                    size: 1,
+                    ..version()
+                },
+            ),
+        ] {
+            let other = Arc::new(ObjectId {
+                root,
+                path: ObjectPath::parse(path).expect("a path"),
+                version: changed,
+            });
+            assert_eq!(held(&cache, &other, 1), [0; 0], "another {what}");
+        }
+    }
+
+    #[test]
+    fn each_root_of_a_cache_has_its_own_number() {
+        let cache = BlockCache::new(0);
+        assert_ne!(cache.number_a_root(), cache.number_a_root());
+    }
+
+    #[test]
+    fn a_cache_outlives_a_thread_that_panicked_with_it() {
+        let cache = BlockCache::new(BLOCK_BYTES);
+        let id = object("a.tif", "a");
+        keep(&cache, &id, &[0]);
+        thread::scope(|scope| {
+            let panicked = scope.spawn(|| {
+                let _blocks = cache.blocks();
+                panic::resume_unwind(Box::new("with the lock held"));
+            });
+            assert!(panicked.join().is_err());
+        });
+        assert_eq!(held(&cache, &id, 1), [0]);
+    }
+
+    /// An answer whose body arrives as `chunks`.
+    fn answer(chunks: Vec<object_store::Result<Bytes>>) -> GetResult {
+        GetResult {
+            payload: GetResultPayload::Stream(stream::iter(chunks).boxed()),
+            meta: ObjectMeta {
+                location: ObjectPath::default(),
+                last_modified: UNIX_EPOCH.into(),
+                size: 0,
+                e_tag: None,
+                version: None,
+            },
+            range: 0..0,
+            attributes: Attributes::default(),
+            extensions: Extensions::default(),
+        }
+    }
+
+    /// What [`receive`] makes of `chunks` for `run`: how it ends, what is then
+    /// in a buffer of 18 dots, and the blocks it filled.
+    async fn received(
+        chunks: Vec<object_store::Result<Bytes>>,
+        run: Run,
+    ) -> (Result<usize, String>, String, Vec<Bytes>) {
+        let mut buf = *b"..................";
+        let mut blocks = Vec::new();
+        let read = receive(answer(chunks), run, &mut buf, |block| blocks.push(block))
+            .await
+            .map_err(|err| err.to_string());
+        (read, String::from_utf8_lossy(&buf).into_owned(), blocks)
+    }
+
+    /// A run of `length` bytes that is read, and filled, from its start.
+    const fn whole_run(length: usize) -> Run {
+        Run {
+            length,
+            before_read: 0,
+            before_blocks: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_keeps_what_arrived_before_the_answer_failed() {
+        let cut = object_store::Error::Generic {
+            store: "test",
+            source: "the line is cut".into(),
+        };
+        let said = cut.to_string();
+        let chunks = vec![
+            Ok(Bytes::from_static(b"first ")),
+            Ok(Bytes::from_static(b"second")),
+            Err(cut),
+        ];
+        assert_eq!(
+            received(chunks, whole_run(18)).await,
+            (Err(said), "first second......".to_owned(), Vec::new())
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_is_not_as_long_as_its_range_is_an_error() {
+        let chunks = || {
+            vec![
+                Ok(Bytes::from_static(b"first ")),
+                Ok(Bytes::from_static(b"second")),
+            ]
+        };
+        for (length, message) in [
+            (11, "the store sent more than the 11 bytes asked for"),
+            (13, "the store sent 1 bytes less than the 13 asked for"),
+        ] {
+            let (read, _, blocks) = received(chunks(), whole_run(length)).await;
+            assert_eq!(read, Err(message.to_owned()));
+            assert!(blocks.is_empty(), "{length}: {blocks:?}");
+        }
+        assert_eq!(
+            received(chunks(), whole_run(12)).await,
+            (
+                Ok(12),
+                "first second......".to_owned(),
+                vec![Bytes::from_static(b"first second")]
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_cut_into_blocks_wherever_its_chunks_end() {
+        // Two whole blocks and a short one, each filled with its own letter.
+        let run: Bytes = [(b'a', BLOCK), (b'b', BLOCK), (b'c', 3)]
+            .into_iter()
+            .flat_map(|(letter, count)| iter::repeat_n(letter, count))
+            .collect();
+        for size in [1_000, BLOCK - 1, BLOCK, BLOCK + 1, run.len()] {
+            let chunks = || run.chunks(size).map(|chunk| Ok(run.slice_ref(chunk)));
+            let (read, buf, blocks) = received(
+                chunks().collect(),
+                Run {
+                    before_read: BLOCK - 2,
+                    ..whole_run(run.len())
+                },
+            )
+            .await;
+            assert_eq!(read, Ok(18), "{size}");
+            assert_eq!(buf, "aabbbbbbbbbbbbbbbb", "{size}");
+            assert!(
+                blocks
+                    == [
+                        run.slice(..BLOCK),
+                        run.slice(BLOCK..2 * BLOCK),
+                        "ccc".into()
+                    ],
+                "{size}: the blocks differ"
+            );
+            // Only its last block is filled, and the read ends with the run.
+            let last = Run {
+                length: run.len(),
+                before_read: 2 * BLOCK + 1,
+                before_blocks: 2 * BLOCK,
+            };
+            assert_eq!(
+                received(chunks().collect(), last).await,
+                (Ok(2), "cc................".to_owned(), vec!["ccc".into()]),
+                "{size}"
+            );
+        }
+    }
 
     #[test]
     fn a_root_is_read_by_its_scheme() {
@@ -432,7 +1037,7 @@ mod tests {
         ] {
             assert_eq!(store_kind(root), Err(message.to_owned()), "{root}");
             assert_eq!(
-                ObjectRoot::new(root, None).map(|_| ()),
+                ObjectRoot::new(root, None, Arc::new(BlockCache::new(0))).map(|_| ()),
                 Err(message.to_owned()),
                 "{root}"
             );
