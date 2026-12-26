@@ -464,8 +464,37 @@ enum Coding {
     Lossless,
     /// Lossless, its colours as they are.
     Untransformed,
-    /// Lossy.
+    /// Lossy, its colours transformed where there are three.
     Lossy,
+    /// Lossy, its colours as they are.
+    LossyUntransformed,
+}
+
+impl Coding {
+    /// Whether a master coded so may differ from the samples it was made of.
+    fn is_lossy(self) -> bool {
+        matches!(self, Self::Lossy | Self::LossyUntransformed)
+    }
+}
+
+/// `codestream`, whose header says that its colours are transformed, saying
+/// that they are not (ITU-T T.800, A.6.1). The encoder has no lossy form of
+/// that.
+fn untransformed(mut codestream: Vec<u8>) -> Vec<u8> {
+    let style = codestream
+        .windows(2)
+        .position(|marker| marker == [0xFF, 0x52])
+        .expect("the header has a coding style");
+    // The marker, the segment's length, its style, the progression and the
+    // layers come first.
+    let transform = codestream
+        .iter_mut()
+        .skip(style)
+        .nth(8)
+        .expect("the coding style is whole");
+    assert_eq!(*transform, 1, "the colours are transformed");
+    *transform = 0;
+    codestream
 }
 
 /// The codestream of the [`samples`] of an image, at one resolution level or
@@ -479,7 +508,7 @@ fn coded(
     let data = samples(size, channels.into(), bits);
     let (width, height) = size;
     let levels = has_one_level.then_some(0);
-    if coding == Coding::Lossy {
+    if coding.is_lossy() {
         let described = j2k::J2kLossySamples {
             data: &data,
             width,
@@ -491,9 +520,12 @@ fn coded(
         let options = j2k::J2kLossyEncodeOptions::default()
             .with_block_coding_mode(blocks)
             .with_max_decomposition_levels(levels);
-        return j2k::encode_j2k_lossy(described, &options)
-            .expect("the samples encode")
-            .codestream;
+        let encoded = j2k::encode_j2k_lossy(described, &options).expect("the samples encode");
+        return if coding == Coding::LossyUntransformed {
+            untransformed(encoded.codestream)
+        } else {
+            encoded.codestream
+        };
     }
     let described = j2k::J2kLosslessSamples {
         data: &data,
@@ -593,7 +625,12 @@ fn named(depth: (u8, u8)) -> Vec<Named> {
     let codings: &[Coding] = if depth.0 == 1 {
         &[Coding::Lossless, Coding::Lossy]
     } else {
-        &[Coding::Lossless, Coding::Untransformed, Coding::Lossy]
+        &[
+            Coding::Lossless,
+            Coding::Untransformed,
+            Coding::Lossy,
+            Coding::LossyUntransformed,
+        ]
     };
     let mut masters = Vec::new();
     for (&coding, blocks) in codings
@@ -616,7 +653,7 @@ fn named(depth: (u8, u8)) -> Vec<Named> {
                             "{depth:?}, {coding:?}, {blocks:?}, at {corner:?} by {step}, a {form}"
                         ),
                         depth,
-                        is_exact: coding != Coding::Lossy,
+                        is_exact: !coding.is_lossy(),
                         bytes,
                     });
                 }
