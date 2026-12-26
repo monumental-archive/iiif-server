@@ -8,8 +8,8 @@
 use core::{fmt, num::NonZeroU32};
 
 use j2k::{
-    CodecError as _, CpuDecodeParallelism, J2kDecoder, J2kError, J2kReferenceGrid, J2kScratchPool,
-    J2kView, PixelFormat, Rect,
+    CodecError as _, CompressedTransferSyntax, CpuDecodeParallelism, J2kColorSpec, J2kDecoder,
+    J2kError, J2kReferenceGrid, J2kScratchPool, J2kSupportInfo, J2kView, PixelFormat, Rect,
 };
 
 use super::{
@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     eval::CropRect,
-    image::{Layout, Raster, pixel_count},
+    image::{Layout, Raster},
     info::ImageDescription,
 };
 
@@ -32,16 +32,56 @@ fn through_a_ppm() -> Remedy {
     Remedy::commands(Commands::pyramid(INPUT, vec![decompress], decompressed))
 }
 
-/// What gives a master resolution levels, and keeps its format and its
-/// pixels. `opj_compress` reads no JP2.
-fn with_levels() -> Remedy {
-    let output = "out.jp2";
+/// What makes an HTJ2K copy of a master of this `layout`, in tiles and at six
+/// resolution levels.
+///
+/// `ojph_compress` reads a TIFF of 8-bit or 16-bit samples alone, and a PNM
+/// file of any depth, but a gray one under its own extension.
+fn to_htj2k(layout: Layout) -> Remedy {
+    let decompressed = match layout {
+        Layout::Gray8 => "plain.pgm",
+        Layout::Rgb8 => "plain.ppm",
+    };
+    let output = "out.j2c";
     Remedy::commands(Commands::new(
         INPUT,
-        vec![format!("opj_decompress -i {INPUT} -o plain.tif")],
-        format!("opj_compress -i plain.tif -o {output} -n 6"),
+        vec![format!("opj_decompress -i {INPUT} -o {decompressed}")],
+        // A shell may expand braces that are not in quotes.
+        format!(
+            "ojph_compress -i {decompressed} -o {output} -reversible true -num_decomps 5 \
+            -tile_size \"{{1024,1024}}\""
+        ),
         output,
     ))
+}
+
+/// Whether a test shows that the commands of [`to_htj2k`] keep every pixel of
+/// such a file.
+///
+/// They do not where its colour is luma and chroma, or its chroma is
+/// subsampled: `opj_decompress` 2.5.4 rounds the RGB of those another way. Of
+/// a lossy file, one build of it decodes other samples than another build.
+fn is_kept_by_htj2k(support: &J2kSupportInfo) -> bool {
+    let is_proven = support.components.first().is_some_and(|first| {
+        !first.signed
+            && matches!(first.bit_depth, 1 | 4 | 8 | 10 | 12 | 16)
+            && matches!((first.x_rsiz, first.y_rsiz), (1, 1) | (2, 2))
+            && support.components.iter().all(|each| each == first)
+    });
+    // A codestream alone does not say what its colour is. A file does: 16 is
+    // sRGB, and 17 gray (ISO/IEC 15444-1, Table I.10).
+    let is_plain = support.file_metadata.as_ref().is_none_or(|file| {
+        !file.has_channel_definition
+            && matches!(
+                file.primary_color_spec(),
+                Some(J2kColorSpec::Enumerated { value: 16 | 17 })
+            )
+    });
+    let is_lossless = matches!(
+        support.transfer_syntax,
+        CompressedTransferSyntax::Jpeg2000Lossless | CompressedTransferSyntax::HtJpeg2000Lossless
+    );
+    is_lossless && is_proven && is_plain
 }
 
 /// Why a master is served from its full size alone, though its codestream
@@ -81,6 +121,10 @@ pub struct Jp2Master {
     output: (PixelFormat, Layout),
     /// Why it has no reduced level, where the codestream is not the reason.
     full_size_only: Option<FullSizeOnly>,
+    /// Whether it is lossless, in the block coding that came before HTJ2K's.
+    is_classic_lossless: bool,
+    /// Whether an HTJ2K copy made by [`to_htj2k`] holds its pixels.
+    is_kept_by_htj2k: bool,
     /// How the image's columns and its rows lie on the reference grid.
     sides: (Side, Side),
     /// The width and height of a tile, in the image's pixels.
@@ -97,6 +141,8 @@ impl fmt::Debug for Jp2Master {
             .field("ladder", &self.ladder)
             .field("output", &self.output)
             .field("full_size_only", &self.full_size_only)
+            .field("is_classic_lossless", &self.is_classic_lossless)
+            .field("is_kept_by_htj2k", &self.is_kept_by_htj2k)
             .field("sides", &self.sides)
             .field("tile", &self.tile)
             .field("parallelism", &self.parallelism)
@@ -126,6 +172,10 @@ impl Jp2Master {
             let components = support.components.iter();
             components.map(|each| (each.x_rsiz, each.y_rsiz)).collect()
         });
+        let is_classic_lossless = view.support_info().is_some_and(|support| {
+            support.transfer_syntax == CompressedTransferSyntax::Jpeg2000Lossless
+        });
+        let is_kept_by_htj2k = view.support_info().is_some_and(is_kept_by_htj2k);
         let mut decoder = J2kDecoder::from_view(view).map_err(|err| refusal(&err, "parse"))?;
         let info = decoder.info().clone();
         let grid = decoder.reference_grid();
@@ -190,6 +240,8 @@ impl Jp2Master {
             ladder,
             output,
             full_size_only,
+            is_classic_lossless,
+            is_kept_by_htj2k,
             sides: (columns, rows),
             tile: (
                 Scale::one_to(columns.sampling).up(tile_width),
@@ -316,24 +368,39 @@ impl Master for Jp2Master {
 
     #[inline]
     fn advisories(&self) -> Vec<Advice> {
-        let (width, height) = self.dimensions();
-        if !self.ladder.reduced.is_empty() || pixel_count(width, height) <= 4_000_000 {
-            return Vec::new();
+        let (_, layout) = self.output;
+        if self.ladder.is_large_with_one_level() {
+            // More resolution levels would be no use to the first two.
+            let (which, remedy) = match self.full_size_only {
+                Some(FullSizeOnly::Palette) => {
+                    ("with a palette", Remedy::commands(Commands::direct(INPUT)))
+                }
+                Some(FullSizeOnly::LateSamples) => {
+                    ("whose reduced levels are not read right", through_a_ppm())
+                }
+                None => (
+                    "with a single resolution level",
+                    if self.is_kept_by_htj2k {
+                        to_htj2k(layout)
+                    } else {
+                        Remedy::words("encode it again from its source with resolution levels")
+                    },
+                ),
+            };
+            return vec![Advice {
+                what: format!("large JP2 {which}: zoomed-out requests decode the full image"),
+                remedy,
+            }];
         }
-        // More resolution levels would be no use to the first two.
-        let (which, remedy) = match self.full_size_only {
-            Some(FullSizeOnly::Palette) => {
-                ("with a palette", Remedy::commands(Commands::direct(INPUT)))
-            }
-            Some(FullSizeOnly::LateSamples) => {
-                ("whose reduced levels are not read right", through_a_ppm())
-            }
-            None => ("with a single resolution level", with_levels()),
-        };
-        vec![Advice {
-            what: format!("large JP2 {which}: zoomed-out requests decode the full image"),
-            remedy,
-        }]
+        if self.ladder.is_large() && self.is_classic_lossless && self.is_kept_by_htj2k {
+            return vec![Advice {
+                what: "large lossless JP2 in the classic coding: an HTJ2K copy holds the same \
+                    pixels and decodes faster, in a larger file"
+                    .to_owned(),
+                remedy: to_htj2k(layout),
+            }];
+        }
+        Vec::new()
     }
 
     #[inline]

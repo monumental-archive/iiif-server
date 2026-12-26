@@ -36,7 +36,11 @@ const PYRAMID: &[u8] = include_bytes!("../../../../tests/fixtures/rgb_pyramid.ti
 ///
 /// A command fails: which one, how it ends and what it says. Or there is no
 /// scratch directory, no shell or no such output.
-fn run((input, file): (&str, &[u8]), commands: &[String], output: &str) -> Result<Vec<u8>, String> {
+pub(super) fn run(
+    (input, file): (&str, &[u8]),
+    commands: &[String],
+    output: &str,
+) -> Result<Vec<u8>, String> {
     let scratch = TempDir::new().map_err(|err| err.to_string())?;
     fs::write(scratch.path().join(input), file).map_err(|err| err.to_string())?;
     for command in commands {
@@ -51,6 +55,25 @@ fn run((input, file): (&str, &[u8]), commands: &[String], output: &str) -> Resul
         }
     }
     fs::read(scratch.path().join(output)).map_err(|err| format!("{output}: {err}"))
+}
+
+/// Check each of `rows`, as many at once as there are processors: a command is
+/// a process that mostly starts and ends.
+pub(super) fn for_each_at_once<T>(rows: &[T], check: impl Fn(&T) + Sync)
+where
+    T: Sync,
+{
+    let next = AtomicUsize::new(0);
+    let workers = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(row) = rows.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    check(row);
+                }
+            });
+        }
+    });
 }
 
 /// The copy that the commands of `remedy` make of `master`, run as they are
@@ -79,6 +102,12 @@ pub(super) fn remedy_of(refusal: CodecError) -> Remedy {
         CodecError::Raster(_) => None,
     }
     .expect("the refusal names a remedy")
+}
+
+/// The one piece of advice a master carries.
+pub(super) fn advice_of(master: &dyn Master) -> Advice {
+    let [advice] = <[Advice; 1]>::try_from(master.advisories()).expect("one piece of advice");
+    advice
 }
 
 /// Every pixel of a master, at its full size.
@@ -1132,22 +1161,9 @@ fn a_refusals_commands_make_a_servable_copy() {
             rows.push((strip, Some(how), colour, *rounding));
         }
     }
-    // Each command is a process that mostly starts and ends: as many rows at
-    // once as there are processors.
-    let next = AtomicUsize::new(0);
-    let workers = thread::available_parallelism().map_or(1, NonZeroUsize::get);
-    thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                while let Some((strip, how, colour, rounding)) =
-                    rows.get(next.fetch_add(1, Ordering::Relaxed))
-                {
-                    let made = how
-                        .map(|(compression, predictor)| strip.compressed(compression, predictor));
-                    assert_copied(made.as_ref().unwrap_or(strip), colour, *rounding);
-                }
-            });
-        }
+    for_each_at_once(&rows, |(strip, how, colour, rounding)| {
+        let made = how.map(|(compression, predictor)| strip.compressed(compression, predictor));
+        assert_copied(made.as_ref().unwrap_or(strip), colour, *rounding);
     });
 }
 
@@ -1559,6 +1575,45 @@ fn a_conversion_compresses_and_keeps_the_pixels() {
             CompressionMethod::Deflate.to_u16()
         );
     }
+}
+
+#[test]
+fn a_large_tiled_tiff_with_one_level_is_advised() {
+    let what = "large TIFF with one level: zoomed-out requests decode every tile they cover";
+    // No two rows or columns next to each other are alike.
+    let sample = |x: u16, y: u16| x.to_le_bytes()[0] ^ y.to_le_bytes()[0];
+    let opened = |image: TiledImage| {
+        let file = file_of(&[image]);
+        let master = open_master(Cursor::new(file.clone())).expect("the master is served");
+        (file, master)
+    };
+    let (file, mut large) = opened(TiledImage::gray((2001, 2000), sample));
+    let advice = advice_of(large.as_ref());
+    assert_eq!(advice.what, what);
+    let mut copy = remedied(&file, &advice.remedy);
+    let levels = copy.describe().sizes.len();
+    assert!(levels > 1, "the copy has {levels} level");
+    assert!(
+        whole(copy.as_mut()) == whole(large.as_mut()),
+        "a pixel of the copy is another"
+    );
+
+    // Four million pixels exactly are not large.
+    let (_, small) = opened(TiledImage::gray((2000, 2000), sample));
+    assert_eq!(small.advisories(), []);
+
+    // libvips reads no planes in tiles, so the operator joins them first.
+    let plane = TiledImage::gray((2001, 2000), sample);
+    let (_, planar) = opened(TiledImage {
+        color: PhotometricInterpretation::RGB,
+        samples: 3,
+        planes: PlanarConfiguration::Planar,
+        tiles: [plane.tiles.as_slice(); 3].concat(),
+        ..plane
+    });
+    let in_words = advice_of(planar.as_ref());
+    assert_eq!(in_words.what, what);
+    assert_eq!(in_words.remedy.first, Some(STORED_PLAINLY));
 }
 
 #[test]
