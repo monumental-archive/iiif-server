@@ -10,6 +10,7 @@
 use core::{
     error::Error,
     fmt::{self, Display},
+    iter,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     num::NonZero,
     ops::ControlFlow,
@@ -18,6 +19,7 @@ use core::{
 };
 use std::{
     collections::HashSet,
+    env::VarError,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -56,7 +58,26 @@ environment; --endpoint for S3-compatible services). `check` inspects
 masters offline and prints serving advice. `healthcheck` probes a running
 server's /healthz (default 127.0.0.1:6363) and exits 0 when it answers 200 \u{2014}
 it exists so the container image, which holds nothing but this binary, can
-still declare a HEALTHCHECK.";
+still declare a HEALTHCHECK.
+
+Each flag of `serve` can be set by an environment variable instead:
+IIIF_SERVER_BIND, IIIF_SERVER_MAX_WIDTH, IIIF_SERVER_MAX_HEIGHT,
+IIIF_SERVER_MAX_AREA, IIIF_SERVER_WORKERS, IIIF_SERVER_QUEUE_DEPTH,
+IIIF_SERVER_PUBLIC_BASE, IIIF_SERVER_ENDPOINT. A flag holds over its
+variable. The container image's command gives --bind, so IIIF_SERVER_BIND
+does nothing there unless that command is replaced.";
+
+/// The flags of `serve`. Each has a variable, which [`variable_of`] names.
+const FLAGS: [&str; 8] = [
+    "--bind",
+    "--max-width",
+    "--max-height",
+    "--max-area",
+    "--workers",
+    "--queue-depth",
+    "--public-base",
+    "--endpoint",
+];
 
 /// Where `serve` listens and `healthcheck` asks, unless told otherwise.
 const DEFAULT_ADDRESS: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 6363));
@@ -134,23 +155,24 @@ impl PublicBase {
     ///
     /// # Errors
     ///
-    /// `text` is not such an address; the message names the flag.
+    /// `text` is not such an address; the message starts with `name`, the
+    /// flag or the variable that gave it.
     #[inline]
-    pub fn new(text: &str) -> Result<Self, String> {
-        let uri: Uri = parse_value("--public-base", text)?;
+    pub fn new(name: &str, text: &str) -> Result<Self, String> {
+        let uri: Uri = parse_value(name, text)?;
         // The parser refuses such a letter in a host, and lets a path have it.
         if !uri.path().is_ascii() {
-            return Err("--public-base: invalid uri character".to_owned());
+            return Err(format!("{name}: invalid uri character"));
         }
         let Some(scheme @ ("http" | "https")) = uri.scheme_str() else {
-            return Err("--public-base needs http:// or https://".to_owned());
+            return Err(format!("{name} needs http:// or https://"));
         };
         // A port alone, as in `http://:80`, is an authority with no host.
         let Some(authority) = uri.authority().filter(|given| !given.host().is_empty()) else {
-            return Err("--public-base needs a host".to_owned());
+            return Err(format!("{name} needs a host"));
         };
         if uri.query().is_some() {
-            return Err("--public-base takes no query".to_owned());
+            return Err(format!("{name} takes no query"));
         }
         let prefix = uri.path().trim_end_matches('/');
         Ok(Self(format!("{scheme}://{authority}{prefix}")))
@@ -168,16 +190,24 @@ impl PublicBase {
 /// exit code of a command that has ended, or continue with the server to
 /// run.
 ///
+/// `variable` looks up an environment variable, as [`std::env::var`] does.
+///
 /// The streams are taken whole, so a lock handed in is released on return
 /// and the server cannot run under it. Its log is written by other threads.
 #[inline]
-pub fn run<O, E>(args: &[String], mut out: O, mut err: E) -> ControlFlow<ExitCode, Config>
+pub fn run<V, O, E>(
+    args: &[String],
+    variable: V,
+    mut out: O,
+    mut err: E,
+) -> ControlFlow<ExitCode, Config>
 where
+    V: Fn(&str) -> Result<String, VarError>,
     O: Write,
     E: Write,
 {
     // Whoever was reading has gone, so there is nobody to tell why.
-    answer(args, &mut out, &mut err).unwrap_or(ControlFlow::Break(ExitCode::FAILURE))
+    answer(args, variable, &mut out, &mut err).unwrap_or(ControlFlow::Break(ExitCode::FAILURE))
 }
 
 /// [`run`], before a stream that fails is made an exit code.
@@ -185,16 +215,18 @@ where
 /// # Errors
 ///
 /// `out` or `err` refuses a line.
-fn answer<O, E>(
+fn answer<V, O, E>(
     args: &[String],
+    variable: V,
     out: &mut O,
     err: &mut E,
 ) -> io::Result<ControlFlow<ExitCode, Config>>
 where
+    V: Fn(&str) -> Result<String, VarError>,
     O: Write,
     E: Write,
 {
-    let code = match parse_args(args) {
+    let code = match parse_args(args, variable) {
         Ok(Command::Serve(config)) => return Ok(ControlFlow::Continue(config)),
         Ok(Command::Check(target)) => run_check(&target, out, err)?,
         Ok(Command::Healthcheck(addr)) => run_healthcheck(addr, err)?,
@@ -218,8 +250,12 @@ where
 ///
 /// # Errors
 ///
-/// A message ready to print: the offending argument, or [`USAGE`].
-fn parse_args(args: &[String]) -> Result<Command, String> {
+/// A message ready to print: the offending argument or variable, or
+/// [`USAGE`].
+fn parse_args(
+    args: &[String],
+    variable: impl Fn(&str) -> Result<String, VarError>,
+) -> Result<Command, String> {
     let mut rest = args.iter().map(String::as_str);
     match rest.next() {
         Some("--version" | "-V") => Ok(Command::Version),
@@ -235,64 +271,132 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             .next()
             .map(|target| Command::Check(PathBuf::from(target)))
             .ok_or_else(|| "usage: iiif-server check <file-or-directory>".to_owned()),
-        Some("serve") => parse_serve(rest).map(Command::Serve),
+        Some("serve") => parse_serve(rest, variable).map(Command::Serve),
         _ => Err(USAGE.to_owned()),
     }
 }
 
-/// Parse what follows `serve`: the root, then flags in any order.
+/// One setting of `serve`, as a variable or the command line gives it.
+struct Setting<'args> {
+    /// The flag it is a value of.
+    flag: &'args str,
+    /// What gave the value, for a message: the flag, or its variable.
+    name: String,
+    /// The value, not yet judged.
+    value: String,
+}
+
+/// The environment variable that sets what `flag` sets.
+fn variable_of(flag: &str) -> String {
+    let name = flag.trim_start_matches('-').replace('-', "_");
+    format!("IIIF_SERVER_{}", name.to_ascii_uppercase())
+}
+
+/// The setting the variable of `flag` gives, if it is set.
+///
+/// # Errors
+///
+/// The variable is not UTF-8; the message names it.
+fn from_variable(
+    flag: &str,
+    variable: impl Fn(&str) -> Result<String, VarError>,
+) -> Option<Result<Setting<'_>, String>> {
+    let name = variable_of(flag);
+    match variable(&name) {
+        Ok(value) => Some(Ok(Setting { flag, name, value })),
+        Err(VarError::NotPresent) => None,
+        Err(cause @ VarError::NotUnicode(_)) => Some(Err(format!("{name}: {cause}"))),
+    }
+}
+
+/// The setting the next flag of the command line gives, if there is one.
+///
+/// # Errors
+///
+/// The flag has no value.
+fn from_flag<'args>(
+    rest: &mut impl Iterator<Item = &'args str>,
+) -> Option<Result<Setting<'args>, String>> {
+    let flag = rest.next()?;
+    Some(
+        rest.next()
+            .map(|value| Setting {
+                flag,
+                name: flag.to_owned(),
+                value: value.to_owned(),
+            })
+            .ok_or_else(|| format!("{flag} needs a value")),
+    )
+}
+
+/// Parse what follows `serve`: the root, then flags in any order. The
+/// variables that are set are read as flags given before those.
 ///
 /// # Errors
 ///
 /// As [`parse_args`].
-fn parse_serve<'args>(mut rest: impl Iterator<Item = &'args str>) -> Result<Config, String> {
+fn parse_serve<'args>(
+    mut rest: impl Iterator<Item = &'args str>,
+    variable: impl Fn(&str) -> Result<String, VarError>,
+) -> Result<Config, String> {
     let root = rest.next().ok_or(USAGE)?.to_owned();
     let mut bind = DEFAULT_ADDRESS;
     let mut max_width = DEFAULT_EDGE;
     let mut max_height = DEFAULT_EDGE;
     let mut max_area = DEFAULT_AREA;
-    let mut workers = thread::available_parallelism().map_or(4, NonZero::get);
-    let mut queue_depth = 64;
+    let mut workers = (
+        thread::available_parallelism().map_or(4, NonZero::get),
+        "--workers".to_owned(),
+    );
+    let mut queue_depth = (64, "--queue-depth".to_owned());
     let mut public_base = None;
     let mut endpoint = None;
-    while let Some(flag) = rest.next() {
-        let value = rest.next().ok_or_else(|| format!("{flag} needs a value"))?;
+    let settings = FLAGS
+        .into_iter()
+        .filter_map(|flag| from_variable(flag, &variable))
+        .chain(iter::from_fn(|| from_flag(&mut rest)));
+    for setting in settings {
+        let Setting { flag, name, value } = setting?;
         match flag {
-            "--bind" => bind = parse_value(flag, value)?,
-            "--max-width" => max_width = parse_value(flag, value)?,
-            "--max-height" => max_height = parse_value(flag, value)?,
-            "--max-area" => max_area = parse_value(flag, value)?,
-            "--workers" => workers = parse_value(flag, value)?,
-            "--queue-depth" => queue_depth = parse_value(flag, value)?,
-            "--public-base" => public_base = Some(PublicBase::new(value)?),
-            "--endpoint" => endpoint = Some(value.to_owned()),
+            "--bind" => bind = parse_value(&name, &value)?,
+            "--max-width" => max_width = parse_value(&name, &value)?,
+            "--max-height" => max_height = parse_value(&name, &value)?,
+            "--max-area" => max_area = parse_value(&name, &value)?,
+            "--workers" => workers = (parse_value(&name, &value)?, name),
+            "--queue-depth" => queue_depth = (parse_value(&name, &value)?, name),
+            "--public-base" => public_base = Some(PublicBase::new(&name, &value)?),
+            "--endpoint" => endpoint = Some(value),
             other => return Err(format!("unknown flag {other}\n{USAGE}")),
         }
     }
-    // The last of a repeated flag holds, so the pool waits for them all.
-    let some_workers = NonZero::new(workers).ok_or("--workers must be at least 1")?;
+    // The last of a repeated setting holds, so the pool waits for them all.
+    let (count, workers_name) = workers;
+    let some_workers =
+        NonZero::new(count).ok_or_else(|| format!("{workers_name} must be at least 1"))?;
+    let (waiting, queue_depth_name) = queue_depth;
     Ok(Config {
         root,
         bind,
         max_width,
         max_height,
         max_area,
-        pool: Pool::new(some_workers, queue_depth)?,
+        pool: Pool::new((some_workers, &workers_name), (waiting, &queue_depth_name))?,
         public_base,
         endpoint,
     })
 }
 
-/// Parse the value of `flag`.
+/// Parse the value `name` gives.
 ///
 /// # Errors
 ///
-/// The value is not a `T`; the message names the flag.
-fn parse_value<T>(flag: &str, value: &str) -> Result<T, String>
+/// The value is not a `T`; the message starts with `name`, a flag or a
+/// variable.
+fn parse_value<T>(name: &str, value: &str) -> Result<T, String>
 where
     T: FromStr<Err: Display>,
 {
-    value.parse().map_err(|err| format!("{flag}: {err}"))
+    value.parse().map_err(|err| format!("{name}: {err}"))
 }
 
 /// `iiif-server --version`: the version, plus the build revision when the
@@ -552,9 +656,13 @@ where
 #[cfg(test)]
 mod tests {
     use std::{
+        ffi::OsString,
         io::Read as _,
         net::{self, TcpListener},
-        os::unix::fs::{PermissionsExt as _, symlink},
+        os::unix::{
+            ffi::OsStringExt as _,
+            fs::{PermissionsExt as _, symlink},
+        },
         process,
     };
 
@@ -573,20 +681,40 @@ mod tests {
         args.iter().map(|&arg| arg.to_owned()).collect()
     }
 
-    /// [`parse_args`] of a literal command line.
+    /// A lookup over a list of variables, for the process's environment.
+    fn environment(variables: &[(&str, &str)]) -> impl Fn(&str) -> Result<String, VarError> {
+        |name| {
+            variables
+                .iter()
+                .find(|(set, _)| *set == name)
+                .map(|(_, value)| (*value).to_owned())
+                .ok_or(VarError::NotPresent)
+        }
+    }
+
+    /// [`parse_args`] of a literal command line, where no variable is set.
     ///
     /// # Errors
     ///
     /// As [`parse_args`].
     fn parse(args: &[&str]) -> Result<Command, String> {
-        parse_args(&owned(args))
+        parse_with(args, &[])
+    }
+
+    /// [`parse_args`] of a literal command line, where `variables` are set.
+    ///
+    /// # Errors
+    ///
+    /// As [`parse_args`].
+    fn parse_with(args: &[&str], variables: &[(&str, &str)]) -> Result<Command, String> {
+        parse_args(&owned(args), environment(variables))
     }
 
     /// How [`run`] ends for a literal command line, and what it writes to
     /// the output and to the error stream.
     fn ran(args: &[&str]) -> (ControlFlow<ExitCode, Config>, String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let end = run(&owned(args), &mut out, &mut err);
+        let end = run(&owned(args), environment(&[]), &mut out, &mut err);
         let [printed, reported] =
             [out, err].map(|bytes| String::from_utf8(bytes).expect("the lines are UTF-8"));
         (end, printed, reported)
@@ -604,8 +732,11 @@ mod tests {
 
     /// A pool the server can run with.
     fn pool(workers: usize, queue_depth: usize) -> Pool {
-        Pool::new(NonZero::new(workers).expect("not zero"), queue_depth)
-            .expect("within the ceiling")
+        Pool::new(
+            (NonZero::new(workers).expect("not zero"), "--workers"),
+            (queue_depth, "--queue-depth"),
+        )
+        .expect("within the ceiling")
     }
 
     /// The workers of a server that is not told how many.
@@ -834,6 +965,136 @@ mod tests {
     }
 
     #[test]
+    fn a_variable_sets_what_its_flag_sets() {
+        for (variable, flag, value) in [
+            ("IIIF_SERVER_BIND", "--bind", "0.0.0.0:80"),
+            ("IIIF_SERVER_MAX_WIDTH", "--max-width", "100"),
+            ("IIIF_SERVER_MAX_HEIGHT", "--max-height", "200"),
+            ("IIIF_SERVER_MAX_AREA", "--max-area", "5000000000"),
+            ("IIIF_SERVER_WORKERS", "--workers", "1"),
+            ("IIIF_SERVER_QUEUE_DEPTH", "--queue-depth", "0"),
+            (
+                "IIIF_SERVER_PUBLIC_BASE",
+                "--public-base",
+                "https://iiif.example.org",
+            ),
+            (
+                "IIIF_SERVER_ENDPOINT",
+                "--endpoint",
+                "http://127.0.0.1:9000",
+            ),
+        ] {
+            let root = ["serve", "s3://bucket/prefix"];
+            let set = parse_with(&root, &[(variable, value)]);
+            assert_eq!(
+                set,
+                parse(&[&root[..], &[flag, value]].concat()),
+                "{variable}"
+            );
+            assert_ne!(set, parse(&root), "{variable}");
+        }
+    }
+
+    #[test]
+    fn a_flag_holds_over_its_variable() {
+        assert_eq!(
+            parse_with(
+                &["serve", "images", "--max-width", "100", "--workers", "2"],
+                &[
+                    ("IIIF_SERVER_MAX_WIDTH", "300"),
+                    ("IIIF_SERVER_MAX_HEIGHT", "200"),
+                    // Judged as the first of a repeated flag is.
+                    ("IIIF_SERVER_WORKERS", "0"),
+                ],
+            ),
+            Ok(Command::Serve(Config {
+                max_width: NonZero::new(100).expect("not zero"),
+                max_height: NonZero::new(200).expect("not zero"),
+                pool: pool(2, 64),
+                ..defaults("images")
+            }))
+        );
+    }
+
+    #[test]
+    fn a_bad_variable_is_named_in_the_message() {
+        for (variable, value, refusal) in [
+            (
+                "IIIF_SERVER_MAX_WIDTH",
+                "x",
+                "IIIF_SERVER_MAX_WIDTH: invalid digit found in string",
+            ),
+            (
+                "IIIF_SERVER_BIND",
+                "",
+                "IIIF_SERVER_BIND: invalid socket address syntax",
+            ),
+            (
+                "IIIF_SERVER_WORKERS",
+                "0",
+                "IIIF_SERVER_WORKERS must be at least 1",
+            ),
+            (
+                "IIIF_SERVER_QUEUE_DEPTH",
+                "2305843009213693952",
+                "--workers and IIIF_SERVER_QUEUE_DEPTH together must be at most \
+                 2305843009213693951",
+            ),
+            (
+                "IIIF_SERVER_PUBLIC_BASE",
+                "https://example.org/\u{e9}",
+                "IIIF_SERVER_PUBLIC_BASE: invalid uri character",
+            ),
+            (
+                "IIIF_SERVER_PUBLIC_BASE",
+                "example.org",
+                "IIIF_SERVER_PUBLIC_BASE needs http:// or https://",
+            ),
+            (
+                "IIIF_SERVER_PUBLIC_BASE",
+                "http://:80",
+                "IIIF_SERVER_PUBLIC_BASE needs a host",
+            ),
+            (
+                "IIIF_SERVER_PUBLIC_BASE",
+                "https://example.org/a?b=c",
+                "IIIF_SERVER_PUBLIC_BASE takes no query",
+            ),
+        ] {
+            assert_eq!(
+                parse_with(&["serve", "images"], &[(variable, value)]),
+                Err(refusal.to_owned())
+            );
+        }
+        let garbled = |name: &str| {
+            Err(if name == "IIIF_SERVER_ENDPOINT" {
+                VarError::NotUnicode(OsString::from_vec(vec![0xff]))
+            } else {
+                VarError::NotPresent
+            })
+        };
+        assert_eq!(
+            parse_args(&owned(&["serve", "images"]), garbled),
+            Err(
+                "IIIF_SERVER_ENDPOINT: environment variable was not valid unicode: \"\\xFF\""
+                    .to_owned()
+            )
+        );
+    }
+
+    /// Kubernetes sets this one for a service named `iiif-server`.
+    #[test]
+    fn a_variable_that_is_no_setting_is_passed_over() {
+        assert_eq!(
+            parse_with(
+                &["serve", "images"],
+                &[("IIIF_SERVER_PORT", "tcp://10.0.0.1:6363")]
+            ),
+            Ok(Command::Serve(defaults("images")))
+        );
+    }
+
+    #[test]
     fn a_value_that_does_not_parse_is_refused_by_its_flag() {
         let number = "invalid digit found in string";
         for (flag, reason) in [
@@ -927,7 +1188,7 @@ mod tests {
             ("http://127.0.0.1:8080//", "http://127.0.0.1:8080"),
         ] {
             assert_eq!(
-                PublicBase::new(text),
+                PublicBase::new("--public-base", text),
                 Ok(PublicBase(address.to_owned())),
                 "{text}"
             );
@@ -1022,7 +1283,7 @@ mod tests {
             let mut full: &mut [u8] = &mut [];
             let mut err = Vec::new();
             assert_eq!(
-                run(&owned(args), &mut full, &mut err),
+                run(&owned(args), environment(&[]), &mut full, &mut err),
                 ControlFlow::Break(ExitCode::FAILURE),
                 "{args:?}"
             );
@@ -1401,7 +1662,7 @@ mod tests {
         let mut out = Vec::new();
         let mut full: &mut [u8] = &mut [];
         let args = owned(&["check", path.to_str().expect("a UTF-8 path")]);
-        let untold = run(&args, &mut out, &mut full);
+        let untold = run(&args, environment(&[]), &mut out, &mut full);
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("the mode restored");
         assert_eq!(
             told,

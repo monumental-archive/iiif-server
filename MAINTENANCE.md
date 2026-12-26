@@ -42,8 +42,8 @@ Versions follow semver over a **stated surface**, because "follows semver"
 means nothing until you say what it covers:
 
 - **Covered:** the HTTP surface (IIIF endpoints, response semantics,
-  headers), the CLI flags, and the container contract (entrypoint, default
-  bind address, exposed port, user).
+  headers), the CLI flags and their variables, and the container contract
+  (entrypoint, default bind address, exposed port, user).
 - **Not covered:** log format, metric values, and internal Rust APIs —
   nothing in this workspace is published to a registry, so there is no
   library API to promise anything about.

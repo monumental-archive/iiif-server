@@ -44,8 +44,8 @@ not because of the naming question:
 - Publishing them creates a **public Rust API with semver obligations**,
   on a project whose entire thesis is a minimal maintenance surface —
   and the compatibility promise this project actually makes covers the
-  HTTP surface, the CLI flags and the container contract, explicitly not
-  internal Rust APIs.
+  HTTP surface, the CLI flags and their variables, and the container
+  contract, explicitly not internal Rust APIs.
 - crates.io names are permanent and unreclaimable. A GHCR path can be
   abandoned; a crate name cannot.
 

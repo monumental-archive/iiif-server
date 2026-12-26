@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The line the built server writes when it starts.
+//! What the built server writes when it starts, or refuses to.
 
 #[path = "support/server.rs"]
 pub mod server;
@@ -53,4 +53,16 @@ fn a_log_that_is_not_a_terminal_has_no_colour_codes() {
     let line = first.into_inner();
     assert!(line.contains("listening on http://"), "{line:?}");
     assert!(!line.contains('\x1b'), "{line:?}");
+}
+
+/// The root does not exist, so a server that read no variable would end too.
+#[test]
+fn the_built_server_reads_its_settings_from_the_environment() {
+    let mut command = serve(repository("tests/fixtures/absent"));
+    let refused = output(command.env("IIIF_SERVER_WORKERS", "0")).expect("the built server runs");
+    assert!(!refused.status.success(), "{refused:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        "IIIF_SERVER_WORKERS must be at least 1\n"
+    );
 }

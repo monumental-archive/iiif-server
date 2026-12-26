@@ -255,10 +255,11 @@ audit.
   percent-decode pass (spec rules: encoded slashes and `/ ? # [ ] @ %`), no
   re-decode, canonical-path traversal rejection. Directly fuzzed.
 - **Near-zero config:** `<binary> serve ./images` or `<binary> serve
-  s3://bucket/prefix --endpoint https://…` just works. Every setting is a flag;
-  overriding one from the environment is not built ([#382]). The environment
-  gives only the object-store client its credentials and region, and the log its
-  filter (`RUST_LOG`) and, at a terminal, no colour (`NO_COLOR`). One server
+  s3://bucket/prefix --endpoint https://…` just works. Every setting is a flag,
+  and has an environment variable named from it: `IIIF_SERVER_MAX_WIDTH` for
+  `--max-width`. A flag holds over its variable. The environment also gives the
+  object-store client its credentials and region, and the log its filter
+  (`RUST_LOG`) and, at a terminal, no colour (`NO_COLOR`). One server
   serves one root; a **prefix→root map whose default size is one** is not built
   ([#392]). Anti-pattern on record: Cantaloupe's ~200-key properties file.
 - **ETag definition (M5):** hash of everything the bytes depend on. For every
@@ -523,6 +524,5 @@ rest on these versions: `j2k`/`j2k-native` 0.7.5 · `hayro-jpeg2000` 0.4.0 ·
 [#46]: https://github.com/monumental-archive/iiif-server/issues/46
 [#342]: https://github.com/monumental-archive/iiif-server/issues/342
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
-[#382]: https://github.com/monumental-archive/iiif-server/issues/382
 [#391]: https://github.com/monumental-archive/iiif-server/issues/391
 [#392]: https://github.com/monumental-archive/iiif-server/issues/392

@@ -31,20 +31,24 @@ pub struct Pool {
 
 impl Pool {
     /// A pool of `workers`, with `queue_depth` requests waiting for them.
+    /// Each count comes with the name of what gave it, a flag or a variable.
     ///
     /// # Errors
     ///
     /// The two together are more permits than a semaphore holds; the message
-    /// names their flags.
+    /// has both names.
     #[inline]
-    pub fn new(workers: NonZero<usize>, queue_depth: usize) -> Result<Self, String> {
+    pub fn new(
+        (workers, workers_name): (NonZero<usize>, &str),
+        (queue_depth, queue_depth_name): (usize, &str),
+    ) -> Result<Self, String> {
         let pool = Self {
             workers,
             queue_depth,
         };
         if pool.admitted() > Semaphore::MAX_PERMITS {
             return Err(format!(
-                "--workers and --queue-depth together must be at most {}",
+                "{workers_name} and {queue_depth_name} together must be at most {}",
                 Semaphore::MAX_PERMITS
             ));
         }
@@ -111,7 +115,7 @@ mod tests {
     fn unqueued(workers: usize) -> Pool {
         NonZero::new(workers)
             .ok_or_else(|| "no workers".to_owned())
-            .and_then(|some| Pool::new(some, 0))
+            .and_then(|some| Pool::new((some, "--workers"), (0, "--queue-depth")))
             .expect("a pool of some workers")
     }
 
@@ -158,7 +162,7 @@ mod tests {
     fn the_queue_is_admitted_beyond_the_workers() {
         let pool = NonZero::new(3)
             .ok_or_else(|| "no workers".to_owned())
-            .and_then(|workers| Pool::new(workers, 5))
+            .and_then(|workers| Pool::new((workers, "--workers"), (5, "--queue-depth")))
             .expect("a small pool");
         assert_eq!(
             (pool.workers(), pool.queue_depth(), pool.admitted()),

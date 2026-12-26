@@ -9,8 +9,8 @@ length is a fact about history, not prose to reflow -->
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 over the surface named in [MAINTENANCE.md](MAINTENANCE.md) — the HTTP API, the
-CLI flags and the container contract. Internal Rust APIs are not covered:
-nothing in this workspace is published to a registry.
+CLI flags and their variables, and the container contract. Internal Rust APIs
+are not covered: nothing in this workspace is published to a registry.
 
 ## [0.3.4](https://github.com/monumental-archive/iiif-server/compare/v0.3.3...v0.3.4) - 2026-12-25
 
