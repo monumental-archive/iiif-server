@@ -8,7 +8,7 @@
 extern crate alloc;
 
 use alloc::{collections::BTreeSet, sync::Arc};
-use core::{convert::Infallible, error::Error, num::NonZero, str, time::Duration};
+use core::{convert::Infallible, error::Error, num::NonZero, pin::pin, str, time::Duration};
 use std::{
     fs::{self, File},
     io,
@@ -48,6 +48,7 @@ use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _, duplex},
     runtime,
     sync::Semaphore,
+    time::timeout,
 };
 
 /// The type of a 3.0 info.json, with the profile parameter the
@@ -958,7 +959,7 @@ async fn saturated_queue_returns_503_with_retry_after() {
         roots: Roots::One(fixture_root().expect("the fixture root opens")),
         limits: limits(8192).expect("no limit is zero"),
         public_base: None,
-        // Zero admission permits: every image request is over capacity.
+        // Zero admission permits: every request for an image is over capacity.
         admission: Arc::new(Semaphore::new(0)),
         decode_permits: Arc::new(Semaphore::new(1)),
         pool: pool(1, 0).expect("one worker"),
@@ -969,6 +970,50 @@ async fn saturated_queue_returns_503_with_retry_after() {
         .expect("a valid request");
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(header(&response, "retry-after"), Some("2"));
+}
+
+#[tokio::test]
+async fn info_json_waits_its_turn() {
+    const INFO: &str = "/iiif/3/rgb_pyramid.tif/info.json";
+    // One request is admitted at a time, and one beside this has the place.
+    let app = Arc::new(App {
+        admission: Arc::new(Semaphore::new(1)),
+        ..unshared_app().expect("the fixture root opens")
+    });
+    let beside = app.admission.try_acquire().expect("a permit is left");
+    let refused = get(&app, INFO).await.expect("a valid request");
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(header(&refused, "retry-after"), Some("2"));
+    drop(beside);
+    let served = get(&app, INFO).await.expect("a valid request");
+    assert_eq!(served.status(), StatusCode::OK);
+    // A client that holds it needs no master opened, and so no permit.
+    let tag = header(&served, "etag").expect("a tag").to_owned();
+    let _beside = app.admission.try_acquire().expect("the permit is back");
+    let held = send(&app, Request::get(INFO).header("if-none-match", tag))
+        .await
+        .expect("a valid request");
+    assert_eq!(held.status(), StatusCode::NOT_MODIFIED);
+}
+
+#[tokio::test]
+async fn info_json_is_read_by_a_worker() {
+    let app = Arc::new(App {
+        decode_permits: Arc::new(Semaphore::new(1)),
+        ..unshared_app().expect("the fixture root opens")
+    });
+    let busy = app.decode_permits.try_acquire().expect("a worker is free");
+    let answer = get(&app, "/iiif/3/rgb_pyramid.tif/info.json");
+    let mut waiting = pin!(answer);
+    assert!(
+        timeout(Duration::from_millis(100), waiting.as_mut())
+            .await
+            .is_err(),
+        "it is answered while the only worker is busy"
+    );
+    drop(busy);
+    let served = waiting.await.expect("a valid request");
+    assert_eq!(served.status(), StatusCode::OK);
 }
 
 #[tokio::test]

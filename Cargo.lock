@@ -985,7 +985,6 @@ dependencies = [
 name = "iiif-core"
 version = "0.3.4"
 dependencies = [
- "bytes",
  "color_quant",
  "divan",
  "fast_image_resize",
@@ -1053,11 +1052,14 @@ version = "0.3.4"
 dependencies = [
  "async-trait",
  "bytes",
+ "futures-util",
  "hyper-util",
  "iiif-core",
  "iiif-harness",
  "libc",
+ "lru",
  "object_store",
+ "proptest",
  "reqwest",
  "rustls",
  "s3s",
@@ -1364,6 +1366,12 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "lru"
+version = "0.19.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4e2a1b977b42ee8b53a2a4adbd1183431c493f1d1960b7ccd893e2f0b9407ba"
 
 [[package]]
 name = "matchers"

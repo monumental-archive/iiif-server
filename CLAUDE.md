@@ -162,13 +162,14 @@ Three product crates:
   pipeline ([pipeline.rs](crates/core/src/pipeline.rs)), codec
   integrations under `codec/`, info.json generation
   ([info.rs](crates/core/src/info.rs)), and the 2.1 compatibility layer
-  ([v2.rs](crates/core/src/v2.rs)). The `Source` abstraction
-  ([source.rs](crates/core/src/source.rs)) is the seam to storage.
+  ([v2.rs](crates/core/src/v2.rs)). The seam to storage is
+  `Read + Seek` ([source.rs](crates/core/src/source.rs)): a decoder reads
+  what it needs of a master, whatever holds it.
 - **`crates/sources` (iiif-sources)** — storage backends: local
   filesystem, and S3-compatible object stores, Google Cloud Storage and
-  Azure Blob Storage (each master fetched whole). The tests of the last
-  two start their emulators, and need the mise tools
-  (`github:fsouza/fake-gcs-server`, `npm:azurite`).
+  Azure Blob Storage (a master is read by range, through one bounded
+  block cache). The tests of the last two start their emulators, and
+  need the mise tools (`github:fsouza/fake-gcs-server`, `npm:azurite`).
 - **`crates/server` (iiif-server)** — the HTTP layer on hyper 1.x
   directly: routing/headers/conneg
   ([app.rs](crates/server/src/app.rs)), bounded decode pool with 503 +

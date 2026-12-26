@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Pure library for the IIIF Image API engine: URL grammar, identifier
-//! rules, the byte-range source seam, info.json, and the image pipeline.
+//! rules, the source-read seam, info.json, and the image pipeline.
 //!
 //! The grammar layer does no I/O. Nothing in this crate touches the network
-//! or filesystem; sources are abstracted behind [`source::ByteRangeSource`].
+//! or filesystem; a master is whatever reads and seeks (see [`source`]).
 //!
 //! A request path is parsed, then evaluated against the image's size and the
 //! server's limits; the resulting plan carries the request's canonical path:
