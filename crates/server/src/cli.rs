@@ -61,7 +61,8 @@ const USAGE: &str = "usage: iiif-server serve <root> | <name>=<root>... [--bind 
 az://container/prefix (credentials from the environment; --endpoint for
 S3-compatible services). Several roots are served under a name each, which is
 the first segment of an identifier: with maps=./maps, maps%2Fsheet1.tif is
-sheet1.tif in ./maps. A directory whose own name holds = is written ./a=b.
+sheet1.tif in ./maps. Where a directory called a=b exists, a=b is refused:
+write ./a=b for the directory.
 
 `check` inspects masters offline and prints serving advice. `healthcheck`
 probes a running server's /healthz (default 127.0.0.1:6363) and exits 0 when
