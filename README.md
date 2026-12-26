@@ -135,8 +135,9 @@ mise run ci                  # exactly what CI runs, same tools, same order
 mise run audit:iiif-validate # official IIIF validators against an image
 ```
 
-On every pull request the test suite runs on x86-64 Linux, arm64 Linux
-and arm64 macOS, the platforms [shards.toml](shards.toml) names.
+On every pull request the test suite runs on x86-64 Linux, arm64 Linux,
+arm64 macOS and x86-64 Windows, the platforms [shards.toml](shards.toml)
+names.
 
 The workspace is `#![forbid(unsafe_code)]` throughout, clippy runs at
 every group including `restriction` with `-D warnings` and no `allow`

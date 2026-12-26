@@ -69,7 +69,10 @@ spec-defined error.
 **Identifier → source location.** Resolution
 ([ident.rs](../crates/core/src/ident.rs)) is the only place an
 attacker-influenced string becomes a filesystem path or object key, and it
-is fuzzed as its own target.
+is fuzzed as its own target. On Windows a local root also refuses each name
+the system gives a meaning of its own
+([windows.rs](../crates/sources/src/windows.rs)), a rule its property test
+holds on every platform.
 
 **Storage seam.** The `Source` trait
 ([source.rs](../crates/core/src/source.rs)) is the boundary between the

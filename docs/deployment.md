@@ -323,3 +323,30 @@ NoNewPrivileges=yes
 The binary is static (musl) and needs no shared libraries, no config
 file, and no writable filesystem — copy it out of the container image, or
 build it from source.
+
+## Windows
+
+The server runs on Windows 10 and Windows Server 2016 or later, on x64.
+In a console the commands are the ones above. Ctrl-C and Ctrl-Break stop
+it: it takes no more requests, finishes the ones it has and ends.
+
+It is also a Windows service. In PowerShell, as an administrator:
+
+```powershell
+New-Service -Name iiif-server -StartupType Automatic `
+    -BinaryPathName '"C:\iiif\iiif-server.exe" serve "D:\masters"'
+Start-Service iiif-server
+```
+
+`Start-Service` returns once the server listens, and `Stop-Service` once it
+has finished its requests and ended.
+
+- Write every path in full. A service does not start in the directory it
+  was installed from.
+- The flags of `serve` go in `-BinaryPathName`, after the root.
+- Without `-Credential` the service runs as LocalSystem. The server needs
+  only to read the masters, so give it an account that can do no more.
+
+A master is not found by a name that Windows gives a meaning of its own: the
+name of a device, such as `NUL` or `com1.tif`, one that ends in a dot or a
+space, or one that holds any of `< > : " | ? *`.
