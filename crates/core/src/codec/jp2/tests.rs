@@ -9,7 +9,7 @@ use std::fs;
 
 use super::*;
 use crate::{
-    codec::tests::{advice_of, for_each_at_once, remedied, remedy_of, run, whole},
+    codec::tests::{Held, advice_of, for_each_at_once, remedied, run, whole},
     encode::encode,
     grammar::Format,
     image::Picture,
@@ -731,8 +731,7 @@ fn an_htj2k_copy_holds_its_masters_pixels() {
         let expected = if *levels == 0 { ONE_LEVEL } else { CLASSIC };
         assert_eq!(advice.what, expected, "{what}");
         assert_eq!(advice.remedy, to_htj2k(layout), "{what}");
-        let mut copy = remedied(bytes, &advice.remedy);
-        assert!(whole(copy.as_mut()) == pixels, "{what}");
+        remedied(what, bytes, &advice.remedy, &Held::Whole(&pixels));
         assert_made_of(pnm, bytes, &advice.remedy, what);
     });
 }
@@ -747,11 +746,9 @@ fn a_large_master_openjpeg_wrote_is_copied_to_htj2k() {
     let mut master = Jp2Master::new(bytes.clone()).expect("the master opens");
     let advice = advice_of(&master);
     assert_eq!(advice.what, CLASSIC);
-    let mut copy = remedied(&bytes, &advice.remedy);
-    assert!(
-        whole(copy.as_mut()) == whole(&mut master),
-        "a pixel of the copy is another"
-    );
+    let pixels = whole(&mut master);
+    let what = "a master OpenJPEG wrote";
+    remedied(what, &bytes, &advice.remedy, &Held::Whole(&pixels));
 }
 
 #[test]
@@ -767,15 +764,17 @@ fn a_one_level_jp2_is_told_the_htj2k_command() {
         let advice = advice_of(&master);
         assert_eq!(advice.what, ONE_LEVEL, "{blocks:?}");
         assert_eq!(advice.remedy, to_htj2k(Layout::Rgb8), "{blocks:?}");
-        let mut copy = remedied(&bytes, &advice.remedy);
+        let pixels = whole(&mut master);
+        let what = format!("one level, {blocks:?}");
+        let copy = remedied(&what, &bytes, &advice.remedy, &Held::Whole(&pixels));
         let factors: Vec<_> = copy
+            .master
             .describe()
             .tiles
             .iter()
             .map(|tiles| tiles.scale_factors.clone())
             .collect();
         assert_eq!(factors, [[1, 2, 4, 8, 16, 32]], "{blocks:?}");
-        assert!(whole(copy.as_mut()) == whole(&mut master), "{blocks:?}");
         let pnm = pnm_samples(size, depth);
         assert_made_of(&pnm, &bytes, &advice.remedy, "a large one");
     });
@@ -877,46 +876,35 @@ fn an_htj2k_master_with_levels_is_not_advised() {
     assert_eq!(master.advisories(), []);
 }
 
-#[test]
-fn a_large_master_served_from_its_full_size_alone_is_told_why() {
-    let [_, at_2_2, _] = CORNERS;
-    // The lossy one is a level off where OpenJPEG rounds another way.
-    for (bytes, what, remedy, difference) in [
-        (
-            PALETTE,
-            "large JP2 with a palette: zoomed-out requests decode the full image",
-            "convert with: vips tiffsave \"in.jp2[fail_on=warning]\" out.tif --tile --pyramid --compression deflate",
-            0,
-        ),
-        (
-            at_2_2,
-            "large JP2 whose reduced levels are not read right: zoomed-out requests decode the \
-            full image",
-            "convert with: opj_decompress -i in.jp2 -o plain.ppm && vips tiffsave plain.ppm \
-            out.tif --tile --pyramid --compression deflate",
-            1,
-        ),
-    ] {
-        let mut master = Jp2Master::new(bytes.to_vec()).expect("the master opens");
-        let small = master.ladder.clone();
-        let pixels = whole(&mut master);
-        master.ladder = ladder_of((0, 0), (2000, 2000), 1);
-        assert_eq!(master.advisories(), [], "{what}");
-        master.ladder = ladder_of((0, 0), (2001, 2000), 1);
-        let advice = advice_of(&master);
-        assert_eq!(advice.what, what);
-        assert_eq!(advice.remedy.to_string(), remedy);
+/// The one piece of advice the master of `bytes`, served from its full size
+/// alone, carries once it is said to be large, and its pixels.
+fn advised_at_full_size(bytes: &[u8]) -> (Advice, Raster) {
+    let mut master = Jp2Master::new(bytes.to_vec()).expect("the master opens");
+    let pixels = whole(&mut master);
+    master.ladder = ladder_of((0, 0), (2000, 2000), 1);
+    assert_eq!(master.advisories(), [], "it is not large yet");
+    master.ladder = ladder_of((0, 0), (2001, 2000), 1);
+    (advice_of(&master), pixels)
+}
 
-        let mut copy = remedied(bytes, &advice.remedy);
-        assert_eq!(copy.dimensions(), (small.base.width, small.base.height));
-        let largest = whole(copy.as_mut())
-            .data()
-            .iter()
-            .zip(pixels.data())
-            .map(|(copied, own)| copied.abs_diff(*own))
-            .max();
-        assert_eq!(largest, Some(difference), "{what}");
-    }
+#[test]
+fn a_large_master_with_a_palette_is_told_a_command() {
+    let (advice, pixels) = advised_at_full_size(PALETTE);
+    let what = "large JP2 with a palette: zoomed-out requests decode the full image";
+    assert_eq!(advice.what, what);
+    remedied(what, PALETTE, &advice.remedy, &Held::Whole(&pixels));
+}
+
+#[test]
+fn a_large_master_whose_reduced_levels_are_read_wrong_is_told_in_words() {
+    let [_, at_2_2, _] = CORNERS;
+    let (advice, _) = advised_at_full_size(at_2_2);
+    assert_eq!(
+        advice.to_string(),
+        "large JP2 whose reduced levels are not read right: zoomed-out requests decode the \
+        full image \u{2014} encode it again from its source, at the grid's origin or with no \
+        component subsampled"
+    );
 }
 
 /// The 4:2:0 masters whose corners are at 1,1, at 2,2 and at 8,8 of the grid,
@@ -966,14 +954,10 @@ fn moved(master: &[u8], left: u32, top: u32) -> Vec<u8> {
 fn a_component_that_starts_late_at_full_size_is_refused() {
     let [at_1_1, _, at_8_8] = CORNERS;
     let refused = "unsupported master: a JP2 whose first row or column comes before a \
-        subsampled component's first sample (opj_decompress is not exact along that row and \
-        column either) \u{2014} convert with: opj_decompress -i in.jp2 -o plain.ppm && vips \
-        tiffsave plain.ppm out.tif --tile --pyramid --compression deflate";
+        subsampled component's first sample \u{2014} encode it again from its source, at the \
+        grid's origin or with no component subsampled";
     for bytes in [at_1_1, &moved(at_8_8, 1, 0), &moved(at_8_8, 0, 1)] {
-        let err = Jp2Master::new(bytes.to_vec()).expect_err("the master is refused");
-        assert_eq!(err.to_string(), refused);
-        let size = remedied(bytes, &remedy_of(err)).dimensions();
-        assert_eq!(size, (256, 192));
+        assert_eq!(opened(bytes.to_vec()), Err(refused.to_owned()));
     }
 }
 

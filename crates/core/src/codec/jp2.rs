@@ -24,13 +24,12 @@ use crate::{
 /// The name a command reads a JP2 by.
 const INPUT: &str = "in.jp2";
 
-/// What converts a master whose components differ in size, which libvips
-/// does not read.
-fn through_a_ppm() -> Remedy {
-    let decompressed = "plain.ppm";
-    let decompress = format!("opj_decompress -i {INPUT} -o {decompressed}");
-    Remedy::commands(Commands::pyramid(INPUT, vec![decompress], decompressed))
-}
+/// What makes a master whose every component has a sample at each level's first
+/// pixel. No command does: libvips does not read components that differ in
+/// size, and `opj_decompress` 2.5.4 rounds their colours another way.
+const EVENLY_SAMPLED: Remedy = Remedy::words(
+    "encode it again from its source, at the grid's origin or with no component subsampled",
+);
 
 /// What makes an HTJ2K copy of a master of this `layout`, in tiles and at six
 /// resolution levels.
@@ -215,9 +214,9 @@ impl Jp2Master {
         if !is_read_right(NonZeroU32::MIN) {
             return Err(CodecError::Unsupported {
                 what: "a JP2 whose first row or column comes before a subsampled component's \
-                    first sample (opj_decompress is not exact along that row and column either)"
+                    first sample"
                     .to_owned(),
-                remedy: through_a_ppm(),
+                remedy: EVENLY_SAMPLED,
             });
         }
         let mut factors = halvings(info.resolution_levels).peekable();
@@ -376,7 +375,7 @@ impl Master for Jp2Master {
                     ("with a palette", Remedy::commands(Commands::direct(INPUT)))
                 }
                 Some(FullSizeOnly::LateSamples) => {
-                    ("whose reduced levels are not read right", through_a_ppm())
+                    ("whose reduced levels are not read right", EVENLY_SAMPLED)
                 }
                 None => (
                     "with a single resolution level",
