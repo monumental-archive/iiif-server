@@ -93,14 +93,16 @@ MB on amd64, against the incumbent's 769 MB — is asserted rather than
 remembered. The `image:check` task is the class's smoke test, which the
 release runs twice: on the locally built image before anything is
 published, and again on the bytes pulled back from the registry by
-digest. It fails above 25 MB unpacked, about 40% above the amd64 build
-(`CEILING` in `crates/harness/src/image.rs`). It measures with
-`docker export`, because `docker image inspect .Size` means the unpacked
-total under one image store and the compressed total under the other.
-The ceiling is meant to be raised when growth is real; the gate exists
-so raising it is a decision recorded in a diff, alongside the figures in
-README.md and docs/deployment.md, rather than a claim that quietly
-stopped being true.
+digest. It compares the version the image reports with the tree it runs
+from, which at a release are the same, so `mise run image:check <ref>`
+refuses an image of another release. It fails above 25 MB unpacked,
+about 40% above the amd64 build (`CEILING` in
+`crates/harness/src/image.rs`). It measures with `docker export`,
+because `docker image inspect .Size` means the unpacked total under one
+image store and the compressed total under the other. The ceiling is
+meant to be raised when growth is real; the gate exists so raising it is
+a decision recorded in a diff, alongside the figures in README.md and
+docs/deployment.md, rather than a claim that quietly stopped being true.
 
 ## Why nothing is compiled inside the Dockerfile
 

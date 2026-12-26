@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! What the release asserts about a built binary: it reports its version,
-//! serves real pixels, and stops on SIGTERM with status 0.
+//! What the release asserts about a built binary: it is of this tree's
+//! version, serves real pixels, and stops on SIGTERM with status 0.
 //!
 //! The release runs it on every platform it builds for, on that platform's
 //! own hardware, before the binary is signed.
@@ -40,10 +40,7 @@ where
     O: Read + Send + 'static,
 {
     let binary = binaries.join("iiif-server");
-    let version = released::of_this_tree(released::version(value(
-        run,
-        Command::new(&binary).arg("--version"),
-    )?)?)?;
+    let version = released::version(value(run, Command::new(&binary).arg("--version"))?)?;
     let server = local::start(
         spawn,
         Command::new(&binary)
