@@ -1,0 +1,4 @@
+# Probe, not for merge.
+[[profile.default.overrides]]
+filter = 'test(/^codec::/) | binary(conformance)'
+priority = -100
