@@ -5,6 +5,7 @@
 //! resolution level a request is decoded at, and its advice.
 
 use core::iter;
+use std::{fs, thread};
 
 use super::*;
 use crate::{
@@ -403,6 +404,7 @@ fn debug_shows_everything_but_the_bytes() {
             format!("{master:?}"),
             format!(
                 "Jp2Master {{ ladder: {:?}, output: (Rgb8, Rgb8), full_size_only: None, \
+                is_classic_lossless: true, is_kept_by_htj2k: true, \
                 sides: ({:?}, {:?}), tile: (512, 512), \
                 parallelism: {parallelism}, .. }}",
                 ladder_of((0, 0), (1024, 768), 4),
@@ -415,61 +417,237 @@ fn debug_shows_everything_but_the_bytes() {
 
 #[test]
 fn only_a_large_master_without_a_pyramid_is_advised_to_grow_one() {
-    let advice = "large JP2 with a single resolution level: zoomed-out requests decode the \
-        full image \u{2014} convert with: opj_decompress -i in.jp2 -o plain.tif && opj_compress \
-        -i plain.tif -o out.jp2 -n 6";
-    for (width, resolution_levels, expected) in [
-        (2001, 1, vec![advice.to_owned()]),
+    let remedy = "convert with: opj_decompress -i in.jp2 -o plain.ppm && ojph_compress -i \
+        plain.ppm -o out.j2c -reversible true -num_decomps 5 -tile_size \"{1024,1024}\"";
+    let one_level =
+        "large JP2 with a single resolution level: zoomed-out requests decode the full image";
+    let classic = "large lossless JP2 in the classic coding: an HTJ2K copy holds the same pixels \
+        and decodes faster, in a larger file";
+    for (width, resolution_levels, what) in [
+        (2001, 1, Some(one_level)),
         // Four million pixels exactly are not large.
-        (2000, 1, vec![]),
-        (2001, 2, vec![]),
+        (2000, 1, None),
+        (2001, 2, Some(classic)),
+        (2000, 2, None),
     ] {
         let mut master = pyramid().expect("the master opens");
         master.ladder = ladder_of((0, 0), (width, 2000), resolution_levels);
         let advised: Vec<_> = master.advisories().iter().map(Advice::to_string).collect();
+        let expected: Vec<_> = what
+            .iter()
+            .map(|said| format!("{said} \u{2014} {remedy}"))
+            .collect();
         assert_eq!(
             advised, expected,
-            "{width}×2000, {resolution_levels} levels"
+            "{width}\u{d7}2000, {resolution_levels} levels"
+        );
+    }
+}
+
+/// Samples of an image of this `size`, so many `channels` to a pixel and
+/// `bits` to a sample, in as many whole bytes as those take. No two rows or
+/// columns next to each other are alike, and from 8 bits on the channels
+/// differ.
+fn samples((width, height): (u32, u32), channels: u32, bits: u8) -> Vec<u8> {
+    let kept = usize::from(bits.div_ceil(8));
+    let largest = 2_u32.pow(bits.into()).saturating_sub(1);
+    (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
+        .flat_map(|(x, y)| (1..=channels).map(move |channel| (x ^ y).wrapping_mul(channel)))
+        .flat_map(|value| (value & largest).to_le_bytes().into_iter().take(kept))
+        .collect()
+}
+
+/// `codestream` as a JP2 file, its colour gray or sRGB.
+fn wrapped(codestream: &[u8]) -> Vec<u8> {
+    j2k::wrap_j2k_codestream(codestream, j2k::J2kFileWrapOptions::jp2())
+        .expect("the codestream is wrapped")
+}
+
+/// The lossless codestream of the [`samples`] of an image.
+fn lossless(
+    size: (u32, u32),
+    channels: u16,
+    bits: u8,
+    options: &j2k::J2kLosslessEncodeOptions,
+) -> Vec<u8> {
+    let described = j2k::J2kLosslessSamples {
+        data: &samples(size, channels.into(), bits),
+        width: size.0,
+        height: size.1,
+        components: channels,
+        bit_depth: bits,
+        signed: false,
+    };
+    j2k::encode_j2k_lossless(described, options)
+        .expect("the samples encode")
+        .codestream
+}
+
+/// The masters of one colour and depth that are named for the HTJ2K command,
+/// and what each is.
+fn named(channels: u8, bits: u8) -> [(&'static str, Vec<u8>); 5] {
+    let options = j2k::J2kLosslessEncodeOptions::default();
+    let apart = options.with_reversible_transform(j2k::ReversibleTransform::None53);
+    let whole = lossless((256, 192), channels.into(), bits, &options);
+    // Every power of two the coding divides the grid by divides this.
+    let far = 0x0001_0000;
+    let area = [far + 256, far + 192, far, far, 256, 192, far, far];
+    // The same samples, each at every second point of a grid twice as large.
+    let spread = laid(&whole, channels, &[512, 384, 0, 0, 512, 384, 0, 0]);
+    let component = [bits.saturating_sub(1), 2, 2];
+    let halved = patched(
+        &spread,
+        &[0, 0, 0, 0, 0, channels],
+        &component.repeat(channels.into()),
+    );
+    [
+        ("whole", wrapped(&whole)),
+        ("off the origin", wrapped(&laid(&whole, channels, &area))),
+        ("half-sampled", wrapped(&halved)),
+        (
+            "of no colour transform",
+            wrapped(&lossless((256, 192), channels.into(), bits, &apart)),
+        ),
+        ("a codestream alone", whole),
+    ]
+}
+
+#[test]
+fn an_htj2k_copy_holds_its_masters_pixels() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/jp2_lossless4k.jp2"
+    );
+    let lossless4k = fs::read(fixture).expect("the master is readable");
+    let corner = include_bytes!("../../../../../tests/fixtures/jp2_corner_5_7.jp2");
+    let mut rows = vec![
+        ("4096 px".to_owned(), lossless4k),
+        ("at 5,7".to_owned(), corner.to_vec()),
+    ];
+    for channels in [1, 3] {
+        for bits in [1, 4, 8, 10, 12, 16] {
+            let masters = named(channels, bits).map(|(what, bytes)| {
+                let row = format!("{channels} channels of {bits} bits, {what}");
+                (row, bytes)
+            });
+            rows.extend(masters);
+        }
+    }
+    for (what, bytes) in rows {
+        let mut master = Jp2Master::new(bytes.clone()).expect("the master opens");
+        let pixels = whole(&mut master);
+        if !master.ladder.is_large() {
+            master.ladder = ladder_of((0, 0), (2001, 2000), 2);
+        }
+        let advice = advice_of(&master);
+        assert!(advice.what.contains("classic coding"), "{what}");
+        let mut copy = remedied(&bytes, &advice.remedy);
+        assert!(whole(copy.as_mut()) == pixels, "{what}");
+    }
+}
+
+#[test]
+fn a_one_level_jp2_is_told_the_htj2k_command() {
+    let size = (2001, 2000);
+    let options = j2k::J2kLosslessEncodeOptions::default().with_max_decomposition_levels(Some(0));
+    let through = options.with_block_coding_mode(j2k::J2kBlockCodingMode::HighThroughput);
+    let lossy = j2k::encode_j2k_lossy(
+        j2k::J2kLossySamples {
+            data: &samples(size, 3, 8),
+            width: size.0,
+            height: size.1,
+            components: 3,
+            bit_depth: 8,
+            signed: false,
+        },
+        &j2k::J2kLossyEncodeOptions::default().with_max_decomposition_levels(Some(0)),
+    )
+    .expect("the samples encode");
+    let masters = [
+        ("lossy", lossy.codestream),
+        ("lossless", lossless(size, 3, 8, &options)),
+        ("HTJ2K", lossless(size, 3, 8, &through)),
+    ];
+    thread::scope(|scope| {
+        for (what, bytes) in masters {
+            scope.spawn(move || {
+                let mut master = Jp2Master::new(bytes.clone()).expect("the master opens");
+                let advice = advice_of(&master);
+                assert_eq!(
+                    advice.what,
+                    "large JP2 with a single resolution level: zoomed-out requests decode the \
+                    full image",
+                    "{what}"
+                );
+                assert_eq!(advice.remedy, to_htj2k(Layout::Rgb8), "{what}");
+                let mut copy = remedied(&bytes, &advice.remedy);
+                let factors: Vec<_> = copy
+                    .describe()
+                    .tiles
+                    .iter()
+                    .map(|tiles| tiles.scale_factors.clone())
+                    .collect();
+                assert_eq!(factors, [[1, 2, 4, 8, 16, 32]], "{what}");
+                assert!(whole(copy.as_mut()) == whole(&mut master), "{what}");
+            });
+        }
+    });
+}
+
+#[test]
+fn a_kind_with_no_proven_htj2k_copy_is_not_advised_one() {
+    let [_, _, subsampled] = CORNERS;
+    let plain = |bits| lossless((64, 48), 3, bits, &j2k::J2kLosslessEncodeOptions::default());
+    // The highest bit of a component's depth says that it is signed (ITU-T
+    // T.800, Table A.11).
+    let signed = patched(&plain(8), &[0, 0, 0, 0, 0, 3], &[0x87, 1, 1].repeat(3));
+    let channels = [1, 2, 3].map(|index| j2k::J2kChannelDefinition {
+        channel_index: index - 1,
+        channel_type: j2k::J2kChannelType::Color,
+        association: j2k::J2kChannelAssociation::Color { index },
+    });
+    let boxes = j2k::J2kFileBoxMetadata {
+        channel_definitions: &channels,
+        ..j2k::J2kFileBoxMetadata::empty()
+    };
+    let options = j2k::J2kFileWrapOptions::jp2().with_metadata(boxes);
+    let defined = j2k::wrap_j2k_codestream(&plain(8), options).expect("the codestream is wrapped");
+    // 18 is sYCC (ISO/IEC 15444-1, Table I.10).
+    let luma_and_chroma = patched(PYRAMID, b"colr\x01\0\0", &18_u32.to_be_bytes());
+    for (what, bytes) in [
+        ("sYCC", luma_and_chroma),
+        ("subsampled chroma", subsampled.to_vec()),
+        ("sampled by 2 across alone", sampled(2, 1)),
+        ("signed", signed),
+        ("of 9 bits", plain(9)),
+        ("with its channels defined", defined),
+    ] {
+        let mut master = Jp2Master::new(bytes).expect("the master opens");
+        assert!(master.is_classic_lossless, "{what}");
+        master.ladder = ladder_of((0, 0), (2001, 2000), 2);
+        assert_eq!(master.advisories(), [], "{what}");
+        master.ladder = ladder_of((0, 0), (2001, 2000), 1);
+        assert_eq!(
+            advice_of(&master).to_string(),
+            "large JP2 with a single resolution level: zoomed-out requests decode the full image \
+            \u{2014} encode it again from its source with resolution levels",
+            "{what}"
         );
     }
 }
 
 #[test]
-fn a_one_level_jp2s_remedy_is_run() {
-    // Three samples to a pixel, no two rows or columns alike.
-    let samples: Vec<u8> = (0..2000_u32)
-        .flat_map(|y| (0..2001_u32).map(move |x| (x, y)))
-        .flat_map(|(x, y)| [x, y, x / 8 + y / 8])
-        .map(|value| value.to_le_bytes()[0])
-        .collect();
-    let options = j2k::J2kLosslessEncodeOptions::default().with_max_decomposition_levels(Some(0));
-    let encoded = j2k::encode_j2k_lossless(
-        j2k::J2kLosslessSamples {
-            data: &samples,
-            width: 2001,
-            height: 2000,
-            components: 3,
-            bit_depth: 8,
-            signed: false,
-        },
-        &options,
-    )
-    .expect("the samples encode");
-    let bytes = j2k::wrap_j2k_codestream(&encoded.codestream, j2k::J2kFileWrapOptions::jp2())
-        .expect("the codestream is wrapped");
-    let master = Jp2Master::new(bytes.clone()).expect("the master opens");
-
-    let mut copy = remedied(&bytes, &advice_of(&master).remedy);
-    let factors: Vec<_> = copy
-        .describe()
-        .tiles
-        .iter()
-        .map(|tiles| tiles.scale_factors.clone())
-        .collect();
-    assert_eq!(factors, [[1, 2, 4, 8, 16, 32]]);
-    let copied = whole(copy.as_mut());
-    assert_eq!((copied.width(), copied.height()), (2001, 2000));
-    assert!(copied.data() == samples, "a pixel of the copy is another");
+fn a_lossy_or_htj2k_master_with_levels_is_not_advised() {
+    let options = j2k::J2kLosslessEncodeOptions::default()
+        .with_block_coding_mode(j2k::J2kBlockCodingMode::HighThroughput);
+    let lossy = include_bytes!("../../../../../tests/fixtures/jp2_lossy.jp2");
+    for bytes in [lossy.to_vec(), lossless((64, 48), 3, 8, &options)] {
+        let mut master = Jp2Master::new(bytes).expect("the master opens");
+        assert!(master.is_kept_by_htj2k);
+        master.ladder = ladder_of((0, 0), (2001, 2000), 2);
+        assert_eq!(master.advisories(), []);
+    }
 }
 
 #[test]
@@ -553,8 +731,17 @@ fn a_ladder_ends_before_the_first_level_read_wrong() {
 /// A 256 × 192 master whose corner is at 8,8, its header rewritten to put it
 /// at `left`, `top` (ITU-T T.800, A.5.1).
 fn moved(master: &[u8], left: u32, top: u32) -> Vec<u8> {
-    let area = [left.saturating_add(256), top.saturating_add(192), left, top].map(u32::to_be_bytes);
-    patched(master, &[0xFF, 0x51, 0, 47, 0, 0], area.as_flattened())
+    let area = [left.saturating_add(256), top.saturating_add(192), left, top];
+    laid(master, 3, &area)
+}
+
+/// `master`, of so many `channels`, with its place on the grid rewritten from
+/// the area's far corner on: that, its near one, a tile's size and the first
+/// tile's corner, each across and then down (ITU-T T.800, A.5.1).
+fn laid(master: &[u8], channels: u8, numbers: &[u32]) -> Vec<u8> {
+    let length = channels.saturating_mul(3).saturating_add(38);
+    let grid: Vec<u8> = numbers.iter().copied().flat_map(u32::to_be_bytes).collect();
+    patched(master, &[0xFF, 0x51, 0, length, 0, 0], &grid)
 }
 
 #[test]

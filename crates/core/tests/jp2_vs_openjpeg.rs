@@ -65,7 +65,7 @@ fn metadata_exposes_pyramid_structure() {
     assert_eq!(info.dimensions, (8192, 8192));
     assert_eq!(info.components, 3);
     assert_eq!(info.bit_depth, 8);
-    // opj_compress -n 6 requests six resolutions (five DWT
+    // OpenJPEG was asked for six resolutions (five DWT
     // decompositions); j2k reports exactly that. This is the info.json
     // `sizes`/`tiles` source — no hand-rolled SIZ/COD parse needed.
     assert_eq!(info.resolution_levels, 6);

@@ -118,6 +118,45 @@ it prints per-master serving advice with copy-paste fixes:
 iiif-server check ./images
 ```
 
+## HTJ2K copies of JPEG 2000 masters
+
+A lossless JP2 in the classic coding can be copied to HTJ2K, which holds the
+same pixels and decodes faster, in a larger file. `check` advises it for such a
+master of more than 4,000,000 pixels. It advises the same command for a JP2 past
+that size, of either coding, that has a single resolution level. With OpenJPEG
+and OpenJPH:
+
+```bash
+opj_decompress -i in.jp2 -o plain.ppm && ojph_compress -i plain.ppm -o out.j2c -reversible true -num_decomps 5 -tile_size "{1024,1024}"
+```
+
+For a gray master, write `plain.pgm` in both places: `ojph_compress` reads no
+gray image from a `.ppm`. The quotes keep a shell from expanding the braces. The
+copy has six resolution levels and 1024 px tiles.
+
+`check` names the command only for the kinds of file whose copy the tests
+compare with the master, pixel for pixel: gray or sRGB with no channel
+definition box, or a codestream alone, of 1, 4, 8, 10, 12 or 16 bits to an
+unsigned sample, every component sampled alike, at each point of the grid or at
+every second one both ways. For a file in
+sYCC, or with subsampled chroma, the copy is not exact: OpenJPEG rounds its
+colours another way, and many samples are off by one. Such a master is served as
+it is. If it has one level, encode it again from its source.
+
+Measured 2026-12-25 on macOS arm64, with OpenJPEG 2.5.4 and OpenJPH 0.30.1, on a
+4096×4096 lossless master in 1024 px tiles, five runs of each request:
+
+| Request | Classic JP2 | HTJ2K copy |
+| --- | --- | --- |
+| a native 1024 px tile | 15 to 19 ms | 11 ms |
+| `full/512,` | 7 to 8 ms | 5 ms |
+| `0,0,2048,2048/512,` | 20 ms | 4 ms |
+| `full/max` | 215 to 225 ms | 129 to 132 ms |
+| size of the file | 4,258,719 bytes | 7,749,616 bytes |
+
+A lossy JP2 that has resolution levels is not advised it: a lossless copy is
+many times its size, and a lossy one loses again.
+
 ## TLS + caching: any CDN or reverse proxy
 
 Derivatives are immutable per canonical URL and carry strong ETags, so

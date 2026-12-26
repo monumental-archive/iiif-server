@@ -558,10 +558,15 @@ impl Ladder {
         }
     }
 
+    /// Whether the image has more pixels than are decoded quickly.
+    fn is_large(&self) -> bool {
+        pixel_count(self.base.width, self.base.height) > SMALL
+    }
+
     /// Whether the image is large and has no reduced level, so that a small
     /// picture of it is drawn from every pixel there is.
     fn is_large_with_one_level(&self) -> bool {
-        self.reduced.is_empty() && pixel_count(self.base.width, self.base.height) > SMALL
+        self.reduced.is_empty() && self.is_large()
     }
 
     /// The level numbered `index`, the full-resolution one being 0.

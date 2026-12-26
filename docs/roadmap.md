@@ -32,10 +32,10 @@ Each item is an issue in the
 says where it stands.
 
 **The rest of the design.** ICC colour management ([#45]), and a third
-decoder in the JP2 comparison ([#46]). Five items are still to be decided:
+decoder in the JP2 comparison ([#46]). Four items are still to be decided:
 what to cache or read by range from an object store ([#3]), settings from
-the environment ([#382]), GCS and Azure ([#391]), more than one root
-([#392]), and two pieces of `check` advice ([#393]).
+the environment ([#382]), GCS and Azure ([#391]), and more than one root
+([#392]).
 
 **Correctness of what is served.** The rounding of `w,` and `,h` ([#390]). A
 robustness corpus mined from the incumbent's bug history ([#73]).
@@ -53,9 +53,9 @@ to fail, each until the validator is fixed ([#351]).
 **Windows support**, which needs Windows identifier-resolution path
 semantics first ([#44]).
 
-**Launch.** Positioning and a recipe for transcoding to HTJ2K ([#38]), a
-public demo instance ([#48]), and a release runbook of this repository's
-own beside the organisation's ([#70]).
+**Launch.** Positioning ([#38]), a public demo instance ([#48]), and a
+release runbook of this repository's own beside the organisation's
+([#70]).
 
 ## 1.0
 
@@ -121,4 +121,3 @@ to move. If the two ever disagree, the design spec wins.
 [#390]: https://github.com/monumental-archive/iiif-server/issues/390
 [#391]: https://github.com/monumental-archive/iiif-server/issues/391
 [#392]: https://github.com/monumental-archive/iiif-server/issues/392
-[#393]: https://github.com/monumental-archive/iiif-server/issues/393

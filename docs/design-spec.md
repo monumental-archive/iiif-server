@@ -272,9 +272,11 @@ audit.
   not open; one outside the source-format matrix is rejected with its remedy. A
   plain JPEG or PNG, which any request decodes whole, is decoded once, so one
   that is cut short is rejected too; a pyramid's tiles are not decoded. It
-  advises on a large plain JPEG or PNG, and on a large JP2 with a palette or a
-  single resolution level. Advice on a tiled TIFF without a pyramid, and on
-  transcoding to HTJ2K, is not built ([#393]).
+  advises on a master of more than 4,000,000 pixels that has no reduced level: a
+  plain JPEG or PNG, a tiled TIFF without a pyramid, and a JP2 with a single
+  resolution level or served from its full size alone. It also advises an HTJ2K
+  copy of a lossless classic JP2 past that size, where the tests show that the
+  copy holds the same pixels.
   Converts the incumbent's #1 support burden into setup-time advice. Operator
   tooling, not spec surface.
 
@@ -522,4 +524,3 @@ rest on these versions: `j2k`/`j2k-native` 0.7.5 · `hayro-jpeg2000` 0.4.0 ·
 [#382]: https://github.com/monumental-archive/iiif-server/issues/382
 [#391]: https://github.com/monumental-archive/iiif-server/issues/391
 [#392]: https://github.com/monumental-archive/iiif-server/issues/392
-[#393]: https://github.com/monumental-archive/iiif-server/issues/393
