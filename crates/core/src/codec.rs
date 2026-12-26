@@ -1122,6 +1122,7 @@ impl Stored {
                     | Colour::YCbCr
                     | Colour::CMYK
             )
+            && self.bits == 8
             && further == 0;
         let is_webp = matches!(self.compression, CompressionMethod::WebP)
             && matches!(self.color, Colour::RGB)
@@ -1146,8 +1147,19 @@ impl Stored {
         let kept = colours.saturating_add(is_alpha.into());
         let is_gray = matches!(self.color, Colour::WhiteIsZero | Colour::BlackIsZero);
         // libvips, read strictly, refuses a file that does not say what each
-        // sample past the colour is.
-        if self.extra.len() != usize::from(further) || !self.is_decoded_by_vips(further) {
+        // sample past the colour is. It takes an alpha that is not the first of
+        // them for another thing.
+        let is_stated = self.extra.len() == usize::from(further)
+            && self
+                .extra
+                .iter()
+                .skip(is_alpha.into())
+                .all(|sample| *sample == 0);
+        // It divides a colour that is multiplied by its alpha as it loads it,
+        // and these come out white.
+        let is_whitened = self.extra.first() == Some(&1)
+            && matches!(self.color, Colour::WhiteIsZero | Colour::CIELab);
+        if !is_stated || is_whitened || !self.is_decoded_by_vips(further) {
             return None;
         }
         let source = Preparation::default();
@@ -1176,11 +1188,7 @@ impl Stored {
             {
                 Some(source.keeping(kept, self.samples).into_srgb())
             }
-            // Unless the colour is multiplied by it: libvips undoes that with
-            // the alpha it misreads.
-            (Colour::CIELab, SampleFormat::Uint, 8)
-                if further == 1 && self.extra.first() != Some(&1) =>
-            {
+            (Colour::CIELab, SampleFormat::Uint, 8) if further == 1 => {
                 Some(Preparation::of_lab_with_alpha())
             }
             // Lightness is stored from 0 to 255 for 0 to 100, and the zero of

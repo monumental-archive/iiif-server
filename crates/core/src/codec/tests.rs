@@ -773,10 +773,17 @@ fn kind(bits: u16, (color, pixel, extra, seen, rounding): Row) -> Kind {
 /// sample `s` of alpha `a` is then 255 - (255 - s) × a / 255.
 fn gray_and_rgb() -> Vec<Kind> {
     use PhotometricInterpretation::{BlackIsZero, RGB, WhiteIsZero};
-    let rows: [Row; 14] = [
+    let rows: [Row; 17] = [
         (BlackIsZero, &[200], &[], &[200], 0),
         (BlackIsZero, &[200, 128], &[ALPHA], &[227], 1),
         (BlackIsZero, &[100, 128], &[MULTIPLIED], &[227], 1),
+        (
+            BlackIsZero,
+            &[100, 128, 9],
+            &[MULTIPLIED, FURTHER],
+            &[227],
+            1,
+        ),
         (BlackIsZero, &[200, 9], &[FURTHER], &[200], 0),
         (BlackIsZero, &[200, 128, 9], &[ALPHA, FURTHER], &[227], 1),
         (WhiteIsZero, &[200], &[], &[55], 0),
@@ -793,6 +800,20 @@ fn gray_and_rgb() -> Vec<Kind> {
             &[ALPHA, FURTHER],
             &[227, 177, 152],
             1,
+        ),
+        (
+            RGB,
+            &[100, 50, 25, 128, 9],
+            &[MULTIPLIED, FURTHER],
+            &[227, 177, 152],
+            1,
+        ),
+        (
+            RGB,
+            &[200, 100, 50, 9, 9],
+            &[FURTHER, FURTHER],
+            &[200, 100, 50],
+            0,
         ),
     ];
     let at_16_bits = rows.map(|(color, pixel, extra, seen, rounding)| {
@@ -838,7 +859,7 @@ fn of_few_bits() -> Vec<Kind> {
 /// one is recorded again.
 fn of_ink() -> Vec<Kind> {
     use PhotometricInterpretation::CMYK;
-    let at_8_bits: [Row; 5] = [
+    let at_8_bits: [Row; 6] = [
         (CMYK, &[10, 60, 110, 20], &[], &[224, 176, 136], 0),
         (CMYK, &[10, 60, 110, 20, 9], &[FURTHER], &[224, 176, 136], 0),
         (CMYK, &[10, 60, 110, 20, 128], &[ALPHA], &[239, 215, 195], 1),
@@ -853,6 +874,13 @@ fn of_ink() -> Vec<Kind> {
             CMYK,
             &[10, 60, 110, 20, 128, 9],
             &[ALPHA, FURTHER],
+            &[239, 215, 195],
+            1,
+        ),
+        (
+            CMYK,
+            &[5, 30, 55, 10, 128, 9],
+            &[MULTIPLIED, FURTHER],
             &[239, 215, 195],
             1,
         ),
@@ -904,25 +932,23 @@ fn of_lab() -> Vec<Kind> {
         };
         (strip, vec![101, 71, 185], 0)
     };
+    let violet_and_more: Row = (CIELab, &[100, 40, 200, 9], &[FURTHER], &[101, 71, 185], 0);
+    let slate_and_more: Row = (
+        CIELab,
+        &[30_000, 3000, 60_000, 9],
+        &[FURTHER],
+        &[109, 104, 145],
+        0,
+    );
     vec![
         kind(8, violet),
+        kind(8, violet_and_more),
         signed(kind(8, violet)),
-        kind(
-            8,
-            (CIELab, &[100, 40, 200, 9], &[FURTHER], &[101, 71, 185], 0),
-        ),
+        signed(kind(8, violet_and_more)),
         kind(16, slate),
+        kind(16, slate_and_more),
         signed(kind(16, slate)),
-        kind(
-            16,
-            (
-                CIELab,
-                &[30_000, 3000, 60_000, 9],
-                &[FURTHER],
-                &[109, 104, 145],
-                0,
-            ),
-        ),
+        signed(kind(16, slate_and_more)),
         of_float(&[39.2, 40.0, -56.0], &[]),
         of_float(&[39.2, 40.0, -56.0, 9.0], &[FURTHER]),
         // The first colour again, the zero of its a and b at 128.
@@ -1020,7 +1046,13 @@ fn a_kind_is_converted_from_each_compression_it_is_named_in() {
                     furthest(copy.data(), expected.data()) <= loss,
                     "{compression}"
                 );
-                if compression == "deflate" {
+                if strip.color == BlackIsZero {
+                    // The same stream, its zero said to be white.
+                    let white = retagged(file, Tag::PhotometricInterpretation, &[1, 0], &[0, 0]);
+                    let inverse: Vec<u8> = expected.data().iter().map(|sample| !sample).collect();
+                    let off = furthest(copy_of(&white).data(), &inverse);
+                    assert!(off <= loss, "{compression}, 0 as white");
+                } else if compression == "deflate" {
                     // The same stream under the number it had before.
                     let number = CompressionMethod::OldDeflate.to_u16().to_le_bytes();
                     let old = retagged(file, Tag::Compression, &[8, 0], &number);
@@ -1105,15 +1137,22 @@ fn assert_told_in_words(file: &[u8], what: &str) {
 #[test]
 fn a_kind_with_no_proven_conversion_is_told_in_words() {
     use PhotometricInterpretation::{
-        BlackIsZero, CIELab, CMYK, IccLab, ItuLab, RGB, RGBPalette, YCbCr,
+        BlackIsZero, CIELab, CMYK, IccLab, ItuLab, RGB, RGBPalette, WhiteIsZero, YCbCr,
     };
     let rows = [
         (ItuLab, 8, &[100, 168, 72][..], &[][..]),
         (IccLab, 16, &[25_700, 43_176, 18_504], &[]),
         (IccLab, 8, &[100, 168, 72, 200], &[ALPHA]),
         (CIELab, 16, &[30_000, 3000, 60_000, 51_400], &[ALPHA]),
-        // libvips divides the colour by the alpha it misreads.
+        // libvips makes these white.
         (CIELab, 8, &[50, 20, 228, 128], &[MULTIPLIED]),
+        (WhiteIsZero, 8, &[100, 128], &[MULTIPLIED]),
+        (WhiteIsZero, 8, &[100, 128, 9], &[MULTIPLIED, FURTHER]),
+        (WhiteIsZero, 16, &[25_700, 32_896], &[MULTIPLIED]),
+        // The alpha is not the first sample after the colour, or not alone.
+        (RGB, 8, &[200, 100, 50, 9, 128], &[FURTHER, ALPHA]),
+        (RGB, 8, &[200, 100, 50, 9, 128], &[FURTHER, MULTIPLIED]),
+        (RGB, 8, &[200, 100, 50, 128, 128], &[ALPHA, ALPHA]),
         (CIELab, 8, &[100, 40, 200, 200, 9], &[ALPHA, FURTHER]),
         // `vips colourspace` takes any 16-bit alpha for an opaque one.
         (CMYK, 16, &[2570, 15_420, 28_270, 5140, 32_896], &[ALPHA]),
@@ -1159,6 +1198,8 @@ fn a_kind_with_no_proven_conversion_is_told_in_words() {
             CompressionMethod::ModernJPEG,
         ),
         (CIELab, 8, &[0, 0, 0], &[], CompressionMethod::ModernJPEG),
+        (BlackIsZero, 16, &[0], &[], CompressionMethod::ModernJPEG),
+        (RGB, 16, &[0, 0, 0], &[], CompressionMethod::ModernJPEG),
         (BlackIsZero, 8, &[0], &[], CompressionMethod::WebP),
         (RGB, 16, &[0, 0, 0], &[], CompressionMethod::WebP),
         (RGB, 8, &[0, 0, 0, 0], &[ALPHA], CompressionMethod::WebP),
@@ -1169,6 +1210,14 @@ fn a_kind_with_no_proven_conversion_is_told_in_words() {
         };
         let what = format!("{color:?}, {} samples, {compression:?}", pixel.len());
         assert_told_in_words(&strip.file(), &what);
+    }
+    for bits in [1, 2, 4] {
+        let strip = Strip {
+            bits,
+            compression: CompressionMethod::ModernJPEG,
+            ..Strip::of(BlackIsZero, 8, &[0], &[])
+        };
+        assert_told_in_words(&strip.file(), &format!("a JPEG of {bits} bits"));
     }
     let tile = file_of(&[TiledImage {
         color: YCbCr,
