@@ -36,7 +36,11 @@ const PYRAMID: &[u8] = include_bytes!("../../../../tests/fixtures/rgb_pyramid.ti
 ///
 /// A command fails: which one, how it ends and what it says. Or there is no
 /// scratch directory, no shell or no such output.
-fn run((input, file): (&str, &[u8]), commands: &[String], output: &str) -> Result<Vec<u8>, String> {
+pub(super) fn run(
+    (input, file): (&str, &[u8]),
+    commands: &[String],
+    output: &str,
+) -> Result<Vec<u8>, String> {
     let scratch = TempDir::new().map_err(|err| err.to_string())?;
     fs::write(scratch.path().join(input), file).map_err(|err| err.to_string())?;
     for command in commands {
@@ -51,6 +55,25 @@ fn run((input, file): (&str, &[u8]), commands: &[String], output: &str) -> Resul
         }
     }
     fs::read(scratch.path().join(output)).map_err(|err| format!("{output}: {err}"))
+}
+
+/// Check each of `rows`, as many at once as there are processors: a command is
+/// a process that mostly starts and ends.
+pub(super) fn for_each_at_once<T>(rows: &[T], check: impl Fn(&T) + Sync)
+where
+    T: Sync,
+{
+    let next = AtomicUsize::new(0);
+    let workers = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(row) = rows.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    check(row);
+                }
+            });
+        }
+    });
 }
 
 /// The copy that the commands of `remedy` make of `master`, run as they are
@@ -1138,22 +1161,9 @@ fn a_refusals_commands_make_a_servable_copy() {
             rows.push((strip, Some(how), colour, *rounding));
         }
     }
-    // Each command is a process that mostly starts and ends: as many rows at
-    // once as there are processors.
-    let next = AtomicUsize::new(0);
-    let workers = thread::available_parallelism().map_or(1, NonZeroUsize::get);
-    thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                while let Some((strip, how, colour, rounding)) =
-                    rows.get(next.fetch_add(1, Ordering::Relaxed))
-                {
-                    let made = how
-                        .map(|(compression, predictor)| strip.compressed(compression, predictor));
-                    assert_copied(made.as_ref().unwrap_or(strip), colour, *rounding);
-                }
-            });
-        }
+    for_each_at_once(&rows, |(strip, how, colour, rounding)| {
+        let made = how.map(|(compression, predictor)| strip.compressed(compression, predictor));
+        assert_copied(made.as_ref().unwrap_or(strip), colour, *rounding);
     });
 }
 
