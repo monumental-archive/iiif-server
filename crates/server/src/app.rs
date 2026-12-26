@@ -429,7 +429,7 @@ impl Resolved {
 #[expect(
     clippy::exhaustive_structs,
     reason = "the application's own wiring, built exactly once by this \
-              crate's binary from parsed CLI flags. `#[non_exhaustive]` \
+              crate's binary from its parsed settings. `#[non_exhaustive]` \
               would buy nothing — there is no external constructor to \
               protect — and would cost a constructor of unnamed \
               arguments in place of a struct literal whose field names are \
