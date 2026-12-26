@@ -634,10 +634,9 @@ impl Ladder {
         if skew > u64::from(base.width.max(base.height)) {
             return None;
         }
-        let relation = match self.factor_below(width, height) {
-            Some(factor) => Relation::Whole(factor),
-            None => Relation::Resized(self.size.0, self.size.1),
-        };
+        let relation = self
+            .factor_below(width, height)
+            .map_or(Relation::Resized(self.size.0, self.size.1), Relation::Whole);
         Some(LevelInfo {
             width,
             height,

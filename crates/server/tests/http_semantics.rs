@@ -224,7 +224,8 @@ async fn a_box_larger_than_the_image_returns_it_at_its_own_size() {
     assert_eq!(response.status(), StatusCode::OK);
     let image =
         SimpleMaster::from_jpeg(body_of(response).await.into()).expect("the body is a JPEG");
-    assert_eq!(image.dimensions(), (1024, 768));
+    let (width, height) = image.dimensions();
+    assert_eq!((width.get(), height.get()), (1024, 768));
 }
 
 #[tokio::test]
