@@ -9,6 +9,7 @@ settings.local.json
 # unlocked resolve let a broken upstream release (zune-core 0.5.2) redden
 # main minutes after it published.
 /fuzz/artifacts/
+/fuzz/coverage/
 /fuzz/target/
 
 # Where the oci-image class installs the binary it builds from this
