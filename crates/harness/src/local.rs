@@ -13,7 +13,7 @@ use std::{
     time::Instant,
 };
 
-use crate::{Run, health, value};
+use crate::{Run, health, platform, value};
 
 /// A server that answers, stopped when it is dropped.
 #[derive(Debug)]
@@ -41,23 +41,21 @@ impl<P> Server<P> {
 }
 
 impl Server {
-    /// Ask the server to stop with SIGTERM, as an orchestrator does, and
-    /// return the status it ends with, up to `limit` later.
+    /// Ask the server to stop, with SIGTERM as an orchestrator does, or on
+    /// Windows with Ctrl-Break, and return the status it ends with, up to
+    /// `limit` later.
     ///
     /// # Errors
     ///
-    /// The signal cannot be sent, or the server still runs after `limit`; it
+    /// The request cannot be sent, or the server still runs after `limit`; it
     /// is then killed.
     #[inline]
     pub fn stop(mut self, run: Run<'_>, limit: Duration) -> Result<ExitStatus, String> {
         let child = &mut self.process.0;
-        value(
-            run,
-            Command::new("kill").args(["-TERM", &child.id().to_string()]),
-        )?;
+        value(run, &mut platform::stop(child.id()))?;
         health::until("stopped", limit, || {
             let ended = child.try_wait().map_err(|err| err.to_string())?;
-            Ok(ended.ok_or_else(|| "SIGTERM did not end it".to_owned()))
+            Ok(ended.ok_or_else(|| format!("{} did not end it", platform::STOP)))
         })
     }
 }
@@ -97,9 +95,7 @@ pub type Spawn<'spawn, P, O> = &'spawn dyn Fn(&mut Command) -> Result<(P, O), St
 #[inline]
 pub fn spawn(command: &mut Command) -> Result<(Process, ChildStdout), String> {
     let program = command.get_program().to_string_lossy().into_owned();
-    let mut process = command
-        .stdout(Stdio::piped())
-        .spawn()
+    let mut process = platform::start(command.stdout(Stdio::piped()))
         .map(Process)
         .map_err(|err| format!("{program}: {err}"))?;
     let output = process

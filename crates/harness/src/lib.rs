@@ -26,14 +26,14 @@ pub mod image;
 pub mod load;
 pub mod local;
 mod released;
-pub mod validator;
-
 #[cfg(unix)]
-use std::os::unix::fs::symlink;
+mod unix;
+pub mod validator;
+#[cfg(windows)]
+mod windows;
+
 #[cfg(all(test, unix))]
 use std::os::unix::process::ExitStatusExt as _;
-#[cfg(windows)]
-use std::os::windows::fs::{symlink_dir, symlink_file};
 #[cfg(all(test, windows))]
 use std::os::windows::process::ExitStatusExt as _;
 #[cfg(test)]
@@ -43,6 +43,11 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Output},
 };
+
+#[cfg(unix)]
+use self::unix as platform;
+#[cfg(windows)]
+use self::windows as platform;
 
 /// A path of this repository, from its root.
 #[must_use]
@@ -65,19 +70,7 @@ pub fn link<T>(target: T, path: &Path) -> io::Result<()>
 where
     T: AsRef<Path>,
 {
-    #[cfg(unix)]
-    {
-        symlink(target, path)
-    }
-    // Windows has a link to a directory and a link to a file.
-    #[cfg(windows)]
-    {
-        if path.with_file_name(target.as_ref()).is_dir() {
-            symlink_dir(target, path)
-        } else {
-            symlink_file(target, path)
-        }
-    }
+    platform::link(target, path)
 }
 
 /// What runs a command to its end: [`output`], or a test's recorded

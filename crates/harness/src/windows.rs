@@ -1,0 +1,67 @@
+// SPDX-FileCopyrightText: 2026 Carl Allen
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! How the harness makes a link, starts a program and asks it to stop, on
+//! Windows.
+
+use std::{
+    io,
+    os::windows::{
+        fs::{symlink_dir, symlink_file},
+        process::CommandExt as _,
+    },
+    path::Path,
+    process::{Child, Command},
+};
+
+/// What a program is asked to stop with.
+pub(crate) const STOP: &str = "Ctrl-Break";
+
+/// Starts a program in a process group of its own, which has its number:
+/// `CREATE_NEW_PROCESS_GROUP`. An event for the group is for it alone.
+const NEW_GROUP: u32 = 0x200;
+
+/// As [`crate::link`]. Windows has a link to a directory and a link to a
+/// file.
+///
+/// # Errors
+///
+/// The system's own.
+pub(crate) fn link<T>(target: T, path: &Path) -> io::Result<()>
+where
+    T: AsRef<Path>,
+{
+    if path.with_file_name(target.as_ref()).is_dir() {
+        symlink_dir(target, path)
+    } else {
+        symlink_file(target, path)
+    }
+}
+
+/// Start `command`, so that [`stop`] can ask it to stop.
+///
+/// # Errors
+///
+/// The system's own.
+pub(crate) fn start(command: &mut Command) -> io::Result<Child> {
+    command.creation_flags(NEW_GROUP).spawn()
+}
+
+/// The command that asks the program `id` to stop. Windows has no program
+/// that sends the event, 1 for Ctrl-Break, so PowerShell calls the system.
+pub(crate) fn stop(id: u32) -> Command {
+    let mut command = Command::new("powershell");
+    command.args([
+        "-NoProfile",
+        "-Command",
+        &format!(
+            "$ErrorActionPreference = 'Stop'; \
+             $console = Add-Type -PassThru -Namespace Harness -Name Console -MemberDefinition \
+             '[DllImport(\"kernel32.dll\", SetLastError = true)] \
+             public static extern bool GenerateConsoleCtrlEvent(uint e, uint group);'; \
+             if (-not $console::GenerateConsoleCtrlEvent(1, {id})) {{ \
+             throw [ComponentModel.Win32Exception]::new() }}"
+        ),
+    ]);
+    command
+}
