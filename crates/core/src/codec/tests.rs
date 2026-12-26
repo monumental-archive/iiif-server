@@ -1112,6 +1112,42 @@ fn gray_and_rgb() -> Vec<Kind> {
         .collect()
 }
 
+/// Gray and RGB of 16 bits with alpha, of samples that are 1 off, as they are
+/// served, where they are laid over white in 32-bit floats.
+fn lost_in_floats() -> [Kind; 2] {
+    use PhotometricInterpretation::{BlackIsZero, RGB};
+    // The last sample of each pixel is its alpha.
+    let grays: [&[u16]; 4] = [
+        &[720, 37_273],
+        &[816, 2851],
+        &[41_881, 41_136],
+        &[56_913, 36_967],
+    ];
+    let colours: [&[u16]; 4] = [
+        &[22_637, 29_787, 36_937, 16_425],
+        &[44_087, 22_637, 29_787, 16_425],
+        &[36_660, 43_879, 51_098, 32_536],
+        &[51_098, 36_660, 43_879, 32_536],
+    ];
+    [(BlackIsZero, grays), (RGB, colours)].map(|(color, pixels)| {
+        let repeated = || places(SIZE).zip(pixels.iter().cycle()).map(|(_, one)| *one);
+        let strip = Strip {
+            data: repeated()
+                .flatten()
+                .flat_map(|sample| sample.to_le_bytes())
+                .collect(),
+            ..Strip::varied(color, 16, &[ALPHA])
+        };
+        let seen = repeated().flat_map(|one| {
+            let (alpha, shown) = one.split_last().expect("there is an alpha");
+            shown
+                .iter()
+                .map(|sample| high(over_white(*sample, *alpha, u16::MAX)))
+        });
+        (strip, raster(SIZE, seen.collect()))
+    })
+}
+
 /// An image of fewer `bits` or of a palette, its bytes those of [`sample_at`],
 /// and its pixels.
 fn of_few_bits(color: PhotometricInterpretation, bits: u8) -> Kind {
@@ -1342,7 +1378,7 @@ fn assert_copied(kinds: &[Kind]) {
 
 #[test]
 fn a_refusals_commands_make_a_servable_copy() {
-    assert_copied(&[gray_and_rgb(), all_of_few_bits()].concat());
+    assert_copied(&[gray_and_rgb(), lost_in_floats().into(), all_of_few_bits()].concat());
 }
 
 #[test]
@@ -1383,18 +1419,6 @@ fn lossy_or_fax() -> Vec<(String, Vec<u8>, Raster)> {
     let inks = run(("in.tif", &inked), &[decode], "inks.raw").expect("the inks are decoded");
     let pixels = converted("the inks of a JPEG", &inks_at_16_bits(&inks));
     masters.push(("CMYK, jpeg".to_owned(), inked, pixels));
-    // libvips writes JPEG 2000 as luma and chroma, though the file says RGB,
-    // and here as 147, 180 and 30. The image is as large as its tile, for the
-    // encoder blurs an edge inside one.
-    let whole_tile = (64, 64);
-    let blue = Strip {
-        size: whole_tile,
-        data: [10, 200, 240].repeat(64 * 64),
-        ..Strip::of(RGB, 8, &[10, 200, 240], &[])
-    };
-    let seen = raster(whole_tile, rgb_of([147, 180, 30]).repeat(64 * 64));
-    let how = "jp2k --Q 100 --tile --tile-width 64 --tile-height 64";
-    masters.push((how.to_owned(), saved(&blue, how), seen));
     masters
 }
 
@@ -1535,6 +1559,8 @@ fn unproven_compressions() -> Vec<(Vec<u8>, String)> {
         (RGB, 8, &[0, 0, 0], &[], unknown),
         (RGB, 8, &[0, 0, 0], &[], aperio_ycc),
         (RGB, 8, &[0, 0, 0], &[], aperio_rgb),
+        // libvips converts the luma and chroma of this one by other weights.
+        (RGB, 8, &[0, 0, 0], &[], jpeg_2000),
         (RGB, 16, &[0, 0, 0], &[], jpeg_2000),
         (RGB, 8, &[0, 0, 0, 0], &[ALPHA], jpeg_2000),
         (BlackIsZero, 8, &[0], &[], jpeg_2000),

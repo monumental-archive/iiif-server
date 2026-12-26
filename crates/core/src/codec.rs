@@ -1160,14 +1160,11 @@ impl Stored {
             )
             && self.bits == 8
             && further == 0;
-        // WebP, and JPEG 2000 under libvips's own number.
-        let is_newer = matches!(
-            self.compression,
-            CompressionMethod::WebP | CompressionMethod::Unknown(33_004)
-        ) && matches!(self.color, Colour::RGB)
+        let is_web = matches!(self.compression, CompressionMethod::WebP)
+            && matches!(self.color, Colour::RGB)
             && self.bits == 8
             && further == 0;
-        is_fitting && (is_lossless || is_plain || is_fax || is_jpeg || is_newer)
+        is_fitting && (is_lossless || is_plain || is_fax || is_jpeg || is_web)
     }
 
     /// What `vips` does to such an image before it is made a pyramid, or
@@ -1305,7 +1302,7 @@ impl Preparation {
 
     /// The picture over white, where it has alpha, in samples of 8 or of 16
     /// `bits`, each rounded to the nearest: `vips flatten` rounds whole numbers
-    /// down.
+    /// down, and a 32-bit float does not hold the product of two of 16 bits.
     fn over_white(self, is_alpha: bool, bits: u16) -> Self {
         if !is_alpha {
             return self;
@@ -1316,7 +1313,7 @@ impl Preparation {
             (255, "uchar")
         };
         let background = format!("--background {white}");
-        self.then("cast", "float.v", &["float"])
+        self.then("cast", "double.v", &["double"])
             .then("flatten", "flatten.v", &[&background])
             .then("round", "round.v", &["rint"])
             .then("cast", "whole.v", &[format])
