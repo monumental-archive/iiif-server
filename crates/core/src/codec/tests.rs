@@ -8,7 +8,7 @@ use core::{
     num::NonZeroUsize,
     sync::atomic::{AtomicUsize, Ordering},
 };
-use std::{fs, io::Cursor, process::Command, thread};
+use std::{fs, io::Cursor, process::Command, sync::mpsc, thread};
 
 use tempfile::TempDir;
 use tiff::{
@@ -1952,4 +1952,70 @@ fn ycbcr_is_converted_with_libjpegs_weights() {
     ] {
         assert_eq!(rgb_from_ycbcr(ycbcr.to_vec()), rgb, "{ycbcr:?}");
     }
+}
+
+/// A master in memory that notes the bytes asked for by each read, and fails
+/// to read past `sound`.
+struct Noted {
+    bytes: Cursor<&'static [u8]>,
+    sound: u64,
+    reads: mpsc::Sender<usize>,
+}
+
+impl Read for Noted {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.reads.send(buf.len()).map_err(io::Error::other)?;
+        let read = self.bytes.read(buf)?;
+        if self.bytes.position() > self.sound {
+            return Err(io::Error::other("the disk is gone"));
+        }
+        Ok(read)
+    }
+}
+
+impl Seek for Noted {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.bytes.seek(pos)
+    }
+}
+
+/// How `file` opens, where reading past `sound` fails, and the bytes asked
+/// for by each read.
+fn opened_noting(file: &'static [u8], sound: u64) -> (Result<(), String>, Vec<usize>) {
+    let (reads, noted) = mpsc::channel();
+    let master = Noted {
+        bytes: Cursor::new(file),
+        sound,
+        reads,
+    };
+    let opened = open_master(master)
+        .map(|_| ())
+        .map_err(|err| err.to_string());
+    (opened, noted.iter().collect())
+}
+
+#[test]
+fn a_master_that_is_not_a_tiff_is_read_in_one_read() {
+    for file in [
+        &include_bytes!("../../../../tests/fixtures/jp2_lossy.jp2")[..],
+        include_bytes!("../../../../tests/fixtures/rgb_plain.png"),
+    ] {
+        assert_eq!(
+            opened_noting(file, u64::MAX),
+            (Ok(()), vec![12, file.len()])
+        );
+        assert_eq!(
+            opened_noting(file, 12).0,
+            Err("corrupt master: cannot read master: the disk is gone".to_owned())
+        );
+    }
+}
+
+#[test]
+fn a_file_of_no_supported_kind_is_read_no_further_than_its_header() {
+    let (opened, reads) = opened_noting(b"a text file, and more of it", 12);
+    assert!(
+        opened.is_err_and(|err| err.starts_with("unsupported master: unrecognized master format"))
+    );
+    assert_eq!(reads, [12]);
 }

@@ -52,7 +52,7 @@ use crate::{REVISION, app::Roots, pool::Pool};
 /// The `--help` text, also printed beside a flag error.
 const USAGE: &str = "usage: iiif-server serve <root> | <name>=<root>... [--bind ADDR] \
 [--max-width N] [--max-height N] [--max-area N] [--workers N] [--queue-depth N] \
-[--public-base URL] [--endpoint URL]
+[--public-base URL] [--endpoint URL] [--source-cache BYTES]
     iiif-server check <file-or-directory>
     iiif-server healthcheck [ADDR]
     iiif-server --version | --help
@@ -64,6 +64,10 @@ the first segment of an identifier: with maps=./maps, maps%2Fsheet1.tif is
 sheet1.tif in ./maps. Where a directory called a=b exists, a=b is refused:
 write ./a=b for the directory.
 
+A master in an object store is read by range, and the parts read last are
+kept in memory for the next request: 268435456 bytes of them, or as many as
+--source-cache gives. 0 keeps none.
+
 `check` inspects masters offline and prints serving advice. `healthcheck`
 probes a running server's /healthz (default 127.0.0.1:6363) and exits 0 when
 it answers 200 \u{2014} it exists so the container image, which holds nothing
@@ -72,12 +76,12 @@ but this binary, can still declare a HEALTHCHECK.
 Each flag of `serve` can be set by an environment variable instead:
 IIIF_SERVER_BIND, IIIF_SERVER_MAX_WIDTH, IIIF_SERVER_MAX_HEIGHT,
 IIIF_SERVER_MAX_AREA, IIIF_SERVER_WORKERS, IIIF_SERVER_QUEUE_DEPTH,
-IIIF_SERVER_PUBLIC_BASE, IIIF_SERVER_ENDPOINT. A flag holds over its
-variable. The container image's command gives --bind, so IIIF_SERVER_BIND
+IIIF_SERVER_PUBLIC_BASE, IIIF_SERVER_ENDPOINT, IIIF_SERVER_SOURCE_CACHE. A
+flag holds over its variable. The container image's command gives --bind, so IIIF_SERVER_BIND
 does nothing there unless that command is replaced.";
 
 /// The flags of `serve`. Each has a variable, which [`variable_of`] names.
-const FLAGS: [&str; 8] = [
+const FLAGS: [&str; 9] = [
     "--bind",
     "--max-width",
     "--max-height",
@@ -86,6 +90,7 @@ const FLAGS: [&str; 8] = [
     "--queue-depth",
     "--public-base",
     "--endpoint",
+    "--source-cache",
 ];
 
 /// Where `serve` listens and `healthcheck` asks, unless told otherwise.
@@ -104,6 +109,10 @@ const DEFAULT_EDGE: NonZero<u32> = NonZero::new(8192).expect("not zero");
     reason = "evaluated at compile time: a zero here does not build."
 )]
 const DEFAULT_AREA: NonZero<u64> = NonZero::new(32 * 1024 * 1024).expect("not zero");
+
+/// The most bytes of masters in object stores held in memory, unless told
+/// otherwise: 256 MiB.
+const DEFAULT_SOURCE_CACHE: u64 = 256 * 1024 * 1024;
 
 /// How long the self-probe waits for the whole exchange. Deliberately short:
 /// the orchestrator's own healthcheck timeout is the real budget, and a probe
@@ -153,6 +162,9 @@ pub struct Config {
     /// S3-compatible endpoint URL, for non-AWS object stores. Only beside an
     /// S3 root, and for every one.
     pub endpoint: Option<String>,
+    /// The most bytes of masters in object stores held in memory, for every
+    /// such root together.
+    pub source_cache: u64,
 }
 
 /// The address clients reach this server at: `http://` or `https://`, a
@@ -417,6 +429,7 @@ fn parse_serve<'args>(
     let mut queue_depth = (64, "--queue-depth".to_owned());
     let mut public_base = None;
     let mut endpoint = None;
+    let mut source_cache = None;
     let settings = FLAGS
         .into_iter()
         .filter_map(|flag| from_variable(flag, &variable))
@@ -432,20 +445,32 @@ fn parse_serve<'args>(
             "--queue-depth" => queue_depth = (parse_value(&name, &value)?, name),
             "--public-base" => public_base = Some(PublicBase::new(&name, &value)?),
             "--endpoint" => endpoint = Some((value, name)),
+            "--source-cache" => source_cache = Some((parse_value(&name, &value)?, name)),
             other => return Err(format!("unknown flag {other}\n{USAGE}")),
         }
     }
-    if let Some((_, endpoint_name)) = &endpoint {
-        let kinds = match &roots {
-            Roots::One(location) => vec![store_kind(location)?],
-            Roots::Named(locations) => locations
-                .values()
-                .map(|location| store_kind(location))
-                .collect::<Result<_, _>>()?,
+    let some_root_is = |wanted: fn(StoreKind) -> bool| {
+        let locations = match &roots {
+            Roots::One(location) => vec![location],
+            Roots::Named(locations) => locations.values().collect(),
         };
-        if !kinds.contains(&Some(StoreKind::S3)) {
-            return Err(format!("{endpoint_name} is for an S3 root, not {roots}"));
-        }
+        let kinds = locations
+            .into_iter()
+            .map(|location| store_kind(location))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok::<_, String>(kinds.into_iter().flatten().any(wanted))
+    };
+    if let Some((_, endpoint_name)) = &endpoint
+        && !some_root_is(|kind| kind == StoreKind::S3)?
+    {
+        return Err(format!("{endpoint_name} is for an S3 root, not {roots}"));
+    }
+    if let Some((_, cache_name)) = &source_cache
+        && !some_root_is(|_| true)?
+    {
+        return Err(format!(
+            "{cache_name} is for an object-store root, not {roots}"
+        ));
     }
     // The last of a repeated setting holds, so the pool waits for them all.
     let (count, workers_name) = workers;
@@ -461,6 +486,7 @@ fn parse_serve<'args>(
         pool: Pool::new((some_workers, &workers_name), (waiting, &queue_depth_name))?,
         public_base,
         endpoint: endpoint.map(|(url, _)| url),
+        source_cache: source_cache.map_or(DEFAULT_SOURCE_CACHE, |(bytes, _)| bytes),
     })
 }
 
@@ -610,7 +636,7 @@ impl Display for Tally {
 ///
 /// `path` cannot be opened as a regular file, or is not a servable master.
 fn open(path: &Path) -> Result<Box<dyn Master>, Box<dyn Error>> {
-    let file = LocalFile::open(path)?.into_std_file()?;
+    let file = LocalFile::open(path)?.into_std_file();
     Ok(open_master(file)?)
 }
 
@@ -839,6 +865,7 @@ mod tests {
             pool: pool(default_workers(), 64),
             public_base: None,
             endpoint: None,
+            source_cache: 0x1000_0000,
         }
     }
 
@@ -1147,6 +1174,42 @@ mod tests {
     }
 
     #[test]
+    fn an_object_root_takes_a_source_cache() {
+        for root in [
+            "s3://bucket/prefix",
+            "gs://bucket/prefix",
+            "az://container/prefix",
+        ] {
+            assert_eq!(
+                parse(&["serve", root, "--source-cache", "0"]),
+                Ok(Command::Serve(Config {
+                    source_cache: 0,
+                    ..defaults(root)
+                })),
+                "{root}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_source_cache_is_refused_beside_no_object_store() {
+        assert_eq!(
+            parse(&["serve", "images", "--source-cache", "0"]),
+            Err("--source-cache is for an object-store root, not images".to_owned())
+        );
+        assert_eq!(
+            parse_with(
+                &["serve", "a=images", "b=masters"],
+                &[("IIIF_SERVER_SOURCE_CACHE", "0")]
+            ),
+            Err(
+                "IIIF_SERVER_SOURCE_CACHE is for an object-store root, not a=images b=masters"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
     fn flags_combine_and_the_last_of_a_repeated_one_holds() {
         assert_eq!(
             parse(&[
@@ -1186,6 +1249,7 @@ mod tests {
                 "--endpoint",
                 "http://127.0.0.1:9000",
             ),
+            ("IIIF_SERVER_SOURCE_CACHE", "--source-cache", "65536"),
         ] {
             let root = ["serve", "s3://bucket/prefix"];
             let set = parse_with(&root, &[(variable, value)]);

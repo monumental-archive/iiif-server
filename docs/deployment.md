@@ -110,6 +110,7 @@ stores](#object-stores). The only other knobs:
 | `--workers` | `IIIF_SERVER_WORKERS` | CPU count | concurrent decode bound, at least 1; each has a thread |
 | `--queue-depth` | `IIIF_SERVER_QUEUE_DEPTH` | 64 | admitted waiters beyond the workers; overflow → 503 + Retry-After |
 | `--endpoint` | `IIIF_SERVER_ENDPOINT` | — | S3-compatible endpoint URL, for every S3 root; needs one |
+| `--source-cache` | `IIIF_SERVER_SOURCE_CACHE` | 268435456 (256 MiB) | bytes of masters in object stores kept in memory, for all such roots together; 0 keeps none; needs an object-store root |
 
 Each flag can be set by its environment variable instead, and a flag given on
 the command line holds over its variable. The image's own command gives
@@ -209,6 +210,23 @@ different keys are not one server's: they are two servers.
 every `s3://` root, and is refused where none of the roots is one. The other
 two take a custom endpoint from their own variables: `GOOGLE_BASE_URL`, and
 `AZURE_STORAGE_ENDPOINT`, which needs `AZURE_ALLOW_HTTP=true` for plain HTTP.
+
+### What is fetched, and what is held in memory
+
+A master is read by range, in blocks of 65,536 bytes, and only where a request
+needs it. A pyramidal TIFF is read at its directories and at the tiles a request
+covers. A JP2, a JPEG or a PNG is read whole. A master is not downloaded ahead
+of its turn: only a request that has a worker reads one.
+
+The blocks read last are kept for the next request, up to `--source-cache`
+bytes. Each request still asks the store once whether the master changed; one
+that did is read anew. A master that is replaced while a request reads it is a
+500 for that request, and the next is answered from the new one.
+
+Memory for masters in object stores is bounded by the source cache, and for each
+worker one master of a kind that is read whole, held once, with one block and
+one chunk of an answer as it arrives. A budget smaller than such a
+master never holds it, and every request for it downloads it again.
 
 ## HTJ2K copies of JPEG 2000 masters
 

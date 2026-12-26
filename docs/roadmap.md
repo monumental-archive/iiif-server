@@ -31,7 +31,6 @@ says where it stands. None has a date.
 
 ### Reading from object stores
 
-- Read a master by range, through a bounded cache ([#3])
 - Let `check` inspect a bucket ([#473])
 - Test every week against hosted object stores ([#424])
 
@@ -140,7 +139,6 @@ changing the design spec, which is a deliberate act with its reasoning
 written down. The "will do" list tracks the issue tracker and is expected
 to move. If the two ever disagree, the design spec wins.
 
-[#3]: https://github.com/monumental-archive/iiif-server/issues/3
 [#44]: https://github.com/monumental-archive/iiif-server/issues/44
 [#45]: https://github.com/monumental-archive/iiif-server/issues/45
 [#46]: https://github.com/monumental-archive/iiif-server/issues/46

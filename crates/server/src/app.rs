@@ -14,7 +14,7 @@ use core::{
     fmt::{self, Display},
     hash::{Hash as _, Hasher as _},
 };
-use std::{collections::hash_map::DefaultHasher, io::Cursor, time::Instant};
+use std::{collections::hash_map::DefaultHasher, time::Instant};
 
 use bytes::Bytes;
 use http_body_util::Full;
@@ -38,7 +38,7 @@ use iiif_core::{
     source::SourceError,
     v2,
 };
-use iiif_sources::{LocalFile, LocalRoot, ObjectRoot};
+use iiif_sources::{LocalFile, LocalRoot, ObjectMaster, ObjectRoot};
 use tokio::{sync::Semaphore, task};
 
 use crate::{
@@ -445,12 +445,12 @@ pub enum SourceRoot {
     Object(ObjectRoot),
 }
 
-/// One resolved master, ready for the sync decoder bridge.
+/// One resolved master, of which nothing is read yet.
 enum Resolved {
-    /// A file on disk, read by range on the blocking pool.
+    /// A file on disk.
     Local(LocalFile),
-    /// An object fetched whole, with its (mtime, length) version pair.
-    Object(Bytes, (u64, u64)),
+    /// An object, fetched by range as it is read.
+    Object(ObjectMaster),
 }
 
 impl SourceRoot {
@@ -463,36 +463,30 @@ impl SourceRoot {
     async fn resolve(&self, id: &Identifier) -> Result<Resolved, SourceError> {
         match self {
             Self::Local(root) => root.resolve(id).map(Resolved::Local),
-            Self::Object(root) => root
-                .resolve(id)
-                .await
-                .map(|(bytes, version)| Resolved::Object(bytes, version)),
+            Self::Object(root) => root.resolve(id).await.map(Resolved::Object),
         }
     }
 }
 
 impl Resolved {
-    /// The (mtime seconds, byte length) pair the `ETag` hashes.
-    const fn source_version(&self) -> (u64, u64) {
+    /// The source-version pair the `ETag` hashes.
+    fn source_version(&self) -> (u64, u64) {
         match self {
             Self::Local(file) => file.source_version(),
-            Self::Object(_, version) => *version,
+            Self::Object(master) => master.source_version(),
         }
     }
 
-    /// Open the master with the decoder its content asks for.
+    /// Open the master with the decoder its content asks for. It reads the
+    /// master, so it runs [on a worker](App::on_a_worker).
     ///
     /// # Errors
     ///
-    /// [`CodecError::Corrupt`] when the file handle cannot be handed
-    /// over, and whatever [`open_master`] refuses.
+    /// Whatever [`open_master`] refuses.
     fn open(self) -> Result<Box<dyn Master>, CodecError> {
         match self {
-            Self::Local(file) => open_master(
-                file.into_std_file()
-                    .map_err(|err| CodecError::corrupt(format!("source handle: {err}")))?,
-            ),
-            Self::Object(bytes, _) => open_master(Cursor::new(bytes)),
+            Self::Local(file) => open_master(file.into_std_file()),
+            Self::Object(master) => open_master(master),
         }
     }
 }
@@ -524,8 +518,9 @@ pub struct App {
     /// As many permits as the pool admits requests: a failed try-acquire
     /// means the queue is full → 503 with Retry-After.
     pub admission: Arc<Semaphore>,
-    /// Execution permits = workers: bounds concurrent pixel work; waiting
-    /// here is bounded because admission already capped the waiters.
+    /// Execution permits = workers: bounds the masters being read and
+    /// decoded at once; waiting here is bounded because admission already
+    /// capped the waiters.
     pub decode_permits: Arc<Semaphore>,
     /// The size of the decode pool, kept for the gauges.
     pub pool: Pool,
@@ -657,23 +652,48 @@ impl App {
         if validators.named_by(&list_of(req, &IF_NONE_MATCH)) {
             return validators.not_modified();
         }
-        let opened =
-            task::spawn_blocking(move || source.open().map(|master| master.describe())).await;
-        let description = match opened {
-            Ok(Ok(description)) => description,
-            Ok(Err(err)) => return codec_error(&err),
-            Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "decode task failed"),
+        let limits = self.limits;
+        self.on_a_worker(move |_| {
+            let description = match source.open() {
+                Ok(master) => master.describe(),
+                Err(err) => return codec_error(&err),
+            };
+            let document_id = format!("{base}/{}/{}", version.prefix(), id.encoded());
+            let body = match version {
+                Version::V3 => Info::new(document_id, &description, limits).to_json(),
+                Version::V2 => v2::info_json(&document_id, &description, limits),
+            };
+            validators.ok(
+                version.content_type(media_type),
+                version.profile_link(),
+                Bytes::from(body),
+            )
+        })
+        .await
+    }
+
+    /// Answer with `work`, which reads a master, on the blocking pool.
+    ///
+    /// Backpressure: admission bounds the queue (full → 503), and a decode
+    /// permit the masters read at once. `work` holds both to its end, and
+    /// is told whether a worker is free beside it.
+    async fn on_a_worker<F>(&self, work: F) -> Response<Full<Bytes>>
+    where
+        F: FnOnce(bool) -> Response<Full<Bytes>> + Send + 'static,
+    {
+        let Ok(admission) = Arc::clone(&self.admission).try_acquire_owned() else {
+            return overloaded();
         };
-        let document_id = format!("{base}/{}/{}", version.prefix(), id.encoded());
-        let body = match version {
-            Version::V3 => Info::new(document_id, &description, self.limits).to_json(),
-            Version::V2 => v2::info_json(&document_id, &description, self.limits),
+        let Ok(permit) = Arc::clone(&self.decode_permits).acquire_owned().await else {
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "pool closed");
         };
-        validators.ok(
-            version.content_type(media_type),
-            version.profile_link(),
-            Bytes::from(body),
-        )
+        let spare_worker = worker_is_free(&self.decode_permits);
+        task::spawn_blocking(move || {
+            let _held = (admission, permit);
+            work(spare_worker)
+        })
+        .await
+        .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "decode task failed"))
     }
 
     /// Serve one image request: resolve, decode, transform, encode.
@@ -704,22 +724,11 @@ impl App {
             Ok(source) => source,
             Err(err) => return source_error(&err),
         };
-        // Backpressure: admission bounds the queue (full → 503),
-        // execution bounds concurrent decode work.
-        let Ok(admission) = Arc::clone(&self.admission).try_acquire_owned() else {
-            return overloaded();
-        };
-        let Ok(permit) = Arc::clone(&self.decode_permits).acquire_owned().await else {
-            return error(StatusCode::INTERNAL_SERVER_ERROR, "pool closed");
-        };
         let limits = self.limits;
-        let spare_worker = worker_is_free(&self.decode_permits);
         let source_version = source.source_version();
         let base = self.base_uri(req);
         let candidates = list_of(req, &IF_NONE_MATCH);
-        task::spawn_blocking(move || {
-            let _permit = permit; // held for the duration of the decode
-            let _admission = admission;
+        let answer = move |spare_worker| {
             let mut master = source.open()?;
             master.set_internal_parallelism(spare_worker);
             let (full_w, full_h) = master.dimensions();
@@ -755,12 +764,11 @@ impl App {
                 &link,
                 Bytes::from(bytes),
             ))
+        };
+        self.on_a_worker(|spare_worker| {
+            answer(spare_worker).unwrap_or_else(ImageFailure::into_response)
         })
         .await
-        .map_or_else(
-            |_| error(StatusCode::INTERNAL_SERVER_ERROR, "decode task failed"),
-            |answer| answer.unwrap_or_else(ImageFailure::into_response),
-        )
     }
 
     /// What the response's `id`/`@id` are built from —
