@@ -7,6 +7,10 @@
 //! The cases are those of `speed.toml`, which the scheduled speed check times
 //! over HTTP. The masters are files of `tests/fixtures`, whose
 //! `PROVENANCE.md` records how each was made.
+//!
+//! The limits are those of this crate's tests, whose area is twice the
+//! server's default: a request for the largest output makes a larger one
+//! here than it does there.
 
 #[path = "../tests/support/serving.rs"]
 pub mod serving;
