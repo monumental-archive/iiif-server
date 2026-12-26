@@ -61,7 +61,6 @@ says where it stands. None has a date.
 
 ### Outputs and speed
 
-- Make every output within the published limits succeed, and sooner ([#471])
 - Check the speed of every kind of master and output ([#474])
 - Publish a weekly comparison with other image servers ([#475])
 
@@ -158,7 +157,6 @@ to move. If the two ever disagree, the design spec wins.
 [#467]: https://github.com/monumental-archive/iiif-server/issues/467
 [#468]: https://github.com/monumental-archive/iiif-server/issues/468
 [#470]: https://github.com/monumental-archive/iiif-server/issues/470
-[#471]: https://github.com/monumental-archive/iiif-server/issues/471
 [#472]: https://github.com/monumental-archive/iiif-server/issues/472
 [#473]: https://github.com/monumental-archive/iiif-server/issues/473
 [#474]: https://github.com/monumental-archive/iiif-server/issues/474
