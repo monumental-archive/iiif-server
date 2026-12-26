@@ -162,19 +162,19 @@ impl Jp2Master {
     #[inline]
     pub fn new(bytes: Vec<u8>) -> Result<Self, CodecError> {
         let view = J2kView::parse(&bytes).map_err(|err| refusal(&err, "parse"))?;
-        let file = view
+        let metadata = view
             .support_info()
             .and_then(|support| support.file_metadata.as_ref());
         // The standard has a mapping only beside a palette (ISO/IEC 15444-1,
         // I.5.3.5). `j2k` 0.15.0 reads one alone, and ignores it.
-        if file.is_some_and(|file| file.has_component_mapping && !file.has_palette) {
+        if metadata.is_some_and(|file| file.has_component_mapping && !file.has_palette) {
             return Err(CodecError::corrupt(
                 "JP2 parse: a component mapping box (cmap) with no palette box (pclr) to map",
             ));
         }
         // A palette's channels are what the mapping makes of the codestream's
         // components.
-        let mapped = file
+        let mapped = metadata
             .filter(|file| file.has_palette)
             .map(|file| file.component_mappings.len());
         let samplings: Option<Vec<(u8, u8)>> = view.support_info().map(|support| {
