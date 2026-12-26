@@ -15,11 +15,11 @@ tokio = { workspace = true, features = ["fs", "io-util", "rt"] }
 libc = "0.2"
 # Tracked class: owns the credential swamp (design spec, Sources decision).
 # The three -base features + ring: requests signed via ring, the crate that
-# is also the TLS crypto provider below. Its C is trusted compute (design spec, TLS crypto
-# provider): it parses nothing, but it does run over untrusted bytes, the
-# client's identifier in a signed path and the store's TLS traffic.
-# Deliberately NOT the full "aws", "azure" and "gcp" features: each pulls
-# aws-lc, a second crypto provider.
+# is also the TLS crypto provider below. Its C is trusted compute (design
+# spec, TLS crypto provider): it parses nothing, but it does run over
+# untrusted bytes, the client's identifier in a signed path and the store's
+# TLS traffic. Deliberately NOT the full "aws", "azure" and "gcp" features:
+# each pulls aws-lc, a second crypto provider.
 object_store = { workspace = true, features = [
   "aws-base",
   "azure-base",
