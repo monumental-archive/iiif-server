@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Each program refuses a command line it does not take: one image, or
-//! nothing for `compare-speed`.
+//! Each program refuses a command line it does not take: one image, a
+//! directory and a target for `check-binary`, or nothing for
+//! `compare-formats` and `load-server`.
 
 use std::process::Command;
 
@@ -20,6 +21,19 @@ fn started(program: &str, arguments: &[&str]) -> Result<(Option<i32>, String), S
 }
 
 #[test]
+fn check_binary_takes_a_directory_and_a_target() {
+    for arguments in [&[][..], &["one"], &["one", "two", "three"]] {
+        assert_eq!(
+            started(env!("CARGO_BIN_EXE_check-binary"), arguments),
+            Ok((
+                Some(1_i32),
+                "usage: check-binary <directory> <target>\n".to_owned()
+            ))
+        );
+    }
+}
+
+#[test]
 fn check_image_takes_one_image() {
     for images in [&[][..], &["one", "two"]] {
         assert_eq!(
@@ -30,11 +44,19 @@ fn check_image_takes_one_image() {
 }
 
 #[test]
-fn compare_speed_takes_no_argument() {
-    assert_eq!(
-        started(env!("CARGO_BIN_EXE_compare-speed"), &["one"]),
-        Ok((Some(1_i32), "usage: compare-speed\n".to_owned()))
-    );
+fn an_audit_takes_no_argument() {
+    for (program, said) in [
+        (
+            env!("CARGO_BIN_EXE_compare-formats"),
+            "usage: compare-formats\n",
+        ),
+        (env!("CARGO_BIN_EXE_load-server"), "usage: load-server\n"),
+    ] {
+        assert_eq!(
+            started(program, &["one"]),
+            Ok((Some(1_i32), said.to_owned()))
+        );
+    }
 }
 
 #[test]

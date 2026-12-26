@@ -20,15 +20,38 @@ delivered by a shared file.
 
 | Artifact | Where | Who it is for |
 | --- | --- | --- |
-| Container image, multi-architecture | `ghcr.io/monumental-archive/iiif-server` | deployment — and it is the whole distribution |
+| Container image, multi-architecture | `ghcr.io/monumental-archive/iiif-server` | deployment in containers |
+| Binary, one archive a platform | the release's assets, `iiif-server-<version>-<target>.tar.gz` | a host without containers, or trying the server |
 
-**One artifact class, `oci-image`.** Standalone binaries, their
-checksums, `install.sh` and the attached validator report were published
-by the pre-import pipeline and are not published now. An artifact class
-is a standing promise of evidence — provenance, an SBOM, a signature,
-a reproducibility check, per release, forever — and a class whose
-artifacts nobody pulls is evidence owed for nothing. Declaring a second
-class later is additive and costs no history.
+**Two artifact classes, `oci-image` and `rust-binary`, by one rule:** a
+release is the container image, and a signed binary for every platform the
+gate tests. An artifact class is a standing promise of evidence —
+provenance, an SBOM, a signature, a reproducibility check, per release,
+forever — and a platform the suite runs on is one that promise can be made
+for. A platform that joins [`shards.toml`](../shards.toml) joins the release
+in the same change, or the change says which issue adds it. Windows is the one
+that waits: [#468](https://github.com/monumental-archive/iiif-server/issues/468)
+adds its binary.
+
+The binaries are the organisation's four targets: Linux on x64 and arm64,
+statically linked with musl, and macOS on arm64 and x64. The gate does not
+run on macOS on x64. The release does: it builds and checks every target on
+that target's own hardware.
+
+The class builds cargo's default members, which `default-members` in the root
+`Cargo.toml` names: the three crates of the product. The test tooling in
+`crates/harness` and the fuzz harness are not among them, so an archive holds
+`iiif-server` alone.
+
+`binary:check` is that class's smoke test, as `image:check` is the image's.
+It asserts that `--version` prints the version this tree releases, that
+`/healthz` answers, that `info.json` is a level 2 document, that a derivative
+is a JPEG, and that the server ends with status 0 on SIGTERM. What it shares
+with `image:check` is written once, in `crates/harness/src/released.rs`.
+
+There is no installer script: it would be a second thing to sign, and a
+download is verified with the release's own evidence
+([deployment.md](deployment.md#a-binary)).
 
 Nothing is published to crates.io. See below — a standing decision, not
 a naming delay.
@@ -77,14 +100,16 @@ MB on amd64, against the incumbent's 769 MB — is asserted rather than
 remembered. The `image:check` task is the class's smoke test, which the
 release runs twice: on the locally built image before anything is
 published, and again on the bytes pulled back from the registry by
-digest. It fails above 25 MB unpacked, about 40% above the amd64 build
-(`CEILING` in `crates/harness/src/image.rs`). It measures with
-`docker export`, because `docker image inspect .Size` means the unpacked
-total under one image store and the compressed total under the other.
-The ceiling is meant to be raised when growth is real; the gate exists
-so raising it is a decision recorded in a diff, alongside the figures in
-README.md and docs/deployment.md, rather than a claim that quietly
-stopped being true.
+digest. It compares the version the image reports with the tree it runs
+from, which at a release are the same, so `mise run image:check <ref>`
+refuses an image of another release. It fails above 25 MB unpacked,
+about 40% above the amd64 build (`CEILING` in
+`crates/harness/src/image.rs`). It measures with `docker export`,
+because `docker image inspect .Size` means the unpacked total under one
+image store and the compressed total under the other. The ceiling is
+meant to be raised when growth is real; the gate exists so raising it is
+a decision recorded in a diff, alongside the figures in README.md and
+docs/deployment.md, rather than a claim that quietly stopped being true.
 
 ## Why nothing is compiled inside the Dockerfile
 

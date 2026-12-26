@@ -53,7 +53,7 @@ iiif-harness.workspace = true
 async-trait.workspace = true
 # Builds the body of an answer made by hand: one that fails part-way, and
 # one that is not as long as its range.
-futures-util = { version = "0.3", default-features = false }
+futures-util = { version = "=0.3.34", default-features = false }
 hyper-util = { workspace = true, features = ["http1", "server-auto", "tokio"] }
 proptest.workspace = true
 # The S3 protocol, served inside the test process: what the client signs,

@@ -2,4 +2,4 @@
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
 set -euo pipefail
-cargo run --locked -p iiif-harness --bin compare-speed
+cargo run --locked -p iiif-harness --bin check-binary -- "$1" "$2"

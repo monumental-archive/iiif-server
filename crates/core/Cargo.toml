@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
+serde.workspace = true
 serde_json = { workspace = true }
 # Tracked class (parses semi-trusted master bytes; security watch forever)
 tiff = "0.11"

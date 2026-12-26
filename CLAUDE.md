@@ -75,12 +75,19 @@ Set up a clone with the once-per-clone lines in the
 - `mise run audit:iiif-validate` — the same validators against the
   published image of the current release (cron), or against
   `IMAGE=<ref>`
-- `mise run audit:speed` — the benchmark's eight requests against the
-  last release's server, both built and timed here (cron); a case more
-  than twice as slow is red
+- `mise run audit:speed` — the cases of `speed.toml` against the last
+  release's server, both built and timed here (cron); a case more than
+  1.25 times as slow is red
+- `mise run audit:formats` — one picture in every output format (cron);
+  one more than 4 times as slow as JPEG is red
+- `mise run audit:load` — more clients than the server admits (cron);
+  any answer but a 200, or a 503 with `Retry-After`, is red
 - `mise run image:check <ref>` — what the release asserts about a built
-  image: it serves, stops cleanly and is under its size ceiling (needs
-  Docker)
+  image: it is of this tree's version, serves, stops cleanly and is under
+  its size ceiling (needs Docker)
+- `mise run binary:check <directory> <target>` — what the release
+  asserts about a built binary: it is of this tree's version, serves and
+  stops cleanly
 - `mise run audit:deny` / `audit:links` — advisory feed, link liveness
 
 Nothing is fingerprinted any more: the gate is cheap enough to run whole,
@@ -179,8 +186,9 @@ Three product crates:
 A fourth, `crates/harness` (iiif-harness), is test tooling and never
 shipped: it runs the official IIIF validators, from the locked project in
 `tools/iiif-validator/`, against a running server or a container image,
-the release's own checks of a built image (`image:check`), and the
-comparison of speed with the last release (`audit:speed`).
+the release's own checks of a built image (`image:check`) and of a built
+binary (`binary:check`), and the audits of the output formats and of the
+server under load (`audit:formats`, `audit:load`).
 Validator tests that are broken in the validator itself are expected to
 fail, by name, and the match is exact: one that starts to pass is red
 until its entry is deleted.
@@ -194,18 +202,28 @@ and goldens are committed under `tests/fixtures/`, and
 made), and property tests over the grammar and over random requests
 served to pixels. Correctness fixes want a failing test first.
 
-`mise run bench` times eight image requests on committed masters
-([serve.rs](crates/core/benches/serve.rs)); no gate or cron runs it. The
-cron runs the same eight over HTTP against the last release
-(`audit:speed`, [speed.rs](crates/harness/src/speed.rs)). The
+`mise run bench` times the requests of [speed.toml](speed.toml) on
+committed masters ([serve.rs](crates/core/benches/serve.rs)); no gate or
+cron runs it. The cron runs the same requests over HTTP against the last
+release (`audit:speed`, the org belt's). A kind of master or an output
+format with no case there is a red test
+([cases.rs](crates/harness/tests/cases.rs)). The
 comparisons with libvips and Cantaloupe under `docs/bench/` are dated
 records. Raw spike output is gitignored.
 
 ## What is published
 
-One artifact class: the container image, `ghcr.io/monumental-archive/
-iiif-server`, built per architecture on native hardware, smoke-tested
-before and after publication, signed and attested through the org signer.
-The workspace crates are `publish = false` and no standalone binary is
-distributed — declaring a second class would mean owing evidence for an
-artifact nobody pulls.
+Two artifact classes, by one rule: the container image, and a signed
+binary for every platform the gate tests.
+
+- `oci-image`: `ghcr.io/monumental-archive/iiif-server`, built per
+  architecture on native hardware and smoke-tested before and after
+  publication (`image:check`).
+- `rust-binary`: an archive for each of the canon's four targets on the
+  release, each built and smoke-tested on its own hardware
+  (`binary:check`).
+
+Both are signed and attested through the org signer. A platform that
+joins `shards.toml` joins the release in the same change, or the change
+says which issue adds it.
+The workspace crates are `publish = false`.

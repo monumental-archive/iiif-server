@@ -20,8 +20,8 @@ official validators gate every pull request and run again every week
 against the published container image.
 
 M8 — packaging and launch — is partly done. A signed, attested container
-image publishes from a tagged release, and it is the only artifact today.
-What remains of M8 is naming, and the binaries and launch work below.
+image and a signed binary for each platform publish from a tagged release. What
+remains of M8 is naming and the launch work below.
 
 ## Will do
 
@@ -46,10 +46,9 @@ says where it stands. None has a date.
 - GIF, WebP, BMP and PNM ([#463])
 - JPEG XL ([#464])
 
-### Windows and binaries
+### Windows
 
-- Publish a signed binary for every platform the gate tests ([#467])
-- Publish one for Windows ([#468])
+- Publish a signed binary for Windows ([#468])
 
 ### Outputs and speed
 
@@ -59,7 +58,6 @@ says where it stands. None has a date.
 ### Testing
 
 - Compare every decoder with references, on the fuzz corpus too ([#46])
-- Hold the answers for masters of awkward shapes ([#73])
 - Clear the mutants that survive the weekly run ([#220])
 - Drop each expected validator failure once its test is fixed ([#351])
 
@@ -130,7 +128,6 @@ to move. If the two ever disagree, the design spec wins.
 [#46]: https://github.com/monumental-archive/iiif-server/issues/46
 [#48]: https://github.com/monumental-archive/iiif-server/issues/48
 [#70]: https://github.com/monumental-archive/iiif-server/issues/70
-[#73]: https://github.com/monumental-archive/iiif-server/issues/73
 [#220]: https://github.com/monumental-archive/iiif-server/issues/220
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
 [#381]: https://github.com/monumental-archive/iiif-server/issues/381
@@ -142,7 +139,6 @@ to move. If the two ever disagree, the design spec wins.
 [#462]: https://github.com/monumental-archive/iiif-server/issues/462
 [#463]: https://github.com/monumental-archive/iiif-server/issues/463
 [#464]: https://github.com/monumental-archive/iiif-server/issues/464
-[#467]: https://github.com/monumental-archive/iiif-server/issues/467
 [#468]: https://github.com/monumental-archive/iiif-server/issues/468
 [#473]: https://github.com/monumental-archive/iiif-server/issues/473
 [#474]: https://github.com/monumental-archive/iiif-server/issues/474
