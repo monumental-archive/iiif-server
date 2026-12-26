@@ -723,7 +723,8 @@ impl App {
             let mut master = source.open()?;
             master.set_internal_parallelism(spare_worker);
             let (full_w, full_h) = master.dimensions();
-            let plan = evaluate(&request, full_w, full_h, limits).map_err(ImageFailure::Eval)?;
+            let plan = evaluate(&request, full_w, full_h, master.layout(), limits)
+                .map_err(ImageFailure::Eval)?;
             let canonical_path = match version {
                 Version::V3 => plan.canonical_path(),
                 Version::V2 => v2::canonical_path(&plan),

@@ -4,7 +4,14 @@
 //! Property tests: parse ↔ print round-trips for the whole grammar, plus
 //! parser total-safety (never panics on arbitrary input).
 
-use iiif_core::grammar::{Format, ImageRequest, Quality, Region, Rotation, Size, SizeKind};
+use core::num::NonZero;
+
+use iiif_core::{
+    eval::evaluate,
+    grammar::{Format, ImageRequest, Quality, Region, Rotation, Size, SizeKind},
+    image::Layout,
+    info::Limits,
+};
 use proptest::{option, prelude::*};
 
 /// Grammar-representable floats: built from decimal strings so every
@@ -114,6 +121,10 @@ fn request_strategy() -> impl Strategy<Value = ImageRequest> {
         })
 }
 
+fn layout_strategy() -> impl Strategy<Value = Layout> {
+    prop_oneof![Just(Layout::Gray8), Just(Layout::Rgb8)]
+}
+
 proptest! {
     /// Print then parse is the identity on every valid typed value.
     #[test]
@@ -137,12 +148,23 @@ proptest! {
     }
 
     /// Printing is idempotent: parse(print(v)) prints identically \u{2014}
-    /// i.e. printed forms are already canonical spellings.
+    /// i.e. printed forms are already canonical spellings. So is the canonical
+    /// path of a request: it is its own, on a master of either layout.
     #[test]
-    fn print_is_canonical(request in request_strategy()) {
+    fn print_is_canonical(request in request_strategy(), layout in layout_strategy()) {
         let printed = request.to_string();
         let reparsed = ImageRequest::parse(&printed).expect("a printed request parses");
         prop_assert_eq!(reparsed.to_string(), printed);
+
+        let side = NonZero::<u32>::MAX;
+        let limits = Limits::new(side, side, NonZero::<u64>::MAX);
+        let canonical = |asked: &ImageRequest| {
+            evaluate(asked, side, side, layout, limits).map(|plan| plan.canonical_path())
+        };
+        if let Ok(path) = canonical(&request) {
+            let respelled = ImageRequest::parse(&path).expect("a canonical path parses");
+            prop_assert_eq!(canonical(&respelled), Ok(path));
+        }
     }
 
     /// The parser is total: arbitrary bytes never panic it.
