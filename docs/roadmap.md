@@ -68,11 +68,6 @@ says where it stands. None has a date.
 ### Testing
 
 - Compare every decoder with references, on the fuzz corpus too ([#46])
-<<<<<<< HEAD
-- Refuse a JP2 that the reference decoders refuse ([#469])
-=======
-- Hold the answers for masters of awkward shapes ([#73])
->>>>>>> claude/random-requests-470-880e11
 - Clear the mutants that survive the weekly run ([#220])
 - Drop each expected validator failure once its test is fixed ([#351])
 
