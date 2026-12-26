@@ -418,6 +418,10 @@ mod tests {
                 "ftp://x/y: Unable to recognise URL \"ftp://x/y\"",
             ),
             ("s3://", "s3://: Unable to recognise URL \"s3://\""),
+            (
+                "s3://b/a//",
+                "s3://b/a//: Path \"/a//\" contained empty path segment",
+            ),
             ("://b", "://b: relative URL without a base"),
         ] {
             assert_eq!(store_kind(root), Err(message.to_owned()), "{root}");
