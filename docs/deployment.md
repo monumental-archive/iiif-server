@@ -49,6 +49,9 @@ docker run --rm -p 6363:6363 -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
     serve s3://bucket/prefix --endpoint https://objects.example.com
 ```
 
+[Object stores](#object-stores) has the address and the credentials of each
+kind.
+
 Before deploying, audit a collection with the offline inspector — no server,
 no config:
 
@@ -91,9 +94,8 @@ iiif-server serve ./images
 iiif-server serve s3://bucket/prefix --endpoint https://objects.example.com
 ```
 
-Credentials come from the environment (`AWS_ACCESS_KEY_ID`,
-`AWS_SECRET_ACCESS_KEY`, or the platform's IMDS/IRSA/workload-identity
-machinery — `object_store` owns that swamp). The only other knobs:
+An object store's credentials come from the environment: see [Object
+stores](#object-stores). The only other knobs:
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
@@ -117,6 +119,40 @@ it prints per-master serving advice with copy-paste fixes:
 ```bash
 iiif-server check ./images
 ```
+
+## Object stores
+
+A root that holds `://` is the address of an object store. The masters are
+under its prefix, or in the whole bucket when it has none:
+
+```bash
+iiif-server serve s3://bucket/prefix --endpoint https://objects.example.com
+```
+
+```bash
+iiif-server serve gs://bucket/prefix
+```
+
+```bash
+iiif-server serve az://container/prefix
+```
+
+Azure's own form, `https://<account>.blob.core.windows.net/<container>/prefix`,
+is read too, and names the account.
+
+Credentials come from the environment. `object_store` reads it, each kind of
+store its own way:
+
+| Root | Keys | Without keys |
+| --- | --- | --- |
+| `s3://` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | the platform's: IMDS, IRSA |
+| `gs://` | `GOOGLE_SERVICE_ACCOUNT` (the path of a key file) or `GOOGLE_SERVICE_ACCOUNT_KEY` (the key itself) | `GOOGLE_APPLICATION_CREDENTIALS`, then the platform's metadata server |
+| `az://` | `AZURE_STORAGE_ACCOUNT_NAME` with `AZURE_STORAGE_ACCOUNT_KEY` | the account name with the platform's managed or workload identity |
+
+`--endpoint` is for an S3-compatible service, and is refused beside any other
+root. The other two take a custom endpoint from their own variables:
+`GOOGLE_BASE_URL`, and `AZURE_STORAGE_ENDPOINT`, which needs
+`AZURE_ALLOW_HTTP=true` for plain HTTP.
 
 ## HTJ2K copies of JPEG 2000 masters
 

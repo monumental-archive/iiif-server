@@ -16,9 +16,10 @@
 
 # The TLS trust store, and the only reason any stage exists above
 # `scratch`. rustls reads the bundle through SSL_CERT_FILE, which is what
-# lets a scratch image talk to S3 at all: there is no operating system
-# here to hold a default one, so the bundle is shipped as a file. Serving
-# local files would work without it; every s3:// deployment would not.
+# lets a scratch image talk to an object store at all: there is no
+# operating system here to hold a default one, so the bundle is shipped as
+# a file. Serving local files would work without it; serving a store over
+# HTTPS would not.
 #
 # Taken from a digest-pinned base rather than from the runner's own
 # /etc/ssl, deliberately: the runner image rolls between builds and its

@@ -163,8 +163,10 @@ Three product crates:
   ([v2.rs](crates/core/src/v2.rs)). The `Source` abstraction
   ([source.rs](crates/core/src/source.rs)) is the seam to storage.
 - **`crates/sources` (iiif-sources)** — storage backends: local
-  filesystem and S3-compatible object stores (range reads; GCS/Azure work
-  by S3 compatibility).
+  filesystem, and S3-compatible object stores, Google Cloud Storage and
+  Azure Blob Storage (each master fetched whole). The tests of the last
+  two start their emulators, and need the mise tools
+  (`github:fsouza/fake-gcs-server`, `npm:azurite`).
 - **`crates/server` (iiif-server)** — the HTTP layer on hyper 1.x
   directly: routing/headers/conneg
   ([app.rs](crates/server/src/app.rs)), bounded decode pool with 503 +

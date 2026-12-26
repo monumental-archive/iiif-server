@@ -15,9 +15,9 @@ level-2 compliance tables plus the entire optional feature surface,
 object-store sources, HTTP caching semantics, the completionist output
 sweep, and hardening. Two parts of M2 are not built: ICC colour
 management ([#45]), and the third implementation of the differential JP2
-rig ([#46]). Three parts of
-M4 are not built: the source-metadata cache ([#3]), and GCS and Azure and
-a test against a hosted object store (both [#391]). The official
+rig ([#46]). Two parts of
+M4 are not built: the source-metadata cache ([#3]), and a test against a
+hosted object store ([#424]). The official
 validators gate every pull request and run again every week against the
 published container image.
 
@@ -34,8 +34,8 @@ says where it stands.
 **The rest of the design.** ICC colour management ([#45]), and a third
 decoder in the JP2 comparison ([#46]). Four items are still to be decided:
 what to cache or read by range from an object store ([#3]), settings from
-the environment ([#382]), GCS and Azure ([#391]), and more than one root
-([#392]).
+the environment ([#382]), a run against hosted object stores ([#424]), and
+more than one root ([#392]).
 
 **Correctness of what is served.** The rounding of `w,` and `,h` ([#390]). A
 robustness corpus mined from the incumbent's bug history ([#73]).
@@ -119,5 +119,5 @@ to move. If the two ever disagree, the design spec wins.
 [#381]: https://github.com/monumental-archive/iiif-server/issues/381
 [#382]: https://github.com/monumental-archive/iiif-server/issues/382
 [#390]: https://github.com/monumental-archive/iiif-server/issues/390
-[#391]: https://github.com/monumental-archive/iiif-server/issues/391
 [#392]: https://github.com/monumental-archive/iiif-server/issues/392
+[#424]: https://github.com/monumental-archive/iiif-server/issues/424

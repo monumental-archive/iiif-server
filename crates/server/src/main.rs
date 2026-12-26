@@ -26,7 +26,7 @@ use iiif_server::{
     cli::{self, Config},
     metrics::Metrics,
 };
-use iiif_sources::LocalRoot;
+use iiif_sources::{LocalRoot, ObjectRoot, store_kind};
 use tokio::{
     net::TcpListener,
     signal::{
@@ -133,12 +133,8 @@ fn main() -> ExitCode {
               deliberately keep the name of what they clone."
 )]
 async fn serve(config: Config) -> Result<(), String> {
-    let root = if config.root.starts_with("s3://") {
-        iiif_sources::init_tls();
-        SourceRoot::Object(iiif_sources::ObjectRoot::new(
-            &config.root,
-            config.endpoint.as_deref(),
-        )?)
+    let root = if store_kind(&config.root)?.is_some() {
+        SourceRoot::Object(ObjectRoot::new(&config.root, config.endpoint.as_deref())?)
     } else {
         SourceRoot::Local(
             LocalRoot::new(Path::new(&config.root))

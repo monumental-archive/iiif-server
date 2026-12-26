@@ -33,7 +33,7 @@ use iiif_core::{
     info::Limits,
     pipeline::execute,
 };
-use iiif_sources::LocalFile;
+use iiif_sources::{LocalFile, StoreKind, store_kind};
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     net::TcpStream,
@@ -51,8 +51,9 @@ const USAGE: &str = "usage: iiif-server serve <root> [--bind ADDR] [--max-width 
     iiif-server healthcheck [ADDR]
     iiif-server --version | --help
 
-<root> is a local directory or s3://bucket/prefix (credentials from the
-environment; --endpoint for S3-compatible services). `check` inspects
+<root> is a local directory, s3://bucket/prefix, gs://bucket/prefix or
+az://container/prefix (credentials from the environment; --endpoint for
+S3-compatible services). `check` inspects
 masters offline and prints serving advice. `healthcheck` probes a running
 server's /healthz (default 127.0.0.1:6363) and exits 0 when it answers 200 \u{2014}
 it exists so the container image, which holds nothing but this binary, can
@@ -103,7 +104,8 @@ enum Command {
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Config {
-    /// The image root: a local path, or an `s3://bucket/prefix` URL.
+    /// The image root: a local path, or the address of an object store, as
+    /// `s3://bucket/prefix`, `gs://bucket/prefix` or `az://container/prefix`.
     pub root: String,
     /// Listen address.
     pub bind: SocketAddr,
@@ -118,7 +120,8 @@ pub struct Config {
     /// What `id`/`@id` start with, when the `Host` header is wrong
     /// (behind a proxy that does not preserve it).
     pub public_base: Option<PublicBase>,
-    /// S3-compatible endpoint URL, for non-AWS object stores.
+    /// S3-compatible endpoint URL, for non-AWS object stores. Only beside an
+    /// S3 root.
     pub endpoint: Option<String>,
 }
 
@@ -235,7 +238,13 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             .next()
             .map(|target| Command::Check(PathBuf::from(target)))
             .ok_or_else(|| "usage: iiif-server check <file-or-directory>".to_owned()),
-        Some("serve") => parse_serve(rest).map(Command::Serve),
+        Some("serve") => {
+            let config = parse_serve(rest)?;
+            if config.endpoint.is_some() && store_kind(&config.root)? != Some(StoreKind::S3) {
+                return Err(format!("--endpoint is for an S3 root, not {}", config.root));
+            }
+            Ok(Command::Serve(config))
+        }
         _ => Err(USAGE.to_owned()),
     }
 }
@@ -810,6 +819,31 @@ mod tests {
                 ..defaults("s3://bucket/prefix")
             }))
         );
+    }
+
+    #[test]
+    fn endpoint_is_refused_beside_a_root_that_is_not_s3() {
+        for (root, message) in [
+            ("images", "--endpoint is for an S3 root, not images"),
+            (
+                "gs://bucket/prefix",
+                "--endpoint is for an S3 root, not gs://bucket/prefix",
+            ),
+            (
+                "az://container/prefix",
+                "--endpoint is for an S3 root, not az://container/prefix",
+            ),
+            (
+                "file:///images",
+                "not an object store this server reads: file:///images",
+            ),
+        ] {
+            assert_eq!(
+                parse(&["serve", root, "--endpoint", "http://127.0.0.1:9000"]),
+                Err(message.to_owned()),
+                "{root}"
+            );
+        }
     }
 
     #[test]

@@ -357,14 +357,14 @@ impl Version {
     }
 }
 
-/// Where masters come from: a local directory or an S3-compatible
-/// object store — the prefix→root map whose default size is one.
+/// Where masters come from: a local directory or an object store — the
+/// prefix→root map whose default size is one.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum SourceRoot {
     /// Masters under a local directory.
     Local(LocalRoot),
-    /// Masters in an S3-compatible object store.
+    /// Masters in an object store.
     Object(ObjectRoot),
 }
 

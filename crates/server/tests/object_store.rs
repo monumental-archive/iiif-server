@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The built server serving masters from an S3 endpoint: the endpoint and
+//! The built server serving masters from an object store: the endpoint and
 //! the credentials it is started with, and an object's way to the decoder.
 
+#[path = "../../sources/tests/support/emulators.rs"]
+pub mod emulators;
 #[path = "../../sources/tests/support/s3_endpoint.rs"]
 pub mod s3_endpoint;
 #[path = "support/server.rs"]
@@ -66,6 +68,18 @@ async fn get(address: SocketAddr, path: &str) -> Result<(StatusCode, Bytes), Box
     Ok((status, response.into_body().collect().await?.to_bytes()))
 }
 
+/// The status and the `info.json` that the server at `address` gives for
+/// `master`, less the server's own address.
+///
+/// # Errors
+///
+/// The server does not answer, or not in text.
+async fn info(address: SocketAddr, master: &str) -> Result<(StatusCode, String), Box<dyn Error>> {
+    let (status, body) = get(address, &format!("/iiif/3/{master}/info.json")).await?;
+    let text = str::from_utf8(&body)?;
+    Ok((status, text.replace(&address.to_string(), "")))
+}
+
 #[tokio::test]
 async fn masters_in_a_bucket_are_served_as_local_ones_are() {
     let fixtures = repository("tests/fixtures");
@@ -106,4 +120,43 @@ async fn a_key_the_bucket_does_not_hold_is_a_404() {
         .await
         .expect("an answer");
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn masters_in_another_store_are_served_as_local_ones_are() {
+    const MASTER: &str = "rgb_pyramid.tif";
+    let fixtures = repository("tests/fixtures");
+    let master = fs::read(fixtures.join(MASTER)).expect("the fixture is committed");
+    let objects = [("collection/rgb_pyramid.tif", master.into())];
+    let gcs = emulators::gcs(&objects).expect("fake-gcs-server starts");
+    let azure = emulators::azure(&objects).await.expect("Azurite starts");
+    let local = start(&spawn, &mut serve(&fixtures), health::LIMIT)
+        .expect("the server starts on the fixtures");
+    for (root, emulator) in [
+        ("gs://masters/collection", gcs),
+        ("az://masters/collection", azure),
+    ] {
+        let server = start(
+            &spawn,
+            serve(root).envs(emulator.settings().iter().cloned()),
+            health::LIMIT,
+        )
+        .expect("the server starts on the store");
+        let image = format!("/iiif/3/{MASTER}/300,200,256,256/max/0/default.png");
+        let (status, body) = get(server.address(), &image).await.expect("an answer");
+        assert_eq!(status, StatusCode::OK, "{root}: {body:?}");
+        let expected = get(local.address(), &image).await.expect("an answer");
+        // Not `assert_eq!`: a failure would print two whole images.
+        assert!((status, body) == expected, "{root}: the image differs");
+
+        assert_eq!(
+            info(server.address(), MASTER).await.expect("an answer"),
+            info(local.address(), MASTER).await.expect("an answer"),
+            "{root}"
+        );
+        let (missing, _) = get(server.address(), "/iiif/3/missing.tif/info.json")
+            .await
+            .expect("an answer");
+        assert_eq!(missing, StatusCode::NOT_FOUND, "{root}");
+    }
 }

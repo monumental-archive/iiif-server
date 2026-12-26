@@ -142,13 +142,14 @@ by deployment.
     unsafe-riddled like the C it was translated from, but with CVE fixes lagging
     upstream — the worst of both paths.
 - **Sources: `object_store`** (Apache Arrow project) — DECIDED, coverage over
-  purity. It reads S3-compatible endpoints, custom endpoint URLs included; the
-  tests run it against an S3 server inside the test process. The local
-  filesystem is read with the standard library. GCS and Azure are
-  not built ([#391]). We consume one call, `get`, so its 0.x breaking majors are
-  mechanical renames absorbed at bump time; in exchange it owns the credential
-  swamp (access keys, IMDS, IRSA). A hand-rolled S3 client was evaluated and
-  rejected.
+  purity. It reads the root's address, and opens three kinds of store: S3 and
+  what speaks its protocol, custom endpoint URLs included, Google Cloud Storage
+  and Azure Blob Storage. The tests run it against an S3 server inside the test
+  process and against an emulator of each of the other two. The local
+  filesystem is read with the standard library. We consume a builder for each
+  store and one call, `get`, so its 0.x breaking majors are mechanical renames
+  absorbed at bump time; in exchange it owns the credential swamp (access keys,
+  IMDS, IRSA). A hand-rolled S3 client was evaluated and rejected.
 - **TLS roots:** the image carries the certificate bundle as a file, and
   `SSL_CERT_FILE` points `rustls` at it: a `FROM scratch` image has no system
   root store. Bundle refreshes are routine Renovate items. The plan of
@@ -444,7 +445,7 @@ the stillness is intentional.
   local TIFF. One real tile decoded → resized → encoded. Official validator
   wired from git. Allocator bench (musl vs mimalloc). **Object-store
   mini-spike:** S3 range-read latency profile against Hetzner (not built,
-  [#391]); metadata-cache sizing data. **SPIKE 1 (reduced scope — capability
+  [#424]); metadata-cache sizing data. **SPIKE 1 (reduced scope — capability
   already confirmed from tiff 0.11.3 source):** correctness/perf goldens for
   JPEG-in-TIFF pyramid tiles, esp. subsampled YCbCr. **SPIKE 2 (redefined):**
   `j2k` vs OpenJPEG goldens — byte-level correctness and the region-at-scale
@@ -461,8 +462,8 @@ the stillness is intentional.
 - **M3 — v2.1 endpoint.** Translation layer; all 18 features; v2 validator
   green.
 - **M4 — object_store sources.** S3-compatible custom endpoint (Hetzner) as a
-  first-class test (not built, [#391]); GCS/Azure by construction (not built,
-  [#391]); metadata cache tuned with M0 spike data (not built, [#3]). (The seam
+  first-class test (not built, [#424]); GCS and Azure, each tested against its
+  emulator; metadata cache tuned with M0 spike data (not built, [#3]). (The seam
   already exists — this milestone adds backends, not architecture.)
 - **M5 — HTTP caching correctness.** ETags (definition above), conditionals,
   immutability — headers, not machinery.
@@ -524,5 +525,5 @@ rest on these versions: `j2k`/`j2k-native` 0.7.5 · `hayro-jpeg2000` 0.4.0 ·
 [#342]: https://github.com/monumental-archive/iiif-server/issues/342
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
 [#382]: https://github.com/monumental-archive/iiif-server/issues/382
-[#391]: https://github.com/monumental-archive/iiif-server/issues/391
 [#392]: https://github.com/monumental-archive/iiif-server/issues/392
+[#424]: https://github.com/monumental-archive/iiif-server/issues/424

@@ -4,7 +4,8 @@
 //! Storage backends: where an identifier's master image is read from.
 //!
 //! [`LocalRoot`] serves masters from a directory, and [`ObjectRoot`] from
-//! an S3-compatible object store.
+//! an object store: an S3-compatible one, Google Cloud Storage or Azure
+//! Blob Storage.
 
 #![doc(test(attr(deny(warnings))))]
 
@@ -21,7 +22,10 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-use object_store::{ObjectStore, aws::AmazonS3Builder, path::Path as ObjectPath};
+use object_store::{
+    ObjectStore, ObjectStoreScheme, aws::AmazonS3Builder, azure::MicrosoftAzureBuilder,
+    gcp::GoogleCloudStorageBuilder, path::Path as ObjectPath,
+};
 use rustls::crypto::ring;
 use tokio::task;
 
@@ -215,24 +219,70 @@ pub fn init_tls() {
     // `Err` means a provider is already installed, by an earlier call.
     #[expect(
         deprecated,
-        reason = "ring is the recorded provider choice (docs/spikes/objstore-minio.md); \
-                  rustls 0.23.48 deprecates it for lacking post-quantum key exchange, \
-                  which reopens that decision rather than making it"
+        reason = "ring is the provider installed; what follows its removal from \
+                  rustls 0.24 is #381."
     )]
     drop(ring::default_provider().install_default());
 }
 
-/// An S3-compatible object-store root: `s3://bucket/prefix` plus an optional
-/// custom endpoint (Hetzner, `MinIO`, …).
+/// The kinds of object store a root can be in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StoreKind {
+    /// Amazon S3, or a service that speaks its protocol.
+    S3,
+    /// Google Cloud Storage.
+    Gcs,
+    /// Azure Blob Storage.
+    Azure,
+}
+
+/// The kind of store `root` is in, or `None` for a local directory. A root
+/// that holds `://` is in a store.
+///
+/// # Errors
+///
+/// `root` is the address of no object store this server reads.
+#[inline]
+pub fn store_kind(root: &str) -> Result<Option<StoreKind>, String> {
+    root.contains("://")
+        .then(|| read_address(root).map(|(kind, _)| kind))
+        .transpose()
+}
+
+/// Read the address `root` into the kind of store it names and the path
+/// inside that store.
+///
+/// # Errors
+///
+/// `root` is not an address, or not one of an object store this server
+/// reads.
+fn read_address(root: &str) -> Result<(StoreKind, ObjectPath), String> {
+    let url = root.parse().map_err(|err| format!("{root}: {err}"))?;
+    let (scheme, prefix) =
+        ObjectStoreScheme::parse(&url).map_err(|err| format!("{root}: {err}"))?;
+    let kind = match scheme {
+        ObjectStoreScheme::AmazonS3 => StoreKind::S3,
+        ObjectStoreScheme::GoogleCloudStorage => StoreKind::Gcs,
+        ObjectStoreScheme::MicrosoftAzure => StoreKind::Azure,
+        ObjectStoreScheme::Local | ObjectStoreScheme::Memory | ObjectStoreScheme::Http | _ => {
+            return Err(format!("not an object store this server reads: {root}"));
+        }
+    };
+    Ok((kind, prefix))
+}
+
+/// An object-store root: a bucket or container, and the path in it that the
+/// masters are under.
 ///
 /// Masters are fetched whole — the design spec's acknowledged model for JP2
 /// (`&[u8]` input).
 pub struct ObjectRoot {
-    /// The configured backend; `dyn` because the bucket's provider is a
-    /// runtime choice.
+    /// The configured backend; `dyn` because the kind of store is a runtime
+    /// choice.
     store: Arc<dyn ObjectStore>,
-    /// Key prefix within the bucket, empty when the bucket is the root.
-    prefix: String,
+    /// The path the masters are under, empty when the bucket is the root.
+    prefix: ObjectPath,
 }
 
 impl fmt::Debug for ObjectRoot {
@@ -244,59 +294,53 @@ impl fmt::Debug for ObjectRoot {
     }
 }
 
-/// Split an `s3://bucket[/prefix]` URL into its bucket and its prefix,
-/// which is empty when the URL names the bucket alone.
-///
-/// # Errors
-///
-/// Fails when the URL is not `s3://bucket[/prefix]`.
-#[inline]
-pub fn parse_s3_url(url: &str) -> Result<(&str, &str), String> {
-    let rest = url
-        .strip_prefix("s3://")
-        .ok_or_else(|| format!("not an s3:// URL: {url}"))?;
-    let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
-    if bucket.is_empty() {
-        return Err("s3 URL has no bucket".to_owned());
-    }
-    Ok((bucket, prefix.trim_end_matches('/')))
-}
-
 impl ObjectRoot {
-    /// Build from a client configuration that names its bucket, and the key
-    /// prefix the masters are under. Plain HTTP endpoints are allowed.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the client cannot be constructed.
+    /// The masters under `prefix` in `store`.
+    #[must_use]
     #[inline]
-    pub fn from_builder(builder: AmazonS3Builder, prefix: &str) -> Result<Self, String> {
-        let store = builder
-            .with_allow_http(true)
-            .build()
-            .map_err(|err| format!("object store: {err}"))?;
-        Ok(Self {
-            store: Arc::new(store),
-            prefix: prefix.to_owned(),
-        })
+    pub const fn from_store(store: Arc<dyn ObjectStore>, prefix: ObjectPath) -> Self {
+        Self { store, prefix }
     }
 
-    /// Build from an `s3://bucket[/prefix]` URL. Credentials and region
-    /// come from the environment (the credential swamp is `object_store`’s
-    /// job); `endpoint` overrides for S3-compatible services.
+    /// Open the store `root` is the address of. Credentials and region come
+    /// from the environment, which each kind of store reads its own way (the
+    /// credential swamp is `object_store`’s job). `s3_endpoint` is where an
+    /// S3-compatible service answers, over plain HTTP if it says so; the
+    /// other kinds take theirs from the environment.
     ///
     /// # Errors
     ///
-    /// Fails when the URL is not `s3://bucket[/prefix]` or the client
-    /// cannot be constructed.
+    /// Fails when `root` is the address of no store this server reads or the
+    /// client cannot be constructed.
     #[inline]
-    pub fn new(url: &str, endpoint: Option<&str>) -> Result<Self, String> {
-        let (bucket, prefix) = parse_s3_url(url)?;
-        let mut builder = AmazonS3Builder::from_env().with_bucket_name(bucket);
-        if let Some(endpoint_url) = endpoint {
-            builder = builder.with_endpoint(endpoint_url);
-        }
-        Self::from_builder(builder, prefix)
+    pub fn new(root: &str, s3_endpoint: Option<&str>) -> Result<Self, String> {
+        let (kind, prefix) = read_address(root)?;
+        init_tls();
+        let unbuilt = |err| format!("object store: {err}");
+        let store: Arc<dyn ObjectStore> = match kind {
+            StoreKind::S3 => {
+                let mut builder = AmazonS3Builder::from_env()
+                    .with_url(root)
+                    .with_allow_http(true);
+                if let Some(endpoint) = s3_endpoint {
+                    builder = builder.with_endpoint(endpoint);
+                }
+                Arc::new(builder.build().map_err(unbuilt)?)
+            }
+            StoreKind::Gcs => Arc::new(
+                GoogleCloudStorageBuilder::from_env()
+                    .with_url(root)
+                    .build()
+                    .map_err(unbuilt)?,
+            ),
+            StoreKind::Azure => Arc::new(
+                MicrosoftAzureBuilder::from_env()
+                    .with_url(root)
+                    .build()
+                    .map_err(unbuilt)?,
+            ),
+        };
+        Ok(Self::from_store(store, prefix))
     }
 
     /// Fetch the master for `id` whole, returning its bytes and the
@@ -309,8 +353,8 @@ impl ObjectRoot {
     #[inline]
     pub async fn resolve(&self, id: &Identifier) -> Result<(Bytes, (u64, u64)), SourceError> {
         use object_store::ObjectStoreExt as _;
-        // An object path drops empty segments, so an empty prefix adds none.
-        let path = ObjectPath::from(format!("{}/{}", self.prefix, id.as_path()));
+        let name = ObjectPath::from(id.as_path());
+        let path = self.prefix.parts().chain(name.parts()).collect();
         // `object_store` converts its own error, keeping a missing object
         // as `ErrorKind::NotFound`, which `SourceError` reads back.
         let result = self.store.get(&path).await.map_err(io::Error::from)?;
@@ -327,5 +371,67 @@ impl ObjectRoot {
             hasher.finish()
         };
         Ok((bytes, (version_hash, meta.size)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_root_is_read_by_its_scheme() {
+        for (root, kind, prefix) in [
+            ("s3://b/p", StoreKind::S3, "p"),
+            ("s3://b", StoreKind::S3, ""),
+            ("s3://b/p/q/", StoreKind::S3, "p/q"),
+            ("gs://b/p", StoreKind::Gcs, "p"),
+            ("az://c/p", StoreKind::Azure, "p"),
+            (
+                "https://account.blob.core.windows.net/c/p",
+                StoreKind::Azure,
+                "p",
+            ),
+        ] {
+            assert_eq!(
+                read_address(root),
+                Ok((kind, ObjectPath::from(prefix))),
+                "{root}"
+            );
+            assert_eq!(store_kind(root), Ok(Some(kind)), "{root}");
+        }
+        for (root, message) in [
+            (
+                "file:///x",
+                "not an object store this server reads: file:///x",
+            ),
+            (
+                "memory:///x",
+                "not an object store this server reads: memory:///x",
+            ),
+            (
+                "http://host/x",
+                "not an object store this server reads: http://host/x",
+            ),
+            (
+                "ftp://x/y",
+                "ftp://x/y: Unable to recognise URL \"ftp://x/y\"",
+            ),
+            ("s3://", "s3://: Unable to recognise URL \"s3://\""),
+            ("://b", "://b: relative URL without a base"),
+        ] {
+            assert_eq!(store_kind(root), Err(message.to_owned()), "{root}");
+            assert_eq!(
+                ObjectRoot::new(root, None).map(|_| ()),
+                Err(message.to_owned()),
+                "{root}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_root_without_an_address_is_a_directory() {
+        for root in ["images", "/srv/images", "./s3:/b"] {
+            assert_eq!(store_kind(root), Ok(None), "{root}");
+        }
     }
 }
