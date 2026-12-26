@@ -40,7 +40,9 @@ use iiif_core::{
     info::Limits,
     pipeline::execute,
 };
-use iiif_sources::{BlockCache, LocalFile, ObjectEntry, ObjectRoot, StoreKind, store_kind};
+use iiif_sources::{
+    BlockCache, ListError, LocalFile, ObjectEntry, ObjectRoot, StoreKind, store_kind,
+};
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     net::TcpStream,
@@ -788,15 +790,25 @@ impl Place {
     ///
     /// # Errors
     ///
-    /// The directory cannot be read, or its listing fails part-way.
-    fn children(&self) -> Option<io::Result<Vec<Self>>> {
+    /// The directory cannot be read, or its listing fails part-way: what to
+    /// tell the operator.
+    fn children(&self) -> Option<Result<Vec<Self>, String>> {
+        let unreadable = |cause: io::Error| format!("unreadable directory: {cause}");
         match self {
             Self::Disk(path) => path.is_dir().then(|| {
-                let children = children(path)?;
+                let children = children(path).map_err(unreadable)?;
                 Ok(children.into_iter().map(Self::Disk).collect())
             }),
             Self::Store(entry, store) => entry.is_folder().then(|| {
-                let children = store.runtime.block_on(store.root.list(entry))?;
+                let children = store.runtime.block_on(store.root.list(entry)).map_err(
+                    |refusal| match refusal {
+                        ListError::Io(cause) => unreadable(cause),
+                        unnamed @ (ListError::UnnamedKey(_) | _) => format!(
+                            "the masters in it were not inspected, and each can be checked by \
+                             its own address: {unnamed}"
+                        ),
+                    },
+                )?;
                 Ok(children
                     .into_iter()
                     .map(|child| Self::Store(child, Arc::clone(store)))
@@ -928,8 +940,7 @@ where
                     continue;
                 }
                 Some(Err(cause)) => {
-                    let why = in_one_line(cause);
-                    writeln!(err, "{place}: unreadable directory: {why}")?;
+                    writeln!(err, "{place}: {}", in_one_line(cause))?;
                     tally.failures += 1;
                     continue;
                 }

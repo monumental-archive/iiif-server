@@ -609,6 +609,39 @@ impl ObjectEntry {
     }
 }
 
+/// Why [`ObjectRoot::list`] gives nothing of a folder.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ListError {
+    /// The store cannot be reached, or refuses the listing.
+    Io(io::Error),
+    /// The folder holds a key that the client has no path for, such as one
+    /// with an empty segment, and it then gives none of the others. An object
+    /// in it is still found by its own name.
+    UnnamedKey(object_store::Error),
+}
+
+impl fmt::Display for ListError {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(cause) => cause.fmt(f),
+            Self::UnnamedKey(cause) => cause.fmt(f),
+        }
+    }
+}
+
+impl From<object_store::Error> for ListError {
+    #[inline]
+    fn from(cause: object_store::Error) -> Self {
+        if matches!(cause, object_store::Error::InvalidPath { source: _ }) {
+            Self::UnnamedKey(cause)
+        } else {
+            Self::Io(cause.into())
+        }
+    }
+}
+
 /// An object-store root: a bucket or container, and the path in it that the
 /// masters are under.
 pub struct ObjectRoot {
@@ -769,9 +802,9 @@ impl ObjectRoot {
     ///
     /// # Errors
     ///
-    /// The store cannot be reached, or refuses the listing.
+    /// As [`ListError`] has them.
     #[inline]
-    pub async fn list(&self, folder: &ObjectEntry) -> io::Result<Vec<ObjectEntry>> {
+    pub async fn list(&self, folder: &ObjectEntry) -> Result<Vec<ObjectEntry>, ListError> {
         let listed = self.store.list_with_delimiter(Some(&folder.path)).await?;
         let folders = listed.common_prefixes.into_iter().map(|path| ObjectEntry {
             path,

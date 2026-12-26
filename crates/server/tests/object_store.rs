@@ -652,6 +652,44 @@ async fn check_says_in_one_line_that_a_store_does_not_list() {
 }
 
 #[tokio::test]
+async fn check_says_what_to_do_about_a_folder_the_client_cannot_list() {
+    let master = fixture("rgb_pyramid.tif").expect("the fixture is committed");
+    let endpoint = s3_endpoint::start(HashMap::from([
+        (("masters", "odd/a.tif"), master.clone()),
+        (("masters", "odd//b.tif"), master.clone()),
+        (("masters", "sound/c.tif"), master),
+    ]))
+    .await
+    .expect("the endpoint starts");
+    let settings = s3_settings(&endpoint, SECRET_KEY);
+    let (sound, printed, said) = check(&["s3://masters"], &settings)
+        .await
+        .expect("check runs");
+    assert!(!sound, "{printed}");
+    assert_eq!(
+        said,
+        "s3://masters/odd: the masters in it were not inspected, and each can be checked by its \
+         own address: Encountered object with invalid path: Path \"odd//\" contained empty path \
+         segment\n"
+    );
+    assert!(
+        printed.starts_with("s3://masters/sound/c.tif: OK"),
+        "{printed}"
+    );
+    assert!(
+        printed.ends_with("\nchecked 1 file(s), 1 rejected\n"),
+        "{printed}"
+    );
+    let address = "s3://masters/odd/a.tif";
+    let (alone, inspected, _) = check(&[address], &settings).await.expect("check runs");
+    assert!(alone, "{inspected}");
+    assert!(
+        inspected.starts_with(&format!("{address}: OK")),
+        "{inspected}"
+    );
+}
+
+#[tokio::test]
 async fn check_of_a_directory_makes_no_connection() {
     let endpoint = collection_endpoint().await.expect("the endpoint starts");
     let directory = collection_directory().expect("the files are written");
