@@ -27,6 +27,7 @@ pub mod image;
 pub mod load;
 pub mod local;
 mod released;
+mod reply;
 pub mod scoreboard;
 pub mod validator;
 

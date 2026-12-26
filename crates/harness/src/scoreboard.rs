@@ -29,7 +29,7 @@ use crate::{
     container::{self, Service},
     health,
     local::{self, Spawn},
-    repository, value,
+    reply, repository, value,
 };
 
 /// How many requests, or fresh starts, a figure is of.
@@ -641,38 +641,15 @@ where
 
 /// Ask for `url`, which one of `types` answers.
 fn ask(run: Run<'_>, url: &str, types: &[&str]) -> Answer {
-    let written = value(
-        run,
-        Command::new("curl")
-            .args(["--silent", "--show-error", "--output", "/dev/null"])
-            .args(["--max-time", LONGEST, "--write-out"])
-            .arg("%{http_code} %{time_total} %{content_type}")
-            .arg(url),
-    );
-    match written {
-        Ok(line) => answer(&line, types),
-        Err(failure) => Answer::Lost(failure),
-    }
-}
-
-/// The answer that `line`, which `curl` wrote, is to a request that one of
-/// `types` answers.
-fn answer(line: &str, types: &[&str]) -> Answer {
-    let mut words = line.splitn(3, ' ');
-    let status = words.next().unwrap_or_default();
-    let taken = words
-        .next()
-        .and_then(|seconds| seconds.parse().ok())
-        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
-    let media = words
-        .next()
-        .and_then(|written| written.split(';').next())
-        .unwrap_or_default();
-    match (status, taken) {
-        (_, None) => Answer::Lost(format!("curl wrote {line:?}")),
-        ("200", Some(time)) if types.contains(&media) => Answer::Served(time),
-        ("200", Some(_)) => Answer::Refused(format!("200 {media}")),
-        (_, Some(_)) => Answer::Refused(status.to_owned()),
+    let reply = match reply::to(run, url, &["--max-time", LONGEST]) {
+        Ok(reply) => reply,
+        Err(failure) => return Answer::Lost(failure),
+    };
+    match (reply.status.as_str(), reply.taken()) {
+        (_, None) => Answer::Lost(format!("curl wrote no time: {reply:?}")),
+        ("200", Some(taken)) if types.contains(&reply.media.as_str()) => Answer::Served(taken),
+        ("200", Some(_)) => Answer::Refused(format!("200 {}", reply.media)),
+        (_, Some(_)) => Answer::Refused(reply.status),
     }
 }
 
@@ -1063,22 +1040,28 @@ mod tests {
     #[test]
     fn an_answer_is_a_time_only_under_a_200_of_the_type_asked_for() {
         let refused = |what: &str| Answer::Refused(what.to_owned());
-        let lost = |line: &str| Answer::Lost(format!("curl wrote {line:?}"));
         for (written, read) in [
             ("200 0.004 image/jpeg", Answer::Served(ms(4))),
-            (
-                "200 0.004 image/jpeg;profile=\"a b\"",
-                Answer::Served(ms(4)),
-            ),
             ("200 0.004 text/html", refused("200 text/html")),
-            ("200 0.004", refused("200 ")),
             ("501 0.004 image/jpeg", refused("501")),
-            ("200 soon image/jpeg", lost("200 soon image/jpeg")),
-            ("200 -1 image/jpeg", lost("200 -1 image/jpeg")),
-            ("", lost("")),
+            (
+                "200 soon image/jpeg",
+                Answer::Lost(
+                    "curl wrote no time: Reply { status: \"200\", seconds: \"soon\", media: \
+                     \"image/jpeg\" }"
+                        .to_owned(),
+                ),
+            ),
         ] {
-            assert_eq!(answer(written, &["image/jpeg"]), read);
+            assert_eq!(
+                ask(&|_| Ok(printed(written)), "http://x", &["image/jpeg"]),
+                read
+            );
         }
+        assert_eq!(
+            ask(&|_| Err("curl: not found".to_owned()), "http://x", &[]),
+            Answer::Lost("curl: not found".to_owned())
+        );
     }
 
     #[test]

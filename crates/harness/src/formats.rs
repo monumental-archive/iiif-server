@@ -13,7 +13,7 @@ use core::{
     net::SocketAddr,
     time::Duration,
 };
-use std::{io::Read, process::Command};
+use std::io::Read;
 
 use iiif_core::v2::FORMATS;
 
@@ -21,7 +21,7 @@ use crate::{
     Run,
     audit::{self, Findings},
     local::Spawn,
-    value,
+    reply,
 };
 
 /// The picture, without its format: the largest output the default limits
@@ -136,19 +136,16 @@ fn fastest(run: Run<'_>, server: SocketAddr, format: &str) -> Result<Duration, S
 ///
 /// There is no answer, its status is not 200, or `curl` prints no time.
 fn time(run: Run<'_>, url: &str) -> Result<Duration, String> {
-    let answer = value(
-        run,
-        Command::new("curl")
-            .args(["--silent", "--show-error", "--output", "/dev/null"])
-            .args(["--write-out", "%{http_code} %{time_total}"])
-            .arg(url),
-    )
-    .map_err(|failure| format!("{url}: {failure}"))?;
-    answer
-        .strip_prefix("200 ")
-        .and_then(|seconds| seconds.parse().ok())
-        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
-        .ok_or_else(|| format!("{url}: {answer}, expected 200 and a time"))
+    let reply = reply::to(run, url, &[]).map_err(|failure| format!("{url}: {failure}"))?;
+    reply
+        .taken()
+        .filter(|_| reply.status == "200")
+        .ok_or_else(|| {
+            format!(
+                "{url}: {} {}, expected 200 and a time",
+                reply.status, reply.seconds
+            )
+        })
 }
 
 #[cfg(test)]

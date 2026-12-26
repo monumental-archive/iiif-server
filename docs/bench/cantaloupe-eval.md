@@ -51,12 +51,16 @@ library is absent (see Findings). Two cache postures: derivative cache
 off (decode vs decode) and on (its deployed posture: the sample
 properties file ships with the filesystem derivative cache enabled).
 
-The same comparison now runs every week: [scoreboard.md](scoreboard.md).
 This is a dated record. Its method is in the tree at commit `b845e6c`:
 the Cantaloupe build recipe (Dockerfile + both properties files), the
 corpus generator, the harness `bench_cantaloupe.sh`, and Cantaloupe's
 conformance run, `validate_cantaloupe.sh`. Ours is
 `crates/server/tests/conformance.rs`.
+
+A wider comparison, with IIPImage, libvips and a third request, now runs
+every week: its tables are in the summaries of the
+[own-audits runs](https://github.com/monumental-archive/iiif-server/actions/workflows/own-audits.yml),
+and [scoreboard.md](scoreboard.md) says how they are made.
 
 The processor choice is the identity of a Cantaloupe deployment; these
 numbers are for *a configuration* (the strongest reproducible
