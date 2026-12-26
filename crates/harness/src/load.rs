@@ -69,8 +69,8 @@ struct Load {
     peak: u64,
 }
 
-/// Load this tree's server with [`CLIENTS`] clients, and then with twice as
-/// many as its pool admits, and judge every answer.
+/// Load this tree's server with 64 clients, and then with twice as many as
+/// its pool admits, and judge every answer.
 ///
 /// # Errors
 ///
