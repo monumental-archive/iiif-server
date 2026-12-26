@@ -12,7 +12,7 @@ pub mod s3_endpoint;
 pub mod server;
 
 use core::{error::Error, net::SocketAddr, time::Duration};
-use std::{collections::HashMap, fs, io, process::Command};
+use std::{collections::HashMap, fs, io, net::TcpListener, process::Command};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Empty};
@@ -26,11 +26,13 @@ use hyper_util::rt::TokioIo;
 use iiif_harness::{
     health,
     local::{Server, spawn, start},
-    repository,
+    output, repository,
 };
 use serde_json::Value;
+use tempfile::TempDir;
 use tokio::{
     net::TcpStream,
+    task::spawn_blocking,
     time::{error::Elapsed, sleep, timeout},
 };
 
@@ -430,4 +432,284 @@ async fn a_master_replaced_during_a_request_is_never_mixed() {
         .expect("an answer");
     // Not `assert_eq!`: a failure would print two whole images.
     assert!(after == expected, "it is not the new master");
+}
+
+/// What `check` was asked to inspect, and how it ended: whether with success,
+/// its output and its error stream.
+type Checked = (bool, String, String);
+
+/// Run `check` with `args` and the variables `settings`.
+///
+/// # Errors
+///
+/// It does not start, or does not write text.
+async fn check(args: &[&str], settings: &[(&str, String)]) -> Result<Checked, Box<dyn Error>> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_iiif-server"));
+    command
+        .arg("check")
+        .args(args)
+        .envs(settings.iter().cloned());
+    // The endpoint that answers it runs on this thread.
+    let ran = spawn_blocking(move || output(&mut command)).await??;
+    Ok((
+        ran.status.success(),
+        String::from_utf8(ran.stdout)?,
+        String::from_utf8(ran.stderr)?,
+    ))
+}
+
+/// The variables that a client of `endpoint` is given, with `secret` as its
+/// key.
+fn s3_settings(endpoint: &Endpoint, secret: &str) -> [(&'static str, String); 4] {
+    [
+        ("AWS_ACCESS_KEY_ID", ACCESS_KEY.to_owned()),
+        ("AWS_SECRET_ACCESS_KEY", secret.to_owned()),
+        ("AWS_REGION", "us-east-1".to_owned()),
+        (
+            "IIIF_SERVER_ENDPOINT",
+            format!("http://{}", endpoint.address()),
+        ),
+    ]
+}
+
+/// A sound master, one in a folder, and a file that is none, by key: in name
+/// order the folder is between the two.
+///
+/// # Errors
+///
+/// The fixture is not there.
+fn collection() -> io::Result<[(&'static str, Bytes); 3]> {
+    let master = fs::read(repository("tests/fixtures/rgb_pyramid.tif")).map(Bytes::from)?;
+    Ok([
+        ("collection/a.tif", master.clone()),
+        ("collection/folder/b.tif", master),
+        ("collection/notes.txt", Bytes::from_static(b"not an image")),
+    ])
+}
+
+/// The endpoint that holds [`collection`], with the empty object that some
+/// tools make for a folder.
+///
+/// # Errors
+///
+/// The fixture is not there, or no local port can be bound.
+async fn collection_endpoint() -> io::Result<Endpoint> {
+    let mut objects: s3_endpoint::Objects = collection()?
+        .into_iter()
+        .map(|(key, bytes)| (("masters", key), Object::new(bytes, "a", 1_000)))
+        .collect();
+    objects.insert(
+        ("masters", "collection/folder/"),
+        Object::new(Bytes::new(), "a", 1_000),
+    );
+    s3_endpoint::start(objects).await
+}
+
+/// [`collection`] in a directory.
+///
+/// # Errors
+///
+/// The files cannot be written.
+fn collection_directory() -> io::Result<TempDir> {
+    let directory = TempDir::new()?;
+    fs::create_dir_all(directory.path().join("collection/folder"))?;
+    for (key, bytes) in collection()? {
+        fs::write(directory.path().join(key), bytes)?;
+    }
+    Ok(directory)
+}
+
+#[tokio::test]
+async fn check_prints_of_a_store_what_it_prints_of_a_directory() {
+    let objects = collection().expect("the fixture is committed");
+    let s3 = collection_endpoint().await.expect("the endpoint starts");
+    let gcs = emulators::gcs(&objects).expect("fake-gcs-server starts");
+    let azure = emulators::azure(&objects).await.expect("Azurite starts");
+    let directory = collection_directory().expect("the files are written");
+    let path = directory.path().join("collection");
+    let local = path.to_str().expect("a UTF-8 path");
+    let (sound, expected, _) = check(&[local], &[]).await.expect("check runs");
+    assert!(!sound, "the text file is no master");
+    let starts: Vec<_> = expected
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .map(|(name, _)| name.replace(local, ""))
+        .collect();
+    assert_eq!(starts, ["/a.tif", "/folder/b.tif", "/notes.txt"]);
+    assert!(
+        expected.ends_with("\nchecked 3 file(s), 1 rejected\n"),
+        "{expected}"
+    );
+    for (address, settings) in [
+        ("s3://masters/collection", &s3_settings(&s3, SECRET_KEY)[..]),
+        ("s3://masters/collection/", &s3_settings(&s3, SECRET_KEY)),
+        ("gs://masters/collection", gcs.settings()),
+        ("az://masters/collection", azure.settings()),
+    ] {
+        assert_eq!(
+            check(&[address], settings).await.expect("check runs"),
+            (
+                false,
+                expected.replace(local, address.trim_end_matches('/')),
+                String::new()
+            ),
+            "{address}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn check_of_an_object_inspects_that_object() {
+    let endpoint = collection_endpoint().await.expect("the endpoint starts");
+    let settings = s3_settings(&endpoint, SECRET_KEY);
+    let address = "s3://masters/collection/a.tif";
+    let (sound, printed, said) = check(&[address], &settings).await.expect("check runs");
+    assert!(sound, "{printed}");
+    assert!(printed.starts_with(&format!("{address}: OK")), "{printed}");
+    assert!(
+        printed.ends_with("\nchecked 1 file(s), 0 rejected\n"),
+        "{printed}"
+    );
+    assert_eq!(said, "");
+    let missing = "s3://masters/collection/missing.tif";
+    assert_eq!(
+        check(&[missing], &settings).await.expect("check runs"),
+        (
+            false,
+            format!("{missing}: REJECTED — source not found\nchecked 1 file(s), 1 rejected\n"),
+            String::new()
+        )
+    );
+}
+
+#[tokio::test]
+async fn check_tells_an_object_from_a_folder_of_its_name() {
+    let master = fixture("rgb_pyramid.tif").expect("the fixture is committed");
+    let endpoint = s3_endpoint::start(HashMap::from([
+        (("masters", "x"), master.clone()),
+        (("masters", "x/y.tif"), master),
+    ]))
+    .await
+    .expect("the endpoint starts");
+    let (sound, printed, _) = check(&["s3://masters"], &s3_settings(&endpoint, SECRET_KEY))
+        .await
+        .expect("check runs");
+    assert!(sound, "{printed}");
+    let named: Vec<_> = printed
+        .lines()
+        .map(|line| line.split_once(": ").map_or(line, |(name, _)| name))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "s3://masters/x",
+            "s3://masters/x/y.tif",
+            "checked 2 file(s), 0 rejected"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn check_counts_a_store_and_a_directory_together() {
+    let endpoint = collection_endpoint().await.expect("the endpoint starts");
+    let directory = collection_directory().expect("the files are written");
+    let local = directory.path().to_str().expect("a UTF-8 path");
+    // The bucket is reached twice, and each master in it is checked once.
+    let args = ["s3://masters", local, "s3://masters/collection"];
+    let (sound, printed, _) = check(&args, &s3_settings(&endpoint, SECRET_KEY))
+        .await
+        .expect("check runs");
+    assert!(!sound, "the text files are no masters");
+    assert!(
+        printed.ends_with("\nchecked 6 file(s), 2 rejected\n"),
+        "{printed}"
+    );
+}
+
+#[tokio::test]
+async fn check_says_in_one_line_that_a_store_does_not_list() {
+    let endpoint = collection_endpoint().await.expect("the endpoint starts");
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free local port");
+    let mut nowhere = s3_settings(&endpoint, SECRET_KEY);
+    nowhere[3].1 = format!("http://{closed}");
+    for (what, settings) in [
+        ("a closed port", nowhere),
+        ("a refused listing", s3_settings(&endpoint, "wrong")),
+    ] {
+        let (sound, printed, said) = check(&["s3://masters/collection"], &settings)
+            .await
+            .expect("check runs");
+        assert!(!sound, "{what}");
+        assert_eq!(printed, "checked 0 file(s), 1 rejected\n", "{what}");
+        assert!(
+            said.starts_with("s3://masters/collection: unreadable directory: "),
+            "{what}: {said}"
+        );
+        assert_eq!(said.lines().count(), 1, "{what}: {said}");
+    }
+}
+
+#[tokio::test]
+async fn check_says_what_to_do_about_a_folder_the_client_cannot_list() {
+    for (unnamed, reason) in [
+        ("odd//b.tif", "Path \"odd//\" contained empty path segment"),
+        (
+            "odd/./b.tif",
+            "Error parsing Path \"odd/./\": Encountered illegal character sequence \".\" whilst \
+             parsing path segment \".\"",
+        ),
+    ] {
+        let master = fixture("rgb_pyramid.tif").expect("the fixture is committed");
+        let endpoint = s3_endpoint::start(HashMap::from([
+            (("masters", "odd/a.tif"), master.clone()),
+            (("masters", unnamed), master.clone()),
+            (("masters", "sound/c.tif"), master),
+        ]))
+        .await
+        .expect("the endpoint starts");
+        let settings = s3_settings(&endpoint, SECRET_KEY);
+        let (sound, printed, said) = check(&["s3://masters"], &settings)
+            .await
+            .expect("check runs");
+        assert!(!sound, "{printed}");
+        assert_eq!(
+            said,
+            format!(
+                "s3://masters/odd: the masters in it and below it were not inspected, and each \
+                 can be checked by its own address: Encountered object with invalid path: \
+                 {reason}\n"
+            )
+        );
+        assert!(
+            printed.starts_with("s3://masters/sound/c.tif: OK"),
+            "{printed}"
+        );
+        assert!(
+            printed.ends_with("\nchecked 1 file(s), 1 rejected\n"),
+            "{printed}"
+        );
+        let address = "s3://masters/odd/a.tif";
+        let (alone, inspected, _) = check(&[address], &settings).await.expect("check runs");
+        assert!(alone, "{inspected}");
+        assert!(
+            inspected.starts_with(&format!("{address}: OK")),
+            "{inspected}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn check_of_a_directory_makes_no_connection() {
+    let endpoint = collection_endpoint().await.expect("the endpoint starts");
+    let directory = collection_directory().expect("the files are written");
+    let path = directory.path().to_str().expect("a UTF-8 path");
+    let settings = [("AWS_ENDPOINT_URL", format!("http://{}", endpoint.address()))];
+    let (_, printed, _) = check(&[path], &settings).await.expect("check runs");
+    assert!(
+        printed.ends_with("\nchecked 3 file(s), 1 rejected\n"),
+        "{printed}"
+    );
+    assert_eq!(endpoint.served(), (0, 0, 0));
 }
