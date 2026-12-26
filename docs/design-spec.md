@@ -70,7 +70,7 @@ the spec and compliance documents as pulled 2026-07-26.
 | Size | `max`, `w,`, `,h`, `pct:n`, `w,h`, `!w,h` and **all `^` upscaling forms** | Upscaling supported ⇒ spec requires `maxWidth`/`maxArea` published — we always publish limits anyway (DoS posture) |
 | Rotation | Arbitrary floating-point degrees + mirroring (`!n`) | 90° steps and mirroring came with the core milestones, arbitrary rotation with the completionist sweep (M6): pure computation, zero new deps |
 | Quality | `default`, `color`, `gray`, `bitonal` | Complete |
-| Output formats | `jpg`, `png` (core, the L2 requirement), then `tif`, `jp2`, `gif`, `pdf`, `webp` in M6 | tif: `tiff` crate already present · jp2: `j2k` encode path · gif: a small pure-Rust crate · pdf: hand-rolled single-image wrapper · **webp: lossless-only via `image-webp`** — the single asterisk: valid `image/webp`, larger files, documented in one README sentence. No lossy webp because that requires C libwebp |
+| Output formats | `jpg`, `png` (core, the L2 requirement), then `tif`, `jp2`, `gif`, `pdf`, `webp` in M6 | tif: `tiff` crate already present · jp2: `j2k` encode path, lossless in 1024 px tiles · gif: a small pure-Rust crate, its palette from `color_quant` · pdf: hand-rolled single-image wrapper · **webp: lossless-only via `image-webp`** — the single asterisk: valid `image/webp`, larger files, documented in one README sentence. No lossy webp because that requires C libwebp |
 | Source formats | Pyramidal/tiled TIFF, JP2 + HTJ2K, plain JPEG, PNG | What real collections hold; working JP2 is the differentiator vs incumbents — and HTJ2K arrives free with `j2k`, a capability no OpenJPEG-based incumbent has. Full matrix in "Source-format matrix" below |
 | HTTP (required at L2) | CORS + OPTIONS preflight · JSON-LD content negotiation for info.json (with `Vary`) · base-URI → info.json redirect | Conformance items, not polish — they belong to M1 |
 | HTTP (optional) | HEAD · canonical `Link rel="canonical"` · profile `Link` header · float-formatting canonicalization rules | All cheap, all shipped |
@@ -114,8 +114,8 @@ by deployment.
 - **Pure-Rust image pipeline — no libvips, no glib tree, no system libraries:**
   - Decode: `tiff` (pyramidal/tiled; delegates JPEG-in-TIFF to zune-jpeg),
     `zune-jpeg`, `png`, `j2k`
-  - Encode: `jpeg-encoder`, `png`, `tiff`, `gif` (+ quantization), `j2k`,
-    hand-rolled single-image PDF, `image-webp` (lossless)
+  - Encode: `jpeg-encoder`, `png`, `tiff`, `gif`, `color_quant` (a GIF's
+    palette), `j2k`, hand-rolled single-image PDF, `image-webp` (lossless)
   - Resample: `fast_image_resize` (SIMD)
   - ICC color: **`moxcms`** — DECIDED, not built ([#45]): the server converts no
     colour by a profile. The crate is in the tree only through `j2k`, which
@@ -206,7 +206,7 @@ majors, absorbed at bump time). Sorting the tree by that metric:
 | Class | Members | Policy |
 | --- | --- | --- |
 | **Tracked** (security watch, forever) | `hyper`, `tokio`, `rustls`, `object_store`, `tiff`, `zune-jpeg`, `png`, `j2k` | Renovate + advisory response within the MAINTENANCE.md window. Eight crates, all Rust — memory safety demotes decoder advisories from RCE-class to mostly DoS-class. `moxcms` joins them with colour management ([#45]). `ring`, the crypto provider under `rustls`, is C and assembly, ruled on above |
-| **Pin-forever** (no hostile bytes, pure compute) | `fast_image_resize`, `jpeg-encoder`, `gif`, `image-webp`, PDF writer, all geometry/rotation/canonicalization math, `lru` (which block of a master to evict) | Pinned at known-good versions; never forced to update. `fast_image_resize` being at major v6 is irrelevant — nobody sends an attack payload through a resampler |
+| **Pin-forever** (no hostile bytes, pure compute) | `fast_image_resize`, `jpeg-encoder`, `gif`, `color_quant`, `image-webp`, PDF writer, all geometry/rotation/canonicalization math, `lru` (which block of a master to evict) | Pinned at known-good versions; never forced to update. `fast_image_resize` being at major v6 is irrelevant — nobody sends an attack payload through a resampler |
 
 Honesty note, on the record: apart from hyper/tokio, the tracked class is 0.x
 (versions as inspected 2026-07-26: tiff 0.11.3, zune-jpeg 0.5.15, png 0.18.1,
@@ -421,8 +421,8 @@ the image's.
   signer · `FROM scratch` image containing one static binary, its licence and a
   certificate bundle.
 - **Benchmark honesty, with numbers:** our own figures are produced by
-  `mise run bench`: five requests on committed pyramidal-TIFF and JP2 masters,
-  timed from opening the master to the encoded response. It compares them with
+  `mise run bench`: eight requests on committed TIFF, JP2 and PNG masters, timed
+  from opening the master to the encoded response. It compares them with
   nothing and holds them to no limit; the weekly `mise run audit:speed` is red
   on a request more than twice as slow as in the last release. The M2
   comparison with libvips, the gate it was held to and its result are a dated

@@ -11,8 +11,11 @@
 extern crate alloc;
 
 use alloc::borrow::Cow;
-use core::{error::Error, fmt};
-use std::io;
+use core::{error::Error, fmt, iter};
+use std::{collections::HashSet, io};
+
+use color_quant::NeuQuant;
+use num_traits::cast::ToPrimitive as _;
 
 use crate::{
     grammar::Format,
@@ -146,10 +149,21 @@ fn encode_tiff(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
     Ok(cursor.into_inner())
 }
 
+/// Colours a GIF palette holds.
+const PALETTE_COLOURS: usize = 256;
+
+/// The most pixels a GIF's palette is learned from, 512 by 512: learning
+/// from every pixel of a large picture takes most of a minute, for a palette
+/// that is as close to it.
+const PALETTE_SAMPLE: usize = 0x0004_0000;
+
+/// The fraction of the golden ratio, of 2^32.
+const GOLDEN_STEP: u32 = 0x9E37_79B9;
+
 /// Encode as a palettized GIF.
 ///
-/// The encoder quantizes, switching to `NeuQuant` beyond 256 distinct
-/// colours.
+/// A picture of at most 256 colours keeps them exactly; a palette is
+/// learned for any other.
 ///
 /// # Errors
 ///
@@ -158,19 +172,23 @@ fn encode_tiff(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
 /// [`EncodeError::Internal`] if the encoder rejects the frame.
 fn encode_gif(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
     let (width, height) = sides_in_u16(raster, Format::Gif)?;
-    let rgb;
-    let pixels = match raster.layout() {
-        Layout::Rgb8 => raster.data(),
+    let samples = raster.data();
+    let frame = match raster.layout() {
+        // A sample is its own index in the palette of every gray.
         Layout::Gray8 => {
-            rgb = raster
-                .data()
-                .iter()
-                .flat_map(|&px| [px, px, px])
-                .collect::<Vec<u8>>();
-            rgb.as_slice()
+            let grays: Vec<u8> = (0..=u8::MAX).flat_map(|gray| [gray; 3]).collect();
+            gif::Frame::from_palette_pixels(width, height, samples, grays, None)
+        }
+        Layout::Rgb8 => {
+            let (pixels, _) = samples.as_chunks();
+            if fits_a_palette(pixels) {
+                gif::Frame::from_rgb(width, height, samples)
+            } else {
+                let (indices, palette) = quantized(pixels)?;
+                gif::Frame::from_palette_pixels(width, height, indices, palette, None)
+            }
         }
     };
-    let frame = gif::Frame::from_rgb(width, height, pixels);
     let mut out = Vec::new();
     {
         let mut encoder = gif::Encoder::new(&mut out, width, height, &[])
@@ -180,6 +198,67 @@ fn encode_gif(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
             .map_err(|err| EncodeError::Internal(err.to_string()))?;
     }
     Ok(out)
+}
+
+/// Whether `pixels` hold no more colours than a palette. The count stops at
+/// the first that is one too many.
+fn fits_a_palette(pixels: &[[u8; 3]]) -> bool {
+    let mut colours = HashSet::new();
+    pixels.iter().all(|pixel| {
+        colours.insert(pixel);
+        colours.len() <= PALETTE_COLOURS
+    })
+}
+
+/// Each of `pixels` as an index into a palette learned from a sample of
+/// them, and that palette.
+///
+/// # Errors
+///
+/// [`EncodeError::Internal`] if the quantizer names a colour past the
+/// palette's end.
+fn quantized(pixels: &[[u8; 3]]) -> Result<(Vec<u8>, Vec<u8>), EncodeError> {
+    let network = NeuQuant::new(1, PALETTE_COLOURS, &palette_sample(pixels));
+    // A picture repeats its colours, and a search of the palette is slow: the
+    // answer for each of the 2^24 colours, once it has been looked for.
+    let mut found = vec![None; 1 << 24_u32];
+    let indices = pixels
+        .iter()
+        .map(|&[red, green, blue]| {
+            let known = found.get_mut(u32::from_le_bytes([red, green, blue, 0]).to_usize()?)?;
+            if known.is_none() {
+                *known = network.index_of(&[red, green, blue, u8::MAX]).to_u8();
+            }
+            *known
+        })
+        .collect::<Option<_>>()
+        .ok_or_else(|| {
+            EncodeError::Internal("the quantizer named a colour past the palette".to_owned())
+        })?;
+    Ok((indices, network.color_map_rgb()))
+}
+
+/// The pixels a palette is learned from, as RGBA: every one where there are
+/// at most [`PALETTE_SAMPLE`], and otherwise that many of them, spread evenly.
+///
+/// The spread is the golden ratio's sequence. The quantizer learns from the
+/// sample in an order of its own, in strides of some 500 pixels, and a sample
+/// in rows can line up with those: it then learns one part of the picture
+/// after another, and forgets the first.
+fn palette_sample(pixels: &[[u8; 3]]) -> Vec<u8> {
+    let opaque = |&[red, green, blue]: &[u8; 3]| [red, green, blue, u8::MAX];
+    if pixels.len() <= PALETTE_SAMPLE {
+        return pixels.iter().flat_map(opaque).collect();
+    }
+    // Each point is a place in the picture, as a fraction of 2^32.
+    iter::successors(Some(0_u32), |point| Some(point.wrapping_add(GOLDEN_STEP)))
+        .take(PALETTE_SAMPLE)
+        .filter_map(|point| {
+            let place = u64::from(point).checked_mul(pixels.len().to_u64()?)? >> 32_u32;
+            pixels.get(place.to_usize()?)
+        })
+        .flat_map(opaque)
+        .collect()
 }
 
 /// Encode as a lossless WebP.
@@ -222,7 +301,12 @@ fn encode_webp(picture: &Picture) -> Result<Vec<u8>, EncodeError> {
     Ok(out)
 }
 
-/// Encode as a JP2 file wrapping a reversible 5/3 lossless codestream.
+/// The side of a JPEG 2000 tile. As one tile, a large picture takes more
+/// memory than the encoder lets itself use.
+const JP2_TILE_SIDE: u32 = 1024;
+
+/// Encode as a JP2 file wrapping a tiled, reversible 5/3 lossless
+/// codestream.
 ///
 /// # Errors
 ///
@@ -241,7 +325,11 @@ fn encode_jp2(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
         bit_depth: 8,
         signed: false,
     };
-    let options = j2k::J2kLosslessEncodeOptions::default();
+    let mut options = j2k::J2kLosslessEncodeOptions::default();
+    options.tile_size = Some((JP2_TILE_SIDE, JP2_TILE_SIDE));
+    // The encoder would decode its whole output again to check it: the tests
+    // do that instead, with this decoder and with OpenJPEG.
+    options.validation = j2k::J2kEncodeValidation::External;
     let encoded = j2k::encode_j2k_lossless(samples, &options)
         .map_err(|err| EncodeError::Internal(err.to_string()))?;
     let wrapped = j2k::wrap_j2k_codestream(&encoded.codestream, j2k::J2kFileWrapOptions::jp2())
@@ -395,6 +483,9 @@ fn encode_jpeg(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
 
 /// Encode as a PNG, preserving alpha.
 ///
+/// Compressed fast: a response is made once and then cached, and the
+/// default setting takes many times as long to make it a little smaller.
+///
 /// # Errors
 ///
 /// [`EncodeError::Internal`] if the encoder rejects the header or the
@@ -425,6 +516,7 @@ fn encode_png(picture: &Picture) -> Result<Vec<u8>, EncodeError> {
         let mut encoder = png::Encoder::new(&mut out, width, height);
         encoder.set_color(color);
         encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
         let mut writer = encoder
             .write_header()
             .map_err(|err| EncodeError::Internal(err.to_string()))?;

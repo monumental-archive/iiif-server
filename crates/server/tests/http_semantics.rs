@@ -899,6 +899,61 @@ async fn an_output_past_the_format_ceiling_is_the_clients_error() {
 }
 
 #[tokio::test]
+async fn the_largest_output_the_limits_allow_is_made_in_every_format() {
+    // The limits `serve` publishes where it is told none.
+    let edge = NonZero::new(8192).expect("not zero");
+    let area = NonZero::new(32 * 1024 * 1024).expect("not zero");
+    let app = Arc::new(App {
+        limits: Limits::new(edge, edge, area),
+        ..unshared_app().expect("the fixture root opens")
+    });
+    // The answers become the masters of a second server.
+    let scratch = TempDir::new().expect("a scratch directory");
+    let again = Arc::new(App {
+        roots: Roots::One(SourceRoot::Local(
+            LocalRoot::new(scratch.path()).expect("the root opens"),
+        )),
+        limits: Limits::new(edge, edge, area),
+        ..unshared_app().expect("the fixture root opens")
+    });
+    for master in ["rgb_pyramid.tif", "layout_gray16.tif"] {
+        for format in ["jpg", "png", "jp2", "tif", "webp", "pdf", "gif"] {
+            let response = get(
+                &app,
+                &format!("/iiif/3/{master}/full/^max/0/default.{format}"),
+            )
+            .await
+            .expect("a valid request");
+            let status = response.status();
+            let body = body_of(response).await;
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "{master} {format}: {}",
+                String::from_utf8_lossy(&body)
+            );
+            let file = scratch.path().join(format!("{master}.{format}"));
+            fs::write(&file, &body).expect("the answer is written");
+            let header = output(Command::new("vipsheader").arg(&file)).expect("vipsheader runs");
+            let said = String::from_utf8_lossy(&header.stdout);
+            // Both masters are 4:3, and a pixel more a side is past the area.
+            assert!(said.contains(": 6688x5016 "), "{format}: {header:?}");
+        }
+        let mut decoded = Vec::new();
+        for format in ["png", "jp2"] {
+            let path = format!("/iiif/3/{master}.{format}/full/max/0/default.tif");
+            let response = get(&again, &path).await.expect("a valid request");
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            decoded.push(body_of(response).await);
+        }
+        assert!(
+            matches!(&*decoded, [png, jp2] if png == jp2),
+            "{master}: the JP2 does not hold the PNG's pixels"
+        );
+    }
+}
+
+#[tokio::test]
 async fn saturated_queue_returns_503_with_retry_after() {
     let app = Arc::new(App {
         roots: Roots::One(fixture_root().expect("the fixture root opens")),
