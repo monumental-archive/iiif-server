@@ -838,6 +838,16 @@ enum Samples {
     Planes(u32),
 }
 
+impl Samples {
+    /// The layout of the raster they become.
+    const fn layout(self) -> Layout {
+        match self {
+            Self::Gray => Layout::Gray8,
+            Self::Rgb | Self::YCbCr | Self::Planes(_) => Layout::Rgb8,
+        }
+    }
+}
+
 /// What it takes to decode one image of a TIFF, settled when it is opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Tiling {
@@ -961,23 +971,19 @@ impl<R: Read + Seek> TiffPyramid<R> {
         let (tile_width, tile_height) = tiling.tile;
         let tiles_across = level.width.div_ceil(tile_width.get());
 
-        let mut out: Option<Raster> = None;
+        let mut out = Raster::zeroed(width.get(), height.get(), tiling.samples.layout())?;
         for tile_row in Scale::one_to(tile_height).covering(y, height.get()) {
             for tile_col in Scale::one_to(tile_width).covering(x, width.get()) {
                 let index = tile_row
                     .saturating_mul(tiles_across)
                     .saturating_add(tile_col);
                 let tile = self.decode_tile(tiling, index)?;
-                let out_buf = match &mut out {
-                    Some(buf) => buf,
-                    None => out.insert(tile.zeroed_like(width.get(), height.get())?),
-                };
                 // Intersect this tile's footprint with the request.
                 let tile_left = tile_col.saturating_mul(tile_width.get());
                 let tile_top = tile_row.saturating_mul(tile_height.get());
                 let left = x.max(tile_left);
                 let top = y.max(tile_top);
-                out_buf.blit(
+                out.blit(
                     &tile,
                     CopyRect {
                         src_x: left.saturating_sub(tile_left),
@@ -994,7 +1000,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
                 )?;
             }
         }
-        out.ok_or_else(|| CodecError::corrupt("empty region decode"))
+        Ok(out)
     }
 
     /// The samples of one chunk of the current level, at eight bits: rows as
@@ -1022,10 +1028,9 @@ impl<R: Read + Seek> TiffPyramid<R> {
     fn decode_tile(&mut self, tiling: Tiling, index: u32) -> Result<Raster, CodecError> {
         let (_, height) = self.decoder.chunk_data_dimensions(index);
         let first = self.read_samples(tiling, index)?;
-        let (layout, data) = match tiling.samples {
-            Samples::Gray => (Layout::Gray8, first),
-            Samples::Rgb => (Layout::Rgb8, first),
-            Samples::YCbCr => (Layout::Rgb8, rgb_from_ycbcr(first)),
+        let data = match tiling.samples {
+            Samples::Gray | Samples::Rgb => first,
+            Samples::YCbCr => rgb_from_ycbcr(first),
             Samples::Planes(apart) => {
                 let green = index.saturating_add(apart);
                 let blue = green.saturating_add(apart);
@@ -1034,10 +1039,11 @@ impl<R: Read + Seek> TiffPyramid<R> {
                     self.read_samples(tiling, green)?,
                     self.read_samples(tiling, blue)?,
                 ];
-                (Layout::Rgb8, interleaved(planes))
+                interleaved(planes)
             }
         };
-        Ok(Raster::new(tiling.tile.0.get(), height, layout, data)?)
+        let width = tiling.tile.0.get();
+        Ok(Raster::new(width, height, tiling.samples.layout(), data)?)
     }
 }
 
