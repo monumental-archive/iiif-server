@@ -1,0 +1,2 @@
+GET /metrics
+host: localhost

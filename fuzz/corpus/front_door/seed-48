@@ -1,0 +1,2 @@
+GET /iiif/3/jp2_gray.jp2/0,0,256,256/64,/0/bitonal.gif
+host: localhost

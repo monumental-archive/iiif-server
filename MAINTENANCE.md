@@ -102,10 +102,10 @@ Image API v1, feature toggles of any kind.
 ## The security property
 
 **Zero C parses untrusted input, anywhere in the product.** Request URLs
-are hostile (fuzzed grammar and identifier resolution); source masters
-are operator-curated and semi-trusted — a malicious master is an
-availability problem, not RCE, because every decoder is memory-safe
-Rust. The optional mimalloc allocator and the ring crypto cores are C
-that parses nothing, though ring's does run over bytes from the network;
-the headline survives audit precisely because it is stated this
-carefully.
+are hostile (fuzzed grammar, identifier resolution and whole requests at
+the front door); source masters are operator-curated and semi-trusted —
+a malicious master is an availability problem, not RCE, because every
+decoder is memory-safe Rust. The optional mimalloc allocator and the
+ring crypto cores are C that parses nothing, though ring's does run over
+bytes from the network; the headline survives audit precisely because it
+is stated this carefully.

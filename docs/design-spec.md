@@ -259,9 +259,9 @@ audit.
 - **Threat model, explicit:** source masters are operator-curated (semi-trusted;
   a malicious master is an availability problem, not RCE, because every decoder
   is memory-safe Rust) · request URLs are hostile (fuzzed grammar + identifier
-  resolution) · resource exhaustion is the primary live threat (limits +
-  backpressure above). This is why zero-C-parsing-untrusted-input is a security
-  property, not an aesthetic.
+  resolution, and whole requests at the front door) · resource exhaustion is the
+  primary live threat (limits + backpressure above). This is why
+  zero-C-parsing-untrusted-input is a security property, not an aesthetic.
 - **Identifier resolution is a named security component:** exactly one
   percent-decode pass (spec rules: encoded slashes and `/ ? # [ ] @ %`), no
   re-decode, canonical-path traversal rejection. Directly fuzzed.
@@ -392,7 +392,8 @@ the image's.
 ## Quality regime
 
 - **Spec-derived property tests** on URL grammar and canonicalization (including
-  float-formatting rules); parse↔print round-trips.
+  float-formatting rules); parse↔print round-trips. The same random requests are
+  served from sound masters, and held to the pixels and the size asked for.
 - **Golden-tile corpus**, compared pixel for pixel: exactly, or within a stated
   tolerance where the reference is another decoder — codec/resample regressions
   cannot land silently. Test masters, and the reference decoders' output for
@@ -412,10 +413,13 @@ the image's.
   holds — the PyPI package is stale (2019). A run passes when exactly the tests
   that are broken in the validator itself fail ([#351]). The validator is the
   conformance *floor*: one leg of three (validator = spec conformance, goldens =
-  pixel correctness, property tests = grammar correctness).
-- **Fuzzing as the security posture:** `cargo-fuzz` targets for URL parser,
-  identifier resolution, and every decoder boundary, all run every night under
-  AddressSanitizer; **OSS-Fuzz enrollment lands after M8** — it requires the
+  pixel correctness, property tests = grammar correctness, and random requests
+  on sound masters held to the size and the pixels asked for).
+- **Fuzzing as the security posture:** `cargo-fuzz` targets for the URL grammars
+  of both API versions, identifier resolution, every decoder boundary with the
+  image request taken from the input too, and the front door: a whole HTTP
+  request handed to the function the listener calls. They run every night under
+  AddressSanitizer. **OSS-Fuzz enrollment lands after M8** — it requires the
   public name (moved from M7; enrolling under a placeholder then renaming is
   churn in a third-party repo).
 - **Supply chain (the monumental-archive gate discipline):** committed lockfile
