@@ -89,7 +89,7 @@ description = "The workspace doc tests, all features, against the reviewed lockf
 file = "mise-tasks/test/doc"
 
 [tasks.bench]
-description = "Time five image requests on committed masters, open to encoded response"
+description = "Time eight image requests on committed masters, open to encoded response"
 # Not test, lint:* or audit:*, so neither the gate nor the cron collects
 # it: its figures are those of the machine it runs on.
 file = "mise-tasks/bench"
@@ -130,7 +130,7 @@ description = "The official IIIF validators (v3 + v2.1, every level) against the
 file = "mise-tasks/audit/iiif-validate"
 
 [tasks."audit:speed"]
-description = "Five image requests, no more than twice as slow as in the last release — builds two servers and times them, never the gate"
+description = "Eight image requests, no more than twice as slow as in the last release — builds two servers and times them, never the gate"
 # audit:*, not lint:*: timing is not deterministic, and the last release's
 # tag comes over the network. The Monday own-audits run collects it.
 #

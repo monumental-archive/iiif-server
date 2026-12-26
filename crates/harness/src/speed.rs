@@ -35,9 +35,13 @@ const TIFF: &str = "jpeg_tiff_ycbcr420.tif";
 /// A lossless tiled JPEG 2000 master, 8192×8192.
 const JP2: &str = "jp2_lossless.jp2";
 
+/// An 8-bit gray PNG, 512×384. Release 0.3.4 cannot make the largest JPEG
+/// 2000 output of a colour master, and a request it refuses has no time.
+const GRAY: &str = "layout_gray_twin.png";
+
 /// The requests timed, in the order of their rows: here, and by
 /// `mise run bench`.
-pub const CASES: [Case; 5] = [
+pub const CASES: [Case; 8] = [
     Case {
         label: "TIFF tile, native",
         master: TIFF,
@@ -62,6 +66,21 @@ pub const CASES: [Case; 5] = [
         label: "rotation, sampled",
         master: TIFF,
         request: "full/max/33/default.png",
+    },
+    Case {
+        label: "GIF, largest",
+        master: TIFF,
+        request: "full/^max/0/default.gif",
+    },
+    Case {
+        label: "JP2, largest",
+        master: GRAY,
+        request: "full/^max/0/default.jp2",
+    },
+    Case {
+        label: "PNG of a photograph",
+        master: TIFF,
+        request: "full/max/0/default.png",
     },
 ];
 

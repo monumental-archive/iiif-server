@@ -986,6 +986,7 @@ name = "iiif-core"
 version = "0.3.4"
 dependencies = [
  "bytes",
+ "color_quant",
  "divan",
  "fast_image_resize",
  "gif",
