@@ -314,8 +314,9 @@ full size is rejected.
 **Rejected, cleanly, with `check`-time advice:** old-style JPEG-in-TIFF (tag 6)
 · a TIFF of several pages, whose images are not one picture's levels · an
 untiled TIFF · a TIFF of 1-bit or CMYK samples, or with alpha · a JPEG whose
-height is not in its header but after its image data (DNL) · anything else
-outside the matrix. A master's layout, every level's, is settled when it is
+height is not in its header but after its image data (DNL) · a lossless JPEG of
+three components that are not said to be RGB · anything else outside the matrix.
+A master's layout, every level's, is settled when it is
 opened: one outside the matrix fails `check` and has no info.json. A rejected
 master produces one error message, never a wrong image. The message says what
 the master is and how to make a servable copy. It names commands alone only for
@@ -323,16 +324,22 @@ a kind of file whose copy the tests make by those commands and compare with the
 right pixels, every one. For any other it says to make the image 8-bit gray or
 sRGB first, and for a TIFF in tiles that libvips does not read, to store it anew
 first. The same rule holds for a plain JPEG or PNG that is served but large, or
-past the whole-decode ceiling: a JPEG in CMYK or YCCK and a lossless one in
-YCbCr are told to be made plain first. A command that lays alpha over white
-rounds to the nearest, as the server does. Where a command changes the colour, as
-from CMYK or Lab, the right pixels are what libvips makes of the same colours
-stored at the greatest depth a TIFF gives them. So Lab is named in 32-bit floats
-and as 8-bit ICCLab, and CIELab of 8 or 16 bits is told to be made plain first.
+past the whole-decode ceiling: a JPEG in CMYK or YCCK is told to be made plain
+first. A command that lays alpha over white rounds to the nearest, as the server
+does. Where a command changes the colour, as from CMYK or Lab, the right pixels
+are what libvips makes of the same colours stored at the greatest depth a TIFF
+gives them. So Lab is named in 32-bit floats and as 8-bit ICCLab, and CIELab of
+8 or 16 bits is told to be made plain first.
 The commands have libvips read the master strictly, so that a part it cannot
 decode ends them in failure and not in a black copy.
 `vips` does not read the DNL JPEG either, so its message says to export it again
 from its source.
+
+Where a lossless JPEG has no marker for its colour, `zune-jpeg` takes its three
+components for luma and chroma, and libjpeg-turbo takes them for RGB. The decoder
+does not say whether there was a marker, so one whose marker says luma and chroma
+is rejected too. The command reads the first by libjpeg-turbo's rule, and ends in
+failure on the second.
 
 A plain JPEG or PNG whose image data is cut short opens, because its header is
 whole, and every image request for it is an error, never a picture with the
