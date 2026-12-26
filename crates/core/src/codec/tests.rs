@@ -1003,7 +1003,6 @@ fn a_kind_is_converted_from_each_compression_it_is_named_in() {
         (colour.clone(), "jpeg --rgbjpeg", 2),
         (inked, "jpeg", 2),
         (varied(colour.clone()), "webp --lossless", 0),
-        (colour.clone(), "jp2k --tile", 2),
     ];
     for compression in ["lzw", "deflate", "packbits", "zstd"] {
         made.push((varied(colour.clone()), compression, 0));
@@ -1144,10 +1143,12 @@ fn a_kind_with_no_proven_conversion_is_told_in_words() {
     // the tag, for it is refused by its header.
     let old_jpeg = CompressionMethod::JPEG;
     let unknown = CompressionMethod::from_u16_exhaustive(65_000);
+    let jpeg_2000 = CompressionMethod::from_u16_exhaustive(33_004);
     for (color, bits, pixel, extra, compression) in [
         (YCbCr, 8, &[0, 0, 0][..], &[][..], old_jpeg),
         (BlackIsZero, 8, &[0], &[], old_jpeg),
         (RGB, 8, &[0, 0, 0], &[], unknown),
+        (RGB, 8, &[0, 0, 0], &[], jpeg_2000),
         (RGB, 8, &[0, 0, 0], &[], CompressionMethod::Fax4),
         (BlackIsZero, 8, &[0], &[], CompressionMethod::Fax4),
         (

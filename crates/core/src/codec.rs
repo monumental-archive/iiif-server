@@ -1123,14 +1123,11 @@ impl Stored {
                     | Colour::CMYK
             )
             && further == 0;
-        // WebP, and JPEG 2000 by the number libtiff gives it.
-        let is_newer = matches!(
-            self.compression,
-            CompressionMethod::WebP | CompressionMethod::Unknown(33_004)
-        ) && matches!(self.color, Colour::RGB)
+        let is_webp = matches!(self.compression, CompressionMethod::WebP)
+            && matches!(self.color, Colour::RGB)
             && self.bits == 8
             && further == 0;
-        is_lossless || is_fax || is_jpeg || is_newer
+        is_lossless || is_fax || is_jpeg || is_webp
     }
 
     /// What `vips` does to such an image before it is made a pyramid, or
@@ -1329,16 +1326,16 @@ where
         }
     };
     let compression = stored.compression;
-    if !is_read(compression) {
-        return Err(refused(format_args!(
-            "is compressed with {compression:?}, which is not read"
-        )));
-    }
     // Whether the crate can lay these samples out at all: it cannot where
     // chroma is subsampled outside a JPEG.
     decoder.image_chunk_buffer_layout(0)?;
     if decoder.get_chunk_type() != ChunkType::Tile {
         return Err(refused(format_args!("is not tiled")));
+    }
+    if !is_read(compression) {
+        return Err(refused(format_args!(
+            "is compressed with {compression:?}, which is not read"
+        )));
     }
     // A tile of one plane is laid out as gray is.
     let layout = match samples {
