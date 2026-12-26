@@ -32,7 +32,6 @@ says where it stands. None has a date.
 ### Reading from object stores
 
 - Read a master by range, through a bounded cache ([#3])
-- Serve a master whose name has letters outside ASCII ([#443])
 - Let `check` inspect a bucket ([#473])
 - Test every week against hosted object stores ([#424])
 
@@ -148,7 +147,6 @@ to move. If the two ever disagree, the design spec wins.
 [#381]: https://github.com/monumental-archive/iiif-server/issues/381
 [#423]: https://github.com/monumental-archive/iiif-server/issues/423
 [#424]: https://github.com/monumental-archive/iiif-server/issues/424
-[#443]: https://github.com/monumental-archive/iiif-server/issues/443
 [#459]: https://github.com/monumental-archive/iiif-server/issues/459
 [#460]: https://github.com/monumental-archive/iiif-server/issues/460
 [#461]: https://github.com/monumental-archive/iiif-server/issues/461
