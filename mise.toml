@@ -1,4 +1,4 @@
-# Repo-specific tools and tasks only; the org belt arrives globally.
+# Repo-specific tools and tasks only.
 # ci is assembled by the toolbelt: define test/build/lint:* tasks here
 # and they are collected automatically.
 #
@@ -16,6 +16,9 @@
 # "nightly" — a moving channel is not a pinned input, and this is the
 # one pin in the org Renovate cannot bump.
 FUZZ_TOOLCHAIN = "nightly-2026-07-20"
+# The parts a commit title may name: the four crates under crates/, by
+# their short names. Work on anything else takes no scope.
+ORG_COMMIT_SCOPES = "core,server,sources,harness"
 
 [tools]
 # Two toolchains, both locked by mise. The stable pin builds and
