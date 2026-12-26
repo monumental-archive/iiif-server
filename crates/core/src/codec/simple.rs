@@ -64,14 +64,6 @@ const JPEG_INPUT: &str = "in.jpg";
 const PNG_INPUT: &str = "in.png";
 
 impl Encoded {
-    /// The name a command reads the file by.
-    const fn input(&self) -> &'static str {
-        match self {
-            Self::Jpeg(_) => JPEG_INPUT,
-            Self::Png(_) => PNG_INPUT,
-        }
-    }
-
     /// Decode the whole image, `width` × `height` pixels by its header.
     ///
     /// # Errors
@@ -132,11 +124,13 @@ impl SimpleMaster {
                 remedy: Remedy::commands(Commands::direct(JPEG_INPUT)),
             });
         }
-        let preparation = colour
-            .is_some_and(is_kept_of_a_jpeg)
-            .then(|| Preparation::of(JPEG_INPUT));
+        let remedy = if colour.is_some_and(is_kept_of_a_jpeg) {
+            Remedy::commands(Preparation::of(JPEG_INPUT).pyramid())
+        } else {
+            Remedy::made_plain_first(JPEG_INPUT)
+        };
         let size = (info.width.into(), info.height.into());
-        Self::opened(size, Encoded::Jpeg(bytes), preparation)
+        Self::opened(size, Encoded::Jpeg(bytes), remedy)
     }
 
     /// Open a PNG master of any colour type and depth by its header: a
@@ -160,12 +154,12 @@ impl SimpleMaster {
             }
             (info.size(), preparation_of_a_png(info))
         };
-        Self::opened(size, Encoded::Png(bytes), preparation)
+        let remedy = Remedy::commands(preparation.pyramid());
+        Self::opened(size, Encoded::Png(bytes), remedy)
     }
 
-    /// The master of a file whose header declares `width` × `height` pixels, of
-    /// a kind which `preparation` makes ready to be a pyramid, or `None` when no
-    /// test shows that a copy made so has the right pixels.
+    /// The master of a file whose header declares `width` × `height` pixels, and
+    /// which `remedy` makes a pyramid of.
     ///
     /// # Errors
     ///
@@ -174,13 +168,9 @@ impl SimpleMaster {
     fn opened(
         (width, height): (u32, u32),
         encoded: Encoded,
-        preparation: Option<Preparation>,
+        remedy: Remedy,
     ) -> Result<Self, CodecError> {
         let size = sides(width, height)?;
-        let remedy = preparation.map_or_else(
-            || Remedy::made_plain_first(encoded.input()),
-            |steps| Remedy::commands(steps.pyramid()),
-        );
         guard_resident_pixels(width, height, &remedy)?;
         Ok(Self {
             ladder: Ladder::new(size),
@@ -202,24 +192,22 @@ const fn is_kept_of_a_jpeg(colour: ColorSpace) -> bool {
     )
 }
 
-/// What makes a PNG ready to be a pyramid, or `None` when no test shows that a
-/// copy made so has the pixels it is served with.
+/// What makes a PNG ready to be a pyramid.
 ///
-/// Alpha of 16 bits is laid over white at 16 bits by libvips, and here at the 8
-/// that are served. One transparent colour (`tRNS`) is laid over it the same at
-/// either.
-fn preparation_of_a_png(info: &png::Info<'_>) -> Option<Preparation> {
+/// Alpha of 16 bits is laid over white at the 8 that are served, so the copy is
+/// too. One transparent colour (`tRNS`) is laid over it the same at either.
+fn preparation_of_a_png(info: &png::Info<'_>) -> Preparation {
     let has_alpha = matches!(
         info.color_type,
         png::ColorType::GrayscaleAlpha | png::ColorType::Rgba
     );
     let is_deep = info.bit_depth == png::BitDepth::Sixteen;
+    let source = Preparation::of(PNG_INPUT);
     if has_alpha && is_deep {
-        return None;
+        return source.high_bytes().over_white(true, 8);
     }
     let bits = if is_deep { 16 } else { 8 };
-    let source = Preparation::of(PNG_INPUT);
-    Some(source.over_white(has_alpha || info.trns.is_some(), bits))
+    source.over_white(has_alpha || info.trns.is_some(), bits)
 }
 
 /// A PNG read up to its image data, whose samples decode to 8 bits, any

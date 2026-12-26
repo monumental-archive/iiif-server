@@ -31,7 +31,7 @@ use iiif_core::{
 };
 use iiif_harness::{output, repository};
 use iiif_server::{
-    app::{App, SourceRoot},
+    app::{App, Roots, SourceRoot},
     cli::PublicBase,
     metrics::Metrics,
     pool::Pool,
@@ -78,7 +78,7 @@ fn pool(workers: usize, queue_depth: usize) -> Option<Pool> {
 /// The fixture directory is missing.
 fn unshared_app() -> io::Result<App> {
     Ok(App {
-        root: fixture_root()?,
+        roots: Roots::One(fixture_root()?),
         limits: limits(8192).ok_or_else(|| io::Error::other("a limit is zero"))?,
         public_base: Some(
             PublicBase::new("--public-base", "https://images.example.org")
@@ -401,7 +401,7 @@ async fn an_output_past_the_format_ceiling_is_the_clients_error() {
 #[tokio::test]
 async fn saturated_queue_returns_503_with_retry_after() {
     let app = Arc::new(App {
-        root: fixture_root().expect("the fixture root opens"),
+        roots: Roots::One(fixture_root().expect("the fixture root opens")),
         limits: limits(8192).expect("no limit is zero"),
         public_base: None,
         // Zero admission permits: every image request is over capacity.
@@ -716,7 +716,9 @@ async fn a_replaced_master_has_a_new_etag() {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a_replaced_master_has_a_new_etag");
     fs::create_dir_all(&root).expect("the scratch root is writable");
     let app = Arc::new(App {
-        root: SourceRoot::Local(LocalRoot::new(&root).expect("the scratch root opens")),
+        roots: Roots::One(SourceRoot::Local(
+            LocalRoot::new(&root).expect("the scratch root opens"),
+        )),
         ..unshared_app().expect("the fixture root opens")
     });
     let fixtures = repository("tests/fixtures");
@@ -753,6 +755,67 @@ async fn a_replaced_master_has_a_new_etag() {
 }
 
 #[tokio::test]
+async fn a_named_root_is_the_first_segment_of_the_identifier() {
+    let scratch = TempDir::new().expect("a scratch directory");
+    let fixtures = repository("tests/fixtures");
+    // One name in both roots, for masters of different sizes.
+    let roots = [("a", "rgb_plain.png"), ("b", "rgb_pyramid.tif")].map(|(name, fixture)| {
+        let path = scratch.path().join(name);
+        fs::create_dir_all(path.join("sub")).expect("the scratch root is writable");
+        for master in ["master", "sub/master"] {
+            fs::copy(fixtures.join(fixture), path.join(master)).expect("the fixture is copied");
+        }
+        let root = LocalRoot::new(&path).expect("the scratch root opens");
+        (name.to_owned(), SourceRoot::Local(root))
+    });
+    let named = Arc::new(App {
+        roots: Roots::Named(roots.into()),
+        ..unshared_app().expect("the fixture root opens")
+    });
+    let fixture_app = app().expect("the fixture root opens");
+    for (identifier, fixture) in [
+        ("a%2Fmaster", "rgb_plain.png"),
+        ("b%2Fmaster", "rgb_pyramid.tif"),
+        ("b%2Fsub%2Fmaster", "rgb_pyramid.tif"),
+    ] {
+        let info = get(&named, &format!("/iiif/3/{identifier}/info.json"))
+            .await
+            .expect("a valid request");
+        assert_eq!(info.status(), StatusCode::OK, "{identifier}");
+        let document: Value =
+            serde_json::from_slice(&body_of(info).await).expect("info.json is JSON");
+        assert_eq!(
+            document.get("id"),
+            Some(&json!(format!(
+                "https://images.example.org/iiif/3/{identifier}"
+            )))
+        );
+        let image = "full/64,/0/default.png";
+        let served = get(&named, &format!("/iiif/3/{identifier}/{image}"))
+            .await
+            .expect("a valid request");
+        assert_eq!(served.status(), StatusCode::OK, "{identifier}");
+        let expected = get(&fixture_app, &format!("/iiif/3/{fixture}/{image}"))
+            .await
+            .expect("a valid request");
+        // Not `assert_eq!`: a failure would print two whole images.
+        assert!(
+            body_of(served).await == body_of(expected).await,
+            "{identifier} is not {fixture}"
+        );
+    }
+    for identifier in ["master", "c%2Fmaster", "a", "sub%2Fmaster"] {
+        for rest in ["info.json", "full/64,/0/default.png"] {
+            let missing = get(&named, &format!("/iiif/3/{identifier}/{rest}"))
+                .await
+                .expect("a valid request");
+            assert_eq!(missing.status(), StatusCode::NOT_FOUND, "{identifier}");
+            assert_eq!(body_of(missing).await, "unknown identifier\n");
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_info_json_decodes_no_plain_master() {
     let app = app().expect("the fixture root opens");
     // The header of each is whole, and its image data is cut off.
@@ -785,7 +848,9 @@ fn a_name_that_is_no_image_file_answers_404() {
     symlink("there", path.join("here")).expect("the link is made");
     symlink("here", path.join("there")).expect("the link is made");
     let app = Arc::new(App {
-        root: SourceRoot::Local(LocalRoot::new(path).expect("the scratch root opens")),
+        roots: Roots::One(SourceRoot::Local(
+            LocalRoot::new(path).expect("the scratch root opens"),
+        )),
         ..unshared_app().expect("the fixture root opens")
     });
     let too_long = "a".repeat(300);

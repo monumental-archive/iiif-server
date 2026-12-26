@@ -94,6 +94,7 @@ fn main() -> ExitCode {
     let config = match cli::run(
         &args,
         |name| env::var(name),
+        Path::exists,
         io::stdout().lock(),
         io::stderr().lock(),
     ) {
@@ -126,6 +127,21 @@ fn main() -> ExitCode {
     }
 }
 
+/// Open the root at `location`, in the backend its form names.
+///
+/// # Errors
+///
+/// `location` is no directory, or no object store a client can be built for.
+fn open_root(location: &str, endpoint: Option<&str>) -> Result<SourceRoot, String> {
+    if store_kind(location)?.is_some() {
+        ObjectRoot::new(location, endpoint).map(SourceRoot::Object)
+    } else {
+        LocalRoot::new(Path::new(location))
+            .map(SourceRoot::Local)
+            .map_err(|err| format!("source root {location}: {err}"))
+    }
+}
+
 /// Bind, serve, and drain on shutdown.
 ///
 /// # Errors
@@ -138,17 +154,12 @@ fn main() -> ExitCode {
               deliberately keep the name of what they clone."
 )]
 async fn serve(config: Config) -> Result<(), String> {
-    let root = if store_kind(&config.root)?.is_some() {
-        SourceRoot::Object(ObjectRoot::new(&config.root, config.endpoint.as_deref())?)
-    } else {
-        SourceRoot::Local(
-            LocalRoot::new(Path::new(&config.root))
-                .map_err(|err| format!("source root {}: {err}", config.root))?,
-        )
-    };
+    let roots = config
+        .roots
+        .try_map(|location| open_root(location, config.endpoint.as_deref()))?;
     let admission = Arc::new(Semaphore::new(config.pool.admitted()));
     let app = Arc::new(App {
-        root,
+        roots,
         limits: Limits::new(config.max_width, config.max_height, config.max_area),
         public_base: config.public_base,
         admission,
@@ -162,7 +173,7 @@ async fn serve(config: Config) -> Result<(), String> {
     info!(
         "listening on http://{}, serving {} ({} workers, queue {})",
         listener.local_addr().map_err(unbound)?,
-        config.root,
+        config.roots,
         config.pool.workers(),
         config.pool.queue_depth()
     );

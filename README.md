@@ -49,10 +49,10 @@ container image, signed with build provenance you can verify
 Recipes, including a hardened compose file,
 are in [docs/deployment.md](docs/deployment.md).
 
-That is the whole configuration story: one root, numeric limits, pool
-sizing. No properties file, no feature toggles — capability is baked in
-and info.json is generated from what the binary actually does, identical
-for every image.
+That is the whole configuration story: one root or several named ones,
+numeric limits, pool sizing. No properties file, no feature toggles —
+capability is baked in and info.json is generated from what the binary
+actually does, identical for every image.
 
 ## What ships
 

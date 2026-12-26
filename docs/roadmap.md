@@ -32,9 +32,9 @@ Each item is an issue in the
 says where it stands.
 
 **The rest of the design.** ICC colour management ([#45]), and a third
-decoder in the JP2 comparison ([#46]). Three items are still to be decided:
-what to cache or read by range from an object store ([#3]), a run against
-hosted object stores ([#424]), and more than one root ([#392]).
+decoder in the JP2 comparison ([#46]). Two items are still to be decided:
+what to cache or read by range from an object store ([#3]), and a run against
+hosted object stores ([#424]).
 
 **Correctness of what is served.** The rounding of `w,` and `,h` ([#390]). A
 robustness corpus mined from the incumbent's bug history ([#73]).
@@ -117,5 +117,4 @@ to move. If the two ever disagree, the design spec wins.
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
 [#381]: https://github.com/monumental-archive/iiif-server/issues/381
 [#390]: https://github.com/monumental-archive/iiif-server/issues/390
-[#392]: https://github.com/monumental-archive/iiif-server/issues/392
 [#424]: https://github.com/monumental-archive/iiif-server/issues/424

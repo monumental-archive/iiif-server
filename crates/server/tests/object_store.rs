@@ -12,7 +12,7 @@ pub mod s3_endpoint;
 pub mod server;
 
 use core::{error::Error, net::SocketAddr};
-use std::{collections::HashMap, fs};
+use std::{collections::HashMap, fs, process::Command};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Empty};
@@ -35,12 +35,25 @@ use crate::{
 ///
 /// # Errors
 ///
-/// The endpoint or the server does not start.
+/// As [`beside_a_bucket`].
 async fn object_server(objects: s3_endpoint::Objects) -> Result<Server, Box<dyn Error>> {
+    beside_a_bucket(serve("s3://masters/collection"), objects).await
+}
+
+/// Serve `objects` from the bucket `masters`, and run `command`, a server
+/// with a root in that bucket.
+///
+/// # Errors
+///
+/// The endpoint or the server does not start.
+async fn beside_a_bucket(
+    mut command: Command,
+    objects: s3_endpoint::Objects,
+) -> Result<Server, Box<dyn Error>> {
     let endpoint = s3_endpoint::start(objects).await?;
     let server = start(
         &spawn,
-        serve("s3://masters/collection")
+        command
             .args(["--endpoint", &format!("http://{endpoint}")])
             .env("AWS_ACCESS_KEY_ID", ACCESS_KEY)
             .env("AWS_SECRET_ACCESS_KEY", SECRET_KEY)
@@ -108,6 +121,41 @@ async fn masters_in_a_bucket_are_served_as_local_ones_are() {
         let expected = get(local.address(), &path).await.expect("an answer");
         // Not `assert_eq!`: a failure would print two whole images.
         assert!((status, body) == expected, "{path} differs");
+    }
+}
+
+#[tokio::test]
+async fn a_directory_and_a_bucket_are_served_side_by_side() {
+    let fixtures = repository("tests/fixtures");
+    let master = fs::read(fixtures.join("rgb_plain.png")).expect("the fixture is committed");
+    let mut command = serve(format!("disk={}", fixtures.display()));
+    command.arg("bucket=s3://masters/collection");
+    let objects = HashMap::from([(
+        ("masters", "collection/rgb_plain.png"),
+        Object::new(master.into(), "rgb_plain.png", 1_000),
+    )]);
+    let server = beside_a_bucket(command, objects)
+        .await
+        .expect("the server starts on both roots");
+    let image = |identifier: &str| format!("/iiif/3/{identifier}/full/max/0/default.png");
+    let from_bucket = get(server.address(), &image("bucket%2Frgb_plain.png"))
+        .await
+        .expect("an answer");
+    assert_eq!(from_bucket.0, StatusCode::OK);
+    let from_disk = get(server.address(), &image("disk%2Frgb_plain.png"))
+        .await
+        .expect("an answer");
+    // Not `assert_eq!`: a failure would print two whole images.
+    assert!(from_bucket == from_disk, "the images differ");
+    // On the disk and not in the bucket, so each name reaches its own root.
+    for (identifier, status) in [
+        ("disk%2Frgb_pyramid.tif", StatusCode::OK),
+        ("bucket%2Frgb_pyramid.tif", StatusCode::NOT_FOUND),
+    ] {
+        let (answered, _) = get(server.address(), &format!("/iiif/3/{identifier}/info.json"))
+            .await
+            .expect("an answer");
+        assert_eq!(answered, status, "{identifier}");
     }
 }
 
