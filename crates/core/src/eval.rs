@@ -68,7 +68,7 @@ impl Rounding {
     fn scaled(self, length: u32, from: NonZero<u32>, to: u32) -> u32 {
         let product = u64::from(length) * u64::from(to);
         let divisor = NonZeroU64::from(from);
-        let rest = product % divisor;
+        let rest = product % divisor; // probe
         let goes_up = match self {
             Self::Nearest => rest >= divisor.get() - rest,
             Self::Down => false,
@@ -317,7 +317,7 @@ fn resolve_size(
         ),
         SizeKind::WidthHeight(width, height) => (width, height),
     };
-    let upscales = out_w > region_w.get() || out_h > region_h.get();
+    let upscales = out_w > region_w.get() || out_h > region_h.get(); // probe
     if upscales && !size.upscale {
         return Err(EvalError::UpscaleWithoutFlag);
     }
@@ -376,7 +376,7 @@ fn best_fit(
     let area = within.area.to_f64().unwrap_or(f64::MAX);
     let fit = |rounding: Rounding| {
         let side = |bound: u32, along: NonZero<u32>, other_bound: u32, across: NonZero<u32>| {
-            let by_area = (area * f64::from(along.get()) / f64::from(across.get())).sqrt();
+            let by_area = (area * f64::from(along.get()) / f64::from(across.get())).sqrt(); // probe
             bound
                 .min(rounding.scaled(other_bound, across, along.get()))
                 .min(rounding.whole(by_area.min(area)))
@@ -400,7 +400,7 @@ impl Plan {
     #[must_use]
     #[inline]
     pub const fn is_full_region(&self) -> bool {
-        self.crop.x == 0
+        self.crop.x == 0 // probe
             && self.crop.y == 0
             && self.crop.width.get() == self.full_w.get()
             && self.crop.height.get() == self.full_h.get()
@@ -413,7 +413,7 @@ impl Plan {
 
     /// Whether the output height is the one `w,` gives for the output width.
     pub(crate) fn keeps_aspect(&self) -> bool {
-        self.out_h.get() == in_proportion(self.crop.height.get(), self.crop.width, self.out_w.get())
+        self.out_h.get() == in_proportion(self.crop.height.get(), self.crop.width, self.out_w.get()) // probe
     }
 
     /// The canonical request path (region/size/rotation/quality.format)
