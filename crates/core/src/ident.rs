@@ -93,6 +93,16 @@ impl Identifier {
         &self.0
     }
 
+    /// The first segment, and the rest as an identifier of its own; `None`
+    /// where there is one segment.
+    #[must_use]
+    #[inline]
+    pub fn split_first(&self) -> Option<(&str, Self)> {
+        // Every rule is of a segment or of a character, so the rest holds them.
+        let (first, rest) = self.0.split_once('/')?;
+        Some((first, Self(rest.to_owned())))
+    }
+
     /// Re-encode for use in URIs we emit (canonical Link headers, info.json
     /// `id`): percent-encode `%`, the spec's to-encode set, and everything
     /// outside printable US-ASCII.

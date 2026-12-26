@@ -9,8 +9,11 @@
 
 extern crate alloc;
 
-use alloc::sync::Arc;
-use core::hash::{Hash as _, Hasher as _};
+use alloc::{collections::BTreeMap, sync::Arc};
+use core::{
+    fmt::{self, Display},
+    hash::{Hash as _, Hasher as _},
+};
 use std::{collections::hash_map::DefaultHasher, io::Cursor, time::Instant};
 
 use bytes::Bytes;
@@ -357,8 +360,82 @@ impl Version {
     }
 }
 
-/// Where masters come from: a local directory or an object store — the
-/// prefix→root map whose default size is one.
+/// Where masters come from: one root, or several that each have a name.
+///
+/// `R` is an open root, or on the command line the location of one.
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Roots<R = SourceRoot> {
+    /// One root. An identifier is a path in it.
+    One(R),
+    /// Roots by name. The first segment of an identifier is the name of a
+    /// root, and the rest is a path in that root.
+    Named(BTreeMap<String, R>),
+}
+
+impl<R> Roots<R> {
+    /// The same roots, each as `open` makes it.
+    ///
+    /// # Errors
+    ///
+    /// The first refusal of `open`, after the name of its root if it has one.
+    #[inline]
+    pub fn try_map<S, F>(&self, open: F) -> Result<Roots<S>, String>
+    where
+        F: Fn(&R) -> Result<S, String>,
+    {
+        match self {
+            Self::One(root) => open(root).map(Roots::One),
+            Self::Named(roots) => roots
+                .iter()
+                .map(|(name, root)| match open(root) {
+                    Ok(opened) => Ok((name.clone(), opened)),
+                    Err(cause) => Err(format!("{name}: {cause}")),
+                })
+                .collect::<Result<_, _>>()
+                .map(Roots::Named),
+        }
+    }
+}
+
+/// As the command line gives them.
+impl Display for Roots<String> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::One(location) => f.write_str(location),
+            Self::Named(locations) => {
+                let given: Vec<String> = locations
+                    .iter()
+                    .map(|(name, location)| format!("{name}={location}"))
+                    .collect();
+                f.write_str(&given.join(" "))
+            }
+        }
+    }
+}
+
+impl Roots {
+    /// Resolve an identifier to its master.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceError::NotFound`] when the identifier names no root, and as
+    /// [`SourceRoot::resolve`].
+    async fn resolve(&self, id: &Identifier) -> Result<Resolved, SourceError> {
+        match self {
+            Self::One(root) => root.resolve(id).await,
+            Self::Named(roots) => {
+                let (name, rest) = id.split_first().ok_or(SourceError::NotFound)?;
+                let root = roots.get(name).ok_or(SourceError::NotFound)?;
+                root.resolve(&rest).await
+            }
+        }
+    }
+}
+
+/// One root, in the backend it is kept in: a local directory or an object
+/// store.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum SourceRoot {
@@ -420,7 +497,7 @@ impl Resolved {
     }
 }
 
-/// Shared server state: source root, limits, and the bounded decode pool.
+/// Shared server state: source roots, limits, and the bounded decode pool.
 #[expect(
     clippy::module_name_repetitions,
     reason = "`app::App` is the application itself; the crate refers to it \
@@ -438,7 +515,7 @@ impl Resolved {
 #[derive(Debug)]
 pub struct App {
     /// Where masters are resolved from.
-    pub root: SourceRoot,
+    pub roots: Roots,
     /// Deployment size limits, published in info.json and enforced.
     pub limits: Limits,
     /// What `id` values start with, derived from the request's `Host`
@@ -562,7 +639,7 @@ impl App {
         let Ok(id) = Identifier::decode(identifier) else {
             return error(StatusCode::NOT_FOUND, "unknown identifier");
         };
-        let source = match self.root.resolve(&id).await {
+        let source = match self.roots.resolve(&id).await {
             Ok(source) => source,
             Err(err) => return source_error(&err),
         };
@@ -623,7 +700,7 @@ impl App {
             Ok(request) => request,
             Err(err) => return parse_error(&err),
         };
-        let source = match self.root.resolve(&id).await {
+        let source = match self.roots.resolve(&id).await {
             Ok(source) => source,
             Err(err) => return source_error(&err),
         };

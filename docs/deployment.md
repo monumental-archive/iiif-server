@@ -96,7 +96,8 @@ iiif-server serve ./images
 iiif-server serve s3://bucket/prefix --endpoint https://objects.example.com
 ```
 
-An object store's credentials come from the environment: see [Object
+Masters in more than one place are [several roots](#several-roots) of one
+server. An object store's credentials come from the environment: see [Object
 stores](#object-stores). The only other knobs:
 
 | Flag | Variable | Default | Meaning |
@@ -108,7 +109,7 @@ stores](#object-stores). The only other knobs:
 | `--max-area` | `IIIF_SERVER_MAX_AREA` | 33554432 (32 MP) | published and enforced area limit, at least 1 |
 | `--workers` | `IIIF_SERVER_WORKERS` | CPU count | concurrent decode bound, at least 1; each has a thread |
 | `--queue-depth` | `IIIF_SERVER_QUEUE_DEPTH` | 64 | admitted waiters beyond the workers; overflow → 503 + Retry-After |
-| `--endpoint` | `IIIF_SERVER_ENDPOINT` | — | S3-compatible endpoint URL; needs an S3 root |
+| `--endpoint` | `IIIF_SERVER_ENDPOINT` | — | S3-compatible endpoint URL, for every S3 root; needs one |
 
 Each flag can be set by its environment variable instead, and a flag given on
 the command line holds over its variable. The image's own command gives
@@ -126,6 +127,41 @@ it prints per-master serving advice with copy-paste fixes:
 
 ```bash
 iiif-server check ./images
+```
+
+## Several roots
+
+One server can serve masters from several places, each under a name:
+
+```bash
+iiif-server serve maps=./maps photos=s3://bucket/prefix
+```
+
+The name is the first segment of the identifier. `sheet1.tif` in `./maps` is
+the identifier `maps/sheet1.tif`, and its slash is encoded in a URI:
+
+```text
+/iiif/3/maps%2Fsheet1.tif/info.json
+```
+
+An identifier whose first segment is no root's name is a 404, as a missing
+master is.
+
+- The roots are the arguments before the first flag. They are all named, or
+  there is one, whose identifiers have no name in front.
+- A name is the text before the first `=`: one path segment, not empty, and
+  neither `.` nor `..`. A single directory whose own name holds `=` or starts
+  with `--` is written with its path: `./a=b`.
+- Every root is opened at start, and one that does not open stops the server
+  with its name.
+
+In a container each directory is a volume of its own, and the command is
+replaced whole, so it gives `--bind` too:
+
+```bash
+docker run --rm -p 6363:6363 -v ./maps:/maps:ro -v ./photos:/photos:ro \
+    ghcr.io/monumental-archive/iiif-server \
+    serve maps=/maps photos=/photos --bind 0.0.0.0:6363
 ```
 
 ## Object stores
@@ -157,10 +193,14 @@ store its own way:
 | `gs://` | `GOOGLE_SERVICE_ACCOUNT` (the path of a key file) or `GOOGLE_SERVICE_ACCOUNT_KEY` (the key itself) | `GOOGLE_APPLICATION_CREDENTIALS`, then the platform's metadata server |
 | `az://` | `AZURE_STORAGE_ACCOUNT_NAME` with `AZURE_STORAGE_ACCOUNT_KEY` | the account name with the platform's managed or workload identity |
 
-`--endpoint`, or its variable, is for an S3-compatible service, and is refused
-beside any other root. The other two take a custom endpoint from their own
-variables: `GOOGLE_BASE_URL`, and `AZURE_STORAGE_ENDPOINT`, which needs
-`AZURE_ALLOW_HTTP=true` for plain HTTP.
+There is one set for each kind of store. Two buckets of one account, and a
+bucket beside directories, are served by one server. Two S3 providers with
+different keys are not one server's: they are two servers.
+
+`--endpoint`, or its variable, is for an S3-compatible service. It applies to
+every `s3://` root, and is refused where none of the roots is one. The other
+two take a custom endpoint from their own variables: `GOOGLE_BASE_URL`, and
+`AZURE_STORAGE_ENDPOINT`, which needs `AZURE_ALLOW_HTTP=true` for plain HTTP.
 
 ## HTJ2K copies of JPEG 2000 masters
 

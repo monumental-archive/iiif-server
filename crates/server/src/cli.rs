@@ -7,6 +7,9 @@
 //! A command's result goes to the output it is given, and its diagnostics
 //! to the error stream.
 
+extern crate alloc;
+
+use alloc::collections::BTreeMap;
 use core::{
     error::Error,
     fmt::{self, Display},
@@ -43,23 +46,26 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{REVISION, pool::Pool};
+use crate::{REVISION, app::Roots, pool::Pool};
 
 /// The `--help` text, also printed beside a flag error.
-const USAGE: &str = "usage: iiif-server serve <root> [--bind ADDR] [--max-width N] \
-[--max-height N] [--max-area N] [--workers N] [--queue-depth N] [--public-base URL] \
-[--endpoint URL]
+const USAGE: &str = "usage: iiif-server serve <root> | <name>=<root>... [--bind ADDR] \
+[--max-width N] [--max-height N] [--max-area N] [--workers N] [--queue-depth N] \
+[--public-base URL] [--endpoint URL]
     iiif-server check <file-or-directory>
     iiif-server healthcheck [ADDR]
     iiif-server --version | --help
 
 <root> is a local directory, s3://bucket/prefix, gs://bucket/prefix or
 az://container/prefix (credentials from the environment; --endpoint for
-S3-compatible services). `check` inspects
-masters offline and prints serving advice. `healthcheck` probes a running
-server's /healthz (default 127.0.0.1:6363) and exits 0 when it answers 200 \u{2014}
-it exists so the container image, which holds nothing but this binary, can
-still declare a HEALTHCHECK.
+S3-compatible services). Several roots are served under a name each, which is
+the first segment of an identifier: with maps=./maps, maps%2Fsheet1.tif is
+sheet1.tif in ./maps. A directory whose own name holds = is written ./a=b.
+
+`check` inspects masters offline and prints serving advice. `healthcheck`
+probes a running server's /healthz (default 127.0.0.1:6363) and exits 0 when
+it answers 200 \u{2014} it exists so the container image, which holds nothing
+but this binary, can still declare a HEALTHCHECK.
 
 Each flag of `serve` can be set by an environment variable instead:
 IIIF_SERVER_BIND, IIIF_SERVER_MAX_WIDTH, IIIF_SERVER_MAX_HEIGHT,
@@ -108,7 +114,7 @@ const STATUS_LINE_LIMIT: u64 = 128;
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
-    /// `serve <root> [flags]`: run the server.
+    /// `serve <roots> [flags]`: run the server.
     Serve(Config),
     /// `check <file-or-directory>`: inspect masters offline.
     Check(PathBuf),
@@ -120,14 +126,15 @@ enum Command {
     Help,
 }
 
-/// Deployment knobs, all optional but the root. Parsed by hand: a handful
+/// Deployment knobs, all optional but the roots. Parsed by hand: a handful
 /// of flags does not justify a dependency.
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Config {
-    /// The image root: a local path, or the address of an object store, as
-    /// `s3://bucket/prefix`, `gs://bucket/prefix` or `az://container/prefix`.
-    pub root: String,
+    /// Where each image root is: a local path, or the address of an object
+    /// store, as `s3://bucket/prefix`, `gs://bucket/prefix` or
+    /// `az://container/prefix`.
+    pub roots: Roots<String>,
     /// Listen address.
     pub bind: SocketAddr,
     /// Published and enforced maximum output width.
@@ -142,7 +149,7 @@ pub struct Config {
     /// (behind a proxy that does not preserve it).
     pub public_base: Option<PublicBase>,
     /// S3-compatible endpoint URL, for non-AWS object stores. Only beside an
-    /// S3 root.
+    /// S3 root, and for every one.
     pub endpoint: Option<String>,
 }
 
@@ -332,17 +339,52 @@ fn from_flag<'args>(
     )
 }
 
-/// Parse what follows `serve`: the root, then flags in any order. The
+/// Whether `text` can be the first segment of an identifier.
+fn is_name(text: &str) -> bool {
+    !matches!(text, "" | "." | "..") && !text.contains('/')
+}
+
+/// Parse the roots of `serve`: a location alone, or `name=location` for
+/// each.
+///
+/// # Errors
+///
+/// There is no root, two have one name, or one of several has none.
+fn parse_roots<'args>(given: impl Iterator<Item = &'args str>) -> Result<Roots<String>, String> {
+    let mut unnamed = Vec::new();
+    let mut named = BTreeMap::new();
+    for root in given {
+        match root.split_once('=') {
+            Some((name, location)) if is_name(name) => {
+                if named.insert(name.to_owned(), location.to_owned()).is_some() {
+                    return Err(format!("two roots are named {name}"));
+                }
+            }
+            _ => unnamed.push(root),
+        }
+    }
+    match *unnamed {
+        [] if named.is_empty() => Err(format!("serve needs a root\n{USAGE}")),
+        [] => Ok(Roots::Named(named)),
+        [location] if named.is_empty() => Ok(Roots::One(location.to_owned())),
+        [location, ..] => Err(format!(
+            "{location} needs a name, as <name>={location}: it is not the only root"
+        )),
+    }
+}
+
+/// Parse what follows `serve`: the roots, then flags in any order. The
 /// variables that are set are read as flags given before those.
 ///
 /// # Errors
 ///
 /// As [`parse_args`].
 fn parse_serve<'args>(
-    mut rest: impl Iterator<Item = &'args str>,
+    args: impl Iterator<Item = &'args str>,
     variable: impl Fn(&str) -> Result<String, VarError>,
 ) -> Result<Config, String> {
-    let root = rest.next().ok_or(USAGE)?.to_owned();
+    let mut rest = args.peekable();
+    let roots = parse_roots(iter::from_fn(|| rest.next_if(|arg| !arg.starts_with("--"))))?;
     let mut bind = DEFAULT_ADDRESS;
     let mut max_width = DEFAULT_EDGE;
     let mut max_height = DEFAULT_EDGE;
@@ -372,10 +414,17 @@ fn parse_serve<'args>(
             other => return Err(format!("unknown flag {other}\n{USAGE}")),
         }
     }
-    if let Some((_, endpoint_name)) = &endpoint
-        && store_kind(&root)? != Some(StoreKind::S3)
-    {
-        return Err(format!("{endpoint_name} is for an S3 root, not {root}"));
+    if let Some((_, endpoint_name)) = &endpoint {
+        let kinds = match &roots {
+            Roots::One(location) => vec![store_kind(location)?],
+            Roots::Named(locations) => locations
+                .values()
+                .map(|location| store_kind(location))
+                .collect::<Result<_, _>>()?,
+        };
+        if !kinds.contains(&Some(StoreKind::S3)) {
+            return Err(format!("{endpoint_name} is for an S3 root, not {roots}"));
+        }
     }
     // The last of a repeated setting holds, so the pool waits for them all.
     let (count, workers_name) = workers;
@@ -383,7 +432,7 @@ fn parse_serve<'args>(
         NonZero::new(count).ok_or_else(|| format!("{workers_name} must be at least 1"))?;
     let (waiting, queue_depth_name) = queue_depth;
     Ok(Config {
-        root,
+        roots,
         bind,
         max_width,
         max_height,
@@ -755,7 +804,7 @@ mod tests {
     /// What `serve root` means when no flag is given.
     fn defaults(root: &str) -> Config {
         Config {
-            root: root.to_owned(),
+            roots: Roots::One(root.to_owned()),
             bind: SocketAddr::from(([127, 0, 0, 1], 6363)),
             max_width: NonZero::new(8192).expect("not zero"),
             max_height: NonZero::new(8192).expect("not zero"),
@@ -763,6 +812,18 @@ mod tests {
             pool: pool(default_workers(), 64),
             public_base: None,
             endpoint: None,
+        }
+    }
+
+    /// What `serve` means for named `roots` when no flag is given.
+    fn named(roots: &[(&str, &str)]) -> Config {
+        let locations = roots
+            .iter()
+            .map(|&(name, location)| (name.to_owned(), location.to_owned()))
+            .collect();
+        Config {
+            roots: Roots::Named(locations),
+            ..defaults("")
         }
     }
 
@@ -864,7 +925,65 @@ mod tests {
             parse(&["serve", "images"]),
             Ok(Command::Serve(defaults("images")))
         );
-        assert_eq!(parse(&["serve"]), Err(USAGE.to_owned()));
+    }
+
+    #[test]
+    fn serve_takes_one_root_or_named_ones() {
+        for root in ["./a=b", "s3://bucket/x=y", "=b", ".=b", "..=b"] {
+            assert_eq!(parse(&["serve", root]), Ok(Command::Serve(defaults(root))));
+        }
+        let maps = ("maps", "./maps");
+        for (args, roots) in [
+            (&["serve", "maps=./maps"][..], &[maps][..]),
+            (
+                &["serve", "maps=./maps", "photos=s3://bucket/p"],
+                &[maps, ("photos", "s3://bucket/p")],
+            ),
+            // The first `=` ends the name.
+            (&["serve", "a=b=c"], &[("a", "b=c")]),
+        ] {
+            assert_eq!(parse(args), Ok(Command::Serve(named(roots))), "{args:?}");
+        }
+        assert_eq!(
+            parse(&["serve", "maps=./maps", "a=b", "--max-width", "100"]),
+            Ok(Command::Serve(Config {
+                max_width: NonZero::new(100).expect("not zero"),
+                ..named(&[maps, ("a", "b")])
+            }))
+        );
+        let no_root = format!("serve needs a root\n{USAGE}");
+        let nameless = "./b needs a name, as <name>=./b: it is not the only root";
+        for (args, refusal) in [
+            (&["serve"][..], no_root.as_str()),
+            (&["serve", "--max-width", "100"], &no_root),
+            (&["serve", "a=./a", "./b"], nameless),
+            (&["serve", "./b", "a=./a"], nameless),
+            (&["serve", "./b", "./c"], nameless),
+            (&["serve", "a=./a", "a=./b"], "two roots are named a"),
+        ] {
+            assert_eq!(parse(args), Err(refusal.to_owned()), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn an_endpoint_needs_one_s3_root_among_the_named() {
+        let endpoint = ["--endpoint", "http://127.0.0.1:9000"];
+        let given = |roots: &[&'static str]| parse(&[&["serve"], roots, &endpoint].concat());
+        assert_eq!(
+            given(&["maps=./maps", "photos=s3://bucket/p"]),
+            Ok(Command::Serve(Config {
+                endpoint: Some("http://127.0.0.1:9000".to_owned()),
+                ..named(&[("maps", "./maps"), ("photos", "s3://bucket/p")])
+            }))
+        );
+        assert_eq!(
+            given(&["photos=gs://bucket/p", "maps=./maps"]),
+            Err("--endpoint is for an S3 root, not maps=./maps photos=gs://bucket/p".to_owned())
+        );
+        assert_eq!(
+            given(&["maps=s3://bucket/m", "photos=file:///images"]),
+            Err("not an object store this server reads: file:///images".to_owned())
+        );
     }
 
     #[test]

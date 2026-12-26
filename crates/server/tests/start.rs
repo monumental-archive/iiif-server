@@ -55,6 +55,19 @@ fn a_log_that_is_not_a_terminal_has_no_colour_codes() {
     assert!(!line.contains('\x1b'), "{line:?}");
 }
 
+#[test]
+fn a_named_root_that_does_not_open_stops_the_server_by_its_name() {
+    let mut command = serve(format!("a={}", repository("tests/fixtures").display()));
+    let absent = repository("tests/fixtures/absent");
+    command.arg(format!("b={}", absent.display()));
+    // In the caller's environment it could filter the message out.
+    let refused = output(command.env_remove("RUST_LOG")).expect("the built server runs");
+    assert!(!refused.status.success(), "{refused:?}");
+    let log = String::from_utf8_lossy(&refused.stdout);
+    let cause = format!("b: source root {}: No such file", absent.display());
+    assert!(log.contains(&cause), "{log}");
+}
+
 /// The root does not exist, so a server that read no variable would end too.
 #[test]
 fn the_built_server_reads_its_settings_from_the_environment() {

@@ -260,9 +260,18 @@ audit.
   and has an environment variable named from it: `IIIF_SERVER_MAX_WIDTH` for
   `--max-width`. A flag holds over its variable. The environment also gives the
   object-store client its credentials and region, and the log its filter
-  (`RUST_LOG`) and, at a terminal, no colour (`NO_COLOR`). One server
-  serves one root; a **prefix→root map whose default size is one** is not built
-  ([#392]). Anti-pattern on record: Cantaloupe's ~200-key properties file.
+  (`RUST_LOG`) and, at a terminal, no colour (`NO_COLOR`). Anti-pattern on
+  record: Cantaloupe's ~200-key properties file.
+- **One root, or several named ones:** `<binary> serve ./images` serves one.
+  `<binary> serve maps=./maps photos=s3://bucket/p` serves two, and the first
+  segment of an identifier is the name of its root: `maps%2Fsheet1.tif` in a URI
+  is `sheet1.tif` in `./maps`. An identifier that names no root is a 404. An
+  argument is a named root where the text before its first `=` is a name: one
+  path segment, not empty, and neither `.` nor `..`. So `./a=b` and
+  `s3://bucket/x=y` are single roots. The roots are all named or there is one,
+  and no two have one name. Every root is opened at start. Credentials are the
+  environment's, one set for each kind of store: two buckets of one account are
+  one server's, and two S3 providers with different keys are two servers.
 - **ETag definition (M5):** hash of everything the bytes depend on. For every
   document: identifier, source version (store ETag or mtime, and size), binary
   version. For info.json also: API version, the media type chosen, the three
@@ -531,5 +540,4 @@ rest on these versions: `j2k`/`j2k-native` 0.7.5 · `hayro-jpeg2000` 0.4.0 ·
 [#46]: https://github.com/monumental-archive/iiif-server/issues/46
 [#342]: https://github.com/monumental-archive/iiif-server/issues/342
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
-[#392]: https://github.com/monumental-archive/iiif-server/issues/392
 [#424]: https://github.com/monumental-archive/iiif-server/issues/424
