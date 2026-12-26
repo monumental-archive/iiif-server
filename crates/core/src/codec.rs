@@ -64,16 +64,15 @@ pub const MAX_RESIDENT_PIXELS: u64 = 268_435_456;
 ///
 /// # Errors
 ///
-/// [`CodecError::LimitExceeded`] with the conversion of `input`, the name a
-/// command reads the master by.
-fn guard_resident_pixels(width: u32, height: u32, input: &'static str) -> Result<(), CodecError> {
+/// [`CodecError::LimitExceeded`] with the `remedy` of the master.
+fn guard_resident_pixels(width: u32, height: u32, remedy: &Remedy) -> Result<(), CodecError> {
     if pixel_count(width, height) > MAX_RESIDENT_PIXELS {
         return Err(CodecError::LimitExceeded {
             what: format!(
                 "{width}×{height} exceeds the whole-decode ceiling of {MAX_RESIDENT_PIXELS} \
                 pixels; masters this large must be pyramidal"
             ),
-            remedy: Remedy::commands(Commands::direct(input)),
+            remedy: remedy.clone(),
         });
     }
     Ok(())
@@ -199,6 +198,12 @@ impl Remedy {
             commands: Some(commands),
         }
     }
+
+    /// The pyramid of the master `input`, once the operator has made it plain:
+    /// no test shows that commands alone keep the pixels of its kind.
+    fn made_plain_first(input: &'static str) -> Self {
+        Self::words_then_commands(MADE_PLAIN, Commands::direct(input))
+    }
 }
 
 impl fmt::Display for Remedy {
@@ -286,7 +291,7 @@ impl fmt::Display for Advice {
 fn outside_the_matrix(what: impl fmt::Display, input: &'static str) -> CodecError {
     CodecError::Unsupported {
         what: what.to_string(),
-        remedy: Remedy::words_then_commands(MADE_PLAIN, Commands::direct(input)),
+        remedy: Remedy::made_plain_first(input),
     }
 }
 
@@ -1109,8 +1114,7 @@ impl Stored {
     /// of this `size`, in tiles of the sides `tile` where it is tiled at all.
     fn remedy(&self, size: (u32, u32), tile: Option<(u32, u32)>) -> Remedy {
         let Some(preparation) = self.preparation() else {
-            let plain = Commands::direct(TIFF_INPUT);
-            return Remedy::words_then_commands(MADE_PLAIN, plain);
+            return Remedy::made_plain_first(TIFF_INPUT);
         };
         let commands = preparation.pyramid();
         if self.is_layout_read(size, tile) {
@@ -1197,7 +1201,7 @@ impl Stored {
         if !is_stated || is_whitened || !self.is_decoded_by_vips(further) {
             return None;
         }
-        let source = Preparation::default();
+        let source = Preparation::of(TIFF_INPUT);
         match (self.color, self.format, self.bits) {
             // libvips takes any other luma and chroma for RGB.
             (Colour::YCbCr, SampleFormat::Uint, 8)
@@ -1208,14 +1212,14 @@ impl Stored {
             (_, SampleFormat::Uint, 1 | 2 | 4) if is_gray && further == 0 => Some(source),
             (Colour::RGBPalette, SampleFormat::Uint, 1 | 2 | 4 | 8) if further == 0 => Some(source),
             (_, SampleFormat::Uint, 8 | 16) if is_gray || self.color == Colour::RGB => {
-                let white = if self.bits == 16 { u16::MAX } else { 255 };
-                Some(source.keeping(kept, self.samples).onto(is_alpha, white))
+                let picture = source.keeping(kept, self.samples);
+                Some(picture.over_white(is_alpha, self.bits))
             }
             // `vips colourspace` leaves a 16-bit alpha past the range of the
             // 8-bit colours it makes.
             (Colour::CMYK, SampleFormat::Uint, 8 | 16) if self.bits == 8 || !is_alpha => {
                 let inked = source.keeping(kept, self.samples);
-                Some(inked.into_srgb().onto(is_alpha, 255))
+                Some(inked.into_srgb().over_white(is_alpha, 8))
             }
             (Colour::CIELab, SampleFormat::Uint | SampleFormat::Int, 8 | 16)
             | (Colour::CIELab, SampleFormat::IEEEFP, 32)
@@ -1239,35 +1243,38 @@ impl Stored {
     }
 }
 
-/// What `vips` does to a TIFF before it is made a pyramid.
+/// What `vips` does to a master before it is made a pyramid.
 struct Preparation {
-    /// The commands, the first of which reads the TIFF.
+    /// The name a command reads the master by.
+    input: &'static str,
+    /// The commands, the first of which reads the master.
     steps: Vec<String>,
-    /// What reads the file the last of them writes, or the TIFF where there
+    /// What reads the file the last of them writes, or the master where there
     /// is none.
     prepared: String,
 }
 
-impl Default for Preparation {
-    /// Nothing.
-    fn default() -> Self {
+impl Preparation {
+    /// Nothing, for the master `input`.
+    fn of(input: &'static str) -> Self {
         Self {
+            input,
             steps: Vec::new(),
-            prepared: strictly(TIFF_INPUT),
+            prepared: strictly(input),
         }
     }
-}
 
-impl Preparation {
     /// After these steps, a `vips` operation from what the last one writes to
     /// `output`, with the `arguments` that follow the two.
     fn then(self, operation: &str, output: &str, arguments: &str) -> Self {
         let Self {
+            input,
             mut steps,
             prepared,
         } = self;
         steps.push(format!("vips {operation} {prepared} {output} {arguments}"));
         Self {
+            input,
             steps,
             prepared: output.to_owned(),
         }
@@ -1288,13 +1295,22 @@ impl Preparation {
         self.then("colourspace", "colourspace.v", "srgb")
     }
 
-    /// The picture over `white`, where it has alpha.
-    fn onto(self, is_alpha: bool, white: u16) -> Self {
-        if is_alpha {
-            self.then("flatten", "flatten.v", &format!("--background {white}"))
-        } else {
-            self
+    /// The picture over white, where it has alpha, in samples of 8 or of 16
+    /// `bits`, each rounded to the nearest: `vips flatten` rounds whole numbers
+    /// down.
+    fn over_white(self, is_alpha: bool, bits: u16) -> Self {
+        if !is_alpha {
+            return self;
         }
+        let (white, format) = if bits == 16 {
+            (u16::MAX, "ushort")
+        } else {
+            (255, "uchar")
+        };
+        self.then("cast", "float.v", "float")
+            .then("flatten", "flatten.v", &format!("--background {white}"))
+            .then("round", "round.v", "rint")
+            .then("cast", "whole.v", format)
     }
 
     /// The steps for 8-bit `CIELab` with alpha. libvips makes 16-bit signed
@@ -1311,15 +1327,16 @@ impl Preparation {
             "vips bandjoin \"rgb.v alpha8.v\" rgba.v".to_owned(),
         ];
         Self {
+            input: TIFF_INPUT,
             steps,
             prepared: "rgba.v".to_owned(),
         }
-        .onto(true, 255)
+        .over_white(true, 8)
     }
 
     /// These steps, and the pyramid.
     fn pyramid(self) -> Commands {
-        Commands::pyramid(TIFF_INPUT, self.steps, &self.prepared)
+        Commands::pyramid(self.input, self.steps, &self.prepared)
     }
 }
 

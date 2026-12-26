@@ -11,7 +11,8 @@
 use std::io;
 
 use super::{
-    Advice, CodecError, Commands, Ladder, Master, Remedy, guard_resident_pixels, outside_the_matrix,
+    Advice, CodecError, Commands, Ladder, Master, Preparation, Remedy, guard_resident_pixels,
+    outside_the_matrix,
 };
 use zune_jpeg::{
     ImageInfo, JpegDecoder,
@@ -39,6 +40,8 @@ pub struct SimpleMaster {
     ladder: Ladder,
     /// The file.
     encoded: Encoded,
+    /// What makes a pyramid of it.
+    remedy: Remedy,
     /// The whole image, from the first crop on: these formats carry no
     /// pyramid to decode a region from.
     raster: Option<Raster>,
@@ -56,12 +59,15 @@ enum Encoded {
 /// The name a command reads a JPEG by.
 const JPEG_INPUT: &str = "in.jpg";
 
+/// The name a command reads a PNG by.
+const PNG_INPUT: &str = "in.png";
+
 impl Encoded {
     /// The name a command reads the file by.
     const fn input(&self) -> &'static str {
         match self {
             Self::Jpeg(_) => JPEG_INPUT,
-            Self::Png(_) => "in.png",
+            Self::Png(_) => PNG_INPUT,
         }
     }
 
@@ -112,7 +118,12 @@ impl SimpleMaster {
         if !matches!(stop, DecodeErrors::TooSmallOutput(..)) {
             return Err(jpeg_refusal(&stop, "headers"));
         }
-        Self::opened(info.width.into(), info.height.into(), Encoded::Jpeg(bytes))
+        let is_proven = decoder
+            .input_colorspace()
+            .is_some_and(|colour| is_kept_of_a_jpeg(colour, &info));
+        let preparation = is_proven.then(|| Preparation::of(JPEG_INPUT));
+        let size = (info.width.into(), info.height.into());
+        Self::opened(size, Encoded::Jpeg(bytes), preparation)
     }
 
     /// Open a PNG master of any colour type and depth by its header: a
@@ -126,7 +137,7 @@ impl SimpleMaster {
     /// pixels.
     #[inline]
     pub fn from_png(bytes: Vec<u8>) -> Result<Self, CodecError> {
-        let (width, height) = {
+        let (size, preparation) = {
             let reader = png_reader(&bytes)?;
             let info = reader.info();
             if info.color_type == png::ColorType::Indexed && info.palette.is_none() {
@@ -134,24 +145,65 @@ impl SimpleMaster {
                     "PNG headers: an indexed image has no palette",
                 ));
             }
-            info.size()
+            (info.size(), preparation_of_a_png(info))
         };
-        Self::opened(width, height, Encoded::Png(bytes))
+        Self::opened(size, Encoded::Png(bytes), preparation)
     }
 
-    /// The master of a file whose header declares `width` × `height` pixels.
+    /// The master of a file whose header declares `width` × `height` pixels, of
+    /// a kind which `preparation` makes ready to be a pyramid, or `None` when no
+    /// test shows that a copy made so has the right pixels.
     ///
     /// # Errors
     ///
     /// [`CodecError::LimitExceeded`] when they are too many to decode whole.
-    fn opened(width: u32, height: u32, encoded: Encoded) -> Result<Self, CodecError> {
-        guard_resident_pixels(width, height, encoded.input())?;
+    fn opened(
+        (width, height): (u32, u32),
+        encoded: Encoded,
+        preparation: Option<Preparation>,
+    ) -> Result<Self, CodecError> {
+        let remedy = preparation.map_or_else(
+            || Remedy::made_plain_first(encoded.input()),
+            |steps| Remedy::commands(steps.pyramid()),
+        );
+        guard_resident_pixels(width, height, &remedy)?;
         Ok(Self {
             ladder: Ladder::new(width, height),
             encoded,
+            remedy,
             raster: None,
         })
     }
+}
+
+/// Whether a test shows that a pyramid libvips makes of a JPEG of this
+/// `colour` has the pixels it is served with.
+///
+/// One of CMYK or YCCK stays CMYK. libvips does not read a lossless one of luma
+/// and chroma, or takes them for RGB where no marker says what they are.
+fn is_kept_of_a_jpeg(colour: ColorSpace, info: &ImageInfo) -> bool {
+    matches!(colour, ColorSpace::Luma | ColorSpace::RGB)
+        || (colour == ColorSpace::YCbCr && !info.sof.is_lossless())
+}
+
+/// What makes a PNG ready to be a pyramid, or `None` when no test shows that a
+/// copy made so has the pixels it is served with.
+///
+/// Alpha of 16 bits is laid over white at 16 bits by libvips, and here at the 8
+/// that are served. One transparent colour (`tRNS`) is laid over it the same at
+/// either.
+fn preparation_of_a_png(info: &png::Info<'_>) -> Option<Preparation> {
+    let has_alpha = matches!(
+        info.color_type,
+        png::ColorType::GrayscaleAlpha | png::ColorType::Rgba
+    );
+    let is_deep = info.bit_depth == png::BitDepth::Sixteen;
+    if has_alpha && is_deep {
+        return None;
+    }
+    let bits = if is_deep { 16 } else { 8 };
+    let source = Preparation::of(PNG_INPUT);
+    Some(source.over_white(has_alpha || info.trns.is_some(), bits))
 }
 
 /// A PNG read up to its image data, whose samples decode to 8 bits, any
@@ -321,7 +373,7 @@ impl Master for SimpleMaster {
         let (width, height) = self.dimensions();
         vec![Advice {
             what: format!("untiled {width}×{height} master decodes whole on every request"),
-            remedy: Remedy::commands(Commands::direct(self.encoded.input())),
+            remedy: self.remedy.clone(),
         }]
     }
 

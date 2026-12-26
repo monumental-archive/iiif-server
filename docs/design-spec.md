@@ -279,7 +279,9 @@ audit.
   copy of a lossless classic JP2 past that size. It names the command for such a
   copy, there and for one resolution level, only for a kind of lossless file
   whose copy the tests show to hold the same pixels. One of another kind, or
-  lossy, is told with one level to be encoded again from its source.
+  lossy, is told with one level to be encoded again from its source, and so is
+  one whose half level the decoder reads wrong. A plain JPEG or PNG is told a
+  command by its kind, as a rejected master is.
   Converts the incumbent's #1 support burden into setup-time advice. Operator
   tooling, not spec surface.
 
@@ -317,8 +319,12 @@ opened: one outside the matrix fails `check` and has no info.json. A rejected
 master produces one error message, never a wrong image. The message says what
 the master is and how to make a servable copy. It names commands alone only for
 a kind of file whose copy the tests make by those commands and compare with the
-right pixels. For any other it says to make the image 8-bit gray or sRGB first,
-and for a TIFF in tiles that libvips does not read, to store it anew first.
+right pixels, every one. For any other it says to make the image 8-bit gray or
+sRGB first, and for a TIFF in tiles that libvips does not read, to store it anew
+first. The same rule holds for a plain JPEG or PNG that is served but large, or
+past the whole-decode ceiling: a JPEG in CMYK or YCCK, a lossless one in YCbCr,
+and a PNG with 16-bit alpha are told to be made plain first. A command that lays
+alpha over white rounds to the nearest, as the server does.
 The commands have libvips read the master strictly, so that a part it cannot
 decode ends them in failure and not in a black copy.
 `vips` does not read the DNL JPEG either, so its message says to export it again
