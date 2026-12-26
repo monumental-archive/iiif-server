@@ -1682,6 +1682,8 @@ fn a_kind_with_no_proven_conversion_is_told_in_words() {
         };
         assert_told_in_words(&strip.file(), &format!("{color:?}, {bits} {format:?} bits"));
     }
+    let floats_with_alpha = in_floats(&[ALPHA], lab_of).file();
+    assert_told_in_words(&floats_with_alpha, "CIELab in floats, with alpha");
     for (file, what) in unproven_compressions() {
         assert_told_in_words(&file, &what);
     }
