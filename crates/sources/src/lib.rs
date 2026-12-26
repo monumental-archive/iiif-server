@@ -18,6 +18,7 @@ extern crate alloc;
 
 use alloc::sync::Arc;
 use core::{
+    error::Error,
     fmt,
     future::poll_fn,
     hash::{Hash as _, Hasher as _},
@@ -615,9 +616,9 @@ impl ObjectEntry {
 pub enum ListError {
     /// The store cannot be reached, or refuses the listing.
     Io(io::Error),
-    /// The folder holds a key that the client has no path for, such as one
-    /// with an empty segment or a `.`, and it then gives none of the others. An object
-    /// in it is still found by its own name.
+    /// The folder holds a key that the client has no path for, one with an
+    /// empty, `.` or `..` segment, and it then gives none of the others. An
+    /// object in it is still found by its own name.
     UnnamedKey(object_store::Error),
 }
 
@@ -630,6 +631,8 @@ impl fmt::Display for ListError {
         }
     }
 }
+
+impl Error for ListError {}
 
 impl From<object_store::Error> for ListError {
     #[inline]

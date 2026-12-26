@@ -793,7 +793,6 @@ impl Place {
     /// The directory cannot be read, or its listing fails part-way: what to
     /// tell the operator.
     fn children(&self) -> Option<Result<Vec<Self>, String>> {
-        let unreadable = |cause: io::Error| format!("unreadable directory: {cause}");
         match self {
             Self::Disk(path) => path.is_dir().then(|| {
                 let children = children(path).map_err(unreadable)?;
@@ -802,11 +801,11 @@ impl Place {
             Self::Store(entry, store) => entry.is_folder().then(|| {
                 let children = store.runtime.block_on(store.root.list(entry)).map_err(
                     |refusal| match refusal {
-                        ListError::Io(cause) => unreadable(cause),
-                        unnamed @ (ListError::UnnamedKey(_) | _) => format!(
+                        ListError::UnnamedKey(cause) => format!(
                             "the masters in it and below it were not inspected, and each can be \
-                             checked by its own address: {unnamed}"
+                             checked by its own address: {cause}"
                         ),
+                        other @ (ListError::Io(_) | _) => unreadable(other),
                     },
                 )?;
                 Ok(children
@@ -874,6 +873,11 @@ fn vet(place: &Place) -> Result<Box<dyn Master>, Box<dyn Error>> {
         execute(master.as_mut(), &plan)?;
     }
     Ok(master)
+}
+
+/// What to say of a directory that `cause` kept from being listed.
+fn unreadable(cause: impl Display) -> String {
+    format!("unreadable directory: {cause}")
 }
 
 /// `cause` as the end of one line. An object store's error quotes the answer
