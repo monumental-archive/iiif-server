@@ -47,6 +47,9 @@ pub(crate) struct Emulator {
     _process: Process,
     /// Held open: a program whose output nobody can read may end.
     _output: BufReader<ChildStdout>,
+    /// Where it reads its objects from, if it does. fake-gcs-server takes
+    /// connections before it has read them.
+    _data: Option<TempDir>,
 }
 
 impl Emulator {
@@ -94,6 +97,7 @@ pub(crate) fn gcs(objects: &[(&str, Bytes)]) -> Result<Emulator, Box<dyn Error>>
         settings: vec![("GOOGLE_SERVICE_ACCOUNT_KEY", key)],
         _process: process,
         _output: BufReader::new(output),
+        _data: Some(data),
     })
 }
 
@@ -130,6 +134,7 @@ pub(crate) async fn azure(objects: &[(&str, Bytes)]) -> Result<Emulator, Box<dyn
         settings,
         _process: process,
         _output: output,
+        _data: None,
     })
 }
 
