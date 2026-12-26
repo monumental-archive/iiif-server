@@ -41,6 +41,9 @@ pub struct SimpleMaster {
     ladder: Ladder,
     /// The file.
     encoded: Encoded,
+    /// The layout of the raster it decodes to: a JPEG is RGB whatever its own
+    /// colour is.
+    layout: Layout,
     /// What makes a pyramid of it.
     remedy: Remedy,
     /// The whole image, from the first crop on: these formats carry no
@@ -64,19 +67,20 @@ const JPEG_INPUT: &str = "in.jpg";
 const PNG_INPUT: &str = "in.png";
 
 impl Encoded {
-    /// Decode the whole image, `width` × `height` pixels by its header.
+    /// Decode the whole image to `layout`, `width` × `height` pixels by its
+    /// header.
     ///
     /// # Errors
     ///
     /// [`CodecError::Corrupt`] when the image data does not decode to that
     /// many pixels, or is cut short.
-    fn decode(&self, width: u32, height: u32) -> Result<Raster, CodecError> {
+    fn decode(&self, layout: Layout, width: u32, height: u32) -> Result<Raster, CodecError> {
         match self {
             Self::Jpeg(bytes) => {
                 let pixels = decode_jpeg(bytes).map_err(|err| undecoded_jpeg(&err))?;
-                Ok(Raster::new(width, height, Layout::Rgb8, pixels)?)
+                Ok(Raster::new(width, height, layout, pixels)?)
             }
-            Self::Png(bytes) => decode_png(bytes, width, height),
+            Self::Png(bytes) => decode_png(bytes, layout, width, height),
         }
     }
 }
@@ -130,7 +134,7 @@ impl SimpleMaster {
             Remedy::made_plain_first(JPEG_INPUT)
         };
         let size = (info.width.into(), info.height.into());
-        Self::opened(size, Encoded::Jpeg(bytes), remedy)
+        Self::opened(size, Encoded::Jpeg(bytes), Layout::Rgb8, remedy)
     }
 
     /// Open a PNG master of any colour type and depth by its header: a
@@ -144,7 +148,7 @@ impl SimpleMaster {
     /// pixels.
     #[inline]
     pub fn from_png(bytes: Vec<u8>) -> Result<Self, CodecError> {
-        let (size, preparation) = {
+        let (size, layout, preparation) = {
             let reader = png_reader(&bytes)?;
             let info = reader.info();
             if info.color_type == png::ColorType::Indexed && info.palette.is_none() {
@@ -152,14 +156,15 @@ impl SimpleMaster {
                     "PNG headers: an indexed image has no palette",
                 ));
             }
-            (info.size(), preparation_of_a_png(info))
+            let (color, _) = reader.output_color_type();
+            (info.size(), layout_of(color)?, preparation_of_a_png(info))
         };
         let remedy = Remedy::commands(preparation.pyramid());
-        Self::opened(size, Encoded::Png(bytes), remedy)
+        Self::opened(size, Encoded::Png(bytes), layout, remedy)
     }
 
-    /// The master of a file whose header declares `width` × `height` pixels, and
-    /// which `remedy` makes a pyramid of.
+    /// The master of a file whose header declares `width` × `height` pixels,
+    /// which decodes to `layout`, and which `remedy` makes a pyramid of.
     ///
     /// # Errors
     ///
@@ -168,6 +173,7 @@ impl SimpleMaster {
     fn opened(
         (width, height): (u32, u32),
         encoded: Encoded,
+        layout: Layout,
         remedy: Remedy,
     ) -> Result<Self, CodecError> {
         let size = sides(width, height)?;
@@ -175,6 +181,7 @@ impl SimpleMaster {
         Ok(Self {
             ladder: Ladder::new(size),
             encoded,
+            layout,
             remedy,
             raster: None,
         })
@@ -227,13 +234,26 @@ fn png_refusal(err: &png::DecodingError) -> CodecError {
     CodecError::corrupt(format!("PNG decode: {err}"))
 }
 
-/// Decode a whole PNG, `width` × `height` pixels by its header.
+/// The layout of a PNG's colour, once its samples are at 8 bits.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] for a palette, which the decoder applies.
+fn layout_of(color: png::ColorType) -> Result<Layout, CodecError> {
+    match color {
+        png::ColorType::Grayscale | png::ColorType::GrayscaleAlpha => Ok(Layout::Gray8),
+        png::ColorType::Rgb | png::ColorType::Rgba => Ok(Layout::Rgb8),
+        png::ColorType::Indexed => Err(CodecError::corrupt("PNG palette not applied")),
+    }
+}
+
+/// Decode a whole PNG to `layout`, `width` × `height` pixels by its header.
 ///
 /// # Errors
 ///
 /// [`CodecError::Corrupt`] when the image data does not decode to that many
 /// pixels.
-fn decode_png(bytes: &[u8], width: u32, height: u32) -> Result<Raster, CodecError> {
+fn decode_png(bytes: &[u8], layout: Layout, width: u32, height: u32) -> Result<Raster, CodecError> {
     let mut reader = png_reader(bytes)?;
     let mut buf = vec![
         0_u8;
@@ -245,21 +265,17 @@ fn decode_png(bytes: &[u8], width: u32, height: u32) -> Result<Raster, CodecErro
         .next_frame(&mut buf)
         .map_err(|err| png_refusal(&err))?;
     buf.truncate(info.buffer_size());
+    let has_alpha = matches!(
+        info.color_type,
+        png::ColorType::GrayscaleAlpha | png::ColorType::Rgba
+    );
     // IIIF output formats are opaque (jpg) or would just carry the
     // flattening anyway.
-    let over_white = |layout, samples| {
-        AlphaRaster::new(width, height, layout, samples).map(|picture| picture.flatten_over_white())
-    };
-    let raster = match info.color_type {
-        png::ColorType::Grayscale => Raster::new(width, height, Layout::Gray8, buf),
-        png::ColorType::Rgb => Raster::new(width, height, Layout::Rgb8, buf),
-        png::ColorType::GrayscaleAlpha => over_white(Layout::Gray8, buf),
-        png::ColorType::Rgba => over_white(Layout::Rgb8, buf),
-        png::ColorType::Indexed => {
-            return Err(CodecError::corrupt("PNG palette not applied"));
-        }
-    }?;
-    Ok(raster)
+    Ok(if has_alpha {
+        AlphaRaster::new(width, height, layout, buf)?.flatten_over_white()
+    } else {
+        Raster::new(width, height, layout, buf)?
+    })
 }
 
 /// The decoder of a JPEG, to RGB whatever its own colour is.
@@ -363,6 +379,11 @@ impl Master for SimpleMaster {
     }
 
     #[inline]
+    fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    #[inline]
     fn describe(&self) -> ImageDescription {
         // No pyramid, no tiles: sizes lists the one complete size. Honest
         // structure — viewers fall back to whole-image requests.
@@ -390,9 +411,11 @@ impl Master for SimpleMaster {
         let (width, height) = self.dimensions();
         let raster = match &self.raster {
             Some(raster) => raster,
-            None => self
-                .raster
-                .insert(self.encoded.decode(width.get(), height.get())?),
+            None => self.raster.insert(self.encoded.decode(
+                self.layout,
+                width.get(),
+                height.get(),
+            )?),
         };
         let mut out = raster.zeroed_like(crop.width.get(), crop.height.get())?;
         out.blit(

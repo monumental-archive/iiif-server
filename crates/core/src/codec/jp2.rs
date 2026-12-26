@@ -373,6 +373,12 @@ impl Master for Jp2Master {
     }
 
     #[inline]
+    fn layout(&self) -> Layout {
+        let (_, layout) = self.output;
+        layout
+    }
+
+    #[inline]
     fn describe(&self) -> ImageDescription {
         self.ladder.describe(Some(self.tile))
     }
