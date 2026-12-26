@@ -804,8 +804,8 @@ impl Place {
                     |refusal| match refusal {
                         ListError::Io(cause) => unreadable(cause),
                         unnamed @ (ListError::UnnamedKey(_) | _) => format!(
-                            "the masters in it were not inspected, and each can be checked by \
-                             its own address: {unnamed}"
+                            "the masters in it and below it were not inspected, and each can be \
+                             checked by its own address: {unnamed}"
                         ),
                     },
                 )?;

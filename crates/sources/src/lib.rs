@@ -616,7 +616,7 @@ pub enum ListError {
     /// The store cannot be reached, or refuses the listing.
     Io(io::Error),
     /// The folder holds a key that the client has no path for, such as one
-    /// with an empty segment, and it then gives none of the others. An object
+    /// with an empty segment or a `.`, and it then gives none of the others. An object
     /// in it is still found by its own name.
     UnnamedKey(object_store::Error),
 }

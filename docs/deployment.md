@@ -143,10 +143,11 @@ address is a line that names it by the address and its key, and an address that
 is one object's is that object. The credentials, and `IIIF_SERVER_ENDPOINT`, are
 `serve`'s ([Object stores](#object-stores)). A store that does not answer, or
 refuses the listing, is one line on the error stream and counts as rejected. So
-is a folder that holds a key with an empty segment, such as `a//b`: the client
-then lists none of the folder. Its other masters are served, and each is checked
-by its own address. An argument that starts with `--` is not a path: a file of
-such a name is written `./--name`.
+is a folder that holds a key the client has no path for, such as `a//b` or
+`a/./b`: it then lists none of the folder, and nothing in it or below it is
+inspected. Its other masters are served, and each is checked by its own address.
+An argument that starts with `--` is not a path: a file of such a name is
+written `./--name`.
 
 ## Several roots
 
