@@ -1,0 +1,162 @@
+# TEMPORARY, never merged: the measurements that
+# monumental-archive/.github issue 3332 waits for.
+---
+name: probe-3332
+
+"on":
+  pull_request: {}
+
+permissions: {}
+
+jobs:
+  measure:
+    name: Leg ${{ matrix.leg }}
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [1, 2, 3, 4]
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: read # checkout
+    defaults:
+      run:
+        shell: bash
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+      MISE_LOCKED: "1"
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.16
+          cache: false
+          install_args: rust@1.100.1 github:rust-secure-code/cargo-auditable@v0.7.8
+
+      - name: The machine
+        run: |
+          set -euo pipefail
+          echo "image: ${ImageOS:-?} ${ImageVersion:-?}"
+          git rev-parse HEAD
+          git config --get core.autocrlf || echo "core.autocrlf unset"
+          bash --version | head -1
+          rustc -vV
+          cargo auditable --version || true
+          ls -d "/c/Program Files/Microsoft Visual Studio/"*/*/VC/Tools/MSVC/*
+          ls -d "/c/Program Files (x86)/Windows Kits/10/Lib/"*
+
+      - name: The workspace path as each tool sees it
+        run: |
+          set -euo pipefail
+          echo "bash PWD:              ${PWD}"
+          echo "GITHUB_WORKSPACE:      ${GITHUB_WORKSPACE}"
+          windows=$(cygpath -w "${PWD}")
+          echo "cygpath -w:            ${windows}"
+          root=$(cargo metadata --locked --no-deps --format-version 1 | jq -r .workspace_root)
+          echo "cargo workspace_root:  ${root}"
+          python -c 'import os; print("python getcwd:        ", os.getcwd())'
+
+      - name: a. The class's build, by hand
+        env:
+          # bash hands a native program its variables with what looks like
+          # a unix path rewritten: `=/build` would become a Windows path.
+          MSYS2_ENV_CONV_EXCL: RUSTFLAGS
+        run: |
+          set -euo pipefail
+          test ! -e target
+          SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct)
+          export SOURCE_DATE_EPOCH
+          export CARGO_INCREMENTAL=0
+          export CARGO_PROFILE_RELEASE_STRIP=false
+          export CARGO_PROFILE_RELEASE_LTO=fat
+          export RUSTFLAGS="--remap-path-prefix=${GITHUB_WORKSPACE}=/build"
+          python -c 'import os; print("RUSTFLAGS as a native program sees it:", os.environ["RUSTFLAGS"]); print("SOURCE_DATE_EPOCH:", os.environ["SOURCE_DATE_EPOCH"])'
+          rustup target add "${TARGET}"
+          time cargo auditable build --locked --release --target "${TARGET}"
+
+      - name: a. The figures
+        run: |
+          set -euo pipefail
+          out="target/${TARGET}/release"
+          ls -l "${out}"
+          sha256sum "${out}"/*.exe "${out}"/*.pdb
+          stat -c '%n %s bytes' "${out}"/*.exe "${out}"/*.pdb
+          python - "${out}/iiif-server.exe" <<'PY'
+          import hashlib, re, struct, sys
+          b = open(sys.argv[1], "rb").read()
+          pe = struct.unpack_from("<I", b, 0x3C)[0]
+          count, stamp = struct.unpack_from("<HI", b, pe + 6)
+          size = struct.unpack_from("<H", b, pe + 20)[0]
+          print(f"PE TimeDateStamp: {stamp:#010x}")
+          print("sha256 of the headers:", hashlib.sha256(b[: pe + 24 + size + 40 * count]).hexdigest())
+          for i in range(count):
+              at = pe + 24 + size + 40 * i
+              name = b[at : at + 8].rstrip(b"\0").decode()
+              length, start = struct.unpack_from("<II", b, at + 16)
+              print(f"section {name:8} {length:>9} {hashlib.sha256(b[start : start + length]).hexdigest()}")
+          for what, pattern in {
+              "the workspace, D:\\a\\": rb"[Dd]:[\\/]a[\\/][ -~]*",
+              "/build": rb"/build[\\/][ -~]{0,60}",
+              "a user's home, C:\\Users\\": rb"[Cc]:[\\/]Users[\\/][ -~]{0,60}",
+              "a .pdb": rb"[ -~]*\.pdb",
+          }.items():
+              found = re.findall(pattern, b)
+              print(f"{what}: {len(found)} found; first: {[f.decode() for f in found[:2]]}")
+          PY
+
+      - name: c. The archive
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          type -a tar gzip
+          tar --version | head -1
+          gzip --version | head -1
+          command -v gtar || echo "no gtar"
+          mkdir -p staged
+          cp "target/${TARGET}/release/iiif-server.exe" staged/
+          for n in 1 2; do
+            # The class's own lines, at v5.3.1.
+            UNTRUSTED_VERSION=0.3.4
+            tar=tar
+            if command -v gtar > /dev/null; then tar=gtar; fi
+            epoch=$(git log -1 --pretty=%ct)
+            name="${GITHUB_REPOSITORY##*/}-${UNTRUSTED_VERSION}-${TARGET}"
+            mkdir -p dist
+            "${tar}" --sort=name --owner=0 --group=0 --numeric-owner \
+              --mtime="@${epoch}" -C staged -cf - . | gzip -n > "dist/${name}.tar.gz"
+            mv "dist/${name}.tar.gz" "dist/${n}.tar.gz"
+            sleep 3
+            touch staged/iiif-server.exe
+          done
+          sha256sum dist/*.tar.gz
+          tar -tvzf dist/1.tar.gz
+
+      - name: d. A bash file as the smoke test
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          mkdir -p staged
+          cp "target/${TARGET}/release/iiif-server.exe" staged/
+          cat > smoke <<'SMOKE'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          echo "ran with: $1 $2"
+          "$1/iiif-server.exe" --version
+          SMOKE
+          UNTRUSTED_SMOKE=./smoke
+          ls -l smoke mise-tasks/binary/check
+          git ls-files --eol mise-tasks/binary/check
+          if [[ -x mise-tasks/binary/check ]]; then echo "tracked task: -x yes"; else echo "tracked task: -x no"; fi
+          if [[ ! -x ${UNTRUSTED_SMOKE} ]]; then
+            echo "smoke-test ${UNTRUSTED_SMOKE} is not executable"
+            exit 1
+          fi
+          echo "smoke: -x yes"
+          "${UNTRUSTED_SMOKE}" "${PWD}/staged" "${TARGET}"
+          echo "smoke ended with $?"
+...
