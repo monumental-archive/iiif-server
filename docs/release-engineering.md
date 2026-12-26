@@ -173,7 +173,7 @@ published.
 
 `audit:speed`, the nightly comparison with the last release, is not one of them:
 it is the organisation's, it times the requests of [`speed.toml`](../speed.toml),
-and the organisation's [testing
+and it stops no release. The organisation's [testing
 standard](https://github.com/monumental-archive/.github/blob/main/CONTRIBUTING.md#testing-standard)
 says what a red one means.
 
