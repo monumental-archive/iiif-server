@@ -1,0 +1,8 @@
+# Probe, not for merge: stop a run at its first failed test, ending the
+# tests still running, and start the slow codec tests last.
+[profile.default]
+fail-fast = { max-fail = 1, terminate = "immediate" }
+
+[[profile.default.overrides]]
+filter = 'test(/^codec::/) | binary(conformance)'
+priority = -100
