@@ -636,7 +636,7 @@ fn vet(path: &Path) -> Result<Box<dyn Master>, Box<dyn Error>> {
             NonZero::<u64>::MIN,
         );
         let (width, height) = master.dimensions();
-        let plan = evaluate(&request, width, height, limits)?;
+        let plan = evaluate(&request, width, height, master.layout(), limits)?;
         execute(master.as_mut(), &plan)?;
     }
     Ok(master)
@@ -1780,7 +1780,8 @@ mod tests {
         let tile = ImageRequest::parse("0,0,256,256/max/0/default.png").expect("a valid request");
         let config = defaults("masters");
         let limits = Limits::new(config.max_width, config.max_height, config.max_area);
-        let plan = evaluate(&tile, width, height, limits).expect("within the limits");
+        let plan =
+            evaluate(&tile, width, height, master.layout(), limits).expect("within the limits");
         assert!(
             execute(master.as_mut(), &plan).is_err(),
             "the tile is damaged"
@@ -1801,6 +1802,7 @@ mod tests {
             &request,
             width,
             height,
+            small.layout(),
             Limits::new(
                 NonZero::new(2001).expect("not zero"),
                 NonZero::new(2000).expect("not zero"),

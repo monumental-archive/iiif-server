@@ -5,7 +5,7 @@
 //! test's own process: Google Cloud Storage and Azure Blob Storage. Each
 //! holds its objects in a bucket, or container, called `masters`.
 
-use core::{error::Error, net::SocketAddr, str::FromStr as _, time::Duration};
+use core::{error::Error, net::SocketAddr, time::Duration};
 use std::{
     fs,
     io::{BufRead as _, BufReader},
@@ -22,11 +22,8 @@ use iiif_harness::{
 };
 use iiif_sources::init_tls;
 use object_store::{
-    ClientOptions, ObjectStoreExt as _,
-    azure::{
-        AzureAccessKey, AzureAuthorizer, AzureConfigKey, AzureCredential, MicrosoftAzure,
-        MicrosoftAzureBuilder,
-    },
+    ClientOptions,
+    azure::{AzureAccessKey, AzureAuthorizer, AzureCredential},
     client::{HttpConnector as _, HttpRequest, HttpRequestBody, ReqwestConnector},
 };
 use tempfile::TempDir;
@@ -126,9 +123,8 @@ pub(crate) async fn azure(objects: &[(&str, Bytes)]) -> Result<Emulator, Box<dyn
     ];
     init_tls();
     create_container(&endpoint).await?;
-    let store = azure_store(&settings)?;
     for (name, bytes) in objects {
-        store.put(&(*name).into(), bytes.clone().into()).await?;
+        put_blob(&endpoint, name, bytes.clone()).await?;
     }
     Ok(Emulator {
         settings,
@@ -157,11 +153,45 @@ fn azurite_address(output: &mut BufReader<ChildStdout>) -> Result<SocketAddr, Bo
 ///
 /// # Errors
 ///
-/// The request cannot be made, or Azurite refuses it.
+/// As [`put`].
 async fn create_container(endpoint: &str) -> Result<(), Box<dyn Error>> {
-    let mut request = HttpRequest::new(HttpRequestBody::empty());
+    let request = HttpRequest::new(HttpRequestBody::empty());
+    put(&format!("{endpoint}/masters?restype=container"), request).await
+}
+
+/// Store `bytes` in the container `masters` as `name`, byte for byte. The
+/// store's client is what the tests are of, so it has no part in this.
+///
+/// # Errors
+///
+/// As [`put`].
+async fn put_blob(endpoint: &str, name: &str, bytes: Bytes) -> Result<(), Box<dyn Error>> {
+    let encoded: String = name
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                char::from(byte).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect();
+    let length = bytes.len();
+    let mut request = HttpRequest::new(bytes.into());
+    let headers = request.headers_mut();
+    headers.insert("x-ms-blob-type", "BlockBlob".parse()?);
+    // The signature is over it, so it cannot be left to the client.
+    headers.insert("content-length", length.into());
+    put(&format!("{endpoint}/masters/{encoded}"), request).await
+}
+
+/// Send `request` to Azurite as a signed `PUT` of `uri`.
+///
+/// # Errors
+///
+/// The request cannot be made, or Azurite refuses it.
+async fn put(uri: &str, mut request: HttpRequest) -> Result<(), Box<dyn Error>> {
     *request.method_mut() = "PUT".parse()?;
-    *request.uri_mut() = format!("{endpoint}/masters?restype=container").parse()?;
+    *request.uri_mut() = uri.parse()?;
     let credential = AzureCredential::AccessKey(AzureAccessKey::try_new(AZURE_KEY)?);
     AzureAuthorizer::new(&credential, AZURE_ACCOUNT).try_authorize(&mut request)?;
     let client =
@@ -170,20 +200,6 @@ async fn create_container(endpoint: &str) -> Result<(), Box<dyn Error>> {
     if status.is_success() {
         Ok(())
     } else {
-        Err(format!("azurite-blob refuses the container: {status}").into())
+        Err(format!("azurite-blob refuses a PUT of {uri}: {status}").into())
     }
-}
-
-/// The client of the container `masters` that `settings` give.
-///
-/// # Errors
-///
-/// A setting is not one of Azure's, or the client cannot be built.
-pub(crate) fn azure_store(settings: &Settings) -> object_store::Result<MicrosoftAzure> {
-    let mut builder = MicrosoftAzureBuilder::new().with_container_name("masters");
-    for (variable, value) in settings {
-        let key = AzureConfigKey::from_str(&variable.to_ascii_lowercase())?;
-        builder = builder.with_config(key, value);
-    }
-    builder.build()
 }

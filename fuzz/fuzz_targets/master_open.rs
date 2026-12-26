@@ -95,7 +95,7 @@ fuzz_target!(|data: &[u8]| {
 
     let limits = Limits::new(MAX_SIDE, MAX_SIDE, NonZero::<u64>::MAX);
     let request = ImageRequest::new(region, size, rotation, quality, format);
-    if let Ok(plan) = evaluate(&request, width, height, limits) {
+    if let Ok(plan) = evaluate(&request, width, height, master.layout(), limits) {
         drop(execute(master.as_mut(), &plan));
     }
 });
