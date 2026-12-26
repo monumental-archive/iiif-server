@@ -76,7 +76,10 @@ fn unshared_app() -> io::Result<App> {
     Ok(App {
         root: fixture_root()?,
         limits: limits(8192).ok_or_else(|| io::Error::other("a limit is zero"))?,
-        public_base: Some(PublicBase::new("https://images.example.org").map_err(io::Error::other)?),
+        public_base: Some(
+            PublicBase::new("--public-base", "https://images.example.org")
+                .map_err(io::Error::other)?,
+        ),
         admission: Arc::new(Semaphore::new(8)),
         decode_permits: Arc::new(Semaphore::new(4)),
         pool: pool(4, 4).ok_or_else(|| io::Error::other("no such pool"))?,
@@ -636,7 +639,9 @@ async fn a_changed_limit_changes_the_tags_it_reaches() {
 async fn a_changed_public_base_changes_the_info_json_tag() {
     let before = app().expect("the fixture root opens");
     let after = Arc::new(App {
-        public_base: Some(PublicBase::new("https://moved.example.org").expect("an address")),
+        public_base: Some(
+            PublicBase::new("--public-base", "https://moved.example.org").expect("an address"),
+        ),
         ..unshared_app().expect("the fixture root opens")
     });
     let path = "/iiif/3/rgb_pyramid.tif/info.json";
