@@ -54,8 +54,8 @@ docker run --rm -p 6363:6363 -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
 [Object stores](#object-stores) has the address and the credentials of each
 kind.
 
-Before deploying, audit a collection with the offline inspector — no server,
-no config:
+Before deploying, audit a collection with the inspector — no server, no
+config:
 
 ```bash
 docker run --rm -v ./masters:/imageroot:ro \
@@ -123,17 +123,28 @@ names the flag or the variable it came from.
 Endpoints: `/iiif/3/…` (Image API 3.0), `/iiif/2/…` (Image API 2.1),
 `/healthz`, `/metrics` (Prometheus text).
 
-Before pointing the server at a collection, run the offline inspector —
-it prints per-master serving advice with copy-paste fixes:
+Before pointing the server at a collection, run the inspector — it prints
+per-master serving advice with copy-paste fixes. It takes what `serve` takes as
+a root, a path or the address of an object store:
 
 ```bash
 iiif-server check ./images
 ```
 
-It is `iiif-server check <file-or-directory>...`: every path given is checked,
-a file reached twice once, and the last line counts them all. The status is 0
-only where nothing was rejected. An argument that starts with `--` is not a
-path: a file of such a name is written `./--name`.
+```bash
+iiif-server check s3://bucket/prefix --endpoint https://objects.example.com
+```
+
+It is `iiif-server check <root>... [--endpoint URL]`: every root given is
+checked, a file reached twice once, and the last line counts them all. The
+status is 0 only where nothing was rejected. A local path opens no connection.
+In a store it lists and reads, and changes nothing: each object under the
+address is a line that names it by the address and its key, and an address that
+is one object's is that object. The credentials, and `IIIF_SERVER_ENDPOINT`, are
+`serve`'s ([Object stores](#object-stores)). A store that does not answer, or
+refuses the listing, is one line on the error stream and counts as rejected. An
+argument that starts with `--` is not a path: a file of such a name is written
+`./--name`.
 
 ## Several roots
 

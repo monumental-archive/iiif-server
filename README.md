@@ -70,7 +70,7 @@ actually does, identical for every image.
 | ETags, conditionals, CORS, content negotiation, canonical links | complete |
 | Bounded decode pool with honest backpressure (503 + Retry-After) | complete |
 | `/healthz`, Prometheus `/metrics` | complete |
-| `iiif-server check` — offline master inspection with copy-paste fixes | complete |
+| `iiif-server check` — inspection of masters, on disk or in a bucket, with copy-paste fixes | complete |
 
 ¹ Lossy webp requires C libwebp; valid `image/webp` is served losslessly
 instead, at larger byte sizes.
