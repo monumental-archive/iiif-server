@@ -59,7 +59,6 @@ rust = [
 # The tools the commands of a refusal and of `check`'s advice name. The
 # tests of crates/core/src/codec run each command as it is printed, and
 # fail where its tool is missing; nothing shipped links or runs these.
-"conda:imagemagick" = "7.1.2_31"
 "conda:libvips" = "8.19.0"
 "conda:openjpeg" = "2.5.4"
 
