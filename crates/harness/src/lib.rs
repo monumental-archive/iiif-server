@@ -20,9 +20,18 @@ pub mod local;
 pub mod speed;
 pub mod validator;
 
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(all(test, unix))]
+use std::os::unix::process::ExitStatusExt as _;
+#[cfg(windows)]
+use std::os::windows::fs::{symlink_dir, symlink_file};
+#[cfg(all(test, windows))]
+use std::os::windows::process::ExitStatusExt as _;
 #[cfg(test)]
-use std::{os::unix::process::ExitStatusExt as _, process::ExitStatus};
+use std::process::ExitStatus;
 use std::{
+    io,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
@@ -34,6 +43,30 @@ pub fn repository(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join(path)
+}
+
+/// Make `path` a symbolic link to `target`, a name in the directory that
+/// holds the link. Nothing need have that name.
+///
+/// # Errors
+///
+/// The link cannot be made. Windows lets an administrator make one, and
+/// anyone in its developer mode.
+#[inline]
+pub fn link(target: &str, path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        symlink(target, path)
+    }
+    // Windows has a link to a directory and a link to a file.
+    #[cfg(windows)]
+    {
+        if path.with_file_name(target).is_dir() {
+            symlink_dir(target, path)
+        } else {
+            symlink_file(target, path)
+        }
+    }
 }
 
 /// What runs a command to its end: [`output`], or a test's recorded
@@ -95,7 +128,8 @@ fn printed(text: &str) -> Output {
 #[cfg(test)]
 fn failed(words: &str) -> Output {
     Output {
-        status: ExitStatus::from_raw(0x100),
+        // Unix keeps the exit status in the second byte of this number.
+        status: ExitStatus::from_raw(if cfg!(unix) { 0x100 } else { 1 }),
         stdout: Vec::new(),
         stderr: words.into(),
     }
@@ -115,11 +149,34 @@ fn line(command: &Command) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
     use super::*;
 
     #[test]
     fn a_path_starts_at_the_root_of_this_repository() {
         assert!(repository("Cargo.lock").is_file());
+    }
+
+    #[test]
+    fn a_link_leads_to_what_is_beside_it() {
+        let scratch = TempDir::new().expect("a scratch directory");
+        let path = scratch.path().canonicalize().expect("it exists");
+        fs::create_dir_all(path.join("directory")).expect("a directory");
+        fs::write(path.join("file"), "").expect("a file");
+        for target in ["directory", "file"] {
+            let made = path.join(format!("to_{target}"));
+            link(target, &made).expect("the link is made");
+            assert_eq!(
+                made.canonicalize().map_err(|err| err.kind()),
+                Ok(path.join(target))
+            );
+        }
+        let dangling = path.join("dangling");
+        link("absent", &dangling).expect("the link is made");
+        assert!(dangling.is_symlink() && !dangling.exists());
     }
 
     #[test]

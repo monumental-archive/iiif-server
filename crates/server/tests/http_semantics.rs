@@ -7,29 +7,31 @@
 extern crate alloc;
 
 use alloc::{collections::BTreeSet, sync::Arc};
-use core::{num::NonZero, str, time::Duration};
+use core::{error::Error, num::NonZero, str, time::Duration};
 use std::{
     fs::{self, File},
     io,
-    os::unix::{fs::symlink, net::UnixListener},
     path::Path,
-    process::Command,
     sync::mpsc,
     thread,
     time::UNIX_EPOCH,
 };
+#[cfg(unix)]
+use std::{os::unix::net::UnixListener, process::Command};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Full};
 use hyper::{
     Request, Response, StatusCode,
-    http::{Result as HttpResult, request::Builder},
+    http::{Error as HttpError, Result as HttpResult, request::Builder},
 };
 use iiif_core::{
     codec::{Master as _, simple::SimpleMaster},
     info::Limits,
 };
-use iiif_harness::{output, repository};
+#[cfg(unix)]
+use iiif_harness::output;
+use iiif_harness::{link, repository};
 use iiif_server::{
     app::{App, Roots, SourceRoot},
     cli::PublicBase,
@@ -834,57 +836,77 @@ async fn an_info_json_decodes_no_plain_master() {
     }
 }
 
+/// What a request answers: its identifier, the status and the body.
+type Answer = (String, StatusCode, Bytes);
+
+/// The answer to `name` where it names no image.
+fn unknown(name: &str) -> Answer {
+    (
+        name.to_owned(),
+        StatusCode::NOT_FOUND,
+        "unknown identifier\n".into(),
+    )
+}
+
+/// The answers to `names`, asked of the root at `path`.
+///
 /// The requests are answered on a thread of their own: one that blocks its
 /// runtime would stop a timer there too.
+///
+/// # Errors
+///
+/// The root does not open, a request is not valid, or the answers are not
+/// all there in time.
+fn answers(path: &Path, names: &[&str]) -> Result<Vec<Answer>, Box<dyn Error>> {
+    let app = Arc::new(App {
+        roots: Roots::One(SourceRoot::Local(LocalRoot::new(path)?)),
+        ..unshared_app()?
+    });
+    let runtime = runtime::Builder::new_current_thread().build()?;
+    let asked: Vec<_> = names.iter().map(|&name| name.to_owned()).collect();
+    let (sender, answered) = mpsc::channel();
+    thread::spawn(move || {
+        sender.send(runtime.block_on(async {
+            let mut received = Vec::new();
+            for name in asked {
+                let response = get(&app, &format!("/iiif/3/{name}/info.json")).await?;
+                received.push((name, response.status(), body_of(response).await));
+            }
+            Ok::<_, HttpError>(received)
+        }))
+    });
+    Ok(answered.recv_timeout(Duration::from_secs(5))??)
+}
+
 #[test]
 fn a_name_that_is_no_image_file_answers_404() {
     let root = TempDir::new().expect("a scratch root");
     let path = root.path();
     fs::create_dir_all(path.join("directory")).expect("the directory is made");
     fs::write(path.join("master.tif"), "a file").expect("the file is written");
+    link("there", &path.join("here")).expect("the link is made");
+    link("here", &path.join("there")).expect("the link is made");
+    let too_long = "a".repeat(300);
+    let names = ["directory", "master.tif%2Fx", &too_long, "here"];
+    assert_eq!(
+        answers(path, &names).expect("answered in time"),
+        names.map(unknown)
+    );
+}
+
+/// Windows has neither in a directory.
+#[cfg(unix)]
+#[test]
+fn a_pipe_and_a_socket_answer_404() {
+    let root = TempDir::new().expect("a scratch root");
+    let path = root.path();
     let made = output(Command::new("mkfifo").arg(path.join("pipe"))).expect("mkfifo runs");
     assert!(made.status.success(), "{made:?}");
     let _listener = UnixListener::bind(path.join("socket")).expect("the socket is bound");
-    symlink("there", path.join("here")).expect("the link is made");
-    symlink("here", path.join("there")).expect("the link is made");
-    let app = Arc::new(App {
-        roots: Roots::One(SourceRoot::Local(
-            LocalRoot::new(path).expect("the scratch root opens"),
-        )),
-        ..unshared_app().expect("the fixture root opens")
-    });
-    let too_long = "a".repeat(300);
-    let names = [
-        "directory",
-        "pipe",
-        "socket",
-        "master.tif%2Fx",
-        &too_long,
-        "here",
-    ]
-    .map(str::to_owned);
-    let expected = names
-        .clone()
-        .map(|name| (name, StatusCode::NOT_FOUND, "unknown identifier\n".into()));
-    let (answers, answered) = mpsc::channel();
-    thread::spawn(move || {
-        let runtime = runtime::Builder::new_current_thread()
-            .build()
-            .expect("a runtime");
-        answers.send(runtime.block_on(async {
-            let mut received = Vec::new();
-            for name in names {
-                let response = get(&app, &format!("/iiif/3/{name}/info.json"))
-                    .await
-                    .expect("a valid request");
-                received.push((name, response.status(), body_of(response).await));
-            }
-            received
-        }))
-    });
+    let names = ["pipe", "socket"];
     assert_eq!(
-        answered.recv_timeout(Duration::from_secs(5)),
-        Ok(expected.to_vec())
+        answers(path, &names).expect("answered in time"),
+        names.map(unknown)
     );
 }
 

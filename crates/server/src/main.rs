@@ -27,12 +27,11 @@ use iiif_server::{
     metrics::Metrics,
 };
 use iiif_sources::{LocalRoot, ObjectRoot, store_kind};
+#[cfg(unix)]
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::{
     net::TcpListener,
-    signal::{
-        ctrl_c,
-        unix::{SignalKind, signal},
-    },
+    signal::ctrl_c,
     sync::{Semaphore, mpsc, watch},
     time::timeout,
 };
@@ -74,7 +73,7 @@ async fn shutdown_signal() {
         }
     };
     #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
+    let terminate = future::pending::<()>();
 
     let interrupt = async {
         if let Err(err) = ctrl_c().await {

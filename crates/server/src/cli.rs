@@ -738,19 +738,23 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    use std::os::windows::ffi::OsStringExt as _;
     use std::{
         ffi::OsString,
         io::Read as _,
         net::{self, TcpListener},
-        os::unix::{
-            ffi::OsStringExt as _,
-            fs::{PermissionsExt as _, symlink},
-        },
+    };
+    #[cfg(unix)]
+    use std::{
+        os::unix::{ffi::OsStringExt as _, fs::PermissionsExt as _},
         process,
     };
 
     use iiif_core::codec::Advice;
-    use iiif_harness::{output, repository};
+    #[cfg(unix)]
+    use iiif_harness::output;
+    use iiif_harness::{link, repository};
     use tempfile::TempDir;
     use tokio::sync::Semaphore;
 
@@ -1294,19 +1298,23 @@ mod tests {
                 Err(refusal.to_owned())
             );
         }
+        #[cfg(unix)]
+        let text = OsString::from_vec(vec![0xff]);
+        // Half of a surrogate pair.
+        #[cfg(windows)]
+        let text = OsString::from_wide(&[0xd800]);
         let garbled = |name: &str| {
             Err(if name == "IIIF_SERVER_ENDPOINT" {
-                VarError::NotUnicode(OsString::from_vec(vec![0xff]))
+                VarError::NotUnicode(text.clone())
             } else {
                 VarError::NotPresent
             })
         };
         assert_eq!(
             parse_args(&owned(&["serve", "images"]), garbled, |_| false),
-            Err(
-                "IIIF_SERVER_ENDPOINT: environment variable was not valid unicode: \"\\xFF\""
-                    .to_owned()
-            )
+            Err(format!(
+                "IIIF_SERVER_ENDPOINT: environment variable was not valid unicode: {text:?}"
+            ))
         );
     }
 
@@ -1829,8 +1837,8 @@ mod tests {
         let root = TempDir::new().expect("a scratch directory");
         let path = root.path();
         fs::copy(repository(MASTER), path.join("master.tif")).expect("the fixture is copied");
-        for link in ["a", "b"] {
-            symlink(".", path.join(link)).expect("the link is made");
+        for name in ["a", "b"] {
+            link(".", &path.join(name)).expect("the link is made");
         }
         assert_eq!(
             printed(&[path]),
@@ -1846,7 +1854,7 @@ mod tests {
         let root = TempDir::new().expect("a scratch directory");
         let path = root.path();
         fs::copy(repository(MASTER), path.join("master.tif")).expect("the fixture is copied");
-        symlink("master.tif", path.join("link.tif")).expect("the link is made");
+        link("master.tif", &path.join("link.tif")).expect("the link is made");
         assert_eq!(
             printed(&[path]),
             [
@@ -1859,12 +1867,12 @@ mod tests {
     #[test]
     fn a_link_to_nothing_is_rejected() {
         let root = TempDir::new().expect("a scratch directory");
-        let link = root.path().join("link.tif");
-        symlink("absent.tif", &link).expect("the link is made");
+        let dangling = root.path().join("link.tif");
+        link("absent.tif", &dangling).expect("the link is made");
         assert_eq!(
             printed(&[root.path()]),
             [
-                rejected(&link, "No such file or directory (os error 2)"),
+                rejected(&dangling, "No such file or directory (os error 2)"),
                 "checked 1 file(s), 1 rejected".to_owned(),
             ]
         );
@@ -1875,8 +1883,8 @@ mod tests {
     fn a_loop_of_links_is_rejected() {
         let root = TempDir::new().expect("a scratch directory");
         let (here, there) = (root.path().join("here"), root.path().join("there"));
-        symlink("there", &here).expect("the link is made");
-        symlink("here", &there).expect("the link is made");
+        link("there", &here).expect("the link is made");
+        link("here", &there).expect("the link is made");
         let refusal = here.canonicalize().expect_err("a loop names no file");
         assert_eq!(
             printed(&[root.path()]),
@@ -1921,7 +1929,8 @@ mod tests {
     }
 
     /// Nothing writes to the pipe, so an open that waited for a writer would
-    /// never end.
+    /// never end. Windows has no pipe in a directory.
+    #[cfg(unix)]
     #[test]
     fn check_rejects_a_pipe_and_ends() {
         let root = TempDir::new().expect("a scratch directory");
@@ -1941,7 +1950,8 @@ mod tests {
     }
 
     /// Permissions are what makes a directory unreadable, so this holds for
-    /// any user but root.
+    /// any user but root. Windows has no such mode.
+    #[cfg(unix)]
     #[test]
     fn an_unreadable_directory_is_a_failure() {
         let root = TempDir::new().expect("a scratch directory");
