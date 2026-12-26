@@ -22,6 +22,7 @@ use iiif_sources::{ObjectRoot, init_tls};
 use object_store::{
     ObjectStore, RetryConfig,
     aws::{AmazonS3, AmazonS3Builder},
+    azure::{AzureConfigKey, MicrosoftAzure, MicrosoftAzureBuilder},
     gcp::{GoogleCloudStorage, GoogleCloudStorageBuilder, GoogleConfigKey},
     path::Path,
 };
@@ -29,7 +30,7 @@ use rustls::crypto::CryptoProvider;
 use tokio::net::TcpListener;
 
 use crate::{
-    emulators::{Settings, azure_store},
+    emulators::Settings,
     s3_endpoint::{ACCESS_KEY, Object, SECRET_KEY},
 };
 
@@ -104,6 +105,20 @@ fn gcs_store(settings: &Settings) -> object_store::Result<GoogleCloudStorage> {
     let mut builder = GoogleCloudStorageBuilder::new().with_bucket_name("masters");
     for (variable, value) in settings {
         let key = GoogleConfigKey::from_str(&variable.to_ascii_lowercase())?;
+        builder = builder.with_config(key, value);
+    }
+    builder.build()
+}
+
+/// The client of the container `masters` that `settings` give.
+///
+/// # Errors
+///
+/// A setting is not one of Azure's, or the client cannot be built.
+fn azure_store(settings: &Settings) -> object_store::Result<MicrosoftAzure> {
+    let mut builder = MicrosoftAzureBuilder::new().with_container_name("masters");
+    for (variable, value) in settings {
+        let key = AzureConfigKey::from_str(&variable.to_ascii_lowercase())?;
         builder = builder.with_config(key, value);
     }
     builder.build()

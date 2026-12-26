@@ -5,7 +5,7 @@
 //! test's own process: Google Cloud Storage and Azure Blob Storage. Each
 //! holds its objects in a bucket, or container, called `masters`.
 
-use core::{error::Error, net::SocketAddr, str::FromStr as _, time::Duration};
+use core::{error::Error, net::SocketAddr, time::Duration};
 use std::{
     fs,
     io::{BufRead as _, BufReader},
@@ -23,10 +23,7 @@ use iiif_harness::{
 use iiif_sources::init_tls;
 use object_store::{
     ClientOptions,
-    azure::{
-        AzureAccessKey, AzureAuthorizer, AzureConfigKey, AzureCredential, MicrosoftAzure,
-        MicrosoftAzureBuilder,
-    },
+    azure::{AzureAccessKey, AzureAuthorizer, AzureCredential},
     client::{HttpConnector as _, HttpRequest, HttpRequestBody, ReqwestConnector},
 };
 use tempfile::TempDir;
@@ -205,18 +202,4 @@ async fn put(uri: &str, mut request: HttpRequest) -> Result<(), Box<dyn Error>> 
     } else {
         Err(format!("azurite-blob refuses a PUT of {uri}: {status}").into())
     }
-}
-
-/// The client of the container `masters` that `settings` give.
-///
-/// # Errors
-///
-/// A setting is not one of Azure's, or the client cannot be built.
-pub(crate) fn azure_store(settings: &Settings) -> object_store::Result<MicrosoftAzure> {
-    let mut builder = MicrosoftAzureBuilder::new().with_container_name("masters");
-    for (variable, value) in settings {
-        let key = AzureConfigKey::from_str(&variable.to_ascii_lowercase())?;
-        builder = builder.with_config(key, value);
-    }
-    builder.build()
 }
