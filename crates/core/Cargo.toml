@@ -28,6 +28,7 @@ image-webp = "0.2"
 divan = "=0.1.21"
 iiif-harness.workspace = true
 proptest = "=1.12.0"
+tempfile.workspace = true
 
 [[bench]]
 name = "serve"

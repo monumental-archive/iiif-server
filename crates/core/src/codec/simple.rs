@@ -10,7 +10,9 @@
 
 use std::io;
 
-use super::{CodecError, Ladder, Master, guard_resident_pixels, outside_the_matrix};
+use super::{
+    Advice, CodecError, Commands, Ladder, Master, Remedy, guard_resident_pixels, outside_the_matrix,
+};
 use zune_jpeg::{
     ImageInfo, JpegDecoder,
     errors::DecodeErrors,
@@ -53,7 +55,18 @@ enum Encoded {
     Png(Vec<u8>),
 }
 
+/// The name a command reads a JPEG by.
+const JPEG_INPUT: &str = "in.jpg";
+
 impl Encoded {
+    /// The name a command reads the file by.
+    const fn input(&self) -> &'static str {
+        match self {
+            Self::Jpeg(_) => JPEG_INPUT,
+            Self::Png(_) => "in.png",
+        }
+    }
+
     /// Decode the whole image, `width` × `height` pixels by its header.
     ///
     /// # Errors
@@ -90,7 +103,7 @@ impl SimpleMaster {
         // only then finds the buffer too small, before any sample. No other
         // outcome says that the kind is read.
         let Err(stop) = decoder.decode_into(&mut []) else {
-            return Err(CodecError::Corrupt("JPEG has no pixels".to_owned()));
+            return Err(CodecError::corrupt("JPEG has no pixels"));
         };
         let Some(info) = decoder.info() else {
             return Err(jpeg_refusal(&stop, "headers"));
@@ -119,8 +132,8 @@ impl SimpleMaster {
             let reader = png_reader(&bytes)?;
             let info = reader.info();
             if info.color_type == png::ColorType::Indexed && info.palette.is_none() {
-                return Err(CodecError::Corrupt(
-                    "PNG headers: an indexed image has no palette".to_owned(),
+                return Err(CodecError::corrupt(
+                    "PNG headers: an indexed image has no palette",
                 ));
             }
             info.size()
@@ -134,7 +147,7 @@ impl SimpleMaster {
     ///
     /// [`CodecError::LimitExceeded`] when they are too many to decode whole.
     fn opened(width: u32, height: u32, encoded: Encoded) -> Result<Self, CodecError> {
-        guard_resident_pixels(width, height)?;
+        guard_resident_pixels(width, height, encoded.input())?;
         Ok(Self {
             width,
             height,
@@ -158,7 +171,7 @@ fn png_reader(bytes: &[u8]) -> Result<png::Reader<io::Cursor<&[u8]>>, CodecError
 
 /// Why the decoder does not read a PNG: it is malformed.
 fn png_refusal(err: &png::DecodingError) -> CodecError {
-    CodecError::Corrupt(format!("PNG decode: {err}"))
+    CodecError::corrupt(format!("PNG decode: {err}"))
 }
 
 /// Decode a whole PNG, `width` × `height` pixels by its header.
@@ -173,7 +186,7 @@ fn decode_png(bytes: &[u8], width: u32, height: u32) -> Result<Raster, CodecErro
         0_u8;
         reader
             .output_buffer_size()
-            .ok_or_else(|| CodecError::Corrupt("PNG size overflow".to_owned()))?
+            .ok_or_else(|| CodecError::corrupt("PNG size overflow"))?
     ];
     let info = reader
         .next_frame(&mut buf)
@@ -190,7 +203,7 @@ fn decode_png(bytes: &[u8], width: u32, height: u32) -> Result<Raster, CodecErro
         png::ColorType::GrayscaleAlpha => over_white(Layout::Gray8, buf),
         png::ColorType::Rgba => over_white(Layout::Rgb8, buf),
         png::ColorType::Indexed => {
-            return Err(CodecError::Corrupt("PNG palette not applied".to_owned()));
+            return Err(CodecError::corrupt("PNG palette not applied"));
         }
     }?;
     Ok(raster)
@@ -226,13 +239,23 @@ fn decode_jpeg(bytes: &[u8]) -> Result<Vec<u8>, DecodeErrors> {
 /// its end marker, so they are refused in the same words.
 fn undecoded_jpeg(err: &DecodeErrors) -> CodecError {
     if err.is_recoverable_eof() {
-        CodecError::Corrupt(
-            "the JPEG's image data ends before the file says it does, so the file may be cut \
-            short \u{2014} copy it again from its source; only if you have looked at the picture \
-            and it is whole, this writes the missing end without loss: \
-            jpegtran -copy all in.jpg > out.jpg"
+        let output = "out.jpg";
+        CodecError::Corrupt {
+            what: "the JPEG's image data ends before the file says it does, so the file may be \
+                cut short, or lack only its end, which can be written without loss"
                 .to_owned(),
-        )
+            remedy: Some(Remedy::words_then_commands(
+                "copy it again from its source; only if you have looked at the picture and it is \
+                whole",
+                Commands::new(
+                    JPEG_INPUT,
+                    Vec::new(),
+                    // The end marker (EOI, ITU-T T.81 B.1.1.3), and nothing else.
+                    format!("{{ cat {JPEG_INPUT}; printf '\\377\\331'; }} > {output}"),
+                    output,
+                ),
+            )),
+        }
     } else {
         jpeg_refusal(err, "decode")
     }
@@ -248,20 +271,20 @@ fn refuse_unread(info: &ImageInfo) -> Result<(), CodecError> {
     // The height is left to a marker after the first scan (DNL, ITU-T T.81
     // B.2.5). libvips does not read such a file either.
     if info.height == 0 {
-        return Err(CodecError::Unsupported(
-            "a JPEG whose height is not in its header but after its image data (DNL) \
-            \u{2014} export it again from its source"
+        return Err(CodecError::Unsupported {
+            what: "a JPEG whose height is not in its header but after its image data (DNL)"
                 .to_owned(),
-        ));
+            remedy: Remedy::words("export it again from its source"),
+        });
     }
     if info.pixel_density != 8 {
-        return Err(outside_the_matrix(format_args!(
-            "a JPEG of {}-bit samples",
-            info.pixel_density
-        )));
+        return Err(outside_the_matrix(
+            format_args!("a JPEG of {}-bit samples", info.pixel_density),
+            JPEG_INPUT,
+        ));
     }
     if info.components == 2 {
-        return Err(outside_the_matrix("a JPEG of 2 components"));
+        return Err(outside_the_matrix("a JPEG of 2 components", JPEG_INPUT));
     }
     Ok(())
 }
@@ -270,9 +293,9 @@ fn refuse_unread(info: &ImageInfo) -> Result<(), CodecError> {
 /// that is not read, or it is malformed.
 fn jpeg_refusal(err: &DecodeErrors, step: &str) -> CodecError {
     if let DecodeErrors::Unsupported(_) = err {
-        outside_the_matrix(format_args!("a JPEG that is not read: {err}"))
+        outside_the_matrix(format_args!("a JPEG that is not read: {err}"), JPEG_INPUT)
     } else {
-        CodecError::Corrupt(format!("JPEG {step}: {err}"))
+        CodecError::corrupt(format!("JPEG {step}: {err}"))
     }
 }
 
@@ -294,17 +317,18 @@ impl Master for SimpleMaster {
     }
 
     #[inline]
-    fn advisories(&self) -> Vec<String> {
-        if pixel_count(self.width, self.height) > 4_000_000 {
-            vec![format!(
-                "untiled {}×{} master decodes whole on every request; convert to a \
-                pyramidal format for fast deep zoom: vips tiffsave in out.tif --tile \
-                --pyramid --compression jpeg",
-                self.width, self.height
-            )]
-        } else {
-            Vec::new()
+    fn advisories(&self) -> Vec<Advice> {
+        if pixel_count(self.width, self.height) <= 4_000_000 {
+            return Vec::new();
         }
+        let input = self.encoded.input();
+        vec![Advice {
+            what: format!(
+                "untiled {}×{} master decodes whole on every request",
+                self.width, self.height
+            ),
+            remedy: Remedy::commands(Commands::pyramid(input, Vec::new(), input)),
+        }]
     }
 
     #[inline]

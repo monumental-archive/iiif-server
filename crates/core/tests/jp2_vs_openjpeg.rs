@@ -330,7 +330,7 @@ fn a_subsampled_master_off_its_samples_is_refused_with_two_commands() {
     assert!(refusal.starts_with("unsupported master: "), "{refusal}");
     for command in [
         "opj_decompress -i in.jp2 -o plain.ppm",
-        "vips tiffsave plain.ppm out.tif --tile --pyramid",
+        "vips tiffsave plain.ppm out.tif --tile --pyramid --compression deflate",
     ] {
         assert!(refusal.contains(command), "{refusal}");
     }

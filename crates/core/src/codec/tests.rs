@@ -4,12 +4,84 @@
 //! The ladder every codec states its levels in, and what the codecs do
 //! with a master no fixture is.
 
-use std::io::Cursor;
+use std::{fs, io::Cursor, process::Command};
+
+use tempfile::TempDir;
 
 use super::*;
 
 /// The committed pyramidal TIFF: 1024×768 in 256 px tiles.
 const PYRAMID: &[u8] = include_bytes!("../../../../tests/fixtures/rgb_pyramid.tif");
+
+/// The file `output` once a shell has run `commands` in a directory that
+/// holds `file` under the name `input`. Each has to succeed.
+fn run<'command>(
+    (input, file): (&str, &[u8]),
+    commands: impl IntoIterator<Item = &'command str>,
+    output: &str,
+) -> Vec<u8> {
+    let scratch = TempDir::new().expect("a scratch directory");
+    fs::write(scratch.path().join(input), file).expect("the file is written");
+    for command in commands {
+        let ran = Command::new("sh")
+            .args(["-c", command])
+            .current_dir(scratch.path())
+            .output()
+            .expect("there is a shell");
+        assert!(
+            ran.status.success(),
+            "{command}: {}, {}",
+            ran.status,
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+    fs::read(scratch.path().join(output)).expect("the commands write the file")
+}
+
+/// The copy that the commands of `remedy` make of `master`, run as they are
+/// printed, whatever words come before them.
+pub(super) fn copied(master: &[u8], remedy: &Remedy) -> Vec<u8> {
+    let commands = remedy.commands.as_ref().expect("the remedy has commands");
+    run(
+        (commands.input, master),
+        commands.in_order.iter().map(String::as_str),
+        commands.output,
+    )
+}
+
+/// The copy that `remedy` makes of `master`, opened. It leaves nothing to
+/// the operator, and the copy needs no remedy of its own.
+pub(super) fn remedied(master: &[u8], remedy: &Remedy) -> Box<dyn Master> {
+    assert_eq!(remedy.first, None, "the commands are enough");
+    let copy = open_master(Cursor::new(copied(master, remedy))).expect("the copy opens");
+    assert_eq!(copy.advisories(), []);
+    copy
+}
+
+/// The remedy a refusal names.
+pub(super) fn remedy_of(refusal: CodecError) -> Remedy {
+    match refusal {
+        CodecError::Unsupported { what: _, remedy }
+        | CodecError::LimitExceeded { what: _, remedy } => Some(remedy),
+        CodecError::Corrupt { what: _, remedy } => remedy,
+        CodecError::Raster(_) => None,
+    }
+    .expect("the refusal names a remedy")
+}
+
+/// Every pixel of a master, at its full size.
+pub(super) fn whole(master: &mut dyn Master) -> Raster {
+    let (width, height) = master.dimensions();
+    let all = CropRect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    master
+        .decode_crop(all, (width, height))
+        .expect("the master decodes")
+}
 
 /// A side or a factor, which no caller here gives as zero.
 fn nonzero(value: u32) -> NonZeroU32 {
@@ -394,18 +466,76 @@ fn edge_within_refuses_empty_and_outside_runs() {
 #[test]
 fn the_whole_decode_ceiling_admits_its_own_size() {
     let ceiling = u32::try_from(MAX_RESIDENT_PIXELS).expect("the ceiling fits one side");
+    let guarded =
+        |height| guard_resident_pixels(1, height, "in.png").map_err(|err| err.to_string());
+    assert_eq!(guarded(ceiling), Ok(()));
     assert_eq!(
-        guard_resident_pixels(1, ceiling).map_err(|err| err.to_string()),
-        Ok(())
-    );
-    assert_eq!(
-        guard_resident_pixels(1, ceiling.saturating_add(1)).map_err(|err| err.to_string()),
+        guarded(ceiling.saturating_add(1)),
         Err(
-            "limit exceeded: 1\u{d7}268435457 exceeds the whole-decode ceiling of \
-            268435456 pixels; masters this large must be pyramidal: vips \
-            tiffsave in out.tif --tile --pyramid --compression jpeg"
+            "limit exceeded: 1\u{d7}268435457 exceeds the whole-decode ceiling of 268435456 \
+            pixels; masters this large must be pyramidal \u{2014} convert with: vips tiffsave \
+            in.png out.tif --tile --pyramid --compression deflate"
                 .to_owned()
         )
+    );
+}
+
+#[test]
+fn a_remedy_prints_its_words_its_commands_or_both() {
+    let commands = || {
+        let steps = ["b in.a c", "d c e"].map(str::to_owned);
+        Commands::new("in.a", steps.to_vec(), "f e out.g".to_owned(), "out.g")
+    };
+    for (remedy, printed) in [
+        (Remedy::words("look at it"), "look at it"),
+        (
+            Remedy::commands(commands()),
+            "convert with: b in.a c && d c e && f e out.g",
+        ),
+        (
+            Remedy::words_then_commands("look at it", commands()),
+            "look at it, then convert with: b in.a c && d c e && f e out.g",
+        ),
+    ] {
+        assert_eq!(remedy.to_string(), printed);
+        let what = || "it is odd".to_owned();
+        let advice = Advice {
+            what: what(),
+            remedy: remedy.clone(),
+        };
+        assert_eq!(advice.to_string(), format!("it is odd \u{2014} {printed}"));
+        for (err, kind) in [
+            (
+                CodecError::Unsupported {
+                    what: what(),
+                    remedy: remedy.clone(),
+                },
+                "unsupported master",
+            ),
+            (
+                CodecError::Corrupt {
+                    what: what(),
+                    remedy: Some(remedy.clone()),
+                },
+                "corrupt master",
+            ),
+            (
+                CodecError::LimitExceeded {
+                    what: what(),
+                    remedy,
+                },
+                "limit exceeded",
+            ),
+        ] {
+            assert_eq!(
+                err.to_string(),
+                format!("{kind}: it is odd \u{2014} {printed}")
+            );
+        }
+    }
+    assert_eq!(
+        CodecError::corrupt("it is odd").to_string(),
+        "corrupt master: it is odd"
     );
 }
 
@@ -458,20 +588,18 @@ fn a_file_shorter_than_any_signature_is_unrecognized() {
             Err(
                 "unsupported master: unrecognized master format (supported: \
                 pyramidal TIFF, JP2/HTJ2K, JPEG, PNG) \u{2014} make it 8-bit gray or sRGB \
-                first, then convert with: vips tiffsave in out.tif --tile --pyramid"
+                first, then convert with: vips tiffsave in out.tif --tile --pyramid \
+                --compression deflate"
                     .to_owned()
             )
         );
     }
 }
 
-/// The words and the commands for a chunky image of unsigned samples.
-fn conversion(
-    color: PhotometricInterpretation,
-    (samples, bits): (u16, u16),
-    extra: &[u16],
-) -> (&'static str, String) {
-    let Conversion { first, commands } = Stored {
+/// What a refusal says to do about a chunky image of unsigned samples, in
+/// tiles that libvips reads.
+fn said_of(color: PhotometricInterpretation, (samples, bits): (u16, u16), extra: &[u16]) -> String {
+    Stored {
         color,
         samples,
         extra: extra.to_vec(),
@@ -479,8 +607,8 @@ fn conversion(
         format: SampleFormat::Uint,
         planes: PlanarConfiguration::Chunky,
     }
-    .conversion();
-    (first, commands)
+    .remedy(true)
+    .to_string()
 }
 
 #[test]
@@ -557,10 +685,10 @@ fn a_conversion_has_a_step_for_each_reason_and_no_other() {
         ),
     ] {
         assert_eq!(
-            conversion(color, stored, extra),
-            (
-                "",
-                format!("{steps}vips tiffsave {last} out.tif --tile --pyramid")
+            said_of(color, stored, extra),
+            format!(
+                "convert with: {steps}vips tiffsave {last} out.tif --tile --pyramid \
+                --compression deflate"
             ),
             "{color:?}, {stored:?}, {extra:?}"
         );
@@ -570,21 +698,22 @@ fn a_conversion_has_a_step_for_each_reason_and_no_other() {
 #[test]
 fn samples_vips_may_not_read_are_made_plain_first() {
     use PhotometricInterpretation::{BlackIsZero, RGB, RGBPalette, YCbCr};
+    let plain = "make it 8-bit gray or sRGB first, then ";
     for (color, stored, first) in [
         (BlackIsZero, (1, 1), ""),
         (BlackIsZero, (1, 16), ""),
         (RGB, (3, 16), ""),
         (YCbCr, (3, 8), ""),
-        (BlackIsZero, (1, 12), MADE_PLAIN),
-        (RGB, (3, 4), MADE_PLAIN),
-        (YCbCr, (3, 16), MADE_PLAIN),
-        (RGBPalette, (1, 16), MADE_PLAIN),
+        (BlackIsZero, (1, 12), plain),
+        (RGB, (3, 4), plain),
+        (YCbCr, (3, 16), plain),
+        (RGBPalette, (1, 16), plain),
     ] {
         assert_eq!(
-            conversion(color, stored, &[]),
-            (
-                first,
-                "vips tiffsave in.tif out.tif --tile --pyramid".to_owned()
+            said_of(color, stored, &[]),
+            format!(
+                "{first}convert with: vips tiffsave in.tif out.tif --tile --pyramid \
+                --compression deflate"
             ),
             "{color:?}, {stored:?}"
         );

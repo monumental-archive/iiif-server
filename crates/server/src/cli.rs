@@ -558,6 +558,7 @@ mod tests {
         process,
     };
 
+    use iiif_core::codec::Advice;
     use iiif_harness::{output, repository};
     use tempfile::TempDir;
     use tokio::sync::Semaphore;
@@ -1189,9 +1190,10 @@ mod tests {
             (
                 "cut_lossless_gray.jpg",
                 "corrupt master: the JPEG's image data ends before the file says it does, so the \
-                file may be cut short \u{2014} copy it again from its source; only if you have \
-                looked at the picture and it is whole, this writes the missing end without \
-                loss: jpegtran -copy all in.jpg > out.jpg",
+                file may be cut short, or lack only its end, which can be written without loss \
+                \u{2014} copy it again from its source; only if you have looked at the picture \
+                and it is whole, then convert with: { cat in.jpg; printf '\\377\\331'; } > \
+                out.jpg",
             ),
         ] {
             let path = repository("tests/fixtures").join(name);
@@ -1259,7 +1261,7 @@ mod tests {
         let large = execute(small.as_mut(), &plan).expect("the fixture is enlarged");
         fs::write(&path, large).expect("the file is written");
         let master = open(&path).expect("the PNG is a master");
-        let [advisory] = <[String; 1]>::try_from(master.advisories()).expect("one advisory");
+        let [advisory] = <[Advice; 1]>::try_from(master.advisories()).expect("one advisory");
         assert_eq!(
             printed(&path),
             [

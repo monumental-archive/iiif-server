@@ -61,7 +61,9 @@ Set up a clone with the once-per-clone lines in the
 - `mise run test:doc` — the doc tests (`cargo test --doc`, same
   arguments), which nextest does not run; a warning in one is an error
 - `cargo nextest run -p iiif-core --test <name> <filter>` — one test
-  file
+  file; the codecs' unit tests (`--lib codec`) run the commands a refusal
+  prints, and need the mise tools (`conda:libvips`, `conda:imagemagick`,
+  `conda:openjpeg`)
 - `mise run lint:docs` — rustdoc with warnings as errors
 - `mise run fix` — every write-mode fixer (rustfmt, taplo, shfmt, rumdl)
 - `mise run coverage:check` — the committed `.coverage-floor` ratchet
