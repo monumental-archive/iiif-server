@@ -214,7 +214,25 @@ async fn image_carries_canonical_link() {
 
 #[tokio::test]
 async fn the_canonical_quality_is_default_where_the_picture_is() {
-    let app = app().expect("the fixture root opens");
+    let root = TempDir::new().expect("a scratch root");
+    for name in ["rgb_pyramid.tif", "layout_gray16.tif"] {
+        fs::copy(
+            repository("tests/fixtures").join(name),
+            root.path().join(name),
+        )
+        .expect("the fixture is copied");
+    }
+    let app = Arc::new(App {
+        roots: Roots::One(SourceRoot::Local(
+            LocalRoot::new(root.path()).expect("the scratch root opens"),
+        )),
+        ..unshared_app().expect("the fixture root opens")
+    });
+    // A gray JPEG, which is decoded to three channels.
+    let gray = get(&app, "/iiif/3/layout_gray16.tif/full/max/0/default.jpg")
+        .await
+        .expect("a valid request");
+    fs::write(root.path().join("gray.jpg"), body_of(gray).await).expect("the file is written");
     for (version, master, asked, canonical) in ["3", "2"].into_iter().flat_map(|version| {
         [
             ("rgb_pyramid.tif", "color", "default"),
@@ -223,6 +241,8 @@ async fn the_canonical_quality_is_default_where_the_picture_is() {
             ("layout_gray16.tif", "color", "default"),
             ("layout_gray16.tif", "gray", "default"),
             ("layout_gray16.tif", "bitonal", "bitonal"),
+            ("gray.jpg", "color", "default"),
+            ("gray.jpg", "gray", "gray"),
         ]
         .map(|(master, asked, canonical)| (version, master, asked, canonical))
     }) {
@@ -248,6 +268,37 @@ async fn the_canonical_quality_is_default_where_the_picture_is() {
             is_default,
             "{row}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_number_past_its_type_is_read_as_its_largest() {
+    let app = app().expect("the fixture root opens");
+    let of = |request: &str| format!("/iiif/3/rgb_pyramid.tif/{request}/default.jpg");
+    for (past, largest) in [
+        ("0,0,4294967296,10/max/0", "0,0,4294967295,10/max/0"),
+        ("full/!4294967296,100/0", "full/!4294967295,100/0"),
+    ] {
+        let response = get(&app, &of(past)).await.expect("a valid request");
+        let same = get(&app, &of(largest)).await.expect("a valid request");
+        assert_eq!(response.status(), StatusCode::OK, "{past}");
+        assert_eq!(header(&response, "etag"), header(&same, "etag"), "{past}");
+        assert!(body_of(response).await == body_of(same).await, "{past}");
+    }
+    let nines = "9".repeat(400);
+    for (request, refusal) in [
+        (
+            "4294967296,0,1,1/max/0".to_owned(),
+            "region is outside the image bounds\n".to_owned(),
+        ),
+        (
+            format!("full/max/{nines}"),
+            format!("rotation is past 360 degrees: \"{nines}\"\n"),
+        ),
+    ] {
+        let response = get(&app, &of(&request)).await.expect("a valid request");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{request}");
+        assert_eq!(body_of(response).await, refusal);
     }
 }
 
