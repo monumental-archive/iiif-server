@@ -75,9 +75,13 @@ Set up a clone with the once-per-clone lines in the
 - `mise run audit:iiif-validate` — the same validators against the
   published image of the current release (cron), or against
   `IMAGE=<ref>`
-- `mise run audit:speed` — the benchmark's five requests against the
-  last release's server, both built and timed here (cron); a case more
-  than twice as slow is red
+- `mise run audit:speed` — the cases of `speed.toml` against the last
+  release's server, both built and timed here (cron); a case more than
+  1.25 times as slow is red
+- `mise run audit:formats` — one picture in every output format (cron);
+  one more than 4 times as slow as JPEG is red
+- `mise run audit:load` — more clients than the server admits (cron);
+  any answer but a 200, or a 503 with `Retry-After`, is red
 - `mise run image:check <ref>` — what the release asserts about a built
   image: it serves, stops cleanly and is under its size ceiling (needs
   Docker)
@@ -177,7 +181,8 @@ A fourth, `crates/harness` (iiif-harness), is test tooling and never
 shipped: it runs the official IIIF validators, from the locked project in
 `tools/iiif-validator/`, against a running server or a container image,
 the release's own checks of a built image (`image:check`), and the
-comparison of speed with the last release (`audit:speed`).
+audits of the output formats and of the server under load
+(`audit:formats`, `audit:load`).
 Validator tests that are broken in the validator itself are expected to
 fail, by name, and the match is exact: one that starts to pass is red
 until its entry is deleted.
@@ -191,10 +196,12 @@ and goldens are committed under `tests/fixtures/`, and
 made), and property tests over the grammar. Correctness fixes want a
 failing test first.
 
-`mise run bench` times five image requests on committed masters
-([serve.rs](crates/core/benches/serve.rs)); no gate or cron runs it. The
-cron runs the same five over HTTP against the last release
-(`audit:speed`, [speed.rs](crates/harness/src/speed.rs)). The
+`mise run bench` times the requests of [speed.toml](speed.toml) on
+committed masters ([serve.rs](crates/core/benches/serve.rs)); no gate or
+cron runs it. The cron runs the same requests over HTTP against the last
+release (`audit:speed`, the org belt's). A kind of master or an output
+format with no case there is a red test
+([cases.rs](crates/harness/tests/cases.rs)). The
 comparisons with libvips and Cantaloupe under `docs/bench/` are dated
 records. Raw spike output is gitignored.
 

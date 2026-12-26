@@ -1,0 +1,187 @@
+# What the scheduled speed check builds and times: each case in the last
+# release and in this tree, and red where the tree is slower. The same
+# cases are `mise run bench`'s. A kind of master or an output format with
+# no case here fails crates/harness/tests/cases.rs.
+build = ["cargo", "build", "--release", "--locked", "-p", "iiif-server"]
+
+[serve]
+run = [
+  "target/release/iiif-server",
+  "serve",
+  "tests/fixtures",
+  "--bind",
+  "{address}",
+]
+
+# A master of each kind: a native tile, a reduced region, the whole to 512
+# pixels wide, and its info.json.
+
+[[case]]
+name = "TIFF tile, native"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/512,512,512,512/max/0/default.jpg"
+
+[[case]]
+name = "TIFF region, reduced"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/512,0,1024,1024/256,/0/default.jpg"
+
+[[case]]
+name = "TIFF full to 512"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/full/512,/0/default.jpg"
+
+[[case]]
+name = "TIFF info.json"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/info.json"
+
+[[case]]
+name = "JP2 region, native"
+get = "/iiif/3/jp2_lossless.jp2/3072,2560,512,512/max/0/default.jpg"
+
+[[case]]
+name = "JP2 region, reduced"
+get = "/iiif/3/jp2_lossless.jp2/2048,2048,2048,2048/512,/0/default.jpg"
+
+[[case]]
+name = "JP2 full to 512"
+get = "/iiif/3/jp2_lossless.jp2/full/512,/0/default.jpg"
+
+[[case]]
+name = "JP2 info.json"
+get = "/iiif/3/jp2_lossless.jp2/info.json"
+
+[[case]]
+name = "JPEG tile, native"
+get = "/iiif/3/rgb_plain.jpg/256,256,256,256/max/0/default.jpg"
+
+[[case]]
+name = "JPEG region, reduced"
+get = "/iiif/3/rgb_plain.jpg/0,0,768,768/256,/0/default.jpg"
+
+[[case]]
+name = "JPEG full to 512"
+get = "/iiif/3/rgb_plain.jpg/full/512,/0/default.jpg"
+
+[[case]]
+name = "JPEG info.json"
+get = "/iiif/3/rgb_plain.jpg/info.json"
+
+[[case]]
+name = "PNG tile, native"
+get = "/iiif/3/rgb_plain.png/128,64,256,256/max/0/default.jpg"
+
+[[case]]
+name = "PNG region, reduced"
+get = "/iiif/3/rgb_plain.png/0,0,384,384/192,/0/default.jpg"
+
+[[case]]
+name = "PNG full to 512"
+get = "/iiif/3/rgb_plain.png/full/512,/0/default.jpg"
+
+[[case]]
+name = "PNG info.json"
+get = "/iiif/3/rgb_plain.png/info.json"
+
+# One photograph, a tile and the whole in each output format.
+
+[[case]]
+name = "gif of a tile"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/512,512,256,256/max/0/default.gif"
+
+[[case]]
+name = "jp2 of a tile"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/512,512,256,256/max/0/default.jp2"
+
+[[case]]
+name = "jpg of a tile"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/512,512,256,256/max/0/default.jpg"
+
+[[case]]
+name = "pdf of a tile"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/512,512,256,256/max/0/default.pdf"
+
+[[case]]
+name = "png of a tile"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/512,512,256,256/max/0/default.png"
+
+[[case]]
+name = "tif of a tile"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/512,512,256,256/max/0/default.tif"
+
+[[case]]
+name = "webp of a tile"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/512,512,256,256/max/0/default.webp"
+
+[[case]]
+name = "gif of the whole"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/full/max/0/default.gif"
+
+[[case]]
+name = "jp2 of the whole"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/full/max/0/default.jp2"
+
+[[case]]
+name = "jpg of the whole"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/full/max/0/default.jpg"
+
+[[case]]
+name = "pdf of the whole"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/full/max/0/default.pdf"
+
+[[case]]
+name = "png of the whole"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/full/max/0/default.png"
+
+[[case]]
+name = "tif of the whole"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/full/max/0/default.tif"
+
+[[case]]
+name = "webp of the whole"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/full/max/0/default.webp"
+
+# The same photograph, turned and in the two other qualities.
+
+[[case]]
+name = "rotation, quarter turn"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/full/max/90/default.jpg"
+
+[[case]]
+name = "rotation, sampled"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/full/max/33/default.png"
+
+[[case]]
+name = "gray"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/full/max/0/gray.jpg"
+
+[[case]]
+name = "bitonal"
+get = "/iiif/3/jpeg_tiff_ycbcr420.tif/full/max/0/bitonal.png"
+
+# The largest output the default limits allow, in each output format.
+
+[[case]]
+name = "gif of the largest output"
+get = "/iiif/3/rgb_pyramid.tif/full/^max/0/default.gif"
+
+[[case]]
+name = "jp2 of the largest output"
+get = "/iiif/3/rgb_pyramid.tif/full/^max/0/default.jp2"
+
+[[case]]
+name = "jpg of the largest output"
+get = "/iiif/3/rgb_pyramid.tif/full/^max/0/default.jpg"
+
+[[case]]
+name = "pdf of the largest output"
+get = "/iiif/3/rgb_pyramid.tif/full/^max/0/default.pdf"
+
+[[case]]
+name = "png of the largest output"
+get = "/iiif/3/rgb_pyramid.tif/full/^max/0/default.png"
+
+[[case]]
+name = "tif of the largest output"
+get = "/iiif/3/rgb_pyramid.tif/full/^max/0/default.tif"
+
+[[case]]
+name = "webp of the largest output"
+get = "/iiif/3/rgb_pyramid.tif/full/^max/0/default.webp"
