@@ -56,15 +56,16 @@ Revisit only if a real consumer asks — demand, not tooling convenience.
 The design spec called for it, and the obstacle turned out to be
 removable.
 
-Verifying an S3 connection needs a trusted-certificate bundle. The spec
-chose bundled `webpki-roots` precisely so a scratch image could do that
-— but `reqwest` 0.13 removed the option entirely, and every rustls path
-now resolves to `rustls-platform-verifier`, i.e. the operating system's
-trust store, which a scratch image does not have. Rather than dependency
-surgery, the bundle ships as a file with `SSL_CERT_FILE` pointing at it.
+Verifying an object store's connection needs a trusted-certificate
+bundle. The spec chose bundled `webpki-roots` precisely so a scratch
+image could do that — but `reqwest` 0.13 removed the option entirely,
+and every rustls path now resolves to `rustls-platform-verifier`, i.e.
+the operating system's trust store, which a scratch image does not have.
+Rather than dependency surgery, the bundle ships as a file with
+`SSL_CERT_FILE` pointing at it.
 
 Worth knowing how that failure would have presented: serving local files
-works fine without it. Only `s3://` deployments break.
+works fine without it. Only object stores break.
 
 The bundle comes from a digest-pinned `alpine` stage rather than from
 the build runner's own `/etc/ssl`, because the runner image rolls

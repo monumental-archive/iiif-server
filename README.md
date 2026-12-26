@@ -66,7 +66,7 @@ for every image.
 | Qualities: `default`, `color`, `gray`, `bitonal` | complete |
 | Outputs: `jpg png tif gif jp2 pdf webp` | complete (webp lossless-only — the one asterisk¹) |
 | Sources: pyramidal/tiled TIFF (incl. JPEG-in-TIFF), JP2 + HTJ2K, plain JPEG/PNG | complete |
-| Local filesystem + S3-compatible object stores | complete (GCS/Azure by construction) |
+| Local filesystem, S3-compatible object stores, Google Cloud Storage, Azure Blob Storage | complete |
 | ETags, conditionals, CORS, content negotiation, canonical links | complete |
 | Bounded decode pool with honest backpressure (503 + Retry-After) | complete |
 | `/healthz`, Prometheus `/metrics` | complete |

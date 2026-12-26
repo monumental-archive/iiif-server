@@ -25,6 +25,7 @@ async-trait = "0.1"
 bytes = "1"
 hyper = "1"
 hyper-util = "0.1"
+object_store = { version = "0.14", default-features = false }
 s3s = "0.17"
 serde_json = "1"
 tempfile = "=3.27.0"

@@ -1,6 +1,6 @@
 [package]
 name = "iiif-sources"
-description = "Storage backends: the local filesystem and S3-compatible object stores."
+description = "Storage backends: the local filesystem, S3-compatible object stores, Google Cloud Storage and Azure Blob Storage."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,14 +14,16 @@ tokio = { workspace = true, features = ["fs", "io-util", "rt"] }
 # waiting (O_NONBLOCK) and the error of a loop of links (ELOOP).
 libc = "0.2"
 # Tracked class: owns the credential swamp (design spec, Sources decision).
-# aws-base + ring: SigV4 signing via ring, the crate that is also the TLS
-# crypto provider below. Its C is trusted compute (design spec, TLS crypto
-# provider): it parses nothing, but it does run over untrusted bytes, the
-# client's identifier in a signed path and the store's TLS traffic.
-# Deliberately NOT the full "aws" feature: that pulls aws-lc, a second
-# crypto provider.
-object_store = { version = "0.14", default-features = false, features = [
+# The three -base features + ring: requests signed via ring, the crate that
+# is also the TLS crypto provider below. Its C is trusted compute (design
+# spec, TLS crypto provider): it parses nothing, but it does run over
+# untrusted bytes, the client's identifier in a signed path and the store's
+# TLS traffic. Deliberately NOT the full "aws", "azure" and "gcp" features:
+# each pulls aws-lc, a second crypto provider.
+object_store = { workspace = true, features = [
   "aws-base",
+  "azure-base",
+  "gcp-base",
   "reqwest",
   "ring",
   "fs",
@@ -41,6 +43,8 @@ rustls = { version = "0.23", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+# Runs an emulator for as long as a test needs it, and finds the fixtures.
+iiif-harness.workspace = true
 async-trait.workspace = true
 hyper-util = { workspace = true, features = ["http1", "server-auto", "tokio"] }
 # The S3 protocol, served inside the test process: what the client signs,

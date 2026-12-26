@@ -62,6 +62,13 @@ rust = [
 "conda:libvips" = "8.19.0"
 "conda:openjpeg" = "2.5.4"
 "conda:openjph" = "0.33.0"
+# The emulators of the two object stores no test can serve in its own
+# process: Google Cloud Storage, and Azure Blob Storage with the Node.js it
+# runs on. The tests of crates/sources and crates/server start them, and
+# fail where one is missing; nothing shipped links or runs these.
+"github:fsouza/fake-gcs-server" = "1.56.1"
+"npm:azurite" = "3.38.0"
+node = "26.15.1"
 
 # Tasks are files (.github#2189): each task's shell is an executable in
 # mise-tasks/, mise's own task directory, named for the task, starting

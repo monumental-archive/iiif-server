@@ -35,7 +35,7 @@ use iiif_core::{
     info::Limits,
     pipeline::execute,
 };
-use iiif_sources::LocalFile;
+use iiif_sources::{LocalFile, StoreKind, store_kind};
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     net::TcpStream,
@@ -53,8 +53,9 @@ const USAGE: &str = "usage: iiif-server serve <root> [--bind ADDR] [--max-width 
     iiif-server healthcheck [ADDR]
     iiif-server --version | --help
 
-<root> is a local directory or s3://bucket/prefix (credentials from the
-environment; --endpoint for S3-compatible services). `check` inspects
+<root> is a local directory, s3://bucket/prefix, gs://bucket/prefix or
+az://container/prefix (credentials from the environment; --endpoint for
+S3-compatible services). `check` inspects
 masters offline and prints serving advice. `healthcheck` probes a running
 server's /healthz (default 127.0.0.1:6363) and exits 0 when it answers 200 \u{2014}
 it exists so the container image, which holds nothing but this binary, can
@@ -124,7 +125,8 @@ enum Command {
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Config {
-    /// The image root: a local path, or an `s3://bucket/prefix` URL.
+    /// The image root: a local path, or the address of an object store, as
+    /// `s3://bucket/prefix`, `gs://bucket/prefix` or `az://container/prefix`.
     pub root: String,
     /// Listen address.
     pub bind: SocketAddr,
@@ -139,7 +141,8 @@ pub struct Config {
     /// What `id`/`@id` start with, when the `Host` header is wrong
     /// (behind a proxy that does not preserve it).
     pub public_base: Option<PublicBase>,
-    /// S3-compatible endpoint URL, for non-AWS object stores.
+    /// S3-compatible endpoint URL, for non-AWS object stores. Only beside an
+    /// S3 root.
     pub endpoint: Option<String>,
 }
 
@@ -365,9 +368,14 @@ fn parse_serve<'args>(
             "--workers" => workers = (parse_value(&name, &value)?, name),
             "--queue-depth" => queue_depth = (parse_value(&name, &value)?, name),
             "--public-base" => public_base = Some(PublicBase::new(&name, &value)?),
-            "--endpoint" => endpoint = Some(value),
+            "--endpoint" => endpoint = Some((value, name)),
             other => return Err(format!("unknown flag {other}\n{USAGE}")),
         }
+    }
+    if let Some((_, endpoint_name)) = &endpoint
+        && store_kind(&root)? != Some(StoreKind::S3)
+    {
+        return Err(format!("{endpoint_name} is for an S3 root, not {root}"));
     }
     // The last of a repeated setting holds, so the pool waits for them all.
     let (count, workers_name) = workers;
@@ -382,7 +390,7 @@ fn parse_serve<'args>(
         max_area,
         pool: Pool::new((some_workers, &workers_name), (waiting, &queue_depth_name))?,
         public_base,
-        endpoint,
+        endpoint: endpoint.map(|(url, _)| url),
     })
 }
 
@@ -940,6 +948,27 @@ mod tests {
                 endpoint: Some("http://127.0.0.1:9000".to_owned()),
                 ..defaults("s3://bucket/prefix")
             }))
+        );
+    }
+
+    #[test]
+    fn endpoint_is_refused_beside_a_root_that_is_not_s3() {
+        const URL: &str = "http://127.0.0.1:9000";
+        for root in ["images", "gs://bucket/prefix", "az://container/prefix"] {
+            assert_eq!(
+                parse(&["serve", root, "--endpoint", URL]),
+                Err(format!("--endpoint is for an S3 root, not {root}"))
+            );
+            assert_eq!(
+                parse_with(&["serve", root], &[("IIIF_SERVER_ENDPOINT", URL)]),
+                Err(format!(
+                    "IIIF_SERVER_ENDPOINT is for an S3 root, not {root}"
+                ))
+            );
+        }
+        assert_eq!(
+            parse(&["serve", "file:///images", "--endpoint", URL]),
+            Err("not an object store this server reads: file:///images".to_owned())
         );
     }
 
