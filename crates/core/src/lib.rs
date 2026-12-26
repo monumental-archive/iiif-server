@@ -13,14 +13,15 @@
 //! ```
 //! use core::num::NonZero;
 //!
-//! use iiif_core::{eval::evaluate, grammar::ImageRequest, info::Limits};
+//! use iiif_core::{eval::evaluate, grammar::ImageRequest, image::Layout, info::Limits};
 //!
 //! let edge = NonZero::new(8192).ok_or("a limit is not zero")?;
 //! let area = NonZero::new(33_554_432).ok_or("a limit is not zero")?;
 //! let width = NonZero::new(6000).ok_or("an image has pixels")?;
 //! let height = NonZero::new(4000).ok_or("an image has pixels")?;
 //! let request = ImageRequest::parse("full/300,/0/default.jpg")?;
-//! let plan = evaluate(&request, width, height, Limits::new(edge, edge, area))?;
+//! let limits = Limits::new(edge, edge, area);
+//! let plan = evaluate(&request, width, height, Layout::Rgb8, limits)?;
 //! assert_eq!((plan.out_w.get(), plan.out_h.get()), (300, 200));
 //! assert_eq!(plan.canonical_path(), "full/300,200/0/default.jpg");
 //! # Ok::<(), Box<dyn core::error::Error>>(())

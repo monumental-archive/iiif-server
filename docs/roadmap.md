@@ -52,11 +52,6 @@ says where it stands. None has a date.
 - Publish a signed binary for every platform the gate tests ([#467])
 - Publish one for Windows ([#468])
 
-### Answers the spec's way
-
-- Give three answers in the form the spec gives ([#472])
-- Name the right address in `info.json` behind a proxy ([#478])
-
 ### Outputs and speed
 
 - Make every output within the published limits succeed, and sooner ([#471])
@@ -66,15 +61,10 @@ says where it stands. None has a date.
 ### Testing
 
 - Compare every decoder with references, on the fuzz corpus too ([#46])
-- Refuse a JP2 that the reference decoders refuse ([#469])
 - Search at random between the URL and the pixels ([#470])
 - Hold the answers for masters of awkward shapes ([#73])
 - Clear the mutants that survive the weekly run ([#220])
 - Drop each expected validator failure once its test is fixed ([#351])
-
-### The command line
-
-- Refuse the arguments a command now drops in silence ([#452])
 
 ### Operating a release
 
@@ -150,7 +140,6 @@ to move. If the two ever disagree, the design spec wins.
 [#381]: https://github.com/monumental-archive/iiif-server/issues/381
 [#423]: https://github.com/monumental-archive/iiif-server/issues/423
 [#424]: https://github.com/monumental-archive/iiif-server/issues/424
-[#452]: https://github.com/monumental-archive/iiif-server/issues/452
 [#459]: https://github.com/monumental-archive/iiif-server/issues/459
 [#460]: https://github.com/monumental-archive/iiif-server/issues/460
 [#461]: https://github.com/monumental-archive/iiif-server/issues/461
@@ -159,11 +148,8 @@ to move. If the two ever disagree, the design spec wins.
 [#464]: https://github.com/monumental-archive/iiif-server/issues/464
 [#467]: https://github.com/monumental-archive/iiif-server/issues/467
 [#468]: https://github.com/monumental-archive/iiif-server/issues/468
-[#469]: https://github.com/monumental-archive/iiif-server/issues/469
 [#470]: https://github.com/monumental-archive/iiif-server/issues/470
 [#471]: https://github.com/monumental-archive/iiif-server/issues/471
-[#472]: https://github.com/monumental-archive/iiif-server/issues/472
 [#473]: https://github.com/monumental-archive/iiif-server/issues/473
 [#474]: https://github.com/monumental-archive/iiif-server/issues/474
 [#475]: https://github.com/monumental-archive/iiif-server/issues/475
-[#478]: https://github.com/monumental-archive/iiif-server/issues/478
