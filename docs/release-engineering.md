@@ -182,7 +182,7 @@ hold. The parts in angle brackets vary.
 
 | It prints | It means |
 | --- | --- |
-| `--version printed "<what it printed>"` | the program is not the server |
+| `--version printed "<what it printed>", expected iiif-server <version>` | the server was not built from this tree |
 | `<url>: curl ended with exit status: <code>: <curl's words>` | the server started and did not answer that request, or answered it with an error status; for `/healthz`, it serves nothing |
 | `info.json is not JSON: <why>: <the answer>` | `info.json` is broken |
 | `info.json: <field> is <value>, expected <value>: <the answer>` | the server does not claim level 2, or read the master's size wrongly |
@@ -228,7 +228,6 @@ It asserts what is above, and:
 
 | It prints | It means |
 | --- | --- |
-| `--version printed "<what it printed>", expected iiif-server <version>` | the server was not built from this tree |
 | `<program>: ended before it was listening: <its log>` | the server did not start; its log says why |
 | `<program>: not listening after <limit> s: <its log>` | the server started and never said where it listens |
 | `SIGTERM: the server ended with <status>, expected exit status: 0` | the server did not end cleanly; `signal: 15 (SIGTERM)` is a server that does not handle the signal |
