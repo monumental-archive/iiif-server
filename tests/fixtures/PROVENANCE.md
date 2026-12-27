@@ -176,8 +176,10 @@ One pattern in each source format.
 ## `thin_gdal_pyramid.tif` and `thin_gdal_pyramid_levels.png`
 
 A picture one pixel high with the overviews GDAL gives it, 3000×1, 1500×1 and
-750×1, and libvips' decode of the three side by side. Read by
-`crates/core/tests/codec_masters.rs` and `crates/server/tests/http_semantics.rs`.
+750×1, and libvips' decode of the three side by side. Both are read by
+`crates/core/tests/codec_masters.rs`, and the pyramid by
+`crates/core/tests/pixel_props.rs`, `crates/server/tests/http_semantics.rs` and
+the fuzz target `master_open`.
 `vips tiffsave --pyramid` writes one level for such a picture.
 
 - **Source:** the first row of the pattern above, 3000 pixels of it, written to
