@@ -2,14 +2,11 @@
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
 set -euo pipefail
-# For the draft of #493 alone: what a start of OpenJPEG's tool costs on
-# Windows through mise's shim and without it, and one row in place of two.
+# For the draft of #493 alone: is it Windows' debug information that the
+# compiler never ends on, and one row in place of two.
 if [[ ${OS:-} == Windows_NT ]]; then
-  TIMEFORMAT='timed: %R s'
-  for tool in "$(type -P opj_decompress)" "$(mise which opj_decompress)"; do
-    echo "timed: ${tool}"
-    for _ in 1 2 3; do time "${tool}" -h > /dev/null || true; done
-  done
+  export CARGO_PROFILE_DEV_DEBUG=0
+  tools/draft-493/watch &
   # A split row builds twice, and the limit comes first: one row runs it all.
   if [[ ${ORG_SHARD:-1/1} != 1/* ]]; then
     echo "draft: the first Windows row runs every test, and this one none"

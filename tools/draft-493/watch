@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Carl Allen
+# SPDX-License-Identifier: AGPL-3.0-only
+set -euo pipefail
+# For the draft of #493 alone: what the compiler on Windows is doing after
+# twelve minutes, and a minute later.
+script=$(
+  cat << 'PS'
+Get-CimInstance Win32_Process |
+  Where-Object { $_.Name -match "^(rustc|rustdoc|link|lld|mspdbsrv)" } |
+  ForEach-Object {
+    $cpu = ($_.UserModeTime + $_.KernelModeTime) / 1e7
+    $line = "$($_.CommandLine)"
+    "watch: {0} {1}: cpu {2:n0} s, {3:n0} MB" -f $_.ProcessId, $_.Name, $cpu, ($_.WorkingSetSize / 1MB)
+    "watch:   " + $line.Substring(0, [Math]::Min(400, $line.Length))
+  }
+PS
+)
+for pause in 720 60; do
+  sleep "${pause}"
+  powershell -NoProfile -Command "${script}"
+done
