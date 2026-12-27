@@ -29,14 +29,12 @@ gate tests. An artifact class is a standing promise of evidence —
 provenance, an SBOM, a signature, a reproducibility check, per release,
 forever — and a platform the suite runs on is one that promise can be made
 for. A platform that joins [`shards.toml`](../shards.toml) joins the release
-in the same change, or the change says which issue adds it. Windows is the one
-that waits: [#468](https://github.com/monumental-archive/iiif-server/issues/468)
-adds its binary.
+in the same change, or the change says which issue adds it.
 
-The binaries are the organisation's four targets: Linux on x64 and arm64,
-statically linked with musl, and macOS on arm64 and x64. The gate does not
-run on macOS on x64. The release does: it builds and checks every target on
-that target's own hardware.
+The binaries are the organisation's five targets: Linux on x64 and arm64,
+statically linked with musl, macOS on arm64 and x64, and Windows on x64. The
+gate does not run on macOS on x64. The release does: it builds and checks
+every target on that target's own hardware.
 
 The class builds cargo's default members, which `default-members` in the root
 `Cargo.toml` names: the three crates of the product. The test tooling in
@@ -46,8 +44,9 @@ The class builds cargo's default members, which `default-members` in the root
 `binary:check` is that class's smoke test, as `image:check` is the image's.
 It asserts that `--version` prints the version this tree releases, that
 `/healthz` answers, that `info.json` is a level 2 document, that a derivative
-is a JPEG, and that the server ends with status 0 on SIGTERM. What it shares
-with `image:check` is written once, in `crates/harness/src/released.rs`.
+is a JPEG, and that the server ends with status 0 on SIGTERM, or on Ctrl-Break
+on Windows. What it shares with `image:check` is written once, in
+`crates/harness/src/released.rs`.
 
 There is no installer script: it would be a second thing to sign, and a
 download is verified with the release's own evidence
@@ -248,6 +247,8 @@ It asserts what is above, and:
 | `<program>: not listening after <limit> s: <its log>` | the server started and never said where it listens |
 | `SIGTERM: the server ended with <status>, expected exit status: 0` | the server did not end cleanly; `signal: 15 (SIGTERM)` is a server that does not handle the signal |
 | `not stopped after <limit> s: SIGTERM did not end it` | the server took the signal and still runs |
+
+On Windows the last two say `Ctrl-Break` where these say `SIGTERM`.
 
 What to do: repeat it on a machine of the red target, with `mise run
 binary:check <directory> <target>`. The first target to fail stops the others,
