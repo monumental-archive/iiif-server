@@ -8,7 +8,7 @@
 //! Not a conformance check: [`crate::validator`] is that, in the gate and
 //! in the audit of the published image.
 
-use core::net::SocketAddr;
+use core::{net::SocketAddr, time::Duration};
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -17,6 +17,10 @@ use crate::{Run, value};
 
 /// The master every request asks for, 1024 by 768 pixels.
 const MASTER: &str = "iiif/3/rgb_pyramid.tif";
+
+/// How long one answer may take. A server that takes a connection and never
+/// answers would hold the check for ever.
+pub(crate) const LIMIT: Duration = Duration::from_secs(30);
 
 /// A derivative of this many bytes or fewer holds no real picture.
 const SMALLEST_DERIVATIVE: u64 = 1000;
@@ -45,11 +49,17 @@ pub(crate) fn version(printed: String) -> Result<String, String> {
 /// The first answer that is not as it should be.
 pub(crate) fn answers(run: Run<'_>, address: SocketAddr) -> Result<String, String> {
     let server = format!("http://{address}");
-    get(run, &format!("{server}/healthz"), &[])?;
-    information(&get(run, &format!("{server}/{MASTER}/info.json"), &[])?)?;
+    get(run, &format!("{server}/healthz"), LIMIT, &[])?;
+    information(&get(
+        run,
+        &format!("{server}/{MASTER}/info.json"),
+        LIMIT,
+        &[],
+    )?)?;
     derivative(&get(
         run,
         &format!("{server}/{MASTER}/full/200,/0/default.jpg"),
+        LIMIT,
         &[
             "--output",
             "/dev/null",
@@ -64,12 +74,18 @@ pub(crate) fn answers(run: Run<'_>, address: SocketAddr) -> Result<String, Strin
 ///
 /// # Errors
 ///
-/// There is no answer, or its status is an error.
-fn get(run: Run<'_>, url: &str, options: &[&str]) -> Result<String, String> {
+/// There is no answer within `limit`, or its status is an error.
+pub(crate) fn get(
+    run: Run<'_>,
+    url: &str,
+    limit: Duration,
+    options: &[&str],
+) -> Result<String, String> {
     value(
         run,
         Command::new("curl")
-            .args(["--silent", "--show-error", "--fail"])
+            .args(["--silent", "--show-error", "--fail", "--max-time"])
+            .arg(limit.as_secs_f64().to_string())
             .args(options)
             .arg(url),
     )
@@ -129,10 +145,10 @@ fn derivative(answer: &str) -> Result<String, String> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::process::Output;
+    use std::{net::TcpListener, process::Output};
 
     use super::*;
-    use crate::{failed, line, printed};
+    use crate::{failed, line, output, printed};
 
     /// The master's `info.json`, as the image built from this tree
     /// answered on 2026-12-23.
@@ -206,6 +222,18 @@ pub(crate) mod tests {
             "http://127.0.0.1:62252/healthz: curl ended with exit status: 1: curl: (7) Failed to \
              connect"
         );
+    }
+
+    /// The system takes the connection for a program that never does.
+    #[test]
+    fn a_server_that_never_answers_is_refused_with_its_url() {
+        let silent = TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let address = silent.local_addr().expect("the port is bound");
+        let url = format!("http://{address}/healthz");
+        let refused =
+            get(&output, &url, Duration::from_millis(200), &[]).expect_err("there is no answer");
+        let timed_out = format!("{url}: curl ended with exit status: 28: curl: (28) ");
+        assert!(refused.starts_with(&timed_out), "{refused}");
     }
 
     #[test]

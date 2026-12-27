@@ -262,10 +262,10 @@ mod tests {
                 &started,
                 "docker port c0 6363",
                 "docker exec c0 /iiif-server healthcheck",
-                "curl --silent --show-error --fail http://127.0.0.1:62252/healthz",
-                "curl --silent --show-error --fail \
+                "curl --silent --show-error --fail --max-time 30 http://127.0.0.1:62252/healthz",
+                "curl --silent --show-error --fail --max-time 30 \
                  http://127.0.0.1:62252/iiif/3/rgb_pyramid.tif/info.json",
-                "curl --silent --show-error --fail --output /dev/null --write-out \
+                "curl --silent --show-error --fail --max-time 30 --output /dev/null --write-out \
                  %{http_code}:%{content_type}:%{size_download} \
                  http://127.0.0.1:62252/iiif/3/rgb_pyramid.tif/full/200,/0/default.jpg",
                 "docker inspect --format {{.State.Health.Status}} c0",
