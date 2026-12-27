@@ -12,6 +12,22 @@ over the surface named in [MAINTENANCE.md](MAINTENANCE.md) — the HTTP API, the
 CLI flags and their variables, and the container contract. Internal Rust APIs
 are not covered: nothing in this workspace is published to a registry.
 
+## [0.4.1](https://github.com/monumental-archive/iiif-server/compare/v0.4.0...v0.4.1) - 2026-12-27
+
+`v0.4.0` was tagged and never published. This release carries what it held.
+
+### Fixed
+
+- **core:** a JPEG 2000 master that lacks whole tiles is refused as corrupt, where it was served with the missing tiles in gray. ([#524](https://github.com/monumental-archive/iiif-server/pull/524))
+
+### Documentation
+
+- say what verifies a release, and by a tag that exists ([#533](https://github.com/monumental-archive/iiif-server/pull/533))
+
+### Build
+
+- **harness:** stop compiling the decoder for a smoke test ([#529](https://github.com/monumental-archive/iiif-server/pull/529))
+
 ## [0.4.0](https://github.com/monumental-archive/iiif-server/compare/v0.3.4...v0.4.0) - 2026-12-27
 
 ### Breaking
