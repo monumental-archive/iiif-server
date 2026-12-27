@@ -349,6 +349,14 @@ JP2 and HTJ2K via `j2k`, one or three channels, incl. 16-bit, subsampled
 components and a palette · plain JPEG incl. CMYK/YCCK (zune-jpeg) · PNG of every
 colour type and depth.
 
+A TIFF pyramid is one picture and its reduced levels. A level is an image marked
+reduced (`NewSubfileType`), smaller than the one above it, of the same shape, and
+of the first image's kind, gray or RGB. Each side is smaller than the side above
+it, but that a side of one pixel stays one, and one side at least is smaller. How
+a level is stored is its own: its tiles, compression, predictor, planes and
+depth, and Y′CbCr or RGB. A TIFF with an image after the first that is no level
+is rejected.
+
 Every master is served at 8 bits. A 16-bit TIFF or PNG sample is its high byte,
 so one image is served the same from either; the JPEG 2000 decoder rounds to the
 nearest. Alpha, which only a PNG may have, is flattened over white. A JP2 with a
@@ -362,10 +370,11 @@ levels stop before the first one it does that to, and a master it does it to at
 full size is rejected.
 
 **Rejected, cleanly, with `check`-time advice:** old-style JPEG-in-TIFF (tag 6)
-· a TIFF of several pages, whose images are not one picture's levels · an
-untiled TIFF · a TIFF of 1-bit or CMYK samples, or with alpha · a JPEG whose
-height is not in its header but after its image data (DNL) · a lossless JPEG of
-three components that are not said to be RGB · anything else outside the matrix.
+· a TIFF of several pages, whose images are not one picture's levels · a TIFF
+pyramid with levels of gray and of RGB · an untiled TIFF · a TIFF of 1-bit or
+CMYK samples, or with alpha · a JPEG whose height is not in its header but after
+its image data (DNL) · a lossless JPEG of three components that are not said to
+be RGB · anything else outside the matrix.
 A master's layout, every level's, is settled when it is
 opened: one outside the matrix fails `check` and has no info.json. A rejected
 master produces one error message, never a wrong image. The message says what
