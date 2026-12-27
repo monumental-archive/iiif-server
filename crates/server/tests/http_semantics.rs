@@ -624,25 +624,7 @@ async fn image_carries_canonical_link() {
 
 #[tokio::test]
 async fn the_canonical_quality_is_default_where_the_picture_is() {
-    let root = TempDir::new().expect("a scratch root");
-    for name in ["rgb_pyramid.tif", "layout_gray16.tif"] {
-        fs::copy(
-            repository("tests/fixtures").join(name),
-            root.path().join(name),
-        )
-        .expect("the fixture is copied");
-    }
-    let app = Arc::new(App {
-        roots: Roots::One(SourceRoot::Local(
-            LocalRoot::new(root.path()).expect("the scratch root opens"),
-        )),
-        ..unshared_app().expect("the fixture root opens")
-    });
-    // A gray JPEG, which is decoded to three channels.
-    let gray = get(&app, "/iiif/3/layout_gray16.tif/full/max/0/default.jpg")
-        .await
-        .expect("a valid request");
-    fs::write(root.path().join("gray.jpg"), body_of(gray).await).expect("the file is written");
+    let app = app().expect("the fixture root opens");
     for (version, master, asked, canonical) in ["3", "2"].into_iter().flat_map(|version| {
         [
             ("rgb_pyramid.tif", "color", "default"),
@@ -651,8 +633,9 @@ async fn the_canonical_quality_is_default_where_the_picture_is() {
             ("layout_gray16.tif", "color", "default"),
             ("layout_gray16.tif", "gray", "default"),
             ("layout_gray16.tif", "bitonal", "bitonal"),
-            ("gray.jpg", "color", "default"),
-            ("gray.jpg", "gray", "gray"),
+            ("gray_plain.jpg", "color", "default"),
+            ("gray_plain.jpg", "gray", "default"),
+            ("gray_plain.jpg", "bitonal", "bitonal"),
         ]
         .map(|(master, asked, canonical)| (version, master, asked, canonical))
     }) {

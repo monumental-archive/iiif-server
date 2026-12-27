@@ -41,8 +41,8 @@ pub struct SimpleMaster {
     ladder: Ladder,
     /// The file.
     encoded: Encoded,
-    /// The layout of the raster it decodes to: a JPEG is RGB whatever its own
-    /// colour is.
+    /// The layout of the raster it decodes to, by its header: gray for a file
+    /// of gray samples, and RGB for any other.
     layout: Layout,
     /// What makes a pyramid of it.
     remedy: Remedy,
@@ -77,7 +77,7 @@ impl Encoded {
     fn decode(&self, layout: Layout, width: u32, height: u32) -> Result<Raster, CodecError> {
         match self {
             Self::Jpeg(bytes) => {
-                let pixels = decode_jpeg(bytes).map_err(|err| undecoded_jpeg(&err))?;
+                let pixels = decode_jpeg(bytes, layout).map_err(|err| undecoded_jpeg(&err))?;
                 Ok(Raster::new(width, height, layout, pixels)?)
             }
             Self::Png(bytes) => decode_png(bytes, layout, width, height),
@@ -86,8 +86,9 @@ impl Encoded {
 }
 
 impl SimpleMaster {
-    /// Open a plain JPEG master by its header (incl. CMYK/YCCK, which
-    /// zune-jpeg converts to RGB).
+    /// Open a plain JPEG master by its header: one of one component is gray,
+    /// and one of any other colour is RGB (incl. CMYK/YCCK, which zune-jpeg
+    /// converts).
     ///
     /// # Errors
     ///
@@ -98,7 +99,7 @@ impl SimpleMaster {
     /// [`CodecError::LimitExceeded`] when it declares too many pixels.
     #[inline]
     pub fn from_jpeg(bytes: Vec<u8>) -> Result<Self, CodecError> {
-        let mut decoder = jpeg_decoder(&bytes);
+        let mut decoder = JpegDecoder::new(ZCursor::new(bytes.as_slice()));
         // `decode_headers` accepts kinds of JPEG that `decode` then refuses,
         // and the decoder has no public check for them. Decoding into no
         // buffer runs its own: it reads the headers, refuses those kinds, and
@@ -133,8 +134,13 @@ impl SimpleMaster {
         } else {
             Remedy::made_plain_first(JPEG_INPUT)
         };
+        let layout = if colour == Some(ColorSpace::Luma) {
+            Layout::Gray8
+        } else {
+            Layout::Rgb8
+        };
         let size = (info.width.into(), info.height.into());
-        Self::opened(size, Encoded::Jpeg(bytes), Layout::Rgb8, remedy)
+        Self::opened(size, Encoded::Jpeg(bytes), layout, remedy)
     }
 
     /// Open a PNG master of any colour type and depth by its header: a
@@ -278,13 +284,7 @@ fn decode_png(bytes: &[u8], layout: Layout, width: u32, height: u32) -> Result<R
     })
 }
 
-/// The decoder of a JPEG, to RGB whatever its own colour is.
-fn jpeg_decoder(bytes: &[u8]) -> JpegDecoder<ZCursor<&[u8]>> {
-    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
-    JpegDecoder::new_with_options(ZCursor::new(bytes), options)
-}
-
-/// Decode a whole JPEG to RGB.
+/// Decode a whole JPEG to `layout`.
 ///
 /// The decoder fills in what is missing from the image data, and says
 /// nothing, unless it is strict. A strict one also refuses stray bytes between
@@ -294,8 +294,13 @@ fn jpeg_decoder(bytes: &[u8]) -> JpegDecoder<ZCursor<&[u8]>> {
 /// # Errors
 ///
 /// What the decoder finds wrong, image data that ends early included.
-fn decode_jpeg(bytes: &[u8]) -> Result<Vec<u8>, DecodeErrors> {
-    let mut decoder = jpeg_decoder(bytes);
+fn decode_jpeg(bytes: &[u8], layout: Layout) -> Result<Vec<u8>, DecodeErrors> {
+    let colour = match layout {
+        Layout::Gray8 => ColorSpace::Luma,
+        Layout::Rgb8 => ColorSpace::RGB,
+    };
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(colour);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
     decoder.decode_headers()?;
     let strict = decoder.options().set_strict_mode(true);
     decoder.set_options(strict);
