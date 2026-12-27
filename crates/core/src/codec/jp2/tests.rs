@@ -548,6 +548,26 @@ fn tile_area(right: bool, below: bool) -> ((u32, u32), (u32, u32)) {
     ((left, top), (width, height))
 }
 
+/// The main header of `codestream` and each of its tile-parts, in order.
+fn tile_parts(codestream: &[u8]) -> (&[u8], Vec<&[u8]>) {
+    let marker = [0xFF, 0x90, 0, 10];
+    let first = codestream
+        .windows(marker.len())
+        .position(|run| run == marker)
+        .expect("the codestream has a tile");
+    let (header, mut rest) = codestream.split_at(first);
+    let mut parts = Vec::new();
+    while rest.starts_with(&marker) {
+        // Its length follows its marker, the segment's length and its tile.
+        let field = rest.get(6..).and_then(<[u8]>::first_chunk);
+        let length = u32::from_be_bytes(*field.expect("a tile-part's length"));
+        let (part, next) = rest.split_at(usize::try_from(length).expect("it fits"));
+        parts.push(part);
+        rest = next;
+    }
+    (header, parts)
+}
+
 /// One tile of `codestream`, an image of four of so many `channels` and
 /// `bits`, as a codestream of its own that lies where the tile did, with a
 /// sample at every `step`th point of the grid (ITU-T T.800, A.4.2 and A.5.1).
@@ -560,21 +580,9 @@ fn tile_alone(
     (right, below): (bool, bool),
     step: u8,
 ) -> Vec<u8> {
-    let marker = [0xFF, 0x90, 0, 10];
-    let first = codestream
-        .windows(marker.len())
-        .position(|run| run == marker)
-        .expect("the codestream has a tile");
-    let (header, mut tiles) = codestream.split_at(first);
-    // A tile's length follows its marker, the segment's length and its number.
-    let length_of = |tile: &[u8]| {
-        let length = tile.get(6..).and_then(<[u8]>::first_chunk);
-        usize::try_from(u32::from_be_bytes(*length.expect("a tile's length"))).expect("it fits")
-    };
-    for _ in 0..u8::from(right).saturating_add(u8::from(below).saturating_mul(2)) {
-        tiles = tiles.get(length_of(tiles)..).expect("another tile");
-    }
-    let tile = tiles.get(..length_of(tiles)).expect("the tile is whole");
+    let (header, tiles) = tile_parts(codestream);
+    let index = usize::from(right).saturating_add(usize::from(below).saturating_mul(2));
+    let tile = tiles.get(index).expect("the codestream has the tile");
 
     let ((left, top), (width, height)) = tile_area(right, below);
     let points = |samples: u32| samples.saturating_mul(step.into());
@@ -598,7 +606,7 @@ fn tile_alone(
     let start = header.get(..8).expect("the header has a size");
     [
         patched(header, start, &size),
-        patched(tile, &marker, &[0, 0]),
+        patched(tile, &[0xFF, 0x90, 0, 10], &[0, 0]),
         vec![0xFF, 0xD9],
     ]
     .concat()
@@ -1009,5 +1017,258 @@ fn a_header_with_a_wrong_coding_style_length_is_served() {
             });
         assert_eq!(shown, sound_shown, "{what}");
         assert!(pixels == sound_pixels, "{what}: the sound file's pixels");
+    }
+}
+
+/// The end marker of a codestream.
+const EOC: &[u8] = &[0xFF, 0xD9];
+
+/// A codestream of twelve tiles, four across, each in tile-parts of at most
+/// `packets` packets, or in one.
+fn twelve_tiles(packets: Option<u16>) -> Vec<u8> {
+    let options = j2k::J2kLosslessEncodeOptions::default()
+        .with_tile_size(Some((128, 128)))
+        .with_tile_part_packet_limit(packets);
+    lossless((512, 384), (3, 8), &options)
+}
+
+/// A tile-part of the tile `index` that holds `rest` after its first segment,
+/// its length written as it is.
+fn tile_part(index: u8, rest: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(rest.len().saturating_add(12)).expect("it is short");
+    let start = [0xFF, 0x90, 0, 10, 0, index];
+    [start.as_slice(), &length.to_be_bytes(), &[0, 0], rest].concat()
+}
+
+/// `part` with its length written as 0: to the end of the codestream.
+fn open_ended(part: &[u8]) -> Vec<u8> {
+    patched(part, part.get(..6).expect("a tile-part"), &[0; 4])
+}
+
+/// The words a codestream of twelve tiles is refused with when it lacks so
+/// many.
+fn lacking(missing: u32) -> Result<(PixelFormat, Layout), String> {
+    Err(format!(
+        "corrupt master: JP2 plan: the codestream lacks {missing} of its 12 tiles"
+    ))
+}
+
+#[test]
+fn a_jp2_that_lacks_a_tile_is_refused() {
+    let sound = twelve_tiles(None);
+    let (header, tiles) = tile_parts(&sound);
+    assert_eq!(tiles.len(), 12);
+    let without = |lost: &[u8]| {
+        (0..)
+            .zip(&tiles)
+            .filter(|(index, _)| !lost.contains(index))
+            .flat_map(|(_, part)| part.to_vec())
+            .collect::<Vec<_>>()
+    };
+    let last = tiles.last().expect("twelve tiles");
+    let again = patched(last, &[0xFF, 0x90, 0, 10], &[0, 3]);
+    for (what, parts, missing) in [
+        ("one taken out", without(&[5]), 1),
+        ("six taken out", without(&[0, 2, 4, 6, 8, 11]), 6),
+        (
+            "one taken out, the last length 0",
+            [without(&[5, 11]), open_ended(last)].concat(),
+            1,
+        ),
+        (
+            "one there twice, and another not",
+            [without(&[11]), again].concat(),
+            1,
+        ),
+    ] {
+        let codestream = [header, &parts, EOC].concat();
+        let file = wrapped(&codestream, j2k::J2kBlockCodingMode::Classic);
+        assert_eq!(opened(codestream), lacking(missing), "{what}");
+        assert_eq!(opened(file), lacking(missing), "{what}, in a file");
+    }
+}
+
+#[test]
+fn a_jp2_that_holds_every_tile_opens() {
+    let sound = twelve_tiles(None);
+    let (header, tiles) = tile_parts(&sound);
+    let (last, before) = tiles.split_last().expect("twelve tiles");
+    let after_first = tiles.get(1..).expect("twelve tiles").concat();
+    let split = twelve_tiles(Some(1));
+    let (_, parts) = tile_parts(&split);
+    assert!(parts.len() > 12, "{} tile-parts", parts.len());
+    let empty = tile_part(0, &[0xFF, 0x93]);
+    // A marker that has no segment (ITU-T T.800, Table A.1), and a comment.
+    let more = [0xFF, 0x30, 0xFF, 0x64, 0, 4, 0, 1];
+    for (what, codestream) in [
+        ("tiles in several parts", split.clone()),
+        (
+            "a tile whose first part is empty",
+            [header, &empty, &tiles.concat(), EOC].concat(),
+        ),
+        (
+            "the last length 0",
+            [header, &before.concat(), &open_ended(last), EOC].concat(),
+        ),
+        (
+            "more in the main header",
+            [header, &more, &tiles.concat(), EOC].concat(),
+        ),
+        // The decoder makes the tile gray, which is a fault and not the wanted
+        // answer (https://github.com/frames-sg/j2k/issues/502). A tile-part
+        // with no data may also be sound, as the next two tests show, so
+        // nothing here can tell. It becomes a refusal with a release of `j2k`
+        // that refuses the file.
+        (
+            "a tile with its data removed",
+            [header, &empty, &after_first, EOC].concat(),
+        ),
+        ("as it was encoded", sound.clone()),
+    ] {
+        let file = wrapped(&codestream, j2k::J2kBlockCodingMode::Classic);
+        let served = Ok((PixelFormat::Rgb8, Layout::Rgb8));
+        assert_eq!(opened(codestream), served, "{what}");
+        assert_eq!(opened(file), served, "{what}, in a file");
+    }
+}
+
+/// The lossless codestream of a gray picture of 64 by 64 samples.
+fn gray_square(data: &[u8]) -> Vec<u8> {
+    let described = j2k::J2kLosslessSamples {
+        data,
+        width: 64,
+        height: 64,
+        components: 1,
+        bit_depth: 8,
+        signed: false,
+    };
+    j2k::encode_j2k_lossless(described, &j2k::J2kLosslessEncodeOptions::default())
+        .expect("the samples encode")
+        .codestream
+}
+
+/// The samples `codestream` is served as, whole.
+fn served(codestream: Vec<u8>) -> Vec<u8> {
+    let mut master = Jp2Master::new(codestream).expect("the master opens");
+    whole(&mut master).data().to_vec()
+}
+
+#[test]
+fn a_tile_whose_packet_headers_stand_in_its_own_is_served() {
+    // Every packet of a picture of the middle value is empty: a header alone.
+    let picture = [128; 64 * 64];
+    let sound = gray_square(&picture);
+    let (header, parts) = tile_parts(&sound);
+    let packets = parts.first().and_then(|part| part.get(14..));
+    assert_eq!(packets, Some([0, 0].as_slice()));
+    // The two, in a segment of the tile-part's header (PPT, ITU-T T.800,
+    // A.7.5): nothing is left to follow it.
+    let packed = [0xFF, 0x61, 0, 5, 0, 0, 0, 0xFF, 0x93];
+    let codestream = [header, &tile_part(0, &packed), EOC].concat();
+    assert!(served(codestream) == picture);
+}
+
+#[test]
+fn a_tile_that_holds_no_sample_is_served() {
+    let picture = samples((64, 64), 1, 8);
+    let sound = gray_square(&picture);
+    let (header, parts) = tile_parts(&sound);
+    // The grid is 128 columns wide, in tiles of 127, and its samples are at
+    // every second (ITU-T T.800, A.5.1): none is in the last column, a
+    // tile of its own, so that tile has no packet.
+    let size = header.get(4..8).expect("the header has a size");
+    let grid = [128_u32, 64, 0, 0, 127, 64, 0, 0].map(u32::to_be_bytes);
+    let wide = [grid.as_flattened(), &[0, 1, 7, 2, 1]].concat();
+    let codestream = [
+        &patched(header, size, &wide),
+        &parts.concat(),
+        &tile_part(1, &[0xFF, 0x93]),
+        EOC,
+    ]
+    .concat();
+    assert!(served(codestream) == picture);
+}
+
+#[test]
+fn a_codestream_is_found_whichever_way_its_box_states_its_length() {
+    let sound = twelve_tiles(None);
+    let (header, tiles) = tile_parts(&sound);
+    let short = [header, &tiles.get(1..).expect("twelve tiles").concat(), EOC].concat();
+    let file = wrapped(&short, j2k::J2kBlockCodingMode::Classic);
+    let boxes = file
+        .strip_suffix(short.as_slice())
+        .and_then(|before| before.strip_suffix(b"jp2c"))
+        .and_then(|before| before.split_last_chunk::<4>())
+        .map(|(before, _)| before)
+        .expect("the codestream is the last box");
+    let size = u64::try_from(short.len()).expect("it fits");
+    let long = size.saturating_add(16).to_be_bytes();
+    let brief = u32::try_from(size.saturating_add(8)).expect("it fits");
+    let free = [0, 0, 0, 9, b'f', b'r', b'e', b'e', 0];
+    let long_free = [
+        &[0, 0, 0, 1],
+        b"free".as_slice(),
+        &17_u64.to_be_bytes(),
+        &[0],
+    ]
+    .concat();
+    for (what, parts) in [
+        ("to the end", [&[0; 4], b"jp2c".as_slice(), &short].concat()),
+        (
+            "in eight bytes",
+            [&[0, 0, 0, 1], b"jp2c".as_slice(), &long, &short].concat(),
+        ),
+        (
+            "with boxes on both sides",
+            [
+                long_free.as_slice(),
+                &free,
+                &brief.to_be_bytes(),
+                b"jp2c",
+                &short,
+                &free,
+            ]
+            .concat(),
+        ),
+    ] {
+        let found = codestream_of(&parts);
+        assert!(found == Some(short.as_slice()), "{what}");
+        assert_eq!(opened([boxes, &parts].concat()), lacking(1), "{what}");
+    }
+    for (what, parts) in [
+        ("no box", [].as_slice()),
+        ("no codestream", &free),
+        (
+            "a length past the end",
+            &[0, 0, 0, 10, b'f', b'r', b'e', b'e', 0],
+        ),
+        (
+            "a length that is no box's",
+            &[0, 0, 0, 7, b'j', b'p', b'2', b'c', 0],
+        ),
+        (
+            "a long length that is no box's",
+            &[0, 0, 0, 1, b'j', b'p', b'2', b'c', 0, 0, 0, 0, 0, 0, 0, 15],
+        ),
+    ] {
+        assert_eq!(codestream_of(parts), None, "{what}");
+    }
+}
+
+/// The decoder refuses such files when it opens them, but for one whose header
+/// states a wrong length, which it does not read.
+#[test]
+fn what_cannot_be_followed_is_left_to_the_decoder() {
+    let tile = tile_part(0, &[0xFF, 0x93, 1]);
+    let past = patched(&tile, &[0xFF, 0x90, 0, 10, 0, 0], &16_u32.to_be_bytes());
+    for (what, rest) in [
+        ("a segment past the end", vec![0xFF, 0x52, 0, 90]),
+        ("a segment cut in its length", vec![0xFF, 0x52, 0]),
+        ("no marker", vec![0, 0xFF, 0x90]),
+        ("no tile-part", vec![]),
+        ("a tile-part past the end", past),
+    ] {
+        let codestream = [[0xFF, 0x4F].as_slice(), &rest].concat();
+        assert_eq!(missing_tiles(&codestream, 1), None, "{what}");
     }
 }

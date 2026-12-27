@@ -401,6 +401,10 @@ whole, and every image request for it is an error, never a picture with the
 missing part filled in. A JPEG that lacks only its end marker is refused with
 it: the decoder does not tell the two apart.
 
+A JP2 that lacks a whole tile is rejected when it is opened, though its
+codestream ends as it should: the decoder would make the tile gray and not say
+so. A tile that is there with no data is the decoder's to judge.
+
 A TIFF may have a sample past its colour of which it says nothing
 (`ExtraSamples` 0). Its colour is served and that sample dropped, except where
 the tiles hold whole pixels and are stored with a predictor or compressed with
