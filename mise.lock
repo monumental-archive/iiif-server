@@ -4924,13 +4924,13 @@ backend = "github:libvips/build-win64-mxe"
 specifiers = ["v8.19.0"]
 
 [tools."github:libvips/build-win64-mxe".options]
-asset_pattern = "vips-dev-x64-web-{{ version }}.zip"
+asset_pattern = "vips-dev-x64-all-{{ version }}.zip"
 
 [tools."github:libvips/build-win64-mxe"."platforms.windows-x64"]
-checksum = "sha256:daf0c7323d890263dddc20bbaa769bd42d01a7c499b146accb805ae2727f69f5"
+checksum = "sha256:93ec360ed025340fc50772a1cf708713c2b2f0031f79aaa56887073ec9ca49e9"
 checksum_source = "mise-versions"
-url = "https://github.com/libvips/build-win64-mxe/releases/download/v8.19.0/vips-dev-x64-web-8.19.0.zip"
-url_api = "https://api.github.com/repos/libvips/build-win64-mxe/releases/assets/812938558"
+url = "https://github.com/libvips/build-win64-mxe/releases/download/v8.19.0/vips-dev-x64-all-8.19.0.zip"
+url_api = "https://api.github.com/repos/libvips/build-win64-mxe/releases/assets/812938418"
 
 [[tools."github:rust-secure-code/cargo-auditable"]]
 version = "0.7.8"

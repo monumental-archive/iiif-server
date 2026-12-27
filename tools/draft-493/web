@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Carl Allen
+# SPDX-License-Identifier: AGPL-3.0-only
+set -euo pipefail
+# For the draft of #493 alone: fetch the `web` build of libvips for Windows,
+# and print where the command the server prints works with the row's own build
+# and not with that one, over every fixture and a TIFF of each compression.
+into="${PWD}/target/libvips-web"
+mkdir -p "${into}/work"
+curl --silent --show-error --fail --location --output "${into}/web.zip" \
+  "https://github.com/libvips/build-win64-mxe/releases/download/v8.19.0/vips-dev-x64-web-8.19.0.zip"
+echo "daf0c7323d890263dddc20bbaa769bd42d01a7c499b146accb805ae2727f69f5  ${into}/web.zip" \
+  | sha256sum --check
+"${ORG_PYTHON:?}" -m zipfile -e "${into}/web.zip" "${into}"
+web="${into}/vips-dev-8.19/bin/vips.exe"
+fixtures="${PWD}/tests/fixtures"
+cd "${into}/work"
+
+# As the server prints it, with the program `$1`, on the master `$2`.
+printed() {
+  "$1" tiffsave "$2[fail_on=warning]" out.tif --tile --pyramid --compression deflate
+}
+
+compare() {
+  local with_all=yes with_web=yes said
+  printed vips "$2" > said.txt 2>&1 || with_all=no
+  printed "${web}" "$2" > said.txt 2>&1 || with_web=no
+  said=$(head -1 said.txt)
+  echo "web: $1: all ${with_all}, web ${with_web} ${said}"
+}
+
+for master in "${fixtures}"/*.{jp2,tif,jpg,png}; do
+  # A file made to be refused for its size.
+  if [[ ${master} == */bomb_* ]]; then
+    continue
+  fi
+  input="in.${master##*.}"
+  cp "${master}" "${input}"
+  compare "${master##*/}" "${input}"
+done
+for compression in none lzw deflate packbits zstd webp jpeg; do
+  vips tiffsave "${fixtures}/rgb_pyramid.jp2" in.tif --compression "${compression}"
+  compare "a TIFF in ${compression}" in.tif
+done
