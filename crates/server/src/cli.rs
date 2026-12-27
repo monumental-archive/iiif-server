@@ -2011,12 +2011,13 @@ mod tests {
     fn every_file_below_the_path_is_checked() {
         let root = TempDir::new().expect("a scratch directory");
         let path = root.path();
-        fs::create_dir_all(path.join("nested")).expect("a subdirectory");
-        for master in ["a.tif", "nested/b.tif"] {
-            fs::copy(repository(MASTER), path.join(master)).expect("the fixture is copied");
+        let nested = path.join("nested");
+        fs::create_dir_all(&nested).expect("a subdirectory");
+        for master in [path.join("a.tif"), nested.join("b.tif")] {
+            fs::copy(repository(MASTER), master).expect("the fixture is copied");
         }
-        for other in ["nested/notes.txt", "notes.txt"] {
-            fs::write(path.join(other), "not an image").expect("a text file");
+        for other in [nested.join("notes.txt"), path.join("notes.txt")] {
+            fs::write(other, "not an image").expect("a text file");
         }
         let refusal = open(&path.join("notes.txt"))
             .err()
@@ -2025,8 +2026,8 @@ mod tests {
             printed(&[path]),
             [
                 accepted(&path.join("a.tif")),
-                accepted(&path.join("nested/b.tif")),
-                rejected(&path.join("nested/notes.txt"), &refusal),
+                accepted(&nested.join("b.tif")),
+                rejected(&nested.join("notes.txt"), &refusal),
                 rejected(&path.join("notes.txt"), &refusal),
                 "checked 4 file(s), 2 rejected".to_owned(),
             ]
@@ -2242,10 +2243,11 @@ mod tests {
         let root = TempDir::new().expect("a scratch directory");
         let dangling = root.path().join("link.tif");
         link("absent.tif", &dangling).expect("the link is made");
+        let unopened = dangling.canonicalize().expect_err("it leads nowhere");
         assert_eq!(
             printed(&[root.path()]),
             [
-                rejected(&dangling, "No such file or directory (os error 2)"),
+                rejected(&dangling, &unopened),
                 "checked 1 file(s), 1 rejected".to_owned(),
             ]
         );
@@ -2273,15 +2275,16 @@ mod tests {
     fn the_lines_are_in_name_order() {
         let root = TempDir::new().expect("a scratch directory");
         let path = root.path();
-        fs::create_dir_all(path.join("b")).expect("a subdirectory");
-        for master in ["c", "a", "b/d"] {
-            fs::copy(repository(MASTER), path.join(master)).expect("the fixture is copied");
+        let below = path.join("b");
+        fs::create_dir_all(&below).expect("a subdirectory");
+        for master in [path.join("c"), path.join("a"), below.join("d")] {
+            fs::copy(repository(MASTER), master).expect("the fixture is copied");
         }
         assert_eq!(
             printed(&[path]),
             [
                 accepted(&path.join("a")),
-                accepted(&path.join("b/d")),
+                accepted(&below.join("d")),
                 accepted(&path.join("c")),
                 "checked 3 file(s), 0 rejected".to_owned(),
             ]

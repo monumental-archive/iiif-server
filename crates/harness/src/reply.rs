@@ -6,7 +6,7 @@
 use core::time::Duration;
 use std::process::Command;
 
-use crate::{Run, value};
+use crate::{Run, platform, value};
 
 /// One reply, as `curl` writes it.
 #[derive(Debug, PartialEq, Eq)]
@@ -50,7 +50,7 @@ pub(crate) fn to(run: Run<'_>, url: &str, options: &[&str]) -> Result<Reply, Str
     value(
         run,
         Command::new("curl")
-            .args(["--silent", "--show-error", "--output", "/dev/null"])
+            .args(["--silent", "--show-error", "--output", platform::NOWHERE])
             .args(options)
             .args(["--write-out", "%{http_code} %{time_total} %{content_type}"])
             .arg(url),
@@ -61,7 +61,7 @@ pub(crate) fn to(run: Run<'_>, url: &str, options: &[&str]) -> Result<Reply, Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{failed, line, printed};
+    use crate::{failed, failure_of, line, printed};
 
     #[test]
     fn a_reply_is_its_status_its_time_and_its_media_type() {
@@ -92,11 +92,14 @@ mod tests {
         );
         assert_eq!(
             asked,
-            Err(
-                "curl ended with exit status: 1: curl --silent --show-error --output /dev/null \
-                 --max-time 300 --write-out %{http_code} %{time_total} %{content_type} http://x"
-                    .to_owned()
-            )
+            Err(failure_of(
+                "curl",
+                &format!(
+                    "curl --silent --show-error --output {} --max-time 300 --write-out \
+                     %{{http_code}} %{{time_total}} %{{content_type}} http://x",
+                    platform::NOWHERE
+                )
+            ))
         );
         let replied = to(&|_| Ok(printed("200 0.5 a/b\n")), "http://x", &[]);
         assert_eq!(replied, Ok(Reply::read("200 0.5 a/b")));

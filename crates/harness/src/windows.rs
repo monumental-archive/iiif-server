@@ -13,9 +13,27 @@ use std::{
     path::Path,
     process::{Child, Command},
 };
+#[cfg(test)]
+use std::{os::windows::process::ExitStatusExt as _, process::ExitStatus};
 
 /// What a program is asked to stop with.
 pub(crate) const STOP: &str = "Ctrl-Break";
+
+/// Where a program writes what nobody reads.
+pub(crate) const NOWHERE: &str = "NUL";
+
+/// The status of a program that ended with `code`.
+#[cfg(test)]
+pub(crate) fn exit_status(code: u8) -> ExitStatus {
+    ExitStatus::from_raw(code.into())
+}
+
+/// The status of a program that [`stop`] itself ended:
+/// `STATUS_CONTROL_C_EXIT`.
+#[cfg(test)]
+pub(crate) fn ended_by_stop() -> ExitStatus {
+    ExitStatus::from_raw(0xc000_013a)
+}
 
 /// Starts a program in a process group of its own, which has its number:
 /// `CREATE_NEW_PROCESS_GROUP`. An event for the group is for it alone.
@@ -45,6 +63,18 @@ where
 /// The system's own.
 pub(crate) fn start(command: &mut Command) -> io::Result<Child> {
     command.creation_flags(NEW_GROUP).spawn()
+}
+
+/// The command that prints how much memory the program `id` holds, in KiB:
+/// none, where it has ended.
+pub(crate) fn resident(id: u32) -> Command {
+    let mut command = Command::new("powershell");
+    command.args([
+        "-NoProfile",
+        "-Command",
+        &format!("[long]((Get-Process -Id {id} -ErrorAction SilentlyContinue).WorkingSet64 / 1KB)"),
+    ]);
+    command
 }
 
 /// The command that asks the program `id` to stop. Windows has no program

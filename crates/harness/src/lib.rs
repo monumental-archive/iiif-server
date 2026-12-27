@@ -35,10 +35,6 @@ pub mod validator;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(all(test, unix))]
-use std::os::unix::process::ExitStatusExt as _;
-#[cfg(all(test, windows))]
-use std::os::windows::process::ExitStatusExt as _;
 #[cfg(test)]
 use std::process::ExitStatus;
 use std::{
@@ -56,9 +52,10 @@ use self::windows as platform;
 #[must_use]
 #[inline]
 pub fn repository(path: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(path)
+    let mut whole = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    whole.extend(["..", ".."]);
+    whole.extend(path.split('/'));
+    whole
 }
 
 /// Make `path` a symbolic link to `target`, which is read from the directory
@@ -135,11 +132,17 @@ fn printed(text: &str) -> Output {
 #[cfg(test)]
 fn failed(words: &str) -> Output {
     Output {
-        // Unix keeps the exit status in the second byte of this number.
-        status: ExitStatus::from_raw(if cfg!(unix) { 0x100 } else { 1 }),
+        status: platform::exit_status(1),
         stdout: Vec::new(),
         stderr: words.into(),
     }
+}
+
+/// What is said of `program` when it answers [`failed`] with `words`. The
+/// system has its own way to write a status.
+#[cfg(test)]
+fn failure_of(program: &str, words: &str) -> String {
+    format!("{program} ended with {}: {words}", failed("").status)
 }
 
 /// The words of `command`, as a shell shows them, for a test's recorded
@@ -194,12 +197,12 @@ mod tests {
 
     #[test]
     fn a_failing_command_reports_its_own_words() {
-        let failure = value(
-            &output,
-            Command::new("sh").args(["-c", "echo the reason >&2; exit 3"]),
-        )
-        .expect_err("exit 3 is a failure");
-        assert_eq!(failure, "sh ended with exit status: 3: the reason");
+        let mut failing = Command::new("sh");
+        failing.args(["-c", "echo the reason >&2; exit 3"]);
+        let status = output(&mut failing).expect("sh runs").status;
+        assert_eq!(status.code(), Some(3_i32));
+        let failure = value(&output, &mut failing).expect_err("exit 3 is a failure");
+        assert_eq!(failure, format!("sh ended with {status}: the reason"));
     }
 
     #[test]

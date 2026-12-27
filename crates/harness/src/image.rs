@@ -190,7 +190,7 @@ mod tests {
     use std::process::Output;
 
     use super::*;
-    use crate::{line, printed};
+    use crate::{line, platform, printed};
 
     /// What `--version` prints of an image of this tree.
     const VERSION: &str = concat!("iiif-server ", env!("CARGO_PKG_VERSION"));
@@ -265,9 +265,12 @@ mod tests {
                 "curl --silent --show-error --fail http://127.0.0.1:62252/healthz",
                 "curl --silent --show-error --fail \
                  http://127.0.0.1:62252/iiif/3/rgb_pyramid.tif/info.json",
-                "curl --silent --show-error --fail --output /dev/null --write-out \
-                 %{http_code}:%{content_type}:%{size_download} \
-                 http://127.0.0.1:62252/iiif/3/rgb_pyramid.tif/full/200,/0/default.jpg",
+                &format!(
+                    "curl --silent --show-error --fail --output {} --write-out \
+                     %{{http_code}}:%{{content_type}}:%{{size_download}} \
+                     http://127.0.0.1:62252/iiif/3/rgb_pyramid.tif/full/200,/0/default.jpg",
+                    platform::NOWHERE
+                ),
                 "docker inspect --format {{.State.Health.Status}} c0",
                 "docker stop c0",
                 "docker inspect --format {{.State.ExitCode}} c0",

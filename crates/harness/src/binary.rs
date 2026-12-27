@@ -17,7 +17,7 @@ use std::{
 use crate::{
     Run, health,
     local::{self, Process, Spawn},
-    released, repository, value,
+    platform, released, repository, value,
 };
 
 /// How long the server may take to end once it is asked to: what
@@ -53,7 +53,7 @@ where
     Ok(vec![
         version,
         derivative,
-        "stops on SIGTERM with status 0".to_owned(),
+        format!("stops on {} with status 0", platform::STOP),
     ])
 }
 
@@ -68,7 +68,9 @@ fn stopped(status: ExitStatus) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "SIGTERM: the server ended with {status}, expected exit status: 0"
+            "{}: the server ended with {status}, expected {}",
+            platform::STOP,
+            ExitStatus::default()
         ))
     }
 }
@@ -79,29 +81,32 @@ mod tests {
     use std::process::Output;
 
     use super::*;
-    use crate::{failed, line, output, printed};
+    use crate::{failed, failure_of, line, local::tests::stand_in, output, printed};
 
     /// What `--version` prints of a server of this tree.
     const VERSION: &str = concat!("iiif-server ", env!("CARGO_PKG_VERSION"));
 
-    /// A program that says where it listens, and ends well on SIGTERM.
-    const ENDS_WELL: &str = "trap 'exit 0' TERM; echo 'listening on http://127.0.0.1:62252, x'; \
-                             while :; do sleep 0.1; done";
+    /// A server that ends well when it is asked to stop.
+    fn ends_well() -> Command {
+        stand_in(Some("process.exit(0)"))
+    }
 
-    /// Check the stand-in whose `serve` is the shell program `serve`, and
-    /// whose other commands that hold `changed` answer `answer`: what became
-    /// of it, and what was run. The signal is really sent.
+    /// Check the stand-in whose `serve` is the program `serve`, and whose
+    /// other commands that hold `changed` answer `answer`: what became of it,
+    /// and what was run. It is really asked to stop.
     fn checked(
-        serve: &str,
+        serve: Command,
         changed: &str,
         answer: &Output,
     ) -> (Result<Vec<String>, String>, Vec<String>) {
         let ran = RefCell::new(Vec::new());
+        let serving = RefCell::new(serve);
+        let stop = platform::stop(0);
         let done = check(
             &|command| {
                 let asked = line(command);
-                if asked.starts_with("kill ") {
-                    ran.borrow_mut().push("kill".to_owned());
+                if command.get_program() == stop.get_program() {
+                    ran.borrow_mut().push("stop".to_owned());
                     return output(command);
                 }
                 let answered = if asked.contains(changed) {
@@ -114,7 +119,7 @@ mod tests {
             },
             &|command| {
                 ran.borrow_mut().push(line(command));
-                local::spawn(Command::new("sh").args(["-c", serve]))
+                local::spawn(&mut serving.borrow_mut())
             },
             Path::new("staged"),
         );
@@ -122,7 +127,7 @@ mod tests {
     }
 
     /// Why the stand-in is refused, as [`checked`].
-    fn refusal(serve: &str, changed: &str, answer: &Output) -> String {
+    fn refusal(serve: Command, changed: &str, answer: &Output) -> String {
         checked(serve, changed, answer)
             .0
             .expect_err("the stand-in is refused")
@@ -130,31 +135,36 @@ mod tests {
 
     #[test]
     fn every_check_is_made() {
-        let (found, ran) = checked(ENDS_WELL, "--version", &printed(VERSION));
+        let (found, ran) = checked(ends_well(), "--version", &printed(VERSION));
         assert_eq!(
             found,
             Ok(vec![
                 VERSION.to_owned(),
                 "derivative: 200 image/jpeg, 6587 bytes".to_owned(),
-                "stops on SIGTERM with status 0".to_owned(),
+                format!("stops on {} with status 0", platform::STOP),
             ])
         );
+        let staged = Path::new("staged").join("iiif-server");
+        let binary = staged.display();
         let started = format!(
-            "staged/iiif-server serve {} --bind 127.0.0.1:0",
+            "{binary} serve {} --bind 127.0.0.1:0",
             repository("tests/fixtures").display()
         );
         assert_eq!(
             ran,
             [
-                "staged/iiif-server --version",
+                &format!("{binary} --version"),
                 &started,
                 "curl --silent --show-error --fail http://127.0.0.1:62252/healthz",
                 "curl --silent --show-error --fail \
                  http://127.0.0.1:62252/iiif/3/rgb_pyramid.tif/info.json",
-                "curl --silent --show-error --fail --output /dev/null --write-out \
-                 %{http_code}:%{content_type}:%{size_download} \
-                 http://127.0.0.1:62252/iiif/3/rgb_pyramid.tif/full/200,/0/default.jpg",
-                "kill",
+                &format!(
+                    "curl --silent --show-error --fail --output {} --write-out \
+                     %{{http_code}}:%{{content_type}}:%{{size_download}} \
+                     http://127.0.0.1:62252/iiif/3/rgb_pyramid.tif/full/200,/0/default.jpg",
+                    platform::NOWHERE
+                ),
+                "stop",
             ]
         );
     }
@@ -162,16 +172,21 @@ mod tests {
     #[test]
     fn a_binary_of_another_version_is_refused() {
         assert_eq!(
-            refusal(ENDS_WELL, "--version", &printed("iiif-server 0.0.0\n")),
+            refusal(ends_well(), "--version", &printed("iiif-server 0.0.0\n")),
             format!("--version printed \"iiif-server 0.0.0\", expected {VERSION}")
         );
     }
 
     #[test]
     fn a_binary_that_does_not_start_is_refused_with_its_log() {
+        let mut ends = Command::new("echo");
+        ends.arg("no such root");
         assert_eq!(
-            refusal("echo 'no such root'", "nothing", &printed("")),
-            "staged/iiif-server: ended before it was listening: no such root"
+            refusal(ends, "nothing", &printed("")),
+            format!(
+                "{}: ended before it was listening: no such root",
+                Path::new("staged").join("iiif-server").display()
+            )
         );
     }
 
@@ -179,27 +194,30 @@ mod tests {
     fn a_binary_that_does_not_answer_is_refused() {
         assert_eq!(
             refusal(
-                ENDS_WELL,
+                ends_well(),
                 "/healthz",
                 &failed("curl: (7) Failed to connect")
             ),
-            "http://127.0.0.1:62252/healthz: curl ended with exit status: 1: curl: (7) Failed to \
-             connect"
+            format!(
+                "http://127.0.0.1:62252/healthz: {}",
+                failure_of("curl", "curl: (7) Failed to connect")
+            )
         );
     }
 
     #[test]
     fn a_binary_that_does_not_end_well_is_refused() {
         for (serve, status) in [
-            (ENDS_WELL.replace("exit 0", "exit 3"), "exit status: 3"),
-            (
-                "echo 'listening on http://127.0.0.1:62252, x'; exec sleep 30".to_owned(),
-                "signal: 15 (SIGTERM)",
-            ),
+            (stand_in(Some("process.exit(3)")), platform::exit_status(3)),
+            (stand_in(None), platform::ended_by_stop()),
         ] {
             assert_eq!(
-                refusal(&serve, "nothing", &printed("")),
-                format!("SIGTERM: the server ended with {status}, expected exit status: 0")
+                refusal(serve, "nothing", &printed("")),
+                format!(
+                    "{}: the server ended with {status}, expected {}",
+                    platform::STOP,
+                    ExitStatus::default()
+                )
             );
         }
     }

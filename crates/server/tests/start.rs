@@ -67,7 +67,8 @@ fn a_named_root_that_does_not_open_stops_the_server_by_its_name() {
     let refused = output(command.env_remove("RUST_LOG")).expect("the built server runs");
     assert!(!refused.status.success(), "{refused:?}");
     let log = String::from_utf8_lossy(&refused.stdout);
-    let cause = format!("b: source root {}: No such file", absent.display());
+    let unopened = absent.canonicalize().expect_err("there is no such root");
+    let cause = format!("b: source root {}: {unopened}", absent.display());
     assert!(log.contains(&cause), "{log}");
 }
 

@@ -55,6 +55,13 @@ fn a_server_asked_to_stop_answers_the_request_it_has() {
         .expect("the request is sent");
     let (mut asked, _) = store.accept().expect("the server asks the store");
     let answering = thread::spawn(move || {
+        // An answer before the question is read would reset the connection.
+        let mut question = Vec::new();
+        while !question.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            asked.read_exact(&mut byte)?;
+            question.extend(byte);
+        }
         wait_until_refused(address);
         // No such master, whichever way the server asks.
         asked.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")

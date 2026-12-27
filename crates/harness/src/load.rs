@@ -19,7 +19,7 @@ use crate::{
     Run,
     audit::{self, Findings},
     local::{Process, Spawn},
-    value,
+    platform, value,
 };
 
 /// Every native tile of the photograph, 48 of them, as `curl` writes a
@@ -230,7 +230,7 @@ fn ask(
         let written = value(
             run,
             Command::new("curl")
-                .args(["--silent", "--show-error", "--output", "/dev/null"])
+                .args(["--silent", "--show-error", "--output", platform::NOWHERE])
                 .args(["--max-time", LONGEST, "--write-out"])
                 .arg("%{http_code} %{time_total} %header{retry-after}\\n")
                 .arg(format!("http://{server}/{TILES}")),
@@ -260,17 +260,13 @@ fn answer(line: &str) -> Answer {
 ///
 /// # Errors
 ///
-/// It has ended: `ps` then says it holds none, until its parent waits for
-/// it.
+/// It has ended: it then holds none, until its parent waits for it.
 fn resident(run: Run<'_>, id: u32) -> Result<u64, String> {
-    let held = value(
-        run,
-        Command::new("ps").args(["-o", "rss=", "-p", &id.to_string()]),
-    )?;
+    let held = value(run, &mut platform::resident(id))?;
     match held.parse() {
         Ok(0) => Err("the server ended under load".to_owned()),
         Ok(kibibytes) => Ok(kibibytes),
-        Err(err) => Err(format!("ps: {held:?}: {err}")),
+        Err(err) => Err(format!("its memory: {held:?}: {err}")),
     }
 }
 
@@ -280,7 +276,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::{failed, line, local, output, printed};
+    use crate::{failed, failure_of, line, local, output, printed};
 
     /// Where the server of these tests is said to be.
     const SERVER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40001);
@@ -393,15 +389,21 @@ mod tests {
             ]
         );
         ran.sort();
-        let asked = "curl --silent --show-error --output /dev/null --max-time 30 --write-out \
-                     %{http_code} %{time_total} %header{retry-after}\\n \
-                     http://127.0.0.1:40001/iiif/3/jpeg_tiff_ycbcr420.tif/\
-                     [0-1792:256],[0-1280:256],256,256/max/0/default.jpg";
+        let asked = format!(
+            "curl --silent --show-error --output {} --max-time 30 --write-out \
+             %{{http_code}} %{{time_total}} %header{{retry-after}}\\n \
+             http://127.0.0.1:40001/iiif/3/jpeg_tiff_ycbcr420.tif/\
+             [0-1792:256],[0-1280:256],256,256/max/0/default.jpg",
+            platform::NOWHERE
+        );
         let (clients, looks) = ran.split_at(3);
-        assert_eq!(clients, [asked; 3]);
+        assert!(clients.iter().all(|client| *client == asked), "{clients:?}");
+        assert_eq!(clients.len(), 3);
         assert_ne!(looks.len(), 0);
         assert!(
-            looks.iter().all(|look| look == "ps -o rss= -p 7"),
+            looks
+                .iter()
+                .all(|look| *look == line(&platform::resident(7))),
             "{looks:?}"
         );
     }
@@ -415,10 +417,7 @@ mod tests {
     #[test]
     fn a_client_that_cannot_ask_is_a_failure() {
         let (done, _) = loaded(&failed("curl: (7) refused"), "2048");
-        assert_eq!(
-            done,
-            Err("curl ended with exit status: 1: curl: (7) refused".to_owned())
-        );
+        assert_eq!(done, Err(failure_of("curl", "curl: (7) refused")));
     }
 
     #[test]
@@ -426,7 +425,7 @@ mod tests {
         let (done, _) = loaded(&printed("200 0.002"), "much");
         assert_eq!(
             done,
-            Err("ps: \"much\": invalid digit found in string".to_owned())
+            Err("its memory: \"much\": invalid digit found in string".to_owned())
         );
     }
 

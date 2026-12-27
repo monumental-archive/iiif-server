@@ -197,12 +197,12 @@ fn listening(log: &Receiver<io::Result<String>>, limit: Duration) -> Result<Sock
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use core::cell::Cell;
     use std::ffi::OsStr;
 
     use super::*;
-    use crate::{failed, health::LIMIT, line, output};
+    use crate::{failed, failure_of, health::LIMIT, line, output};
 
     /// A program that only records that it was stopped.
     struct Recorded<'stopped>(&'stopped Cell<bool>);
@@ -362,10 +362,30 @@ mod tests {
         );
     }
 
-    /// Start the shell program `script`, which says where it listens.
-    fn stand_in(script: &str) -> Server {
+    /// A program that says where it listens as a server does, and runs what
+    /// `asked` says when it is asked to stop, or ends as the system has it.
+    /// A shell cannot do this: on Windows it ends by itself.
+    pub(crate) fn stand_in(asked: Option<&str>) -> Command {
+        let handler = asked.map_or_else(String::new, |then| {
+            format!(
+                "for (const name of ['SIGTERM', 'SIGBREAK']) process.on(name, () => {{ {then} }});"
+            )
+        });
+        let mut node = Command::new("node");
+        node.args([
+            "-e",
+            &format!(
+                "{handler} console.log('listening on http://127.0.0.1:62252, x'); \
+                 setInterval(() => {{}}, 1000);"
+            ),
+        ]);
+        node
+    }
+
+    /// Start [`stand_in`].
+    fn standing_in(asked: Option<&str>) -> Server {
         start(
-            &|_| spawn(Command::new("sh").args(["-c", script])),
+            &|_| spawn(&mut stand_in(asked)),
             &mut Command::new("iiif-server"),
             LIMIT,
         )
@@ -374,42 +394,47 @@ mod tests {
 
     #[test]
     fn a_stopped_server_gives_the_status_it_ended_with() {
-        let server = stand_in(
-            "trap 'exit 3' TERM; echo 'listening on http://127.0.0.1:1, x'; \
-             while :; do sleep 0.1; done",
-        );
+        let server = standing_in(Some("process.exit(3)"));
         let status = server.stop(&output, LIMIT).expect("it ends");
         assert_eq!(status.code(), Some(3_i32));
     }
 
-    /// An ignored signal stays ignored in the program `exec` starts.
     #[test]
-    fn a_server_that_ignores_the_signal_is_refused_at_the_limit() {
-        let server =
-            stand_in("trap '' TERM; echo 'listening on http://127.0.0.1:1, x'; exec sleep 30");
+    fn a_server_that_ignores_the_request_is_refused_at_the_limit() {
+        let server = standing_in(Some(""));
         assert_eq!(
             server.stop(&output, Duration::ZERO),
-            Err("not stopped after 0 s: SIGTERM did not end it".to_owned())
+            Err(format!(
+                "not stopped after 0 s: {} did not end it",
+                platform::STOP
+            ))
         );
     }
 
     #[test]
-    fn a_signal_that_cannot_be_sent_is_the_error() {
-        let server = stand_in("echo 'listening on http://127.0.0.1:1, x'; exec sleep 30");
+    fn a_request_that_cannot_be_sent_is_the_error() {
+        let server = standing_in(None);
+        let program = platform::stop(0)
+            .get_program()
+            .to_string_lossy()
+            .into_owned();
         assert_eq!(
             server.stop(&|_| Ok(failed("no such process")), LIMIT),
-            Err("kill ended with exit status: 1: no such process".to_owned())
+            Err(failure_of(&program, "no such process"))
         );
     }
 
+    /// Its output ends when it does, which by itself is after 30 s.
     #[test]
     fn a_dropped_program_has_ended() {
-        let (process, _) = spawn(Command::new("sleep").arg("30")).expect("sleep starts");
-        let mut alive = Command::new("kill");
-        alive.args(["-0", &process.id().to_string()]);
-        value(&output, &mut alive).expect("the program runs until it is dropped");
+        let (mut process, mut written) =
+            spawn(Command::new("sleep").arg("30")).expect("sleep starts");
+        assert_eq!(process.0.try_wait().expect("it can be asked"), None);
+        let started = Instant::now();
         drop(process);
-        value(&output, &mut alive).expect_err("the program has ended");
+        let mut rest = Vec::new();
+        written.read_to_end(&mut rest).expect("its output ends");
+        assert!(started.elapsed() < LIMIT, "{:?}", started.elapsed());
     }
 
     #[test]

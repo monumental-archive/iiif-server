@@ -95,8 +95,8 @@ pub struct Report {
 /// writes it a `#!/bin/sh` first line when the environment's path is
 /// long, and macOS strips `DYLD_*` there (measured 2026-12-22).
 const ENTER: &str = "\
-import runpy, shutil
-runpy.run_path(shutil.which('iiif-validate.py'), run_name='__main__')
+import os, runpy, sysconfig
+runpy.run_path(os.path.join(sysconfig.get_path('scripts'), 'iiif-validate.py'), run_name='__main__')
 ";
 
 /// The statements a seeded run puts before [`ENTER`]: seed the draws the
@@ -428,8 +428,8 @@ Done (42 tests, 3 failures)
         let statements = "\
 import random, sys
 random.seed(int(sys.argv.pop(1)))
-import runpy, shutil
-runpy.run_path(shutil.which('iiif-validate.py'), run_name='__main__')
+import os, runpy, sysconfig
+runpy.run_path(os.path.join(sysconfig.get_path('scripts'), 'iiif-validate.py'), run_name='__main__')
 ";
         assert_eq!(
             arguments(&suite, SERVER, Some(7), "/magic"),
@@ -441,8 +441,8 @@ runpy.run_path(shutil.which('iiif-validate.py'), run_name='__main__')
     fn an_unseeded_run_enters_the_validator_alone() {
         let [suite, _] = SUITES;
         let statements = "\
-import runpy, shutil
-runpy.run_path(shutil.which('iiif-validate.py'), run_name='__main__')
+import os, runpy, sysconfig
+runpy.run_path(os.path.join(sysconfig.get_path('scripts'), 'iiif-validate.py'), run_name='__main__')
 ";
         assert_eq!(
             arguments(&suite, SERVER, None, "/magic"),

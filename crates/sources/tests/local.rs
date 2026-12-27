@@ -111,7 +111,8 @@ fn a_pipe_and_a_socket_are_not_found() {
 }
 
 /// Each name but the last is one Windows gives a meaning of its own: a
-/// device, a stream, a drive, or `a.tif` itself, less what Windows drops.
+/// device, a stream, the stream the file itself is, a drive, or `a.tif` less
+/// what Windows drops.
 #[cfg(windows)]
 #[test]
 fn a_name_windows_gives_a_meaning_names_no_master() {
@@ -122,6 +123,7 @@ fn a_name_windows_gives_a_meaning_names_no_master() {
         "nul.tif",
         "COM1",
         "a.tif:stream",
+        "a.tif::$DATA",
         "C:x",
         "a.tif.",
         "a.tif%20",

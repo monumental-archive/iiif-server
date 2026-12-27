@@ -161,7 +161,7 @@ mod tests {
     use std::process::Output;
 
     use super::*;
-    use crate::{failed, line, printed};
+    use crate::{failed, failure_of, line, printed};
 
     /// A server of `options` that is given no time to become healthy.
     const fn service<'service>(options: &'service [&'service str]) -> Service<'service> {
@@ -242,11 +242,10 @@ mod tests {
         );
         assert_eq!(
             answers(&failed("refused"), &failed("no such container")),
-            Err(
-                "not healthy after 0 s: refused\ndocker ended with exit status: 1: no such \
-                 container"
-                    .to_owned()
-            )
+            Err(format!(
+                "not healthy after 0 s: refused\n{}",
+                failure_of("docker", "no such container")
+            ))
         );
     }
 
@@ -335,10 +334,7 @@ mod tests {
     #[test]
     fn a_container_that_cannot_be_removed_is_a_failure() {
         let (done, _) = held(&failed("the daemon is gone"), Ok(1));
-        assert_eq!(
-            done,
-            Err("docker ended with exit status: 1: the daemon is gone".to_owned())
-        );
+        assert_eq!(done, Err(failure_of("docker", "the daemon is gone")));
     }
 
     #[test]
