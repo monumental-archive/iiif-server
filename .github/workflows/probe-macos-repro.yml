@@ -1,0 +1,80 @@
+# TEMPORARY, never merged: two ways to leave the linker's debug paths out
+# of a macOS binary, each built cold twice on each target.
+---
+name: probe-macos-repro
+
+"on":
+  pull_request: {}
+
+permissions: {}
+
+jobs:
+  measure:
+    name: ${{ matrix.target }}, ${{ matrix.candidate }}, build ${{ matrix.build }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+        candidate:
+          - linker-S
+          - strip-debuginfo
+        build: [1, 2]
+    runs-on: ${{ matrix.target == 'aarch64-apple-darwin' && 'macos-15' || 'macos-15-intel' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read # checkout
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+      MISE_LOCKED: "1"
+      TARGET: ${{ matrix.target }}
+      CANDIDATE: ${{ matrix.candidate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.16
+          cache: false
+          install_args: rust@1.100.1 github:rust-secure-code/cargo-auditable@v0.7.8
+      - name: The class's build, with the candidate
+        run: |
+          set -euo pipefail
+          test ! -e target
+          SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct)
+          export SOURCE_DATE_EPOCH
+          export CARGO_INCREMENTAL=0
+          export CARGO_PROFILE_RELEASE_LTO=fat
+          export CARGO_PROFILE_RELEASE_STRIP=false
+          export RUSTFLAGS="--remap-path-prefix=${GITHUB_WORKSPACE}=/build"
+          if [[ ${CANDIDATE} == linker-S ]]; then
+            RUSTFLAGS+=" -C link-arg=-Wl,-S"
+          else
+            CARGO_PROFILE_RELEASE_STRIP=debuginfo
+          fi
+          rustup target add "${TARGET}"
+          cargo-auditable auditable build --locked --release --target "${TARGET}" \
+            --package iiif-core --package iiif-server --package iiif-sources
+      - name: What came out
+        run: |
+          set -euo pipefail
+          f="target/${TARGET}/release/iiif-server"
+          mkdir staged
+          cp "${f}" staged/
+          size=$(stat -f %z "${f}")
+          nm -pa "${f}" > names
+          oso=$(grep -c ' OSO ' names || true)
+          stabs=$(grep -c ' - ' names || true)
+          symbols=$(nm "${f}" | wc -l)
+          section=$(otool -l "${f}" | grep -A4 'sectname .dep-v0' | awk '/size/ {print $2}')
+          xcodebuild -version | tr '\n' ' '
+          ld -v 2>&1 | head -1
+          shasum -a 256 "${f}"
+          echo "FIGURES ${TARGET} ${CANDIDATE}: ${size} bytes, OSO ${oso}, stabs ${stabs}, symbols ${symbols}, .dep-v0 ${section}"
+          codesign --verify --verbose "${f}" 2>&1 || echo "no valid signature"
+      - name: The release's smoke test
+        run: mise-tasks/binary/check "${PWD}/staged" "${TARGET}"
+...
