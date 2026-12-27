@@ -47,6 +47,13 @@ tokio = "1"
 [profile.dev]
 opt-level = 1
 
+# With debug information this one crate does not build within the gate's
+# limit on Windows, where it takes up to 7.5 GB (0.15.1, measured
+# 2026-12-27). A panic in it still names its file and line; a backtrace
+# through it names functions alone.
+[profile.dev.package.j2k-native]
+debug = false
+
 # Lint canon: renovate-config templates/rust-lints/Cargo-lints.toml —
 # drift-audited, identical across the Rust repos; decisions recorded there.
 # Manifest levels are warn; the clippy hook and CI escalate with -D warnings.
