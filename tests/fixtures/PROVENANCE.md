@@ -390,6 +390,30 @@ by `crates/core/src/codec/jp2/tests.rs`.
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
+## `jp2_33_layers.jp2`
+
+A JPEG 2000 master of 33 quality layers, the last of them lossless. Read by
+`crates/core/tests/jp2_vs_openjpeg.rs`, which has OpenJPEG decode it as the
+test runs, so it has no golden.
+
+- **Source:** 256×192 pixels of `rgb_plain.png`.
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`) and OpenJPEG 2.5.4
+  (`conda:openjpeg`), on macOS arm64, on 2026-12-26. A second run wrote the
+  same bytes.
+
+- **Commands:** each rate of `-r` is a layer, from 33 to 1.
+
+  ```bash
+  vips crop rgb_plain.png $tmp/even.v 100 60 256 192
+  vips ppmsave $tmp/even.v $tmp/even.ppm
+  opj_compress -i $tmp/even.ppm -o jp2_33_layers.jp2 \
+    -r "$(seq -s , 33 -1 1 | sed 's/,$//')"
+  ```
+
+- **Licence:** this repository's own: the pattern is its own code's
+  output, and the files hold nothing else.
+
 ## `rgb_rotated_*.png`
 
 Expected outputs of the rotation sampler. Read by

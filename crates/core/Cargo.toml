@@ -13,9 +13,9 @@ serde_json = { workspace = true }
 tiff = "0.11"
 zune-jpeg = "0.5"
 png = "0.18"
-# 0.15.0 floor: the release our region decodes are measured on, about
-# three times as fast as 0.8.1 at native size (issue #306).
-j2k = "0.15.0"
+# 0.15.1 floor: the first release that opens a JP2 of more than 32
+# quality layers, which 0.15.0 calls malformed (issue #487).
+j2k = "0.15.1"
 # Pin-forever class (pure compute, no hostile bytes)
 num-traits = "0.2"
 fast_image_resize = "6"

@@ -374,6 +374,16 @@ fn decoded_by_openjpeg(encoded: &[u8]) -> Result<([String; 4], Vec<u8>), Box<dyn
 }
 
 #[test]
+fn a_master_of_33_quality_layers_is_served_as_openjpeg_decodes_it() {
+    let bytes = fixture_bytes("33_layers").expect("the master is readable");
+    let (header, theirs) = decoded_by_openjpeg(&bytes).expect("the JP2 decodes in OpenJPEG");
+    assert_eq!(header, ["P6", "256", "192", "255"]);
+    let (size, ours) = answered("jp2_33_layers.jp2", "full/max").expect("the master is served");
+    assert_eq!(size, [256, 192]);
+    assert!(ours == theirs, "every sample is OpenJPEG's");
+}
+
+#[test]
 fn a_jp2_answer_decodes_to_the_png_of_the_same_request_here_and_in_openjpeg() {
     for (master, magic) in [("rgb_pyramid.tif", "P6"), ("layout_gray16.tif", "P5")] {
         for size in [
