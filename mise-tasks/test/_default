@@ -2,10 +2,4 @@
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
 set -euo pipefail
-# For the draft of #493 alone: the conda tools without mise's shim.
-if [[ ${OS:-} == Windows_NT ]]; then
-  for tool in openjpeg/2.5.4 openjph/0.33.0; do
-    PATH="/d/mise/installs/conda-${tool}/Library/bin:${PATH}"
-  done
-fi
 "${ORG_PYTHON:?${ORG_PYTHON_UNSET}}" -I "${ORG_CANON_DIR:?}" measured cargo nextest run --workspace --all-features --locked
