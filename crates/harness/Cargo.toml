@@ -35,7 +35,6 @@ name = "vote"
 path = "src/bin/vote.rs"
 
 [dependencies]
-iiif-core.workspace = true
 serde.workspace = true
 serde_json = { workspace = true }
 tempfile.workspace = true
@@ -45,6 +44,11 @@ toml = { version = "1", default-features = false, features = [
   "serde",
   "std",
 ] }
+
+[dev-dependencies]
+# For the tests alone: the release's smoke tests build this crate first, and a
+# slow runner compiles the decoder for more than half an hour.
+iiif-core.workspace = true
 
 [lints]
 workspace = true
