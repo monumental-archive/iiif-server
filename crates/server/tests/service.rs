@@ -73,6 +73,27 @@ impl Drop for Installed {
     }
 }
 
+/// The source of the server's events, registered until this is dropped.
+struct Registered;
+
+impl Registered {
+    /// Register the source.
+    ///
+    /// # Errors
+    ///
+    /// It is registered already, or cannot be.
+    fn new() -> Result<Self, String> {
+        powershell("New-EventLog -LogName Application -Source iiif-server").map(|_| Self)
+    }
+}
+
+impl Drop for Registered {
+    fn drop(&mut self) {
+        // Fails only where there is nothing left to do.
+        drop(powershell("Remove-EventLog -Source iiif-server"));
+    }
+}
+
 /// An address nothing listens at. A service has no output to say which
 /// port it got, so it is given one.
 ///
@@ -115,6 +136,7 @@ fn a_service_runs_until_the_manager_stops_it() {
 /// error was is in the event log.
 #[test]
 fn a_service_that_cannot_serve_does_not_start() {
+    let _source = Registered::new().expect("the source is registered");
     let absent = repository("tests/fixtures/absent");
     let service = Installed::new(
         "iiif-server-test-fails",
@@ -125,10 +147,9 @@ fn a_service_that_cannot_serve_does_not_start() {
     powershell(&format!("Start-Service {}", service.0)).expect_err("there is no such root");
     assert_eq!(service.state().as_deref(), Ok("Stopped 1066 1"));
     // The other test's service writes under this source too.
-    let events = powershell(
-        "(Get-EventLog -LogName Application -Source iiif-server -Newest 20).ReplacementStrings",
-    )
-    .expect("the event log has the source");
+    let events =
+        powershell("(Get-EventLog -LogName Application -Source iiif-server -Newest 20).Message")
+            .expect("the event log has the source");
     let cause = format!("source root {}: ", absent.display());
     assert!(events.contains(&cause), "{events}");
 }

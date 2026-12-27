@@ -437,9 +437,10 @@ Windows ends it at a limit of its own: about 5 seconds for a closed console,
 less than the 8 the server allows itself. A request still running then is cut
 off, and no program can extend that limit.
 
-It is also a Windows service. In PowerShell, as an administrator:
+It is also a Windows service. In Windows PowerShell, as an administrator:
 
 ```powershell
+New-EventLog -LogName Application -Source iiif-server
 New-Service -Name iiif-server -StartupType Automatic `
     -BinaryPathName '"C:\iiif\iiif-server.exe" serve "D:\masters"'
 Start-Service iiif-server
@@ -447,6 +448,11 @@ Start-Service iiif-server
 
 `Start-Service` returns once the server listens, and `Stop-Service` once it
 has finished its requests and ended.
+
+A service has no standard output: its log is in the Application event log,
+from the source `iiif-server`. The first line registers that source, and is
+needed once. The service runs without it, but Windows then shows each event
+behind a note that it has no description.
 
 - Write every path in full. A service does not start in the directory it
   was installed from.
