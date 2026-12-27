@@ -15,18 +15,24 @@ use core::{
 };
 use std::io::Read;
 
-use iiif_core::v2::FORMATS;
+use serde::Deserialize as _;
+use serde_json::Value;
 
 use crate::{
     Run,
     audit::{self, Findings},
     local::Spawn,
-    reply,
+    released, reply,
 };
 
 /// The picture, without its format: the largest output the default limits
 /// allow, where the encoder is most of the time.
 const PICTURE: &str = "iiif/3/rgb_pyramid.tif/full/^max/0/default";
+
+/// The document that names every format the server writes: the 2.1
+/// `info.json`, whose profile lists them all. The 3.0 one leaves out those
+/// its level implies.
+const DOCUMENT: &str = "iiif/2/rgb_pyramid.tif/info.json";
 
 /// The format the others are held to.
 const JPEG: &str = "jpg";
@@ -42,7 +48,7 @@ const SAMPLES: usize = 15;
 #[derive(Debug, PartialEq, Eq)]
 struct Timing {
     /// The format, by its extension.
-    format: &'static str,
+    format: String,
     /// The fastest request for it.
     taken: Duration,
 }
@@ -78,14 +84,12 @@ where
     let server = audit::serve(run, spawn, &[])?;
     let timings = Timings {
         jpeg: fastest(run, server.address(), JPEG)?,
-        others: FORMATS
-            .iter()
-            .filter(|format| **format != JPEG)
+        others: offered(run, server.address())?
+            .into_iter()
+            .filter(|format| format != JPEG)
             .map(|format| {
-                Ok(Timing {
-                    format,
-                    taken: fastest(run, server.address(), format)?,
-                })
+                let taken = fastest(run, server.address(), &format)?;
+                Ok(Timing { format, taken })
             })
             .collect::<Result<_, String>>()?,
     };
@@ -97,7 +101,7 @@ impl Timings {
     /// [`MOST`] times what JPEG takes.
     fn findings(&self) -> Findings {
         let jpeg = Timing {
-            format: JPEG,
+            format: JPEG.to_owned(),
             taken: self.jpeg,
         };
         let mut measured = vec![jpeg.to_string()];
@@ -114,6 +118,21 @@ impl Timings {
         }
         Findings::new(measured, slow)
     }
+}
+
+/// The formats `server` says it writes.
+///
+/// # Errors
+///
+/// There is no answer, or it does not list them.
+fn offered(run: Run<'_>, server: SocketAddr) -> Result<Vec<String>, String> {
+    let url = format!("http://{server}/{DOCUMENT}");
+    let document = released::get(run, &url, released::LIMIT, &[])?;
+    serde_json::from_str::<Value>(&document)
+        .ok()
+        .and_then(|parsed| Vec::deserialize(parsed.pointer("/profile/1/formats")?).ok())
+        .filter(|formats| !formats.is_empty())
+        .ok_or_else(|| format!("{url}: no list of formats: {document}"))
 }
 
 /// The fastest of [`SAMPLES`] requests for the picture in `format`, after
@@ -150,20 +169,38 @@ fn time(run: Run<'_>, url: &str) -> Result<Duration, String> {
 
 #[cfg(test)]
 mod tests {
-    use core::cell::{Cell, RefCell};
+    use core::{
+        cell::{Cell, RefCell},
+        num::NonZero,
+    };
+    use std::fs::File;
+
+    use iiif_core::{codec::open_master, info::Limits, v2::info_json};
 
     use super::*;
-    use crate::{failed, failure_of, line, printed};
+    use crate::{failed, failure_of, line, printed, repository};
 
     /// What the server writes when it starts.
     const LOG: &[u8] = b"listening on http://127.0.0.1:40001, serving x\n";
+
+    /// The document as this tree's server writes it.
+    fn document() -> String {
+        let file = File::open(repository("tests/fixtures/rgb_pyramid.tif")).expect("a fixture");
+        let master = open_master(file).expect("the fixture opens");
+        let limits = Limits::new(
+            NonZero::<u32>::MAX,
+            NonZero::<u32>::MAX,
+            NonZero::<u64>::MAX,
+        );
+        info_json("http://127.0.0.1:40001/x", &master.describe(), limits)
+    }
 
     /// JPEG at 100 ms and `format` at `taken` ms.
     fn timings(format: &'static str, taken: u64) -> Timings {
         Timings {
             jpeg: Duration::from_millis(100),
             others: vec![Timing {
-                format,
+                format: format.to_owned(),
                 taken: Duration::from_millis(taken),
             }],
         }
@@ -221,16 +258,17 @@ mod tests {
         let found = check(
             &|command| {
                 let said = line(command);
-                Ok(printed(said.split_once("http://").map_or(
-                    "",
+                Ok(said.split_once("http://").map_or_else(
+                    || printed(""),
                     |(_, url)| {
                         asked.borrow_mut().push(url.to_owned());
                         match url.rsplit_once('.') {
-                            Some((_, "jpg")) => "200 0.100",
-                            _ => "200 0.200",
+                            Some((_, "json")) => printed(&document()),
+                            Some((_, "jpg")) => printed("200 0.100"),
+                            _ => printed("200 0.200"),
                         }
                     },
-                )))
+                ))
             },
             &|_| Ok(((), LOG)),
         )
@@ -246,11 +284,41 @@ mod tests {
         );
         let mut urls = asked.into_inner();
         urls.dedup();
-        assert_eq!(
-            urls,
-            ["jpg", "gif", "jp2", "pdf", "png", "tif", "webp"]
-                .map(|format| format!("127.0.0.1:40001/{PICTURE}.{format}"))
+        let mut expected = ["jpg", "gif", "jp2", "pdf", "png", "tif", "webp"]
+            .map(|format| format!("127.0.0.1:40001/{PICTURE}.{format}"))
+            .to_vec();
+        expected.insert(1, format!("127.0.0.1:40001/{DOCUMENT}"));
+        assert_eq!(urls, expected);
+    }
+
+    #[test]
+    fn the_server_names_its_seven_formats() {
+        let named = offered(
+            &|_| Ok(printed(&document())),
+            SocketAddr::from(([127, 0, 0, 1], 40001)),
         );
+        let seven = ["gif", "jp2", "jpg", "pdf", "png", "tif", "webp"];
+        assert_eq!(named, Ok(seven.map(str::to_owned).to_vec()));
+    }
+
+    #[test]
+    fn a_document_without_a_list_of_formats_is_refused() {
+        for document in [
+            "<html>",
+            r#"{"profile":["level2"]}"#,
+            r#"{"profile":["level2",{"formats":"gif"}]}"#,
+            r#"{"profile":["level2",{"formats":[]}]}"#,
+        ] {
+            assert_eq!(
+                offered(
+                    &|_| Ok(printed(document)),
+                    SocketAddr::from(([127, 0, 0, 1], 40001))
+                ),
+                Err(format!(
+                    "http://127.0.0.1:40001/{DOCUMENT}: no list of formats: {document}"
+                ))
+            );
+        }
     }
 
     #[test]

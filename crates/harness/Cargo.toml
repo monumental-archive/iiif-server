@@ -33,9 +33,16 @@ path = "src/bin/validate-image.rs"
 [[bin]]
 name = "vote"
 path = "src/bin/vote.rs"
+required-features = ["vote"]
+
+[features]
+# The vote of the decoders, with the server's own among them. A program of
+# the release's smoke tests is built without it, and so without the decoder:
+# a slow runner compiles that for more than half an hour.
+vote = ["dep:iiif-core"]
 
 [dependencies]
-iiif-core.workspace = true
+iiif-core = { workspace = true, optional = true }
 serde.workspace = true
 serde_json = { workspace = true }
 tempfile.workspace = true
@@ -45,6 +52,10 @@ toml = { version = "1", default-features = false, features = [
   "serde",
   "std",
 ] }
+
+[dev-dependencies]
+# The tests compare with it, whatever the features.
+iiif-core.workspace = true
 
 [lints]
 workspace = true

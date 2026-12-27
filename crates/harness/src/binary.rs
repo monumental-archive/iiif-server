@@ -155,11 +155,11 @@ mod tests {
             [
                 &format!("{binary} --version"),
                 &started,
-                "curl --silent --show-error --fail http://127.0.0.1:62252/healthz",
-                "curl --silent --show-error --fail \
+                "curl --silent --show-error --fail --max-time 30 http://127.0.0.1:62252/healthz",
+                "curl --silent --show-error --fail --max-time 30 \
                  http://127.0.0.1:62252/iiif/3/rgb_pyramid.tif/info.json",
                 &format!(
-                    "curl --silent --show-error --fail --output {} --write-out \
+                    "curl --silent --show-error --fail --max-time 30 --output {} --write-out \
                      %{{http_code}}:%{{content_type}}:%{{size_download}} \
                      http://127.0.0.1:62252/iiif/3/rgb_pyramid.tif/full/200,/0/default.jpg",
                     platform::NOWHERE
