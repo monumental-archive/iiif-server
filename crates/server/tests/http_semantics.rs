@@ -625,25 +625,7 @@ async fn image_carries_canonical_link() {
 
 #[tokio::test]
 async fn the_canonical_quality_is_default_where_the_picture_is() {
-    let root = TempDir::new().expect("a scratch root");
-    for name in ["rgb_pyramid.tif", "layout_gray16.tif"] {
-        fs::copy(
-            repository("tests/fixtures").join(name),
-            root.path().join(name),
-        )
-        .expect("the fixture is copied");
-    }
-    let app = Arc::new(App {
-        roots: Roots::One(SourceRoot::Local(
-            LocalRoot::new(root.path()).expect("the scratch root opens"),
-        )),
-        ..unshared_app().expect("the fixture root opens")
-    });
-    // A gray JPEG, which is decoded to three channels.
-    let gray = get(&app, "/iiif/3/layout_gray16.tif/full/max/0/default.jpg")
-        .await
-        .expect("a valid request");
-    fs::write(root.path().join("gray.jpg"), body_of(gray).await).expect("the file is written");
+    let app = app().expect("the fixture root opens");
     for (version, master, asked, canonical) in ["3", "2"].into_iter().flat_map(|version| {
         [
             ("rgb_pyramid.tif", "color", "default"),
@@ -652,8 +634,9 @@ async fn the_canonical_quality_is_default_where_the_picture_is() {
             ("layout_gray16.tif", "color", "default"),
             ("layout_gray16.tif", "gray", "default"),
             ("layout_gray16.tif", "bitonal", "bitonal"),
-            ("gray.jpg", "color", "default"),
-            ("gray.jpg", "gray", "gray"),
+            ("gray_plain.jpg", "color", "default"),
+            ("gray_plain.jpg", "gray", "default"),
+            ("gray_plain.jpg", "bitonal", "bitonal"),
         ]
         .map(|(master, asked, canonical)| (version, master, asked, canonical))
     }) {
@@ -835,6 +818,137 @@ async fn error_semantics() {
         .await
         .expect("a valid request");
     assert_eq!(posted.status(), StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[tokio::test]
+async fn an_encoded_parameter_is_the_request_it_spells() {
+    let app = app().expect("the fixture root opens");
+    // 2.1 has no `^`.
+    let upscaled = [
+        (
+            "3",
+            "full/^300,/0/default.jpg",
+            "full/%5E300,/0/default.jpg",
+        ),
+        (
+            "3",
+            "full/^300,/0/default.jpg",
+            "full/%5e300%2C/0/default.jpg",
+        ),
+    ];
+    let shared = ["3", "2"].into_iter().flat_map(|version| {
+        [
+            ("full/!64,64/0/default.jpg", "full/%2164,64/0/default.jpg"),
+            (
+                "pct:0,0,5,5/max/0/default.jpg",
+                "pct%3A0,0,5,5/max/0/default.jpg",
+            ),
+            (
+                "0,0,64,64/max/!90/default.jpg",
+                "0%2C0%2C64%2C64/max/%2190/default.jpg",
+            ),
+            ("full/64,/0/default.jpg", "full/64,/0/default%2Ejpg"),
+        ]
+        .map(|(plain, encoded)| (version, plain, encoded))
+    });
+    for (version, plain, encoded) in upscaled.into_iter().chain(shared) {
+        let of = |request: &str| format!("/iiif/{version}/rgb_pyramid.tif/{request}");
+        let row = of(encoded);
+        let response = get(&app, &row).await.expect("a valid request");
+        let same = get(&app, &of(plain)).await.expect("a valid request");
+        assert_eq!(response.status(), StatusCode::OK, "{row}");
+        assert_eq!(same.status(), StatusCode::OK, "{row}");
+        for name in ["link", "etag"] {
+            let value = header(&response, name);
+            assert!(value.is_some(), "{row}: {name}");
+            assert_eq!(value, header(&same, name), "{row}: {name}");
+        }
+        assert!(body_of(response).await == body_of(same).await, "{row}");
+    }
+}
+
+#[tokio::test]
+async fn a_caret_is_refused_by_name_on_2_1_however_it_is_written() {
+    let app = app().expect("the fixture root opens");
+    for size in ["^300,", "%5E300,"] {
+        let path = format!("/iiif/2/rgb_pyramid.tif/full/{size}/0/default.jpg");
+        let response = get(&app, &path).await.expect("a valid request");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(
+            body_of(response).await,
+            "malformed size: \"^300,\"\n",
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_encoded_info_json_is_the_document() {
+    let app = app().expect("the fixture root opens");
+    for version in ["3", "2"] {
+        let of = |document: &str| format!("/iiif/{version}/rgb_pyramid.tif/{document}");
+        let encoded = get(&app, &of("info%2Ejson"))
+            .await
+            .expect("a valid request");
+        let plain = get(&app, &of("info.json")).await.expect("a valid request");
+        assert_eq!(encoded.status(), StatusCode::OK, "{version}");
+        assert_eq!(body_of(encoded).await, body_of(plain).await, "{version}");
+    }
+}
+
+#[tokio::test]
+async fn a_path_of_no_known_shape_names_no_resource() {
+    let app = app().expect("the fixture root opens");
+    for path in [
+        // The server's own names are matched as they are sent.
+        "/%6Detrics",
+        "/%68ealthz",
+        "/iiif/%33/rgb_pyramid.tif/info.json",
+        "/%69iif/3/rgb_pyramid.tif/info.json",
+        // An encoded slash separates nothing.
+        "/iiif%2F3/rgb_pyramid.tif/info.json",
+        "/iiif/3/rgb_pyramid.tif/full%2Fmax/0/default.jpg",
+        // A segment is decoded once.
+        "/iiif/3/rgb_pyramid.tif/info%252Ejson",
+        // And one that does not decode is no document.
+        "/iiif/3/rgb_pyramid.tif/info%2.json",
+        "/iiif/4/rgb_pyramid.tif/info.json",
+        "/iiif/3",
+        "/iiif/3/rgb_pyramid.tif/",
+        "/iiif/3/rgb_pyramid.tif/full/max/0/default.jpg/",
+        "//healthz",
+        "/healthz/",
+    ] {
+        let response = get(&app, path).await.expect("a valid request");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(body_of(response).await, "no such resource\n", "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_size_that_does_not_decode_to_one_is_refused_by_name() {
+    let app = app().expect("the fixture root opens");
+    for (version, size, named) in ["3", "2"].into_iter().flat_map(|version| {
+        [
+            // One segment, whose slash separates nothing.
+            ("max%2F0", "max/0"),
+            // Decoded once.
+            ("%255Emax", "%5Emax"),
+            // Not an escape, and not UTF-8.
+            ("%5", "%5"),
+            ("%FF", "%FF"),
+        ]
+        .map(|(size, named)| (version, size, named))
+    }) {
+        let path = format!("/iiif/{version}/rgb_pyramid.tif/full/{size}/0/default.jpg");
+        let response = get(&app, &path).await.expect("a valid request");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(
+            body_of(response).await,
+            format!("malformed size: \"{named}\"\n"),
+            "{path}"
+        );
+    }
 }
 
 #[tokio::test]

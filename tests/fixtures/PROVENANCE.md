@@ -449,6 +449,34 @@ A 512×384 progressive JPEG. Read by `crates/core/src/codec/simple/tests.rs`.
 
 - **Licence:** this repository's own.
 
+## `gray_plain.jpg`, `gray_progressive.jpg` and `gray_libjpeg.pgm`
+
+A 203×149 JPEG of one component, baseline and progressive, and libjpeg's decode
+of it, which is the same for both. Neither side is a multiple of 8, so the last
+blocks are cut. Read by `crates/core/tests/codec_masters.rs`, and the baseline
+one also by `crates/core/src/codec/tests.rs` and
+`crates/server/tests/http_semantics.rs`.
+
+- **Source:** the first channel of the crop of `rgb_plain.png` where four of its
+  pattern's blocks meet.
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`, with libjpeg-turbo 3.2.2 for
+  `djpeg`), on macOS arm64, on 2026-12-26. A second run wrote the same bytes.
+
+- **Commands,** from this directory:
+
+  ```bash
+  vips crop rgb_plain.png $tmp/part.v 224 232 203 149
+  vips extract_band $tmp/part.v $tmp/gray.v 0
+  vips jpegsave $tmp/gray.v gray_plain.jpg --Q 92
+  vips jpegsave $tmp/gray.v gray_progressive.jpg --Q 92 --interlace
+  djpeg gray_plain.jpg > gray_libjpeg.pgm
+  djpeg gray_progressive.jpg | cmp - gray_libjpeg.pgm
+  ```
+
+- **Licence:** this repository's own: the pattern is its own code's
+  output, and the files hold nothing else.
+
 ## `lossless_rgb.jpg` and `lossless_unmarked.jpg`
 
 A 64×48 lossless JPEG that its Adobe segment says is RGB, and the same samples

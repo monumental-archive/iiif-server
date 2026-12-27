@@ -133,23 +133,16 @@ pub(super) fn remedied(what: &str, master: &[u8], remedy: &Remedy, held: &Held<'
     copy
 }
 
-/// Check that the pixels of `copy` are those of `pixels`, every one. A gray one
-/// is the colour whose three samples are its own: a gray JPEG is served in
-/// three, and a gray TIFF in one.
+/// Check that `copy` is the picture `pixels`: its size, its layout, and every
+/// sample.
 fn assert_same(what: &str, copy: &Raster, pixels: &Raster) {
-    let size = |raster: &Raster| (raster.width(), raster.height());
-    assert_eq!(size(copy), size(pixels), "{what}");
-    let colours = |raster: &Raster| -> Vec<[u8; 3]> {
-        match raster.layout() {
-            Layout::Gray8 => raster.data().iter().map(|gray| [*gray; 3]).collect(),
-            Layout::Rgb8 => raster.data().as_chunks().0.to_vec(),
-        }
-    };
-    let (made, right) = (colours(copy), colours(pixels));
-    let other = made.iter().zip(&right).find(|(one, own)| one != own);
+    let shape = |raster: &Raster| (raster.width(), raster.height(), raster.layout());
+    assert_eq!(shape(copy), shape(pixels), "{what}");
+    let mut samples = copy.data().iter().zip(pixels.data()).enumerate();
+    let other = samples.find(|(_, (made, right))| made != right);
     assert_eq!(
         other, None,
-        "{what}: a pixel of the copy, and the right one"
+        "{what}: the place of a sample, the copy's, and the right one"
     );
 }
 
@@ -1123,8 +1116,9 @@ fn laid_over_white(color: PhotometricInterpretation, bits: u16, extra: &[u16]) -
     raster(SIZE, data.collect())
 }
 
-/// Gray and RGB, whose samples no step changes but to lay them over white.
-fn gray_and_rgb() -> Vec<Kind> {
+/// Gray and RGB of 8 `bits` or 16, whose samples no step changes but to lay
+/// them over white.
+fn gray_and_rgb(bits: u16) -> [Kind; 17] {
     use PhotometricInterpretation::{BlackIsZero, RGB, WhiteIsZero};
     let rows: [(_, &[u16]); 17] = [
         (BlackIsZero, &[]),
@@ -1145,14 +1139,10 @@ fn gray_and_rgb() -> Vec<Kind> {
         (RGB, &[MULTIPLIED, FURTHER]),
         (RGB, &[FURTHER, FURTHER]),
     ];
-    rows.into_iter()
-        .flat_map(|(color, extra)| {
-            [8, 16].map(|bits| {
-                let seen = laid_over_white(color, bits, extra);
-                (Strip::varied(color, bits, extra), seen)
-            })
-        })
-        .collect()
+    rows.map(|(color, extra)| {
+        let seen = laid_over_white(color, bits, extra);
+        (Strip::varied(color, bits, extra), seen)
+    })
 }
 
 /// Gray and RGB of 16 bits with alpha, of samples that are 1 off, as they are
@@ -1287,14 +1277,12 @@ fn lab_of_icclab(samples: [u16; 3]) -> [f32; 3] {
     [lightness * 100.0 / 255.0, a - 128.0, b - 128.0]
 }
 
-/// The kinds whose colour the commands change, each with what libvips makes of
-/// the same colours at the greatest depth a TIFF gives them.
-fn of_changed_colour() -> Vec<Kind> {
-    use PhotometricInterpretation::{CMYK, IccLab};
+/// CMYK, with what libvips makes of the same inks at the greatest depth a TIFF
+/// gives them.
+fn of_cmyk() -> [Kind; 6] {
+    use PhotometricInterpretation::CMYK;
     let inks = served(INKS.to_vec());
-    let lab = served(LAB.to_vec());
     let inks_of_8_bits = inks_of_8_bits();
-    let of_icclab = converted("the floats of ICCLab", &in_floats(&[], lab_of_icclab));
     // Its colours over white, at the alpha of a `Strip::varied`.
     let (colours, _) = inks_of_8_bits.data().as_chunks::<3>();
     let samples = places(SIZE).zip(colours).flat_map(|((x, y), colour)| {
@@ -1302,17 +1290,31 @@ fn of_changed_colour() -> Vec<Kind> {
         colour.map(|sample| over_white(sample.into(), alpha, 255).to_le_bytes()[0])
     });
     let laid = raster(SIZE, samples.collect());
-    vec![
+    [
         (Strip::varied(CMYK, 16, &[]), inks.clone()),
         (Strip::varied(CMYK, 16, &[FURTHER]), inks),
         (Strip::varied(CMYK, 8, &[]), inks_of_8_bits.clone()),
         (Strip::varied(CMYK, 8, &[FURTHER]), inks_of_8_bits),
         (Strip::varied(CMYK, 8, &[ALPHA]), laid.clone()),
         (Strip::varied(CMYK, 8, &[ALPHA, FURTHER]), laid),
+    ]
+}
+
+/// Lab in 32-bit floats, the greatest depth a TIFF gives it, with what libvips
+/// makes of it.
+fn of_lab() -> [Kind; 2] {
+    let lab = served(LAB.to_vec());
+    [
         (in_floats(&[], lab_of), lab.clone()),
         (in_floats(&[FURTHER], lab_of), lab),
-        (Strip::varied(IccLab, 8, &[]), of_icclab),
     ]
+}
+
+/// `ICCLab` of 8 bits, with what libvips makes of the same colours in floats.
+fn of_icclab() -> [Kind; 1] {
+    let seen = converted("the floats of ICCLab", &in_floats(&[], lab_of_icclab));
+    let strip = Strip::varied(PhotometricInterpretation::IccLab, 8, &[]);
+    [(strip, seen)]
 }
 
 /// `bytes`, rows of so many bytes each, compressed.
@@ -1419,14 +1421,27 @@ fn assert_copied(kinds: &[Kind]) {
     });
 }
 
-#[test]
-fn a_refusals_commands_make_a_servable_copy() {
-    assert_copied(&[gray_and_rgb(), lost_in_floats().into(), all_of_few_bits()].concat());
+/// A test for each group of kinds, of [`assert_copied`]: every row starts
+/// processes, and the gate can spread them only by the test.
+macro_rules! commands_copy {
+    ($($name:ident: $kinds:expr,)+) => {
+        $(
+            #[test]
+            fn $name() {
+                assert_copied(&$kinds);
+            }
+        )+
+    };
 }
 
-#[test]
-fn a_copy_of_changed_colour_is_the_deepest_routes() {
-    assert_copied(&of_changed_colour());
+commands_copy! {
+    a_refusals_commands_copy_gray_and_rgb_of_8_bits: gray_and_rgb(8),
+    a_refusals_commands_copy_gray_and_rgb_of_16_bits: gray_and_rgb(16),
+    a_refusals_commands_copy_what_floats_would_lose: lost_in_floats(),
+    a_refusals_commands_copy_few_bits_and_palettes: all_of_few_bits(),
+    a_copy_of_cmyk_is_the_deepest_routes: of_cmyk(),
+    a_copy_of_lab_is_the_deepest_routes: of_lab(),
+    a_copy_of_icclab_is_the_deepest_routes: of_icclab(),
 }
 
 /// Masters whose kind is named in a lossy compression or in fax, what each is,
@@ -1960,7 +1975,7 @@ fn a_large_tiled_tiff_with_one_level_is_advised() {
 /// The layout a master states is that of what it decodes to.
 #[test]
 fn a_master_states_the_layout_it_decodes_to() {
-    let fixtures: [(&str, &[u8], Layout); 9] = [
+    let fixtures: [(&str, &[u8], Layout); 10] = [
         ("TIFF", PYRAMID, Layout::Rgb8),
         (
             "gray TIFF",
@@ -1991,6 +2006,11 @@ fn a_master_states_the_layout_it_decodes_to() {
             "JPEG",
             include_bytes!("../../../../tests/fixtures/rgb_plain.jpg"),
             Layout::Rgb8,
+        ),
+        (
+            "gray JPEG",
+            include_bytes!("../../../../tests/fixtures/gray_plain.jpg"),
+            Layout::Gray8,
         ),
         (
             "JP2",
