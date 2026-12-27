@@ -12,7 +12,7 @@ permissions: {}
 jobs:
   first:
     name: First build
-    uses: monumental-archive/.github/.github/workflows/build-rust-binary.yml@3c3320690be1caed6c05cad270cf0f490f91b8de # not released
+    uses: monumental-archive/.github/.github/workflows/build-rust-binary.yml@916c55acc2a2d9b369c26a9e8257275c887ef372 # not released
     permissions:
       contents: read # checkout of the caller
     with:
@@ -22,7 +22,7 @@ jobs:
 
   second:
     name: Second build
-    uses: monumental-archive/.github/.github/workflows/build-rust-binary.yml@3c3320690be1caed6c05cad270cf0f490f91b8de # not released
+    uses: monumental-archive/.github/.github/workflows/build-rust-binary.yml@916c55acc2a2d9b369c26a9e8257275c887ef372 # not released
     permissions:
       contents: read # checkout of the caller
     with:
