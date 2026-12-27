@@ -1,0 +1,206 @@
+# TEMPORARY, never merged: the size of the amd64 image, without the debug
+# sections.
+---
+name: probe-size-debug
+
+"on":
+  pull_request: {}
+
+permissions: {}
+
+env:
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
+  MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+  MISE_LOCKED: "1"
+
+jobs:
+  build:
+    name: ${{ matrix.arch }}, ${{ matrix.what }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+        what: [today, without-1, without-2]
+    runs-on: ${{ matrix.arch == 'x86_64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read # checkout
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+      WHAT: ${{ matrix.what }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 8b0067a3925fba5c2d7eda32d3bfd034c0f840d6
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.16
+          cache: false
+          install_args: rust@1.100.1 github:rust-secure-code/cargo-auditable@v0.7.8
+      - name: Build as the class does
+        run: |
+          set -euo pipefail
+          test ! -e target
+          rustup target add "${TARGET}"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq musl-tools
+          SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct)
+          export SOURCE_DATE_EPOCH
+          export CARGO_INCREMENTAL=0
+          export CARGO_PROFILE_RELEASE_STRIP=false
+          export CARGO_PROFILE_RELEASE_LTO=fat
+          export RUSTFLAGS="--remap-path-prefix=${GITHUB_WORKSPACE}=/build"
+          if [[ ${WHAT} != today ]]; then RUSTFLAGS+=" -C link-arg=-Wl,-S"; fi
+          cargo-auditable auditable build --locked --release --target "${TARGET}" --package iiif-server
+          mkdir out
+          cp "target/${TARGET}/release/iiif-server" "out/${WHAT}"
+          sha256sum "out/${WHAT}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: debug-${{ matrix.arch }}-${{ matrix.what }}
+          path: out/
+          retention-days: 1
+
+  compare:
+    name: Compare, ${{ matrix.arch }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    runs-on: ${{ matrix.arch == 'x86_64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 40
+    permissions:
+      contents: read # checkout
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 8b0067a3925fba5c2d7eda32d3bfd034c0f840d6
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.16
+          cache: false
+          install_args: rust@1.100.1 github:rust-secure-code/cargo-auditable@v0.7.8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: debug-${{ matrix.arch }}-*
+          merge-multiple: true
+          path: bins
+      - name: Digests, sizes and sections
+        run: |
+          set -euo pipefail
+          chmod +x bins/*
+          sha256sum bins/*
+          size -A bins/today
+          size -A bins/without-1
+          cat > sections.py <<'PY'
+          import hashlib, struct, sys
+          def read(path):
+              b = open(path, "rb").read()
+              off = struct.unpack_from("<Q", b, 40)[0]
+              n, si = struct.unpack_from("<HH", b, 60)
+              h = [struct.unpack_from("<IIQQQQIIQQ", b, off + 64 * i) for i in range(n)]
+              st = h[si][4]
+              r = {}
+              for s in h:
+                  name = b[st + s[0] : b.index(b"\0", st + s[0])].decode()
+                  if s[1] not in (0, 8):
+                      r[name] = (s[5], hashlib.sha256(b[s[4] : s[4] + s[5]]).hexdigest()[:16])
+              return len(b), r
+          (ta, a), (tb, b) = read(sys.argv[1]), read(sys.argv[2])
+          print(f"SECT file {ta} {tb} {tb - ta}")
+          for name in sorted(set(a) | set(b), key=lambda n: -a.get(n, (0,))[0]):
+              x, y = a.get(name), b.get(name)
+              verdict = "SAME BYTES" if x == y else "gone" if y is None else "new" if x is None else "same length, other bytes" if x[0] == y[0] else "CHANGED"
+              print(f"SECT {name} {x and x[0]} {y and y[0]} {verdict}")
+          print("SECT debug sections in all", sum(v[0] for k, v in a.items() if k.startswith(".debug")))
+          PY
+          python3 sections.py bins/today bins/without-1
+      - name: Whose the debug sections are
+        run: |
+          set -euo pipefail
+          readelf --debug-dump=info --dwarf-depth=1 bins/today > units 2> /dev/null
+          cat > units.py <<'PY'
+          import collections, re
+          size, count = collections.Counter(), collections.Counter()
+          length = name = where = maker = None
+          example = {}
+          def close():
+              if length is None or name is None:
+                  return
+              path = f"{where or ''}/{name}" if not (name or "").startswith("/") else name
+              if "ring" in path and "mimalloc" not in path: who = "ring"
+              elif "mimalloc" in path or "libmimalloc" in path: who = "mimalloc"
+              elif "/rustc/" in path or "library/" in path: who = "Rust's standard library: " + (re.search(r"library/([a-z_-]+)", path) or re.search(r"([a-z_-]+)[^/]*$", path))[1]
+              elif "musl" in path or "crt" in path: who = "musl libc"
+              else: who = "other: " + path[:90]
+              size[who] += length; count[who] += 1; example.setdefault(who, (path[:120], (maker or "")[:60]))
+          for line in open("units", errors="replace"):
+              if m := re.match(r"\s+Length:\s+(0x[0-9a-f]+)", line):
+                  close(); length, name, where, maker = int(m[1], 16), None, None, None
+              elif m := re.search(r"DW_AT_(name|comp_dir|producer)\s*:\s*(?:\(.*?\):?\s*)?(?:\(indirect .*?\):\s*)?(.*)", line):
+                  value = m[2].strip()
+                  if m[1] == "name" and name is None: name = value
+                  elif m[1] == "comp_dir": where = value
+                  elif m[1] == "producer": maker = value
+          close()
+          for who, total in size.most_common(25):
+              print(f"UNIT {total} bytes of .debug_info in {count[who]} units: {who} | {example[who]}")
+          PY
+          python3 units.py
+      - name: The smoke test and the image
+        run: |
+          set -uo pipefail
+          for what in today without-1; do
+            echo "#### ${what}"
+            mkdir -p staged dist
+            cp "bins/${what}" staged/iiif-server
+            cp "bins/${what}" dist/iiif-server
+            mise-tasks/binary/check "${PWD}/staged" "${TARGET}" || echo "binary check ended ${?}"
+            docker build -q -t "probe:${what}" . > /dev/null
+            mise-tasks/image/check "probe:${what}" || echo "image check ended ${?}"
+          done
+      - name: A panic's backtrace, before and after
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq musl-tools
+          rustup target add "${TARGET}"
+          ring=$(grep -A1 '^name = "ring"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          mkdir -p "${RUNNER_TEMP}/small/src"
+          cd "${RUNNER_TEMP}/small"
+          printf '[package]\nname = "small"\nversion = "0.1.0"\nedition = "2024"\n[dependencies]\nring = "=%s"\n[workspace]\n' "${ring}" > Cargo.toml
+          cat > src/main.rs <<'RS'
+          mod decode {
+              #[inline(never)]
+              pub fn open_master(n: usize) -> u8 { read_tile(n) }
+              #[inline(never)]
+              fn read_tile(n: usize) -> u8 { std::hint::black_box([1_u8, 2, 3])[n] }
+          }
+          fn main() {
+              println!("{:?}", ring::digest::digest(&ring::digest::SHA256, b"x"));
+              if let Some(n) = std::env::args().nth(1) { println!("{}", decode::open_master(n.parse().unwrap())); }
+          }
+          RS
+          export CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_LTO=fat
+          for what in today without; do
+            RUSTFLAGS="--remap-path-prefix=${PWD}=/build"
+            if [[ ${what} == without ]]; then RUSTFLAGS+=" -C link-arg=-Wl,-S"; fi
+            export RUSTFLAGS
+            cargo build -q --release --target "${TARGET}"
+            cp "target/${TARGET}/release/small" "small-${what}"
+          done
+          rm -rf target
+          for level in 1 full; do
+            for what in today without; do
+              stat -c 'BT %n, %s bytes' "small-${what}"
+              echo "BT RUST_BACKTRACE=${level}, ${what}"
+              RUST_BACKTRACE=${level} "./small-${what}" 9 2>&1 > /dev/null | sed 's/^/BT   /' || true
+            done
+          done
+...
