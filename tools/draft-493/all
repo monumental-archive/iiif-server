@@ -10,7 +10,7 @@ curl --silent --show-error --fail --location --output "${work}/all.zip" \
   "${url}/vips-dev-x64-all-8.19.0.zip"
 echo "93ec360ed025340fc50772a1cf708713c2b2f0031f79aaa56887073ec9ca49e9  ${work}/all.zip" \
   | sha256sum --check
-unzip -q "${work}/all.zip" -d "${work}"
+"${ORG_PYTHON:?}" -m zipfile -e "${work}/all.zip" "${work}"
 {
   echo '%PDF-1.4'
   echo '1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj'
