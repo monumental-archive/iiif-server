@@ -1,12 +1,16 @@
 # For the draft of #493 alone, and gone before it leaves draft: every
-# failure in one run, and on Windows less the tests that start libvips,
-# OpenJPEG or OpenJPH in number.
+# failure in one run, and on Windows the tests that start libvips, OpenJPEG
+# or OpenJPH in number last, so that the limit cuts off no others.
 [profile.default]
 fail-fast = false
 
 [[profile.default.overrides]]
 platform = 'cfg(windows)'
-default-filter = '''
-not (package(iiif-core) and test(/::(a_refusals_commands_|an_htj2k_copy_holds|a_copy_of_|the_words_follow_what_libvips)/))
-and not (package(iiif-core) and test(/::(a_plain_masters_command_makes|the_command_after_the_words|a_master_past_the_ceiling)/))
+filter = '''
+package(iiif-core) and test(/::(a_refusals_commands_|an_htj2k_copy_holds|a_copy_of_|the_words_follow_what_libvips|a_plain_masters_command_makes|the_command_after_the_words|a_master_past_the_ceiling)/)
 '''
+priority = -100
+
+[[profile.default.overrides]]
+filter = 'binary(names)'
+success-output = "immediate"
