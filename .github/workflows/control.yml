@@ -1,0 +1,21 @@
+# TEMPORARY, never merged: the control of rehearsal.yml. The same tree by a
+# canon that is released. A run of its own, because the class names its
+# artifacts alike in every call, and two calls in one run would mix them.
+---
+name: rehearsal control
+
+"on":
+  pull_request: {}
+
+permissions: {}
+
+jobs:
+  control:
+    name: Control build
+    uses: monumental-archive/.github/.github/workflows/build-rust-binary.yml@7011480db72f390b30f2f08ee30ebe4de7167493 # the released control
+    permissions:
+      contents: read # checkout of the caller
+    with:
+      version: 0.4.1
+      smoke-test: mise-tasks/binary/check
+...
