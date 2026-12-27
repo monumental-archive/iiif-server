@@ -927,7 +927,7 @@ fn advised_at_full_size(bytes: &[u8]) -> (Advice, Raster) {
 
 /// Every remedy that has `vips` read the JP2 itself, and one that does not.
 #[test]
-fn a_command_that_has_vips_read_a_jp2_names_the_build_it_needs_on_windows() {
+fn a_command_on_a_jp2_names_the_build_it_needs_on_windows() {
     let (palette, _) = advised_at_full_size(PALETTE);
     for remedy in [palette.remedy, Remedy::made_plain_first(INPUT)] {
         let elsewhere = remedy.told(false);
