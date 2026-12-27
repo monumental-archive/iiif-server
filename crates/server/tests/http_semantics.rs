@@ -191,6 +191,24 @@ async fn info_json_semantics() {
 }
 
 #[tokio::test]
+async fn each_listed_size_of_a_picture_one_pixel_high_is_served() {
+    let app = app().expect("the fixture root opens");
+    let response = get(&app, "/iiif/3/thin_gdal_pyramid.tif/info.json")
+        .await
+        .expect("a valid request");
+    assert_eq!(response.status(), StatusCode::OK);
+    let info: Value =
+        serde_json::from_slice(&body_of(response).await).expect("the document is JSON");
+    let sizes = [750_u32, 1500, 3000].map(|width| json!({ "width": width, "height": 1_u32 }));
+    assert_eq!(info.get("sizes"), Some(&json!(sizes)));
+    for size in ["1500,1", "750,1"] {
+        let path = format!("/iiif/3/thin_gdal_pyramid.tif/full/{size}/0/default.png");
+        let image = get(&app, &path).await.expect("a valid request");
+        assert_eq!(image.status(), StatusCode::OK, "{size}");
+    }
+}
+
+#[tokio::test]
 async fn info_json_uses_public_base() {
     let app = app().expect("the fixture root opens");
     let response = get(&app, "/iiif/3/rgb_pyramid.tif/info.json")

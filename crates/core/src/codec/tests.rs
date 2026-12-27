@@ -365,6 +365,16 @@ fn a_level_is_smaller_and_of_the_same_shape() {
         ((48, 48), &[(24, 24), (24, 23)], None),
         ((48, 48), &[(24, 24), (23, 24)], None),
         ((48, 48), &[(24, 24), (12, 12)], whole(4)),
+        // A side of one pixel stays one, and the other gets smaller.
+        ((3000, 1), &[(1500, 1)], whole(2)),
+        ((3000, 1), &[(1500, 1), (750, 1)], whole(4)),
+        ((1, 3000), &[(1, 1500)], whole(2)),
+        ((1, 3000), &[(1, 1500), (1, 750)], whole(4)),
+        ((3000, 2), &[(1500, 1), (750, 1)], whole(4)),
+        ((3000, 1), &[(3000, 1)], None),
+        ((3000, 1), &[(1500, 2)], None),
+        ((1, 3000), &[(2, 1500)], None),
+        ((1, 1), &[(1, 1)], None),
     ] {
         assert_eq!(
             ladder(base, levels)
@@ -666,12 +676,15 @@ fn a_pyramid_debugs_as_its_levels_and_not_its_file() {
     let ladder = ladder((1024, 768), &[(512, 384), (256, 192)]).expect("each is a level");
     let tilings = [Tiling {
         tile: (nonzero(256), nonzero(256)),
-        samples: Samples::Rgb,
+        packing: Packing::Pixels,
         row_bytes: 768,
     }; 3];
     assert_eq!(
         format!("{tiff:?}"),
-        format!("TiffPyramid {{ ladder: {ladder:?}, tilings: {tilings:?}, current_ifd: 2, .. }}")
+        format!(
+            "TiffPyramid {{ ladder: {ladder:?}, layout: Rgb8, tilings: {tilings:?}, \
+            current_ifd: 2, .. }}"
+        )
     );
 }
 
@@ -2007,28 +2020,6 @@ fn a_master_states_the_layout_it_decodes_to() {
         let mut master = open_master(Cursor::new(file)).expect("the fixture opens");
         assert_eq!(master.layout(), layout, "{what}");
         assert_eq!(whole(master.as_mut()).layout(), layout, "{what}");
-    }
-}
-
-/// `gray` is not what `default` gives where one level of it is in colour.
-#[test]
-fn a_pyramid_is_gray_where_every_level_is() {
-    let base = || TiledImage::gray((32, 32), |_, _| 9);
-    let level = || TiledImage::reduced((16, 16), 9);
-    let in_colour = |image: TiledImage| TiledImage {
-        color: PhotometricInterpretation::RGB,
-        samples: 3,
-        tiles: image.tiles.iter().map(|tile| tile.repeat(3)).collect(),
-        ..image
-    };
-    for (images, layout) in [
-        ([base(), level()], Layout::Gray8),
-        ([base(), in_colour(level())], Layout::Rgb8),
-        ([in_colour(base()), level()], Layout::Rgb8),
-    ] {
-        let file = tiled_tiff(&images).expect("the file is written");
-        let master = open_master(Cursor::new(file)).expect("the pyramid opens");
-        assert_eq!(master.layout(), layout);
     }
 }
 

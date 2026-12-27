@@ -173,6 +173,47 @@ One pattern in each source format.
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
+## `thin_gdal_pyramid.tif` and `thin_gdal_pyramid_levels.png`
+
+A picture one pixel high with the overviews GDAL gives it, 3000×1, 1500×1 and
+750×1, and libvips' decode of the three side by side. Read by
+`crates/core/tests/codec_masters.rs` and `crates/server/tests/http_semantics.rs`.
+`vips tiffsave --pyramid` writes one level for such a picture.
+
+- **Source:** the first row of the pattern above, 3000 pixels of it, written to
+  `$tmp/thin.ppm` by:
+
+  ```python
+  import sys
+
+  W = 3000
+  row = bytearray()
+  for x in range(W):
+      row += bytes((x % 256, 0, (x // 256) * 64 % 256))
+  with open(sys.argv[1], "wb") as f:
+      f.write(b"P6\n%d 1\n255\n" % W)
+      f.write(row)
+  ```
+
+- **Tool:** GDAL 3.13.4 (`conda:libgdal-core`), which is not pinned here,
+  libvips 8.19.0 (`conda:libvips`) and Python 3.15.3, on macOS arm64, on
+  2026-12-26. A second run wrote the same bytes.
+
+- **Commands:**
+
+  ```bash
+  vips tiffsave $tmp/thin.ppm thin_gdal_pyramid.tif \
+    --tile --tile-width 256 --tile-height 256 --compression deflate
+  gdaladdo -r average thin_gdal_pyramid.tif 2 4
+  vips join "thin_gdal_pyramid.tif[page=0]" "thin_gdal_pyramid.tif[page=1]" \
+    $tmp/two.v horizontal
+  vips join $tmp/two.v "thin_gdal_pyramid.tif[page=2]" \
+    thin_gdal_pyramid_levels.png horizontal
+  ```
+
+- **Licence:** this repository's own: the pattern is its own code's
+  output, and the files hold nothing else.
+
 ## `layout_*`
 
 Masters of the TIFF, PNG and JPEG layouts no other fixture has. Those with a
