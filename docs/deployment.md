@@ -75,13 +75,14 @@ docker run --rm -v ./masters:/imageroot:ro \
 The image is signed keylessly by the organisation's signer — a repository
 that runs no build code and holds the only signing identity on the
 release path — so the identity you require is the signer's workflow, not
-this repository's:
+this repository's. An image's tag is the version alone, and the release's has a
+`v` before it:
 
 ```bash
-gh attestation verify oci://ghcr.io/monumental-archive/iiif-server:v0.2.0 \
+gh attestation verify oci://ghcr.io/monumental-archive/iiif-server:0.3.4 \
     --owner monumental-archive \
     --signer-workflow monumental-archive/signer/.github/workflows/sign.yml \
-    --source-ref refs/tags/v0.2.0 \
+    --source-ref refs/tags/v0.3.4 \
     --deny-self-hosted-runners
 ```
 
