@@ -21,6 +21,7 @@ use alloc::{
 };
 use core::{fmt, iter, num::NonZero};
 use std::{
+    ffi::OsStr,
     fs::{self, File},
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -299,7 +300,14 @@ fn judged(run: Run<'_>, root: &Path, kinds: &[Kind]) -> Result<Findings, String>
     let mut tally = Tally::default();
     let (mut said, mut faults) = (Vec::new(), Vec::new());
     for path in tracked(run, &home)? {
-        let name = path.strip_prefix(&home).unwrap_or(&path).display();
+        // As git names it, on every platform.
+        let name = path
+            .strip_prefix(&home)
+            .unwrap_or(&path)
+            .iter()
+            .map(OsStr::to_string_lossy)
+            .collect::<Vec<_>>()
+            .join("/");
         let failed = |what: String| format!("{name}: {what}");
         let file = File::open(&path).map_err(|err| failed(err.to_string()))?;
         let Ok(mut master) = open_master(file) else {
