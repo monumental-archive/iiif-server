@@ -7,7 +7,6 @@ fail-fast = false
 [[profile.default.overrides]]
 platform = 'cfg(windows)'
 default-filter = '''
-not (package(iiif-core) and test(/::(a_refusals_commands_make|an_htj2k_copy_holds|a_copy_of_changed_colour|the_words_follow_what_libvips)/))
-and not (package(iiif-core) and test(/::(a_plain_masters_command_makes|the_command_after_the_words|a_one_level_jp2_is_told)/))
-and not (package(iiif-core) and test(/::(a_master_past_the_ceiling|a_large_master|a_kind_is_converted|a_large_tiled_tiff)/))
+not (package(iiif-core) and test(/::(a_refusals_commands_|an_htj2k_copy_holds|a_copy_of_|the_words_follow_what_libvips)/))
+and not (package(iiif-core) and test(/::(a_plain_masters_command_makes|the_command_after_the_words|a_master_past_the_ceiling)/))
 '''
