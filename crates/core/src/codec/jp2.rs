@@ -164,8 +164,8 @@ impl Jp2Master {
     #[inline]
     pub fn new(bytes: Vec<u8>) -> Result<Self, CodecError> {
         let view = J2kView::parse(&bytes).map_err(|err| refusal(&err, "parse"))?;
-        // The decoder opens some malformed headers that its inspection does
-        // not read, and then nothing says what the file holds.
+        // No input reaches this refusal: `j2k` 0.15.1 inspects every file it
+        // opens, and has its `Option` for its callers alone.
         let Some(support) = view.support_info() else {
             return Err(CodecError::corrupt(
                 "JP2 parse: the header cannot be read as it is written, so what the file \
@@ -203,7 +203,7 @@ impl Jp2Master {
             .region_decode_plan(output.0, Rect::full(grid.image_size), 0)
             .map_err(|err| refusal(&err, "plan"))?;
         let (columns, rows) = sides_of(&grid);
-        // `j2k` 0.15.0 leaves a component at zero in the pixels before its
+        // `j2k` 0.15.1 leaves a component at zero in the pixels before its
         // first sample, which are there when it is subsampled more than
         // another and the image's corner is off its samples: a wrong colour.
         let is_read_right = |factor: NonZeroU32| {
@@ -256,7 +256,7 @@ impl Jp2Master {
 /// components, in a `file` that has the two.
 ///
 /// The standard has neither without the other (ISO/IEC 15444-1, I.5.3.5).
-/// `j2k` 0.15.0 opens a file with one alone: it ignores a mapping, and maps
+/// `j2k` 0.15.1 opens a file with one alone: it ignores a mapping, and maps
 /// every column of a palette.
 ///
 /// # Errors
