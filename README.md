@@ -43,8 +43,8 @@ per architecture and refuses to publish one over 25 MB unpacked, on the
 bytes pulled back from the registry as well as the local build.
 
 **Every release is the image and a binary for each platform the tests run
-on:** Linux on x64 and arm64, macOS on arm64, and macOS on x64 beside
-them. The binaries are on the
+on but Windows:** Linux on x64 and arm64, macOS on arm64, and macOS on x64
+beside them. The binaries are on the
 [releases page](https://github.com/monumental-archive/iiif-server/releases),
 from the first release after 0.3.4. Both are signed with build provenance
 you can verify: [the image](docs/deployment.md#verifying-what-you-pulled),
