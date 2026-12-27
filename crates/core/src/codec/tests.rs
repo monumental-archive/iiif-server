@@ -134,8 +134,7 @@ pub(super) fn remedied(what: &str, master: &[u8], remedy: &Remedy, held: &Held<'
 }
 
 /// Check that the pixels of `copy` are those of `pixels`, every one. A gray one
-/// is the colour whose three samples are its own: a gray JPEG is served in
-/// three, and a gray TIFF in one.
+/// is the colour whose three samples are its own.
 fn assert_same(what: &str, copy: &Raster, pixels: &Raster) {
     let size = |raster: &Raster| (raster.width(), raster.height());
     assert_eq!(size(copy), size(pixels), "{what}");
@@ -1960,7 +1959,7 @@ fn a_large_tiled_tiff_with_one_level_is_advised() {
 /// The layout a master states is that of what it decodes to.
 #[test]
 fn a_master_states_the_layout_it_decodes_to() {
-    let fixtures: [(&str, &[u8], Layout); 9] = [
+    let fixtures: [(&str, &[u8], Layout); 10] = [
         ("TIFF", PYRAMID, Layout::Rgb8),
         (
             "gray TIFF",
@@ -1991,6 +1990,11 @@ fn a_master_states_the_layout_it_decodes_to() {
             "JPEG",
             include_bytes!("../../../../tests/fixtures/rgb_plain.jpg"),
             Layout::Rgb8,
+        ),
+        (
+            "gray JPEG",
+            include_bytes!("../../../../tests/fixtures/gray_plain.jpg"),
+            Layout::Gray8,
         ),
         (
             "JP2",

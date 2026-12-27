@@ -5,6 +5,8 @@
 //! served from pyramidal TIFF, lossless JP2, plain JPEG, and plain PNG —
 //! all through `open_master` and the shared pipeline.
 
+#[path = "support/golden.rs"]
+pub mod golden;
 #[path = "support/pattern.rs"]
 pub mod pattern;
 #[path = "support/png_image.rs"]
@@ -17,7 +19,12 @@ pub mod tiled_tiff;
 use core::{error::Error, num::NonZeroU32};
 use std::io::{self, Read as _};
 
-use iiif_core::codec::{CodecError, Master, TiffPyramid, open_master};
+use iiif_core::{
+    codec::{CodecError, Master, TiffPyramid, open_master},
+    eval::evaluate,
+    grammar::ImageRequest,
+    image::Layout,
+};
 use tiff::{
     TiffResult,
     encoder::{
@@ -32,9 +39,10 @@ use tiff::{
 };
 
 use crate::{
+    golden::{difference, read_ppm},
     pattern::{assert_every_pixel, expected_pixel, pixel_at},
     png_image::decode_png,
-    serving::{fixture, serve, serve_from},
+    serving::{fixture, limits, serve, serve_from},
     tiled_tiff::{TiledImage, tiled_tiff},
 };
 
@@ -156,6 +164,29 @@ fn plain_jpeg_master_serves() {
                 "pixel ({x},{y}) channel {channel}: got {got:?} expected {expected:?}"
             );
         }
+    }
+}
+
+#[test]
+fn a_gray_jpeg_is_decoded_to_one_channel() {
+    let (header, golden) = read_ppm("gray_libjpeg.pgm").expect("the golden is a PGM");
+    assert_eq!(header, ["P5", "203", "149", "255"]);
+    for name in ["gray_plain.jpg", "gray_progressive.jpg"] {
+        let file = fixture(name).expect("the fixture is committed");
+        let mut master = open_master(file).expect("the master opens");
+        assert_eq!(master.layout(), Layout::Gray8, "{name}");
+        let (width, height) = master.dimensions();
+        let request = ImageRequest::parse("full/max/0/default.png").expect("a valid request");
+        let within = limits().expect("no limit is zero");
+        let whole = evaluate(&request, width, height, master.layout(), within)
+            .expect("the image is within them");
+        let raster = master
+            .decode_crop(whole.crop, (whole.out_w, whole.out_h))
+            .expect("the master decodes");
+        assert_eq!((raster.width(), raster.height()), (203, 149), "{name}");
+        assert_eq!(raster.layout(), Layout::Gray8, "{name}");
+        let (_, largest) = difference(raster.data(), &golden).expect("there are samples");
+        assert_eq!(largest, 0, "{name} differs from libjpeg");
     }
 }
 
