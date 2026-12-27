@@ -2,12 +2,19 @@
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
 set -euo pipefail
-# For the draft of #493 alone: which vips Windows has, and what a start costs.
+# For the draft of #493 alone: which vips Windows has, what a start costs, and
+# one row in place of two.
 if [[ ${OS:-} == Windows_NT ]]; then
   TIMEFORMAT='timed: %R s'
   type -a vips opj_decompress
   for _ in 1 2 3; do
     time vips --version
   done
+  # A split row builds twice, and the limit comes first: one row runs it all.
+  if [[ ${ORG_SHARD:-1/1} != 1/* ]]; then
+    echo "draft: the first Windows row runs every test, and this one none"
+    exit 0
+  fi
+  unset ORG_SHARD
 fi
 "${ORG_PYTHON:?${ORG_PYTHON_UNSET}}" -I "${ORG_CANON_DIR:?}" measured cargo nextest run --workspace --all-features --locked
