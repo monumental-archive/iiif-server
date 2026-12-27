@@ -61,7 +61,7 @@ jobs:
           echo "cargo workspace_root:  ${root}"
           python -c 'import os; print("python getcwd:        ", os.getcwd())'
 
-      - name: a. The class's build, by hand
+      - name: b. The class's build, by hand, with /Brepro
         env:
           # bash hands a native program its variables with what looks like
           # a unix path rewritten: `=/build` would become a Windows path.
@@ -74,12 +74,12 @@ jobs:
           export CARGO_INCREMENTAL=0
           export CARGO_PROFILE_RELEASE_STRIP=false
           export CARGO_PROFILE_RELEASE_LTO=fat
-          export RUSTFLAGS="--remap-path-prefix=${GITHUB_WORKSPACE}=/build"
+          export RUSTFLAGS="--remap-path-prefix=${GITHUB_WORKSPACE}=/build -C link-arg=/Brepro"
           python -c 'import os; print("RUSTFLAGS as a native program sees it:", os.environ["RUSTFLAGS"]); print("SOURCE_DATE_EPOCH:", os.environ["SOURCE_DATE_EPOCH"])'
           rustup target add "${TARGET}"
           time cargo auditable build --locked --release --target "${TARGET}"
 
-      - name: a. The figures
+      - name: b. The figures
         run: |
           set -euo pipefail
           out="target/${TARGET}/release"
@@ -159,4 +159,15 @@ jobs:
           echo "smoke: -x yes"
           "${UNTRUSTED_SMOKE}" "${PWD}/staged" "${TARGET}"
           echo "smoke ended with $?"
+
+      - name: d. The same file with the line ends a checkout gives it here
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          sed 's/$/\r/' smoke > smoke-crlf
+          file smoke smoke-crlf
+          if [[ -x smoke-crlf ]]; then echo "smoke-crlf: -x yes"; else echo "smoke-crlf: -x no"; fi
+          status=0
+          ./smoke-crlf "${PWD}/staged" "${TARGET}" || status=$?
+          echo "smoke-crlf ended with ${status}"
 ...
