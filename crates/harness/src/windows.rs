@@ -95,3 +95,25 @@ pub(crate) fn stop(id: u32) -> Command {
     ]);
     command
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Read as _, process::Command, time::Instant};
+
+    use crate::{health::LIMIT, local::spawn};
+
+    /// `cmd` starts `ping`, which holds the output too, and by itself ends
+    /// after 29 s.
+    #[test]
+    fn what_a_dropped_program_started_has_ended() {
+        let (process, mut written) =
+            spawn(Command::new("cmd").args(["/C", "ping -n 30 127.0.0.1"])).expect("cmd starts");
+        let mut first = [0];
+        written.read_exact(&mut first).expect("ping has started");
+        let started = Instant::now();
+        drop(process);
+        let mut rest = Vec::new();
+        written.read_to_end(&mut rest).expect("its output ends");
+        assert!(started.elapsed() < LIMIT, "{:?}", started.elapsed());
+    }
+}

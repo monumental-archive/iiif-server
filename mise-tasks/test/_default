@@ -15,5 +15,6 @@ if [[ ${OS:-} == Windows_NT ]]; then
   found=$(type -P vips)
   echo "draft: wanted ${all}/vips, found ${found}"
   [[ ${found%.exe} == "${all}/vips" ]]
+  trap 'powershell -NoProfile -File tools/draft-493/left.ps1' EXIT
 fi
 "${ORG_PYTHON:?${ORG_PYTHON_UNSET}}" -I "${ORG_CANON_DIR:?}" measured cargo nextest run --workspace --all-features --locked
