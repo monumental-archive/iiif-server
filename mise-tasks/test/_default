@@ -2,4 +2,12 @@
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
 set -euo pipefail
+# For the draft of #493 alone: which vips Windows has, and what a start costs.
+if [[ ${OS:-} == Windows_NT ]]; then
+  TIMEFORMAT='timed: %R s'
+  type -a vips opj_decompress
+  for _ in 1 2 3; do
+    time vips --version
+  done
+fi
 "${ORG_PYTHON:?${ORG_PYTHON_UNSET}}" -I "${ORG_CANON_DIR:?}" measured cargo nextest run --workspace --all-features --locked
