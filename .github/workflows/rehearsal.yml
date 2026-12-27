@@ -1,0 +1,137 @@
+# TEMPORARY, never merged: the release at a canon commit that is not
+# released yet. The binary class, all five targets, built twice as
+# publish.yml builds them, and the image class on both architectures, as a
+# dry run. It signs and publishes nothing.
+---
+name: rehearsal
+
+"on":
+  pull_request: {}
+
+permissions: {}
+
+jobs:
+  first:
+    name: First build
+    uses: monumental-archive/.github/.github/workflows/build-rust-binary.yml@8fe6a9799f8fbe734a3bf61da108463c60eb91dc # v5.5.0
+    permissions:
+      contents: read # checkout of the caller
+    with:
+      version: 0.4.1
+      targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,x86_64-apple-darwin,aarch64-apple-darwin,x86_64-pc-windows-msvc
+      smoke-test: mise-tasks/binary/check
+
+  second:
+    name: Second build
+    uses: monumental-archive/.github/.github/workflows/build-rust-binary.yml@8fe6a9799f8fbe734a3bf61da108463c60eb91dc # v5.5.0
+    permissions:
+      contents: read # checkout of the caller
+    with:
+      version: 0.4.1
+      targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,x86_64-apple-darwin,aarch64-apple-darwin,x86_64-pc-windows-msvc
+      smoke-test: mise-tasks/binary/check
+      repro: true
+
+  # publish.yml works these out from the release's tag, and there is none.
+  facts:
+    name: The commit's time
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # checkout
+    outputs:
+      epoch: ${{ steps.time.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: time
+        run: |
+          set -euo pipefail
+          epoch=$(git log -1 --pretty=%ct)
+          echo "epoch=${epoch}" >> "${GITHUB_OUTPUT}"
+
+  # `dry-run` skips the class's one step that writes to the registry. The
+  # permission is what the class declares, and a caller has to grant it.
+  image:
+    name: Image
+    needs: facts
+    uses: monumental-archive/.github/.github/workflows/build-oci-image.yml@8fe6a9799f8fbe734a3bf61da108463c60eb91dc # v5.5.0
+    permissions:
+      contents: read # checkout of the caller
+      packages: write # the class declares it; dry-run pushes nothing
+    with:
+      version: 0.4.1
+      binary-crate: crates/server
+      smoke-test: mise-tasks/image/check
+      facts: '{"org.opencontainers.image.title":"rehearsal"}'
+      source-epoch: ${{ needs.facts.outputs.epoch }}
+      dry-run: true
+
+  figures:
+    name: Figures
+    needs:
+      - first
+      - second
+    runs-on: ubuntu-26.04
+    timeout-minutes: 55
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-binaries
+          path: dist
+      - name: What each archive holds
+        run: |
+          set -euo pipefail
+          for archive in dist/*.tar.gz; do
+            echo "== ${archive}"
+            tar -tvzf "${archive}"
+          done
+      - name: The two builds' subjects, side by side
+        env:
+          FIRST: ${{ needs.first.outputs.leg-subjects }}
+          SECOND: ${{ needs.second.outputs.leg-subjects }}
+        run: |
+          set -euo pipefail
+          awk 'NF { print $1, $2 }' <<< "${FIRST}" | sort > first
+          awk 'NF { print $1, $2 }' <<< "${SECOND}" | sort > second
+          join -a 1 -a 2 -e none -o 0,1.2,2.2 first second > both
+          awk '{ v = ($2 == $3) ? "AGREE" : "DIFFER"
+                 printf "%-6s %-27s\n       first  %s\n       second %s\n", v, $1, $2, $3
+                 if (v == "DIFFER") bad++ }
+               END { printf "%d targets, %d differ\n", NR, bad
+                     exit (NR != 5 || bad > 0) }' both
+
+  # The commands docs/deployment.md gives a person on Windows, taken from
+  # its text and run on v0.4.1's Linux archive: no release has a Windows one.
+  documented:
+    name: The documented commands
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: read # checkout, and the public release
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run them in Windows PowerShell
+        shell: powershell
+        run: |
+          $text = Get-Content -Raw docs/deployment.md
+          $block = [regex]::Match($text, '(?s)The same on Windows.*?```powershell\r?\n(.*?)```').Groups[1].Value
+          $block = $block.Replace('<version>', '0.4.1').Replace('x86_64-pc-windows-msvc', 'x86_64-unknown-linux-musl')
+          New-Item -ItemType Directory t | Out-Null
+          Set-Location t
+          Set-Content -Path run.ps1 -Value ($block -replace '(?m)^(gh (release|attestation) (verify|download)[\s\S]*?[^`\s])\s*$', '$1; "exit $LASTEXITCODE"')
+          Get-Content run.ps1
+          "== output, in PowerShell $($PSVersionTable.PSVersion)"
+          & ./run.ps1
+          "tar exit $LASTEXITCODE"
+          Get-ChildItem | Format-Table Name, Length
+          Get-Item *.tar.gz, iiif-server -Stream * | Format-Table PSChildName, Stream, Length
+          tar --version
+          if (-not (Test-Path iiif-server)) { exit 1 }
+...
