@@ -229,7 +229,7 @@ binary for every platform the gate tests.
 - `oci-image`: `ghcr.io/monumental-archive/iiif-server`, built per
   architecture on native hardware and smoke-tested before and after
   publication (`image:check`).
-- `rust-binary`: an archive for each of the canon's four targets on the
+- `rust-binary`: an archive for each of the canon's five targets on the
   release, each built and smoke-tested on its own hardware
   (`binary:check`).
 
