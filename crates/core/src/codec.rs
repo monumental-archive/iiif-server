@@ -654,8 +654,13 @@ impl Ladder {
     /// or `None` when it is not a smaller version of the same picture.
     fn level_below(&self, width: u32, height: u32) -> Option<LevelInfo> {
         let base = self.base();
-        let larger = self.reduced.last().unwrap_or(&base);
-        if width >= larger.width || height >= larger.height {
+        let above = self.reduced.last().unwrap_or(&base);
+        // A side of one pixel has nothing smaller to be, and stays one.
+        let is_reduced = |side: u32, larger: u32| side < larger || side == 1;
+        if (width, height) == (above.width, above.height)
+            || !is_reduced(width, above.width)
+            || !is_reduced(height, above.height)
+        {
             return None;
         }
         // The same shape: the shorter side is within a pixel of the base's
@@ -854,27 +859,15 @@ impl From<tiff::TiffError> for CodecError {
     }
 }
 
-/// How the samples of one image of a TIFF become a raster's.
+/// How the tiles of one image of a TIFF hold its pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Samples {
-    /// Each pixel is one gray sample.
-    Gray,
-    /// A tile holds each pixel's red, green and blue together.
-    Rgb,
+enum Packing {
+    /// A tile holds each pixel's samples together, as a raster does.
+    Pixels,
     /// A tile holds each pixel's luma and its two chroma samples together.
     YCbCr,
     /// Red, green and blue have a tile each, numbered this many apart.
     Planes(u32),
-}
-
-impl Samples {
-    /// The layout of the raster they become.
-    const fn layout(self) -> Layout {
-        match self {
-            Self::Gray => Layout::Gray8,
-            Self::Rgb | Self::YCbCr | Self::Planes(_) => Layout::Rgb8,
-        }
-    }
 }
 
 /// What it takes to decode one image of a TIFF, settled when it is opened.
@@ -882,8 +875,8 @@ impl Samples {
 struct Tiling {
     /// A tile's width and height.
     tile: (NonZeroU32, NonZeroU32),
-    /// What the tiles hold.
-    samples: Samples,
+    /// How the tiles hold the pixels.
+    packing: Packing,
     /// Bytes in one row of a whole tile, as the decoder writes it.
     row_bytes: usize,
 }
@@ -894,6 +887,8 @@ pub struct TiffPyramid<R: Read + Seek> {
     decoder: Decoder<R>,
     /// The levels, each numbered as its IFD is.
     ladder: Ladder,
+    /// The layout of the pixels, the first image's: every level has it.
+    layout: Layout,
     /// How each level is stored, in the ladder's order.
     tilings: Vec<Tiling>,
     /// What makes a pyramid of the first image.
@@ -907,6 +902,7 @@ impl<R: Read + Seek> fmt::Debug for TiffPyramid<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TiffPyramid")
             .field("ladder", &self.ladder)
+            .field("layout", &self.layout)
             .field("tilings", &self.tilings)
             .field("current_ifd", &self.current_ifd)
             .finish_non_exhaustive()
@@ -932,7 +928,8 @@ impl<R: Read + Seek> TiffPyramid<R> {
         let tile =
             (decoder.get_chunk_type() == ChunkType::Tile).then(|| decoder.chunk_dimensions());
         let remedy = base.remedy((width, height), tile);
-        let mut tilings = vec![tiling_of(&mut decoder, 0, &base, &remedy, &limits)?];
+        let (layout, first) = tiling_of(&mut decoder, 0, &base, &remedy, &limits)?;
+        let mut tilings = vec![first];
         let mut ladder = Ladder::new(size);
         while decoder.more_images() {
             decoder.next_image()?;
@@ -952,13 +949,25 @@ impl<R: Read + Seek> TiffPyramid<R> {
                 });
             };
             let stored = Stored::read(&mut decoder)?;
-            tilings.push(tiling_of(&mut decoder, ifd, &stored, &remedy, &limits)?);
+            let (level_layout, tiling) = tiling_of(&mut decoder, ifd, &stored, &remedy, &limits)?;
+            if level_layout != layout {
+                return Err(CodecError::Unsupported {
+                    what: format!(
+                        "IFD {ifd} is marked as a reduced version of the image before it, and is \
+                        another kind of picture; the images of a pyramid are all gray or all RGB, \
+                        and a copy holds the first image alone"
+                    ),
+                    remedy,
+                });
+            }
+            tilings.push(tiling);
             ladder.reduced.push(level);
         }
         let current_ifd = ladder.reduced.len();
         Ok(Self {
             decoder,
             ladder,
+            layout,
             tilings,
             remedy,
             current_ifd,
@@ -1000,7 +1009,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
         let (tile_width, tile_height) = tiling.tile;
         let tiles_across = level.width.div_ceil(tile_width.get());
 
-        let mut out = Raster::zeroed(width.get(), height.get(), tiling.samples.layout())?;
+        let mut out = Raster::zeroed(width.get(), height.get(), self.layout)?;
         for tile_row in Scale::one_to(tile_height).covering(y, height.get()) {
             for tile_col in Scale::one_to(tile_width).covering(x, width.get()) {
                 let index = tile_row
@@ -1057,10 +1066,10 @@ impl<R: Read + Seek> TiffPyramid<R> {
     fn decode_tile(&mut self, tiling: Tiling, index: u32) -> Result<Raster, CodecError> {
         let (_, height) = self.decoder.chunk_data_dimensions(index);
         let first = self.read_samples(tiling, index)?;
-        let data = match tiling.samples {
-            Samples::Gray | Samples::Rgb => first,
-            Samples::YCbCr => rgb_from_ycbcr(first),
-            Samples::Planes(apart) => {
+        let data = match tiling.packing {
+            Packing::Pixels => first,
+            Packing::YCbCr => rgb_from_ycbcr(first),
+            Packing::Planes(apart) => {
                 let green = index.saturating_add(apart);
                 let blue = green.saturating_add(apart);
                 let planes = [
@@ -1072,7 +1081,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
             }
         };
         let width = tiling.tile.0.get();
-        Ok(Raster::new(width, height, tiling.samples.layout(), data)?)
+        Ok(Raster::new(width, height, self.layout, data)?)
     }
 }
 
@@ -1399,8 +1408,9 @@ impl Preparation {
     }
 }
 
-/// How the image the decoder points at, IFD number `ifd`, is to be decoded.
-/// `remedy` is a refusal's: the first image's, which is the one vips reads.
+/// The layout of the image the decoder points at, IFD number `ifd`, and how it
+/// is to be decoded. `remedy` is a refusal's: the first image's, which is the
+/// one vips reads.
 ///
 /// # Errors
 ///
@@ -1413,7 +1423,7 @@ fn tiling_of<R>(
     stored: &Stored,
     remedy: &Remedy,
     limits: &Limits,
-) -> Result<Tiling, CodecError>
+) -> Result<(Layout, Tiling), CodecError>
 where
     R: Read + Seek,
 {
@@ -1422,19 +1432,20 @@ where
         remedy: remedy.clone(),
     };
     let tile = tile_sides(decoder.chunk_dimensions())?;
-    let samples = match (stored.format, decoder.colortype().ok(), stored.planes) {
+    let (layout, packing) = match (stored.format, decoder.colortype().ok(), stored.planes) {
         // One plane is the same either way.
-        (SampleFormat::Uint, Some(ColorType::Gray(8 | 16)), _) => Samples::Gray,
+        (SampleFormat::Uint, Some(ColorType::Gray(8 | 16)), _) => (Layout::Gray8, Packing::Pixels),
         (SampleFormat::Uint, Some(ColorType::RGB(8 | 16)), PlanarConfiguration::Chunky) => {
-            Samples::Rgb
+            (Layout::Rgb8, Packing::Pixels)
         }
         (SampleFormat::Uint, Some(ColorType::RGB(8 | 16)), PlanarConfiguration::Planar) => {
             let (width, height) = decoder.dimensions()?;
             let across = Scale::one_to(tile.0).up(width);
-            Samples::Planes(across.saturating_mul(Scale::one_to(tile.1).up(height)))
+            let apart = across.saturating_mul(Scale::one_to(tile.1).up(height));
+            (Layout::Rgb8, Packing::Planes(apart))
         }
         (SampleFormat::Uint, Some(ColorType::YCbCr(8)), PlanarConfiguration::Chunky) => {
-            Samples::YCbCr
+            (Layout::Rgb8, Packing::YCbCr)
         }
         _ => {
             return Err(refused(format_args!(
@@ -1457,20 +1468,22 @@ where
         )));
     }
     // A tile of one plane is laid out as gray is.
-    let layout = match samples {
-        Samples::Gray | Samples::Planes(_) => Layout::Gray8,
-        Samples::Rgb | Samples::YCbCr => Layout::Rgb8,
+    let tile_layout = match packing {
+        Packing::Planes(_) => Layout::Gray8,
+        Packing::Pixels | Packing::YCbCr => layout,
     };
     let sample_bytes = usize::from(stored.bits.div_ceil(8));
     let tiling = Tiling {
         tile,
-        samples,
-        row_bytes: layout.run_len(tile.0.get()).saturating_mul(sample_bytes),
+        packing,
+        row_bytes: tile_layout
+            .run_len(tile.0.get())
+            .saturating_mul(sample_bytes),
     };
     if let Some(fault) = fault_of_the_decoder(decoder, stored, tiling, limits) {
         return Err(refused(format_args!("{fault}")));
     }
-    Ok(tiling)
+    Ok((layout, tiling))
 }
 
 /// What the image has that tiff 0.11.3 cannot be relied on to read, though
@@ -1508,9 +1521,9 @@ where
     }
     // It refuses to decode a chunk past its limit. The rows are its own
     // count: it clips the image's bottom edge in the first plane alone.
-    let largest = match tiling.samples {
-        Samples::Planes(apart) => apart,
-        Samples::Gray | Samples::Rgb | Samples::YCbCr => 0,
+    let largest = match tiling.packing {
+        Packing::Planes(apart) => apart,
+        Packing::Pixels | Packing::YCbCr => 0,
     };
     let (_, rows) = decoder.chunk_data_dimensions(largest);
     let bytes = rows
@@ -1659,15 +1672,9 @@ impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
         self.ladder.size
     }
 
-    /// Nothing holds the levels of a pyramid to one layout.
     #[inline]
     fn layout(&self) -> Layout {
-        let is_gray = |tiling: &Tiling| tiling.samples.layout() == Layout::Gray8;
-        if self.tilings.iter().all(is_gray) {
-            Layout::Gray8
-        } else {
-            Layout::Rgb8
-        }
+        self.layout
     }
 
     /// The info.json ingredients derived from the actual pyramid: tile
