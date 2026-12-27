@@ -81,14 +81,18 @@ enum Depth {
 }
 
 /// The reference decoders of a kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Decoders {
     /// `opj_decompress` and `jasper`, which share no code.
     OpenJpegAndJasper,
     /// `opj_decompress`.
     OpenJpeg,
-    /// `vips`.
-    Libvips,
+    /// `vips`, which takes for sRGB a colour that it does not read. Of the two
+    /// above none is stated that way: the harness hands their profile on.
+    Libvips {
+        /// Whether a file states its colour in a way that `vips` 8.19.0 does
+        /// not read.
+        is_unread: fn(&[u8]) -> bool,
+    },
 }
 
 /// Every kind of master that this server opens. One with no line here fails
@@ -123,7 +127,9 @@ const KINDS: [Kind; 5] = [
         is_lossless: |master| tag(master, 259) != Some(7),
         is_luma_and_chroma: |master| tag(master, 262) == Some(6),
         depth: Depth::HighByte,
-        references: Decoders::Libvips,
+        references: Decoders::Libvips {
+            is_unread: |_| false,
+        },
     },
     Kind {
         name: "JPEG",
@@ -131,7 +137,9 @@ const KINDS: [Kind; 5] = [
         is_lossless: is_a_lossless_jpeg,
         is_luma_and_chroma: is_a_jpeg_of_luma_and_chroma,
         depth: Depth::Eight,
-        references: Decoders::Libvips,
+        references: Decoders::Libvips {
+            is_unread: is_adobe_rgb_by_exif,
+        },
     },
     Kind {
         name: "PNG",
@@ -139,7 +147,9 @@ const KINDS: [Kind; 5] = [
         is_lossless: |_| true,
         is_luma_and_chroma: |_| false,
         depth: Depth::HighByte,
-        references: Decoders::Libvips,
+        references: Decoders::Libvips {
+            is_unread: is_a_png_of_unread_colour,
+        },
     },
 ];
 
@@ -473,10 +483,12 @@ fn is_a_jpeg_of_luma_and_chroma(master: &[u8]) -> bool {
 
 /// Whether what a PNG says of its colour is something that libvips does not
 /// read. The first of these chunks that it has is what it says (PNG, third
-/// edition, 4.3), and libvips 8.19.0 converts by `iCCP` alone.
-fn is_unread_colour(master: &[u8]) -> bool {
+/// edition, 4.3), and libvips converts by `iCCP` alone. `cHRM` is not among
+/// them: this server converts by it only where there is a `gAMA` (issue 45),
+/// so one alone leaves sRGB, as libvips takes it.
+fn is_a_png_of_unread_colour(master: &[u8]) -> bool {
     let chunks: Vec<_> = chunks(master).collect();
-    [b"cICP", b"iCCP", b"sRGB", b"gAMA", b"cHRM"]
+    [b"cICP", b"iCCP", b"sRGB", b"gAMA"]
         .into_iter()
         .find(|name| chunks.contains(name))
         .is_some_and(|name| !matches!(name, b"iCCP" | b"sRGB"))
@@ -514,31 +526,76 @@ fn segments(stream: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
 /// The value of the tag `wanted`, one of 16 bits, of the first image of the
 /// TIFF `file`.
 fn tag(file: &[u8], wanted: usize) -> Option<usize> {
-    let number = |at: usize, width: usize| -> Option<usize> {
-        let field = file.get(at..)?.get(..width)?;
+    let tiff = Tiff(file);
+    tiff.number(tiff.field(tiff.first()?, wanted)?, 2)
+}
+
+/// Whether a JPEG says by EXIF that it is Adobe RGB, and has no profile: its
+/// interoperability index is `R03`. An EXIF block is a TIFF, whose first
+/// directory leads to that of EXIF, and that one to the interoperability one.
+fn is_adobe_rgb_by_exif(master: &[u8]) -> bool {
+    let index = || {
+        let block = segments(master).find_map(|(marker, body)| {
+            (marker == 0xE1).then(|| body.strip_prefix(b"Exif\0\0"))?
+        })?;
+        let tiff = Tiff(block);
+        let exif = tiff.number(tiff.field(tiff.first()?, 0x8769)?, 4)?;
+        let interoperability = tiff.number(tiff.field(exif, 0xA005)?, 4)?;
+        block.get(tiff.field(interoperability, 1)?..)
+    };
+    let has_profile =
+        segments(master).any(|(marker, body)| marker == 0xE2 && body.starts_with(b"ICC_PROFILE\0"));
+    !has_profile && index().is_some_and(|value| value.starts_with(b"R03"))
+}
+
+/// The bytes of a TIFF.
+#[derive(Clone, Copy)]
+struct Tiff<'file>(&'file [u8]);
+
+impl Tiff<'_> {
+    /// The number of so many bytes `wide` at `at`, in the file's own order.
+    fn number(self, at: usize, wide: usize) -> Option<usize> {
+        let digits = self.0.get(at..)?.get(..wide)?;
         let push = |value: usize, byte: &u8| value.wrapping_shl(8) | usize::from(*byte);
-        Some(if file.starts_with(b"II") {
-            field.iter().rev().fold(0, push)
+        Some(if self.0.starts_with(b"II") {
+            digits.iter().rev().fold(0, push)
         } else {
-            field.iter().fold(0, push)
+            digits.iter().fold(0, push)
         })
-    };
-    // Where the first directory's place is, the width of that and of the
-    // directory's count, an entry's length and where its value is in it.
-    let (place, wide, count, entry, value) = if number(2, 2)? == 43 {
-        (8, 8, 8, 20, 12)
-    } else {
-        (4, 4, 2, 12, 8)
-    };
-    let directory = number(place, wide)?;
-    let first = directory.checked_add(count)?;
-    // The count may be any number: the entries end with the file.
-    let (at, _) = (first..)
-        .step_by(entry)
-        .take(number(directory, count)?)
-        .map_while(|at| Some((at, number(at, 2)?)))
-        .find(|(_, found)| *found == wanted)?;
-    number(at.checked_add(value)?, 2)
+    }
+
+    /// Whether it is a `BigTIFF`.
+    fn is_big(self) -> bool {
+        self.number(2, 2) == Some(43)
+    }
+
+    /// Where its first directory is.
+    fn first(self) -> Option<usize> {
+        if self.is_big() {
+            self.number(8, 8)
+        } else {
+            self.number(4, 4)
+        }
+    }
+
+    /// Where the value of the tag `wanted` is, or where its place is written,
+    /// by the `directory` at that place.
+    fn field(self, directory: usize, wanted: usize) -> Option<usize> {
+        // The width of the directory's count, an entry's length, and where the
+        // value is in it.
+        let (count, entry, value) = if self.is_big() {
+            (8, 20, 12)
+        } else {
+            (2, 12, 8)
+        };
+        // The count may be any number: the entries end with the file.
+        let (at, _) = (directory.checked_add(count)?..)
+            .step_by(entry)
+            .take(self.number(directory, count)?)
+            .map_while(|at| Some((at, self.number(at, 2)?)))
+            .find(|(_, found)| *found == wanted)?;
+        at.checked_add(value)
+    }
 }
 
 /// What the first colour specification box of a JP2 holds (ISO/IEC 15444-1,
@@ -568,13 +625,13 @@ fn profile(master: &[u8]) -> Option<&[u8]> {
 fn ask(run: Run<'_>, path: &Path, master: &[u8], kind: &Kind) -> Result<Asked, String> {
     let scratch = TempDir::new().map_err(|err| format!("a scratch directory: {err}"))?;
     let mut most = kind.most(master);
-    if kind.references == Decoders::Libvips {
+    if let Decoders::Libvips { is_unread } = kind.references {
         let mut strictly = path.as_os_str().to_owned();
         strictly.push("[fail_on=warning]");
         let mut vips = Vips::new(run, scratch.path(), strictly.into());
         let read = vips.then("copy", &[]);
         let picture = || {
-            if is_unread_colour(master) {
+            if is_unread(master) {
                 return Err(Stop::Failed(UNREAD.to_owned()));
             }
             vips.as_served(kind.depth, &mut most)
@@ -603,7 +660,7 @@ fn ask(run: Run<'_>, path: &Path, master: &[u8], kind: &Kind) -> Result<Asked, S
             .arg(&written),
     );
     let openjpeg = reply("opj_decompress", read.map(drop), || shown(&written))?;
-    if kind.references == Decoders::OpenJpeg {
+    if matches!(kind.references, Decoders::OpenJpeg) {
         let opinions = openjpeg.alone();
         return Ok(Asked { opinions, most });
     }
@@ -815,8 +872,7 @@ impl<'run> Vips<'run> {
     ///
     /// # Errors
     ///
-    /// libvips does not read the colour that the file states, does not make the
-    /// picture, or cannot be run.
+    /// libvips does not make the picture, or cannot be run.
     fn as_served(&mut self, depth: Depth, most: &mut u8) -> Result<Raster, Stop> {
         let header = self.header()?;
         let is_deep = header.get("format") == "ushort";
@@ -829,12 +885,6 @@ impl<'run> Vips<'run> {
         }
         if has_profile {
             self.convert(&["--embedded"], is_deep)?;
-        } else if header
-            .get("exif-ifd4-InteroperabilityIndex")
-            .starts_with("R03")
-        {
-            // Adobe RGB, by EXIF.
-            return Err(Stop::Failed(UNREAD.to_owned()));
         }
         self.cut_to_8_bits(depth, if is_deep { u16::MAX } else { 255 })?;
         if is_ink && !has_profile {
@@ -1423,7 +1473,7 @@ mod tests {
         for (names, expected) in [
             (&[][..], false),
             (&[b"gAMA"], true),
-            (&[b"cHRM"], true),
+            (&[b"cHRM"], false),
             (&[b"gAMA", b"cHRM"], true),
             (&[b"gAMA", b"sRGB"], false),
             (&[b"cHRM", b"gAMA", b"iCCP"], false),
@@ -1433,7 +1483,7 @@ mod tests {
             for name in names {
                 png.extend([&b"\0\0\0\x02"[..], *name, b"..", b"crc."].concat());
             }
-            assert_eq!(is_unread_colour(&png), expected, "{names:?}");
+            assert_eq!(is_a_png_of_unread_colour(&png), expected, "{names:?}");
         }
     }
 
@@ -1672,6 +1722,28 @@ mod tests {
         \x01\0\x69\x87\x04\0\x01\0\0\0\x1A\0\0\0\0\0\0\0\
         \x01\0\x05\xA0\x04\0\x01\0\0\0\x2C\0\0\0\0\0\0\0\
         \x01\0\x01\0\x02\0\x04\0\0\0R03\0\0\0\0\0";
+
+    #[test]
+    fn a_jpeg_is_adobe_rgb_by_exif_where_it_has_no_profile() {
+        let jpeg = |parts: &[&[u8]]| [b"\xFF\xD8", &*parts.concat()].concat();
+        let profile = b"\xFF\xE2\0\x0EICC_PROFILE\0";
+        let other = b"\xFF\xE2\0\x06MPF\0";
+        // `R08` is no index: only the whole of `R03` says Adobe RGB.
+        let unknown: Vec<_> = R03
+            .iter()
+            .map(|byte| if *byte == b'3' { b'8' } else { *byte })
+            .collect();
+        for (parts, expected) in [
+            (&[R03][..], true),
+            (&[other, R03], true),
+            (&[R03, profile], false),
+            (&[&unknown], false),
+            (&[b"\xFF\xE1\0\x05XMP", R03], true),
+            (&[], false),
+        ] {
+            assert_eq!(is_adobe_rgb_by_exif(&jpeg(parts)), expected, "{parts:?}");
+        }
+    }
 
     #[test]
     fn a_colour_that_libvips_does_not_read_leaves_no_opinion() {
