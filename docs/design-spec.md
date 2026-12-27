@@ -392,7 +392,10 @@ are what libvips makes of the same colours stored at the greatest depth a TIFF
 gives them. So Lab is named in 32-bit floats and as 8-bit ICCLab, and CIELab of
 8 or 16 bits is told to be made plain first.
 The commands have libvips read the master strictly, so that a part it cannot
-decode ends them in failure and not in a black copy.
+decode ends them in failure and not in a black copy. On Windows a message whose
+command has libvips read a JP2, or a TIFF in ZSTD, adds that the command needs
+libvips' `all` build: the `web` build, which its install page names there, reads
+neither.
 `vips` does not read the DNL JPEG either, so its message says to export it again
 from its source.
 

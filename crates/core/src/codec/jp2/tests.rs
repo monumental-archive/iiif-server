@@ -925,6 +925,22 @@ fn advised_at_full_size(bytes: &[u8]) -> (Advice, Raster) {
     (advice_of(&master), pixels)
 }
 
+/// Every remedy that has `vips` read the JP2 itself, and one that does not.
+#[test]
+fn a_command_that_has_vips_read_a_jp2_names_the_build_it_needs_on_windows() {
+    let (palette, _) = advised_at_full_size(PALETTE);
+    for remedy in [palette.remedy, Remedy::made_plain_first(INPUT)] {
+        let elsewhere = remedy.told(false);
+        assert!(elsewhere.ends_with("--compression deflate"), "{elsewhere}");
+        assert_eq!(
+            remedy.told(true),
+            format!("{elsewhere} \u{2014} this command needs libvips' `all` build")
+        );
+    }
+    let by_openjpeg = to_htj2k(Layout::Rgb8);
+    assert_eq!(by_openjpeg.told(true), by_openjpeg.told(false));
+}
+
 #[test]
 fn a_large_master_with_a_palette_is_told_a_command() {
     let (advice, pixels) = advised_at_full_size(PALETTE);

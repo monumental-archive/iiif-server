@@ -254,19 +254,34 @@ impl Remedy {
     fn made_plain_first(input: &'static str) -> Self {
         Self::words_then_commands(MADE_PLAIN, Commands::direct(input))
     }
+
+    /// What a server says of it, on Windows where `is_windows`: the build of
+    /// libvips that its install page names there does not run every command.
+    fn told(&self, is_windows: bool) -> String {
+        let words = self.first.unwrap_or_default();
+        let Some(commands) = &self.commands else {
+            return words.to_owned();
+        };
+        let lead = if words.is_empty() { "" } else { ", then " };
+        let in_order = commands.in_order.join(" && ");
+        let build = if is_windows && commands.is_past_web_build {
+            NEEDS_THE_ALL_BUILD
+        } else {
+            ""
+        };
+        format!("{words}{lead}convert with: {in_order}{build}")
+    }
 }
 
 impl fmt::Display for Remedy {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.first.unwrap_or_default())?;
-        if let Some(commands) = &self.commands {
-            let lead = if self.first.is_some() { ", then " } else { "" };
-            write!(f, "{lead}convert with: {}", commands.in_order.join(" && "))?;
-        }
-        Ok(())
+        f.write_str(&self.told(cfg!(windows)))
     }
 }
+
+/// What follows commands that libvips' `web` build for Windows does not run.
+const NEEDS_THE_ALL_BUILD: &str = " \u{2014} this command needs libvips' `all` build";
 
 /// Commands for a shell in a directory that holds the master, which make its
 /// copy beside it.
@@ -279,6 +294,9 @@ struct Commands {
     in_order: Vec<String>,
     /// The file the last command writes: the copy.
     output: &'static str,
+    /// Whether libvips' `web` build for Windows fails at them: `vips` reads
+    /// the master, and that build reads neither JP2 nor ZSTD in a TIFF.
+    is_past_web_build: bool,
 }
 
 impl Commands {
@@ -294,6 +312,7 @@ impl Commands {
             input,
             in_order: steps,
             output,
+            is_past_web_build: false,
         }
     }
 
@@ -308,7 +327,18 @@ impl Commands {
         let output = "out.tif";
         let last =
             format!("vips tiffsave {prepared} {output} --tile --pyramid --compression deflate");
-        Self::new(input, steps, last, output)
+        Self {
+            is_past_web_build: input == jp2::INPUT,
+            ..Self::new(input, steps, last, output)
+        }
+    }
+
+    /// These commands, on a TIFF in this `compression`.
+    fn on_a_tiff_in(self, compression: CompressionMethod) -> Self {
+        Self {
+            is_past_web_build: compression == CompressionMethod::ZSTD,
+            ..self
+        }
     }
 }
 
@@ -1196,15 +1226,15 @@ impl Stored {
     /// What makes a servable copy of a TIFF whose first image is such a one,
     /// of this `size`, in tiles of the sides `tile` where it is tiled at all.
     fn remedy(&self, size: (u32, u32), tile: Option<(u32, u32)>) -> Remedy {
-        let Some(preparation) = self.preparation() else {
-            return Remedy::made_plain_first(TIFF_INPUT);
+        let told = |first, commands: Commands| Remedy {
+            first,
+            commands: Some(commands.on_a_tiff_in(self.compression)),
         };
-        let commands = preparation.pyramid();
-        if self.is_layout_read(size, tile) {
-            Remedy::commands(commands)
-        } else {
-            Remedy::words_then_commands(STORED_PLAINLY, commands)
-        }
+        let Some(preparation) = self.preparation() else {
+            return told(Some(MADE_PLAIN), Commands::direct(TIFF_INPUT));
+        };
+        let first = (!self.is_layout_read(size, tile)).then_some(STORED_PLAINLY);
+        told(first, preparation.pyramid())
     }
 
     /// Whether a test shows that libvips decodes such an image, compressed as

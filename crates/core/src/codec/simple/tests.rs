@@ -556,6 +556,7 @@ fn a_lossless_jpeg_marked_ycbcr_is_refused_and_not_converted() {
         input,
         in_order,
         output,
+        is_past_web_build: _,
     } = remedy_of_an_unsaid_colour(&marked)
         .commands
         .expect("the remedy has commands");

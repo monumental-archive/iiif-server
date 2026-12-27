@@ -470,3 +470,7 @@ behind a note that it has no description.
 
 A name with a colon is not found on Windows, where it names a stream of a
 file and not a file.
+
+Some messages of `check` and of the server name a `vips` command. Of the
+libvips builds for Windows, `web` reads no JP2 and no TIFF in ZSTD. The
+message says so where its command needs the `all` build.
