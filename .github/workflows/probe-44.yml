@@ -51,7 +51,7 @@ jobs:
           sha256sum ./*.zip
           sha256sum --check stated
           while read -r _ zip; do
-            unzip -q "${zip}" -d "${zip%.zip}"
+            7z x -y -bso0 "-o${zip%.zip}" "${zip}"
             ls "${zip%.zip}"/*/bin/vips.exe
           done < stated
 
