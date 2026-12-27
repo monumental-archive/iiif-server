@@ -1,0 +1,86 @@
+# TEMPORARY, never merged: how large the x64 Linux binary is at a few
+# commits, built as the release builds it.
+---
+name: probe-size
+
+"on":
+  pull_request: {}
+
+permissions: {}
+
+jobs:
+  measure:
+    name: ${{ matrix.at }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {at: v0.3.4, ref: e1965049223a0ea5d9952a30d95087b3bf4e4325, j2k: its own}
+          - {at: b8e6ea6, ref: b8e6ea64f1ea54a2c332b6b900b1b17d8e9b9db4, j2k: its own}
+          - {at: 392aa3b, ref: 392aa3b23faa0ed7061d373a9d9e4057407b4c39, j2k: its own}
+          - {at: ab24770, ref: ab24770471deaa26b229b5deb97b5481e779a7e3, j2k: its own}
+          - {at: 6a4237a, ref: 6a4237a4beca0cca699a87ef1de9f50a0e676129, j2k: its own}
+          - {at: b197b93, ref: b197b9302fdb2679c0882d82c705c70d6795d945, j2k: its own}
+          - {at: 65d2997, ref: 65d2997a8100269a2e73c8b4172bb8e0f28f89b7, j2k: its own}
+          - {at: 1203808, ref: 1203808ad4e37b45c2c45309074cc83355746d78, j2k: its own}
+          - {at: 3164aa0, ref: 3164aa08ad3b788847d68f3001f9e4512b72227c, j2k: its own}
+          - {at: 3164aa0-j2k-0.15.0, ref: 3164aa08ad3b788847d68f3001f9e4512b72227c, j2k: 0.15.0}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read # checkout
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+      MISE_LOCKED: "1"
+      TARGET: x86_64-unknown-linux-musl
+      AT: ${{ matrix.at }}
+      BEFORE_508: 1203808ad4e37b45c2c45309074cc83355746d78
+      HOLD: ${{ matrix.j2k }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.16
+          cache: false
+          install_args: rust@1.100.1 github:rust-secure-code/cargo-auditable@v0.7.8
+      - name: Hold j2k at 0.15.0
+        if: ${{ matrix.j2k == '0.15.0' }}
+        run: |
+          set -euo pipefail
+          # The lock before #508, which moved j2k's crates and nothing else.
+          git show "${BEFORE_508}:Cargo.lock" > Cargo.lock
+          sed -i 's/^j2k = "0.15.1"$/j2k = "0.15.0"/' crates/core/Cargo.toml
+          git diff --stat
+      - name: Build as the class does
+        run: |
+          set -euo pipefail
+          rustup target add "${TARGET}"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq musl-tools
+          SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct)
+          export SOURCE_DATE_EPOCH
+          export CARGO_INCREMENTAL=0
+          export CARGO_PROFILE_RELEASE_STRIP=false
+          export CARGO_PROFILE_RELEASE_LTO=fat
+          export RUSTFLAGS="--remap-path-prefix=${GITHUB_WORKSPACE}=/build"
+          cargo-auditable auditable build --locked --release --target "${TARGET}" --package iiif-server
+      - name: What it holds
+        run: |
+          set -euo pipefail
+          f="target/${TARGET}/release/iiif-server"
+          grep -A1 'name = "j2k"' Cargo.lock
+          stat -c "SIZE ${AT} %s" "${f}"
+          size -A "${f}"
+          mkdir out
+          cp "${f}" "out/iiif-server-${AT}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: size-${{ matrix.at }}
+          path: out/
+          retention-days: 1
+...
