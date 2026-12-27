@@ -30,6 +30,10 @@ try() {
 for vips in vips "${work}/vips-dev-8.19/bin/vips.exe"; do
   echo "build: ${vips}"
   try 'reads JP2' copy tests/fixtures/jp2_palette.jp2 "${work}/jp2.png"
+  try 'the command printed for a JP2 with a palette' tiffsave \
+    'tests/fixtures/jp2_palette.jp2[fail_on=warning]' "${work}/pal.tif" --tile --pyramid --compression deflate
+  echo "build: its average, 130.500000 on macOS:"
+  "${vips}" avg "${work}/pal.tif" || true
   try 'writes ZSTD in TIFF' tiffsave "${rgb}" "${work}/zstd.tif" --compression zstd
   try 'reads ZSTD in TIFF' copy "${work}/zstd.tif" "${work}/zstd.png"
   try 'writes WebP in TIFF' tiffsave "${rgb}" "${work}/webp.tif" --compression webp
