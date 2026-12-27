@@ -78,6 +78,8 @@ Set up a clone with the once-per-clone lines in the
 - `mise run audit:speed` — the cases of `speed.toml` against the last
   release's server, both built and timed here (cron); a case more than
   1.25 times as slow is red
+- `mise run audit:decoders` — every tracked master, decoded here and by
+  OpenJPEG, JasPer or libvips (cron); a picture they do not make is red
 - `mise run audit:formats` — one picture in every output format (cron);
   one more than 4 times as slow as JPEG is red
 - `mise run audit:load` — more clients than the server admits (cron);
@@ -187,8 +189,9 @@ A fourth, `crates/harness` (iiif-harness), is test tooling and never
 shipped: it runs the official IIIF validators, from the locked project in
 `tools/iiif-validator/`, against a running server or a container image,
 the release's own checks of a built image (`image:check`) and of a built
-binary (`binary:check`), and the audits of the output formats and of the
-server under load (`audit:formats`, `audit:load`).
+binary (`binary:check`), and the audits of the decoders, of the output
+formats and of the server under load (`audit:decoders`, `audit:formats`,
+`audit:load`).
 Validator tests that are broken in the validator itself are expected to
 fail, by name, and the match is exact: one that starts to pass is red
 until its entry is deleted.
@@ -199,7 +202,8 @@ published image on the cron, golden/differential
 tests pinning pixels against libvips/libjpeg/OpenJPEG (masters
 and goldens are committed under `tests/fixtures/`, and
 [PROVENANCE.md](tests/fixtures/PROVENANCE.md) records how each was
-made), and property tests over the grammar and over random requests
+made) and a weekly vote of other decoders on every tracked master, and
+property tests over the grammar and over random requests
 served to pixels. Correctness fixes want a failing test first.
 
 `mise run bench` times the requests of [speed.toml](speed.toml) on

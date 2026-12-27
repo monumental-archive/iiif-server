@@ -400,10 +400,18 @@ the image's.
   them, are committed under `tests/fixtures/`; its `PROVENANCE.md` records the
   tool and command behind each — **dev-time fixture generation is exempt from
   the zero-C doctrine, which governs the shipped product only.**
-- **Differential JP2 testing:** two independent implementations, `j2k` and
-  OpenJPEG as golden reference, are compared on the same corpus; disagreement is
-  a test failure. The third, `hayro-jpeg2000` as pure-Rust second opinion, is
-  not built ([#46]); with it the three vote, and the vote is a fuzz oracle.
+- **Differential decoding:** the goldens hold `j2k` to OpenJPEG, and the JPEG in
+  a TIFF to libjpeg, on committed masters; disagreement is a test failure. Every
+  week `mise run audit:decoders` puts every tracked master to a vote, those the
+  nightly fuzz run kept included. Classic JPEG 2000 has three decoders that
+  share no code: `j2k`, OpenJPEG and JasPer. HTJ2K has two opinions, `j2k` and
+  OpenJPEG, whose HTJ2K decoder is by the author of OpenJPH. Every other kind
+  has two, this server's decoder and libvips. A master is judged whole, at 8
+  bits, over white: equal at every sample if it is lossless, and within 1 if it
+  is lossy. The audit fails on a picture the references do not make, and on a
+  master that both references of classic JPEG 2000 refuse and this server
+  serves. Where those two differ from each other there is no verdict, and it
+  says so.
 - **Official IIIF validators** (v3 + v2) run in the gate on every pull request,
   against the built server, and every week against the published image of the
   current release (`mise run audit:iiif-validate`). Those public runs are the
@@ -520,9 +528,9 @@ the stillness is intentional.
 - **M1 — v3 level-2 conformance, one source format.** Full grammar, canonical
   URIs, CORS/conneg/base-redirect, error semantics. Validator green.
 - **M2 — source-format matrix.** The full matrix above; ICC via moxcms (not
-  built, [#45]); golden corpus + differential JP2 rig established (third
-  implementation not built, [#46]); libvips bench against the gate
-  [its record](bench/libvips-gate.md) states.
+  built, [#45]); golden corpus + differential JP2 rig established, and the
+  weekly vote of every decoder against its references; libvips bench against
+  the gate [its record](bench/libvips-gate.md) states.
 - **M3 — v2.1 endpoint.** Translation layer; all 18 features; v2 validator
   green.
 - **M4 — object_store sources.** S3-compatible custom endpoint (Hetzner) as a
@@ -574,7 +582,8 @@ Plan B unused; and the [allocator bench](spikes/alloc-bench.md).
 ## Appendix — evaluation record (2026-07-26)
 
 Crate sources downloaded from crates.io and inspected directly; findings above
-rest on these versions: `j2k`/`j2k-native` 0.7.5 · `hayro-jpeg2000` 0.4.0 ·
+rest on these versions: `j2k`/`j2k-native` 0.7.5 · `hayro-jpeg2000` 0.4.0
+(the ancestor of `j2k-native`, so no second opinion of it) ·
 `dicom-toolkit-jpeg2000` 0.5.0 (eliminated: whole-frame only) · `openjp2` 0.6.1
 (dropped) · `tiff` 0.11.3 · `zune-jpeg` 0.5.15 · `png` 0.18.1 · `image-webp`
 0.2.4 (encoder verified) · `moxcms` 0.9.0 (selected) · `qcms` 0.3.0 (rejected) ·
@@ -584,6 +593,5 @@ rest on these versions: `j2k`/`j2k-native` 0.7.5 · `hayro-jpeg2000` 0.4.0 ·
 `iiif.io/api/image/2.1/compliance/`.
 
 [#45]: https://github.com/monumental-archive/iiif-server/issues/45
-[#46]: https://github.com/monumental-archive/iiif-server/issues/46
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
 [#424]: https://github.com/monumental-archive/iiif-server/issues/424
