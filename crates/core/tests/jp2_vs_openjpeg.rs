@@ -219,6 +219,16 @@ fn a_palette_master_is_served_as_openjpeg_decodes_it() {
     assert_eq!(difference(&ours, &golden).map(|(_, max)| max), Some(0));
 }
 
+#[test]
+fn a_master_of_33_quality_layers_is_served_as_openjpeg_decodes_it() {
+    let bytes = fixture_bytes("33_layers").expect("the master is readable");
+    let (header, theirs) = decoded_by_openjpeg(&bytes).expect("the JP2 decodes in OpenJPEG");
+    assert_eq!(header, ["P6", "256", "192", "255"]);
+    let (size, ours) = answered("jp2_33_layers.jp2", "full/max").expect("the master is served");
+    assert_eq!(size, [256, 192]);
+    assert!(ours == theirs, "every sample is OpenJPEG's");
+}
+
 /// The mean and the largest difference of a sample between the answer to a
 /// region and size, `asked`, of the fixture `name` and the golden decode
 /// `golden`.
@@ -371,16 +381,6 @@ fn decoded_by_openjpeg(encoded: &[u8]) -> Result<([String; 4], Vec<u8>), Box<dyn
         return Err(String::from_utf8_lossy(&ran.stderr).into());
     }
     read_ppm(&output.to_string_lossy())
-}
-
-#[test]
-fn a_master_of_33_quality_layers_is_served_as_openjpeg_decodes_it() {
-    let bytes = fixture_bytes("33_layers").expect("the master is readable");
-    let (header, theirs) = decoded_by_openjpeg(&bytes).expect("the JP2 decodes in OpenJPEG");
-    assert_eq!(header, ["P6", "256", "192", "255"]);
-    let (size, ours) = answered("jp2_33_layers.jp2", "full/max").expect("the master is served");
-    assert_eq!(size, [256, 192]);
-    assert!(ours == theirs, "every sample is OpenJPEG's");
 }
 
 #[test]

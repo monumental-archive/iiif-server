@@ -414,6 +414,22 @@ test runs, so it has no golden.
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
+## `fuzz/corpus/master_open/empty_tiles_1024_thumbnail.j2c`
+
+A JPEG 2000 codestream of 130 bytes that declares 65536×32768 pixels in
+empty tiles: a hostile input and no master, so it is a seed of the fuzz
+corpus and not a file of this directory. It is another project's work.
+Read by `crates/server/tests/http_semantics.rs`.
+
+- **Source:** `crates/j2k/fuzz/corpus/decode_fuzz/empty_tiles_1024_thumbnail.j2c`
+  in [frames-sg/j2k](https://github.com/frames-sg/j2k) at commit
+  `6781a8857231c6a509b2a99ccedbfb3fadc1829c`, copied as it is, SHA-256
+  `f093bc29ebc5babcbe08bf7d6680fa5ab2e5829dc1c040fd93303c5357c1c873`.
+
+- **Licence:** MIT or Apache-2.0, at the user's choice, as the `LICENSE` of
+  the source repository says. The copyright line is the one in its
+  `LICENSE-MIT`, of which [MIT.txt](../../LICENSES/MIT.txt) is a copy.
+
 ## `rgb_rotated_*.png`
 
 Expected outputs of the rotation sampler. Read by

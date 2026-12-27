@@ -123,7 +123,8 @@ changed.
   Each target's corpus is committed under `fuzz/corpus/<target>/`:
   `master_open` links to the image fixtures, and holds `request_*`
   files, each a small fixture followed by the eight bytes that are its
-  image request (in a `free` box in a JP2 file); the other targets hold
+  image request (in a `free` box in a JP2 file), and one hostile file of
+  `j2k`'s corpus, which a server test reads there; the other targets hold
   `seed-NN` files curated from the tests' own literals. A crash
   input the fuzzer finds is committed beside them as a regression seed.
 - **A new Rust or shell file carries the same two-line SPDX header every

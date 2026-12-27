@@ -874,6 +874,29 @@ async fn resident_pixel_ceiling_refusal_is_a_403_not_a_500() {
 }
 
 #[tokio::test]
+async fn a_file_that_declares_far_more_than_it_holds_is_answered_at_once() {
+    // 130 bytes that declare 65536×32768 pixels in empty tiles of 2048×1024:
+    // `j2k` 0.15.0 walked every block they could have held.
+    let app = Arc::new(App {
+        roots: Roots::One(SourceRoot::Local(
+            LocalRoot::new(&repository("fuzz/corpus/master_open")).expect("the corpus opens"),
+        )),
+        ..unshared_app().expect("the fixture root opens")
+    });
+    let response = timeout(
+        Duration::from_secs(5),
+        get(
+            &app,
+            "/iiif/3/empty_tiles_1024_thumbnail.j2c/full/!64,64/0/default.jpg",
+        ),
+    )
+    .await
+    .expect("an answer within five seconds")
+    .expect("a valid request");
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn an_output_past_the_format_ceiling_is_the_clients_error() {
     // JPEG holds 65535 pixels a side. The published limits here allow
     // more, so it is the encoder that refuses, not the evaluation.
