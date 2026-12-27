@@ -57,20 +57,22 @@ RUN sed -i \
 
 FROM eclipse-temurin:25-jre-noble@sha256:22979b66470fe2b26bfe2716793388ddcc131cc6965772f1d0383c8154138fdd
 
-# Current security patches for the base's OS packages (temurin images lag
-# Ubuntu's archive between rebuilds); versionless by necessity, upgrade-only.
+# The base's Ubuntu packages, patched, and OpenJPEG, all as Ubuntu's
+# archive held them on one date. The live archive drops a build as soon as
+# a newer one replaces it, and a pin to it then fails; the snapshot of a
+# date keeps every build it held. The date and the version of
+# libopenjp2-tools are moved together, by hand, when CANTALOUPE_SHA above
+# next moves.
 #
-# libopenjp2-tools is pinned (DL3008): the org belt honours no
-# `# hadolint ignore=` (.github#2418). The pin is noble's current
-# security/updates build. Ubuntu's archive rotates superseded builds
-# out, so when a rebuild of this image fails to resolve it, move the pin
-# to the version noble then publishes. This image is the Cantaloupe
-# comparison harness, built locally for the benchmark and never
+# This image is for the scoreboard, built where that runs, and is never
 # published, shipped or signed; the shipping image is `scratch` and
 # installs nothing.
-RUN apt-get update \
+ARG UBUNTU_SNAPSHOT=20261226T000000Z
+RUN sed -i "s|^URIs: .*|URIs: https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}|" \
+    /etc/apt/sources.list.d/ubuntu.sources \
+    && apt-get update \
     && apt-get upgrade -y \
-    && apt-get install -y --no-install-recommends libopenjp2-tools=2.5.0-2ubuntu0.5 \
+    && apt-get install -y --no-install-recommends libopenjp2-tools=2.5.0-2ubuntu0.6 \
     && rm -rf /var/lib/apt/lists/*
 
 # Fixed numeric ids, not just a name: the runtime resolves USER against the
