@@ -10,7 +10,7 @@
 all-features = true
 # Every target the gate tests or a release ships. The gate tests on the two
 # Linux gnu targets, on aarch64-apple-darwin and on Windows. A release ships the two
-# musl targets, in the image and as binaries, and both macOS ones.
+# musl targets, in the image and as binaries, both macOS ones and Windows.
 targets = [
   "aarch64-apple-darwin",
   "x86_64-apple-darwin",

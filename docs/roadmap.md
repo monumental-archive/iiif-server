@@ -45,10 +45,6 @@ says where it stands. None has a date.
 - GIF, WebP, BMP and PNM ([#463])
 - JPEG XL ([#464])
 
-### Windows
-
-- Publish a signed binary for Windows ([#468])
-
 ### Outputs and speed
 
 - Check the speed of every kind of master and output ([#474])
@@ -131,6 +127,5 @@ to move. If the two ever disagree, the design spec wins.
 [#462]: https://github.com/monumental-archive/iiif-server/issues/462
 [#463]: https://github.com/monumental-archive/iiif-server/issues/463
 [#464]: https://github.com/monumental-archive/iiif-server/issues/464
-[#468]: https://github.com/monumental-archive/iiif-server/issues/468
 [#474]: https://github.com/monumental-archive/iiif-server/issues/474
 [#475]: https://github.com/monumental-archive/iiif-server/issues/475
