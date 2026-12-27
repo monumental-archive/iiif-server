@@ -36,8 +36,8 @@ iiif-server serve s3://bucket/prefix --endpoint https://objects.example.com
 ```
 
 The image is one static binary and a certificate bundle on nothing else
-— no shell, no package manager, no distro — about 6 MB to pull and 16–18
-MB unpacked depending on architecture, against the incumbent's 769 MB.
+— no shell, no package manager, no distro. At v0.4.1 it is 7 to 9 MB to pull
+and 15 to 23 MB unpacked, by architecture, against the incumbent's 769 MB.
 That comparison is a gate, not a boast: every release builds the image
 per architecture and refuses to publish one over 25 MB unpacked, on the
 bytes pulled back from the registry as well as the local build.
