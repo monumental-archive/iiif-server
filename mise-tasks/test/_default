@@ -2,16 +2,15 @@
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
 set -euo pipefail
-# For the draft of #493 alone: is it Windows' debug information that the
-# compiler never ends on, and one row in place of two.
+# For the draft of #493 alone: no debug information, which one decoder never
+# builds with on Windows, the conda tools without mise's shim, and what the
+# other build of libvips reads and writes.
 if [[ ${OS:-} == Windows_NT ]]; then
   export CARGO_PROFILE_DEV_DEBUG=0
-  tools/draft-493/watch &
-  # A split row builds twice, and the limit comes first: one row runs it all.
-  if [[ ${ORG_SHARD:-1/1} != 1/* ]]; then
-    echo "draft: the first Windows row runs every test, and this one none"
-    exit 0
-  fi
-  unset ORG_SHARD
+  tools/draft-493/all || true
+  for tool in openjpeg/2.5.4 openjph/0.33.0; do
+    PATH="/d/mise/installs/conda-${tool}/Library/bin:${PATH}"
+  done
+  type -a opj_decompress ojph_expand
 fi
 "${ORG_PYTHON:?${ORG_PYTHON_UNSET}}" -I "${ORG_CANON_DIR:?}" measured cargo nextest run --workspace --all-features --locked

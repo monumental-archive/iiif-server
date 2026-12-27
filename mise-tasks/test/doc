@@ -2,8 +2,9 @@
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
 set -euo pipefail
-# For the draft of #493 alone: what the compiler is doing on Windows.
+# For the draft of #493 alone: no debug information, which one decoder never
+# builds with on Windows.
 if [[ ${OS:-} == Windows_NT ]]; then
-  tools/draft-493/watch &
+  export CARGO_PROFILE_DEV_DEBUG=0
 fi
 "${ORG_PYTHON:?${ORG_PYTHON_UNSET}}" -I "${ORG_CANON_DIR:?}" measured cargo test --doc --workspace --all-features --locked
