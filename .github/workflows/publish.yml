@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   publish:
-    uses: monumental-archive/.github/.github/workflows/publish.yml@70b2b7cb441c7412e8804d58491ac3cea09c46b1 # v5.3.4
+    uses: monumental-archive/.github/.github/workflows/publish.yml@1797baabe71384741bc5538d45912efdb4e9b3ed # v5.3.5
     with:
       # Two classes: the container image, and a binary for each platform
       # the gate tests (docs/release-engineering.md, "The deliverable").
