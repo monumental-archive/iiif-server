@@ -15,7 +15,11 @@ pub(crate) fn open(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
-/// Whether `err` is of a loop of links.
-pub(crate) const fn is_loop_of_links(_err: &io::Error) -> bool {
-    false
+/// The system's number for a name it cannot follow to its end, which is what
+/// a loop of links is: `ERROR_CANT_RESOLVE_FILENAME`.
+const UNRESOLVED: i32 = 1921;
+
+/// Whether `err` is of a loop of links, which stable Rust names by no kind.
+pub(crate) fn is_loop_of_links(err: &io::Error) -> bool {
+    err.raw_os_error() == Some(UNRESOLVED)
 }

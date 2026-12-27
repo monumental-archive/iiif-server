@@ -1067,10 +1067,21 @@ async fn the_largest_output_the_limits_allow_is_made_in_every_format() {
             );
             let file = scratch.path().join(format!("{master}.{format}"));
             fs::write(&file, &body).expect("the answer is written");
-            let header = output(Command::new("vipsheader").arg(&file)).expect("vipsheader runs");
-            let said = String::from_utf8_lossy(&header.stdout);
             // Both masters are 4:3, and a pixel more a side is past the area.
-            assert!(said.contains(": 6688x5016 "), "{format}: {header:?}");
+            let (mut asked, size) = if format == "jp2" {
+                // Not every build of libvips reads one.
+                let mut dump = Command::new("opj_dump");
+                dump.arg("-i");
+                (dump, &["x0=0, y0=0", "x1=6688, y1=5016"][..])
+            } else {
+                (Command::new("vipsheader"), &[": 6688x5016 "][..])
+            };
+            let header = output(asked.arg(&file)).expect("the tool runs");
+            let said = String::from_utf8_lossy(&header.stdout);
+            assert!(
+                size.iter().all(|part| said.contains(part)),
+                "{format}: {header:?}"
+            );
         }
         let mut decoded = Vec::new();
         for format in ["png", "jp2"] {
