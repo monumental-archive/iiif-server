@@ -715,14 +715,10 @@ const ONE_LEVEL: &str =
 const CLASSIC: &str = "large lossless JP2 in the classic coding: an HTJ2K copy holds the same \
     pixels and decodes faster, in a larger file";
 
-#[test]
-fn an_htj2k_copy_holds_its_masters_pixels() {
-    let rows: Vec<Named> = [1, 3]
-        .into_iter()
-        .flat_map(|channels| [1, 4, 8, 10, 12, 16].map(|bits| (channels, bits)))
-        .flat_map(named)
-        .collect();
-    for_each_at_once(&rows, |row| {
+/// Check that the HTJ2K copy of each master [`named`] of so many channels and
+/// bits holds its pixels.
+fn assert_htj2k_copies_hold(depth: (u8, u8)) {
+    for_each_at_once(&named(depth), |row| {
         let Named {
             what,
             levels,
@@ -740,6 +736,34 @@ fn an_htj2k_copy_holds_its_masters_pixels() {
         remedied(what, bytes, &advice.remedy, &Held::Whole(&pixels));
         assert_made_of(pnm, bytes, &advice.remedy, what);
     });
+}
+
+/// A test for each depth, of [`assert_htj2k_copies_hold`]: every master starts
+/// processes, and the gate can spread them only by the test.
+macro_rules! htj2k_copies_hold {
+    ($($name:ident: $depth:expr,)+) => {
+        $(
+            #[test]
+            fn $name() {
+                assert_htj2k_copies_hold($depth);
+            }
+        )+
+    };
+}
+
+htj2k_copies_hold! {
+    an_htj2k_copy_holds_gray_of_1_bit: (1, 1),
+    an_htj2k_copy_holds_gray_of_4_bits: (1, 4),
+    an_htj2k_copy_holds_gray_of_8_bits: (1, 8),
+    an_htj2k_copy_holds_gray_of_10_bits: (1, 10),
+    an_htj2k_copy_holds_gray_of_12_bits: (1, 12),
+    an_htj2k_copy_holds_gray_of_16_bits: (1, 16),
+    an_htj2k_copy_holds_colour_of_1_bit: (3, 1),
+    an_htj2k_copy_holds_colour_of_4_bits: (3, 4),
+    an_htj2k_copy_holds_colour_of_8_bits: (3, 8),
+    an_htj2k_copy_holds_colour_of_10_bits: (3, 10),
+    an_htj2k_copy_holds_colour_of_12_bits: (3, 12),
+    an_htj2k_copy_holds_colour_of_16_bits: (3, 16),
 }
 
 #[test]
