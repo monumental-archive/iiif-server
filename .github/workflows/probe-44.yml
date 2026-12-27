@@ -1,0 +1,118 @@
+# TEMPORARY, never merged: whether the libvips project's own Windows
+# builds read a WebP in a TIFF (issue 44, item 6).
+---
+name: probe-44
+
+"on":
+  pull_request: {}
+
+permissions: {}
+
+jobs:
+  measure:
+    name: libvips on Windows and a WebP in a TIFF
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read # checkout
+    defaults:
+      run:
+        shell: bash
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+      MISE_LOCKED: "1"
+      RELEASE: https://github.com/libvips/build-win64-mxe/releases/download/v8.19.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.16
+          cache: false
+          install_args: conda:libvips@8.19.0
+
+      - name: The project's own builds, held to the digests its release states
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/own"
+          cd "${RUNNER_TEMP}/own"
+          cat > stated <<'STATED'
+          daf0c7323d890263dddc20bbaa769bd42d01a7c499b146accb805ae2727f69f5  vips-dev-x64-web-8.19.0.zip
+          e147f4ae771ca2d2e70737b4d9f8a9a64f57d030c508f85ec56bef52f8f9536d  vips-dev-x64-web-8.19.0-static.zip
+          91e0d85df4db404b80224f139a7378c00b106400ec86f292de87ae8ddeab8a23  vips-dev-x64-web-8.19.0-static-ffi.zip
+          93ec360ed025340fc50772a1cf708713c2b2f0031f79aaa56887073ec9ca49e9  vips-dev-x64-all-8.19.0.zip
+          STATED
+          while read -r _ zip; do
+            curl --silent --show-error --fail --location --remote-name "${RELEASE}/${zip}"
+          done < stated
+          sha256sum ./*.zip
+          sha256sum --check stated
+          while read -r _ zip; do
+            unzip -q "${zip}" -d "${zip%.zip}"
+            ls "${zip%.zip}"/*/bin/vips.exe
+          done < stated
+
+      - name: The same steps for each
+        run: |
+          set -uo pipefail
+          cat > "${RUNNER_TEMP}/tag.py" <<'PY'
+          import struct, sys
+          b = open(sys.argv[1], "rb").read()
+          e = "<" if b[:2] == b"II" else ">"
+          at = struct.unpack_from(e + "I", b, 4)[0]
+          for i in range(struct.unpack_from(e + "H", b, at)[0]):
+              tag, kind, count, value = struct.unpack_from(e + "HHIH", b, at + 2 + 12 * i)
+              if tag == 259:
+                  print("compression tag:", value)
+          PY
+          sha256sum probe-44/webp.tif tests/fixtures/rgb_plain.png
+          python "${RUNNER_TEMP}/tag.py" probe-44/webp.tif
+          fixtures="${PWD}/tests/fixtures"
+          master="${PWD}/probe-44/webp.tif"
+          measure() {
+            local name=$1 vips=$2 work
+            echo
+            echo "######## ${name}: ${vips}"
+            work=$(mktemp -d)
+            cd "${work}" || exit 1
+            cp "${master}" in.tif
+            "${vips}" --version
+            echo "[--version ended ${?}]"
+            "${vips}" --vips-config
+            echo "[--vips-config ended ${?}]"
+            echo "---- read"
+            "${vips}" tiffsave "in.tif[fail_on=warning]" out.tif --tile --pyramid --compression deflate
+            echo "[the printed command ended ${?}]"
+            if [[ -e out.tif ]]; then
+              ls -l out.tif
+              "${vips}" avg out.tif
+              echo "[avg of out.tif ended ${?}]"
+            else
+              echo "no out.tif"
+            fi
+            echo "---- write"
+            "${vips}" avg "${fixtures}/rgb_plain.png"
+            echo "[avg of the PNG ended ${?}]"
+            "${vips}" tiffsave "${fixtures}/rgb_plain.png" made.tif --compression webp --lossless
+            echo "[the write ended ${?}]"
+            if [[ -e made.tif ]]; then
+              ls -l made.tif
+              python "${RUNNER_TEMP}/tag.py" made.tif
+              "${vips}" avg made.tif
+              echo "[avg of made.tif ended ${?}]"
+            else
+              echo "no made.tif"
+            fi
+          }
+          pinned=$(mise which vips)
+          pinned=$(cygpath -u "${pinned}")
+          (measure "conda:libvips, pinned" "${pinned}")
+          for vips in "${RUNNER_TEMP//\\//}"/own/*/*/bin/vips.exe; do
+            variant=${vips#*/own/}
+            program=$(cygpath -u "${vips}")
+            (measure "${variant%%/*}" "${program}")
+          done
+...
