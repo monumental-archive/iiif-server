@@ -14,13 +14,37 @@ use iiif_core::{
     grammar::{Format, ImageRequest, Quality, Region, Rotation, Size},
     image::Layout,
     info::Limits,
+    v2::parse_image_request,
 };
-use proptest::prelude::*;
+use proptest::{prelude::*, sample::select};
 
 use crate::requests::{region_strategy, request_strategy, rotation_strategy, size_strategy};
 
 fn layout_strategy() -> impl Strategy<Value = Layout> {
     prop_oneof![Just(Layout::Gray8), Just(Layout::Rgb8)]
+}
+
+/// The path of a request, and the same with some of its characters encoded.
+fn encoded_path_strategy() -> impl Strategy<Value = (String, String)> {
+    request_strategy(u32::MAX).prop_flat_map(|request| {
+        let path = request.to_string();
+        let spellings: Vec<_> = path
+            .chars()
+            .map(|character| {
+                let code = u32::from(character);
+                select(if character == '/' {
+                    vec!["/".to_owned()]
+                } else {
+                    vec![
+                        character.to_string(),
+                        format!("%{code:02X}"),
+                        format!("%{code:02x}"),
+                    ]
+                })
+            })
+            .collect();
+        (Just(path), spellings.prop_map(|parts| parts.concat()))
+    })
 }
 
 proptest! {
@@ -65,6 +89,18 @@ proptest! {
             let respelled = ImageRequest::parse(&path).expect("a canonical path parses");
             prop_assert_eq!(canonical(&respelled), Ok(path));
         }
+    }
+
+    /// A path with any of its characters but `/` percent-encoded, in either
+    /// case, is read as the path itself, by both versions of the API.
+    #[test]
+    fn an_encoded_path_is_read_as_the_path(
+        (path, encoded) in encoded_path_strategy()
+    ) {
+        let plain = ImageRequest::parse(&path);
+        prop_assert!(plain.is_ok());
+        prop_assert_eq!(ImageRequest::parse(&encoded), plain);
+        prop_assert_eq!(parse_image_request(&encoded), parse_image_request(&path));
     }
 
     /// The parser is total: arbitrary bytes never panic it.

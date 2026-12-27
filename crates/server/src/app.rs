@@ -35,7 +35,7 @@ use iiif_core::{
     encode::EncodeError,
     eval::{EvalError, evaluate},
     grammar::{ImageRequest, ParseError},
-    ident::Identifier,
+    ident::{Identifier, decode_segment},
     info::{Info, Limits},
     pipeline::{self, PipelineError},
     source::SourceError,
@@ -1051,49 +1051,34 @@ enum Route<'path> {
 impl<'path> Route<'path> {
     /// Classify a request path. The IIIF grammar IS the router, so
     /// this is the whole routing table.
+    ///
+    /// The server's own names, the prefix's among them, are matched as they
+    /// are sent: a proxy that refuses `/metrics` by the path is not passed by
+    /// another spelling. What follows the prefix is the Image API's, and is
+    /// percent-decoded by whoever reads it.
     fn of(path: &'path str) -> Self {
-        if path == "/healthz" {
-            return Self::Health;
-        }
-        if path == "/metrics" {
-            return Self::Metrics;
-        }
-        let (version, rest) = if let Some(rest) = path.strip_prefix("/iiif/3/") {
-            (Version::V3, rest)
-        } else if let Some(rest) = path.strip_prefix("/iiif/2/") {
-            (Version::V2, rest)
-        } else {
-            return Self::None;
+        // At most five, so the last holds all that follows the identifier.
+        let segments: Vec<&str> = path.splitn(5, '/').collect();
+        let (version, identifier, rest) = match segments.as_slice() {
+            ["", "healthz"] => return Self::Health,
+            ["", "metrics"] => return Self::Metrics,
+            ["", "iiif", "3", identifier, rest @ ..] => (Version::V3, identifier, rest),
+            ["", "iiif", "2", identifier, rest @ ..] => (Version::V2, identifier, rest),
+            _ => return Self::None,
+        };
+        let target = Target {
+            version,
+            identifier,
         };
         // Exact segment shapes only. An identifier containing a raw
         // (unescaped) slash changes the segment count and falls through
         // to 404, as the spec requires for unescaped special characters.
-        let segments: Vec<&str> = rest.split('/').collect();
-        match segments.as_slice() {
-            [identifier] if !identifier.is_empty() => Self::BaseRedirect(Target {
-                version,
-                identifier,
-            }),
-            [identifier, "info.json"] => Self::InfoJson(Target {
-                version,
-                identifier,
-            }),
-            #[expect(
-                clippy::string_slice,
-                clippy::arithmetic_side_effects,
-                reason = "`rest` was split on '/' to produce `identifier`, so \
-                          `identifier.len() + 1` is a character boundary in \
-                          `rest` by construction — the slice cannot panic and \
-                          the addition cannot overflow a path that already \
-                          fits in memory."
-            )]
-            [identifier, _region, _size, _rotation, _file] => Self::Image(
-                Target {
-                    version,
-                    identifier,
-                },
-                &rest[identifier.len() + 1..],
-            ),
+        match rest {
+            [] if !identifier.is_empty() => Self::BaseRedirect(target),
+            [document] if decode_segment(document).as_deref() == Some(b"info.json".as_slice()) => {
+                Self::InfoJson(target)
+            }
+            [request] if request.split('/').count() == 4 => Self::Image(target, request),
             _ => Self::None,
         }
     }
