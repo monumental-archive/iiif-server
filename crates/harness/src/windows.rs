@@ -11,7 +11,7 @@ use std::{
         process::CommandExt as _,
     },
     path::Path,
-    process::{Child, Command},
+    process::{Child, Command, Stdio},
 };
 #[cfg(test)]
 use std::{os::windows::process::ExitStatusExt as _, process::ExitStatus};
@@ -63,6 +63,26 @@ where
 /// The system's own.
 pub(crate) fn start(command: &mut Command) -> io::Result<Child> {
     command.creation_flags(NEW_GROUP).spawn()
+}
+
+/// End `child` at once, and every program it started: a tool that mise or
+/// npm installs is a script here, and the program is a child of its own.
+/// `taskkill` finds them by who started them, so they go before `child` does.
+///
+/// # Errors
+///
+/// The system's own.
+pub(crate) fn end(child: &mut Child) -> io::Result<()> {
+    let ended = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &child.id().to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if ended.is_ok_and(|status| status.success()) {
+        Ok(())
+    } else {
+        child.kill()
+    }
 }
 
 /// The command that prints how much memory the program `id` holds, in KiB:

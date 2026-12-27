@@ -60,7 +60,8 @@ impl Server {
     }
 }
 
-/// A running program, killed and waited for when it is dropped.
+/// A running program, killed and waited for when it is dropped, on Windows
+/// with every program it started.
 #[derive(Debug)]
 pub struct Process(Child);
 
@@ -77,7 +78,7 @@ impl Drop for Process {
     #[inline]
     fn drop(&mut self) {
         // Either fails only for a program that has already ended.
-        drop(self.0.kill());
+        drop(platform::end(&mut self.0));
         drop(self.0.wait());
     }
 }

@@ -53,6 +53,15 @@ pub(crate) fn start(command: &mut Command) -> io::Result<Child> {
     command.spawn()
 }
 
+/// End `child` at once.
+///
+/// # Errors
+///
+/// The system's own.
+pub(crate) fn end(child: &mut Child) -> io::Result<()> {
+    child.kill()
+}
+
 /// The command that prints how much memory the program `id` holds, in KiB:
 /// none, where it has ended.
 pub(crate) fn resident(id: u32) -> Command {
