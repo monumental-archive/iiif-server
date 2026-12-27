@@ -9,10 +9,9 @@ derivative cache. Each of those is one proven layer in front of it.
 
 The official image is `ghcr.io/monumental-archive/iiif-server` — one
 static binary and a certificate bundle on nothing else. No shell, no
-package manager, no distro, about 6 MB to pull and 16–18 MB unpacked
-depending on architecture — under a
-ceiling the release enforces on the published bytes, so the figure cannot
-drift away from the artifact.
+package manager, no distro. At v0.4.1 it is 7 to 9 MB to pull and 15 to 23 MB
+unpacked, by architecture. No release is published with an image over 25 MB
+unpacked.
 
 ```bash
 docker run --rm -p 6363:6363 -v ./masters:/imageroot:ro \
@@ -120,6 +119,15 @@ tar -xzf "${archive}"
 The organisation's runbook has more ways to check a release, offline and by
 checksum among them: [Verifying, as a consumer
 would](https://github.com/monumental-archive/.github/blob/main/docs/runbook.md#verifying-as-a-consumer-would).
+
+On macOS, download with those commands and not with a browser. The binaries are
+not notarized by Apple, and macOS may refuse to open one that a browser
+downloaded, because it cannot verify the developer. If you have such a file,
+run the two `verify` commands above on its archive first. Only if both pass, and
+within about an hour of the refused attempt, go to System Settings, Privacy &
+Security, and choose Open Anyway for that one file. Apple describes [the
+warning](https://support.apple.com/en-us/102445) and [the
+steps](https://support.apple.com/guide/mac-help/mh40616/mac).
 
 There is no installer script. To build from source instead, use the pinned
 toolchain: `mise install && cargo build --release --locked --bin iiif-server`.

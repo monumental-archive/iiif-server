@@ -95,21 +95,23 @@ the build runner's own `/etc/ssl`, because the runner image rolls
 between builds and its bundle is not an input anything pins — copying it
 would put an unpinned file inside a signed artifact.
 
-The size that buys — about 6 MB to pull, 16 MB unpacked on arm64 and 18
-MB on amd64, against the incumbent's 769 MB — is asserted rather than
-remembered. The `image:check` task is the class's smoke test, which the
-release runs twice: on the locally built image before anything is
-published, and again on the bytes pulled back from the registry by
-digest. It compares the version the image reports with the tree it runs
-from, which at a release are the same, so `mise run image:check <ref>`
-refuses an image of another release. It fails above 25 MB unpacked,
-about 40% above the amd64 build (`CEILING` in
-`crates/harness/src/image.rs`). It measures with `docker export`,
-because `docker image inspect .Size` means the unpacked total under one
-image store and the compressed total under the other. The ceiling is
-meant to be raised when growth is real; the gate exists so raising it is
-a decision recorded in a diff, alongside the figures in README.md and
-docs/deployment.md, rather than a claim that quietly stopped being true.
+The size that buys, against the incumbent's 769 MB, was at v0.4.1 9 MB
+to pull and 22.8 MB unpacked on amd64, and 7 MB and 15.3 MB on arm64.
+The unpacked size has a ceiling that is asserted rather than remembered.
+The `image:check` task is the class's smoke test, which the release runs
+twice: on the locally built image before anything is published, and
+again on the bytes pulled back from the registry by digest. It compares
+the version the image reports with the tree it runs from, which at a
+release are the same, so `mise run image:check <ref>` refuses an image
+of another release. It fails above 25 MB unpacked (`CEILING` in
+`crates/harness/src/image.rs`), which is 2.2 MB above v0.4.1's amd64
+image, so a release that grows by more than that is stopped here, as
+v0.4.0 was. It measures with `docker export`, because `docker image
+inspect .Size` means the unpacked total under one image store and the
+compressed total under the other. The ceiling is meant to be raised when
+growth is real; the gate exists so raising it is a decision recorded in
+a diff, alongside the figures in README.md and docs/deployment.md,
+rather than a claim that quietly stopped being true.
 
 ## Why nothing is compiled inside the Dockerfile
 

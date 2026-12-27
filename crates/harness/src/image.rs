@@ -41,19 +41,20 @@ const HEALTHY_LIMIT: Duration = Duration::from_secs(30);
 /// that links in ten more megabytes would falsify it and turn nothing
 /// red.
 ///
-/// The ceiling is loose on purpose. The image is 18.1 MB on amd64 and
-/// 15.6 MB on arm64, the same source in different machine code, so 25 MB
-/// leaves room for honest growth (a toolchain, another codec) and still
-/// catches what would make "one static binary" untrue. It is one number
-/// for both architectures, and amd64 is the one that has to fit.
+/// At v0.4.1 the image is 22.8 MB on amd64 and 15.3 MB on arm64, the
+/// same source in different machine code. It is one number for both
+/// architectures, and amd64 is the one that has to fit: it has 2.2 MB of
+/// room, and a release that grows by more than that is stopped here, as
+/// v0.4.0 was.
 ///
 /// Raising it is allowed, and raising it silently is not: the same change
 /// updates the figures in `README.md`, `docs/deployment.md`,
 /// `docs/release-engineering.md` and `docs/bench/cantaloupe-eval.md`.
 ///
-/// The compressed size, which the README also quotes, is about 40% of
-/// this one and is not asserted: it depends on the registry's compression
-/// and cannot be measured from a local image. This number bounds it.
+/// The compressed size, which the README also quotes, was 8.9 MB on amd64
+/// and 6.8 MB on arm64 at v0.4.1. It is not asserted: it depends on the
+/// registry's compression and cannot be measured from a local image. This
+/// number bounds it.
 const CEILING: usize = 25_000_000;
 
 /// Check `image`, and return what was found, a line for each check that
