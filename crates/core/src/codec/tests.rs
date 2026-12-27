@@ -133,22 +133,16 @@ pub(super) fn remedied(what: &str, master: &[u8], remedy: &Remedy, held: &Held<'
     copy
 }
 
-/// Check that the pixels of `copy` are those of `pixels`, every one. A gray one
-/// is the colour whose three samples are its own.
+/// Check that `copy` is the picture `pixels`: its size, its layout, and every
+/// sample.
 fn assert_same(what: &str, copy: &Raster, pixels: &Raster) {
-    let size = |raster: &Raster| (raster.width(), raster.height());
-    assert_eq!(size(copy), size(pixels), "{what}");
-    let colours = |raster: &Raster| -> Vec<[u8; 3]> {
-        match raster.layout() {
-            Layout::Gray8 => raster.data().iter().map(|gray| [*gray; 3]).collect(),
-            Layout::Rgb8 => raster.data().as_chunks().0.to_vec(),
-        }
-    };
-    let (made, right) = (colours(copy), colours(pixels));
-    let other = made.iter().zip(&right).find(|(one, own)| one != own);
+    let shape = |raster: &Raster| (raster.width(), raster.height(), raster.layout());
+    assert_eq!(shape(copy), shape(pixels), "{what}");
+    let mut samples = copy.data().iter().zip(pixels.data()).enumerate();
+    let other = samples.find(|(_, (made, right))| made != right);
     assert_eq!(
         other, None,
-        "{what}: a pixel of the copy, and the right one"
+        "{what}: the place of a sample, the copy's, and the right one"
     );
 }
 
