@@ -1323,6 +1323,8 @@ mod tests {
                 .filter(|asked| words.iter().all(|word| asked.contains(word)))
                 .count()
         };
+        let path = Path::new("masters").join("a.jp2");
+        let master = path.display();
         assert_eq!(count(&["docker run ", "iipsrv"]), 31);
         assert_eq!(count(&["docker run ", "eval-cache-off.properties"]), 31);
         assert_eq!(count(&["docker run ", "eval-cache-on.properties"]), 31);
@@ -1333,13 +1335,13 @@ mod tests {
             count(&["127.0.0.1:40002/iiif/3/a.jp2/2048,2048,512,512"]),
             31
         );
-        assert_eq!(count(&["vips crop ", "/masters/a.jp2[page=2] "]), 31);
+        assert_eq!(count(&["vips crop ", &format!("{master}[page=2] ")]), 31);
         assert_eq!(
-            count(&["vips thumbnail ", "/masters/a.jp2 ", "/output.jpg"]),
+            count(&["vips thumbnail ", &format!("{master} "), "output.jpg"]),
             31
         );
         assert_eq!(
-            count(&["opj_compress ", "/picture.ppm ", "/masters/a.jp2 -n 6"]),
+            count(&["opj_compress ", "picture.ppm ", &format!("{master} -n 6")]),
             1
         );
     }
