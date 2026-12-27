@@ -110,52 +110,49 @@ fn a_pipe_and_a_socket_are_not_found() {
     }
 }
 
-/// Each name asked for is one Windows gives a meaning of its own: a device,
-/// a stream, the stream a file or a directory itself is, a drive, `a.tif`
-/// less what Windows drops, or a master by the short name the disk gave it.
+/// Each is another name of a master the root has: the stream a file is, and
+/// the one a directory is.
 #[cfg(windows)]
 #[test]
-fn a_name_windows_gives_a_meaning_names_no_master() {
+fn a_name_with_a_colon_names_no_master() {
     let (dir, root) = served().expect("the master is written");
-    for name in ["a.tif", "a-long-name.tif"] {
-        fs::write(dir.path().join(name), MASTER).expect("the master is written");
+    fs::write(dir.path().join("a.tif"), MASTER).expect("the master is written");
+    for id in ["a.tif::$DATA", "collection::$INDEX_ALLOCATION%2Fmaster.tif"] {
+        assert!(is_not_found(&root, id), "{id}");
     }
-    let found: Vec<_> = [
-        "NUL",
-        "nul.tif",
-        "COM1",
-        "a.tif:stream",
-        "a.tif::$DATA",
-        "collection::$INDEX_ALLOCATION%2Fmaster.tif",
-        "C:x",
-        "a.tif.",
-        "a.tif%20",
-        "a%3F.tif",
-        "A-LONG~1.TIF",
-    ]
-    .into_iter()
-    .filter(|id| !is_not_found(&root, id))
-    .collect();
-    assert!(found.is_empty(), "{found:?}");
     resolve(&root, "a.tif").expect("the master resolves");
 }
 
-/// The names Windows gives a meaning are those of ordinary files here.
-#[cfg(unix)]
+/// No rule holds this: the root is in the extended form, where these are
+/// names like others.
+#[cfg(windows)]
 #[test]
-fn a_name_windows_gives_a_meaning_is_a_master_elsewhere() {
+fn a_name_that_was_a_devices_is_a_files() {
     let (dir, root) = served().expect("the master is written");
-    for name in [
+    fs::write(dir.path().join("a.tif"), MASTER).expect("the master is written");
+    for id in [
         "NUL",
         "nul.tif",
-        "a.tif:stream",
+        "COM1",
+        "NUL%20.tif",
         "a.tif.",
-        "a.tif ",
-        "a*.tif",
+        "a.tif%20",
+        "a%3F.tif",
     ] {
+        assert!(is_not_found(&root, id), "{id}");
+    }
+    let extended = dir.path().canonicalize().expect("the root exists");
+    fs::write(extended.join("nul.tif"), MASTER).expect("the master is written");
+    resolve(&root, "nul.tif").expect("the master resolves");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_colon_is_a_letter_like_another_elsewhere() {
+    let (dir, root) = served().expect("the master is written");
+    for name in ["a.tif:stream", "C:x"] {
         fs::write(dir.path().join(name), MASTER).expect("the master is written");
-        let id = name.replace(' ', "%20");
-        resolve(&root, &id).expect("the master resolves");
+        resolve(&root, name).expect("the master resolves");
     }
 }
 

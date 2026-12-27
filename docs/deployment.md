@@ -453,6 +453,5 @@ has finished its requests and ended.
 - Without `-Credential` the service runs as LocalSystem. The server needs
   only to read the masters, so give it an account that can do no more.
 
-A master is not found by a name that Windows gives a meaning of its own: the
-name of a device, such as `NUL` or `com1.tif`, one that ends in a dot or a
-space, or one that holds any of `< > : " | ? *`.
+A name with a colon is not found on Windows, where it names a stream of a
+file and not a file.

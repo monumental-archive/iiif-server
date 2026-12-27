@@ -276,10 +276,12 @@ audit.
 - **Identifier resolution is a named security component:** exactly one
   percent-decode pass (spec rules: encoded slashes and `/ ? # [ ] @ %`), no
   re-decode, canonical-path traversal rejection. Directly fuzzed. On Windows a
-  local root also answers 404 for a segment Windows gives a meaning of its own:
-  the name of a device (`NUL`, `com1.tif`, `NUL .tif`), one that ends in a dot
-  or a space, and one that holds any of `< > : " | ? *`. Elsewhere, and in a
-  bucket, those are ordinary names.
+  local root also answers 404 for a segment with a colon, which there names a
+  stream: `a.tif::$DATA` is `a.tif` again. A device's name (`NUL`), a last dot
+  or space and `< > " | ? *` need no rule: the root is in the extended form
+  (`\\?\`), where they are letters of a name like others. Nor does a short name
+  (`A-LONG~1.TIF`): it is a second name the disk gives a file inside the root,
+  as `A.TIF` is for `a.tif` on a disk that folds case.
 - **Near-zero config:** `<binary> serve ./images` or `<binary> serve
   s3://bucket/prefix --endpoint https://…` just works. Every setting is a flag,
   and has an environment variable named from it: `IIIF_SERVER_MAX_WIDTH` for

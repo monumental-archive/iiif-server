@@ -16,7 +16,6 @@
 
 extern crate alloc;
 
-pub mod reserved;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
@@ -141,11 +140,28 @@ impl LocalFile {
     }
 }
 
+/// Whether `segment`, one segment of a path, names a stream of a file on
+/// Windows, or a drive: whether it holds a colon.
+///
+/// `a.tif::$DATA` is there another name of `a.tif`, whatever the form of the
+/// path. Elsewhere a colon is a letter like another.
+#[must_use]
+#[inline]
+pub fn names_a_stream(segment: &str) -> bool {
+    segment.contains(':')
+}
+
 /// Resolves identifiers against a filesystem root.
 ///
 /// [`Identifier`] already guarantees no traversal segments; the canonical
 /// containment check here is defense in depth (symlinks inside the tree
 /// that point outside it are refused).
+///
+/// On Windows the canonical root is in the extended form, `\\?\D:\masters`.
+/// Under that form Windows gives a device's name (`NUL`), a last dot or
+/// space, and `< > " | ? *` no meaning: such a name is a file's or nothing's,
+/// and no rule refuses it. A colon keeps its meaning there, so a segment
+/// that [`names_a_stream`] is refused.
 #[derive(Debug)]
 pub struct LocalRoot {
     /// The canonicalised image root every resolved path must stay inside.
@@ -166,10 +182,14 @@ impl LocalRoot {
     /// # Errors
     ///
     /// [`SourceError::NotFound`] when the identifier does not resolve to a
-    /// regular file inside the root (including symlink escapes);
+    /// regular file inside the root (including symlink escapes), or on
+    /// Windows has a segment that [`names_a_stream`];
     /// [`SourceError::Io`] for other filesystem failures.
     #[inline]
     pub fn resolve(&self, id: &Identifier) -> Result<LocalFile, SourceError> {
+        if cfg!(windows) && id.as_path().split('/').any(names_a_stream) {
+            return Err(SourceError::NotFound);
+        }
         let path = self.root.join(id.as_path());
         let canonical = path.canonicalize().map_err(unopened)?;
         if !canonical.starts_with(&self.root) {
@@ -1175,6 +1195,16 @@ mod tests {
                 Err(message.to_owned()),
                 "{root}"
             );
+        }
+    }
+
+    #[test]
+    fn a_colon_alone_names_a_stream() {
+        for segment in ["a.tif:stream", "C:x", "a::$DATA"] {
+            assert!(names_a_stream(segment), "{segment}");
+        }
+        for segment in ["NUL", "a.tif.", "a?.tif"] {
+            assert!(!names_a_stream(segment), "{segment}");
         }
     }
 
