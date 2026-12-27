@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Carl Allen
+# SPDX-License-Identifier: AGPL-3.0-only
+set -euo pipefail
+# For the draft of #493 alone, for .github#3400: where mise says the tools are,
+# and where they are. Prints paths and nothing else.
+between=':'
+if [[ ${OS:-} == Windows_NT ]]; then
+  between=';'
+fi
+echo 'paths: mise bin-paths'
+mise bin-paths | sed 's/^/paths:   /'
+echo 'paths: PATH of mise env'
+mise env --shell bash | sed -n 's/^export PATH=//p' | tr -d "'\"" \
+  | tr "${between}" '\n' | sed 's/^/paths:   /'
+for tool in openjpeg openjph jasper libmagic; do
+  where=$(mise where "conda:${tool}")
+  echo "paths: conda:${tool}, what .mise-bins holds"
+  find "${where}/.mise-bins" -mindepth 1 | sort | sed 's/^/paths:   /'
+  echo "paths: conda:${tool}, its programs of those names"
+  find "${where}" -path "${where}/.mise-bins" -prune -o \
+    \( -name 'opj_*' -o -name 'ojph_*' -o -name 'jasper*' -o -name 'imginfo*' -o -name 'file*' \) \
+    -print | grep -iE '/bin/' | sort | sed 's/^/paths:   /' || true
+done
+echo 'paths: what is found by name'
+type -a opj_decompress ojph_compress jasper imginfo | sed 's/^/paths:   /'

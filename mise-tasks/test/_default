@@ -4,6 +4,9 @@
 set -euo pipefail
 # For the draft of #493 alone: the conda tools without mise's shim, and the
 # `all` build of libvips in place of the row's own.
+if [[ -n ${CI:-} ]]; then
+  tools/draft-493/paths || echo "paths: failed"
+fi
 if [[ ${OS:-} == Windows_NT ]]; then
   for tool in openjpeg/2.5.4 openjph/0.33.0; do
     PATH="/d/mise/installs/conda-${tool}/Library/bin:${PATH}"
