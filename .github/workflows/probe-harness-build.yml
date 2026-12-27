@@ -1,0 +1,45 @@
+# TEMPORARY, never merged: a cold build of check-binary, before and after.
+---
+name: probe-harness-build
+
+"on":
+  pull_request: {}
+
+permissions: {}
+
+jobs:
+  measure:
+    name: ${{ matrix.on }}, ${{ matrix.what }}
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [ubuntu-24.04, macos-15-intel]
+        what: [before, after]
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 90
+    permissions:
+      contents: read # checkout
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+      MISE_LOCKED: "1"
+      WHAT: ${{ matrix.on }} ${{ matrix.what }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.what == 'before' && '5da15cdbd89f0b75b627678d2b82d06de1c203f0' || 'becacdfd893fff2679b92acaea855292c5fd9dd7' }}
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.16
+          cache: false
+          install_args: rust@1.100.1
+      - run: |
+          set -euo pipefail
+          test ! -e target
+          cargo fetch --locked
+          start=$(date +%s)
+          cargo build --locked -p iiif-harness --bin check-binary
+          end=$(date +%s)
+          echo "COLD ${WHAT} $((end - start)) s"
+...
