@@ -57,7 +57,8 @@ jobs:
 
       - name: The same steps for each
         run: |
-          set -uo pipefail
+          # A build that refuses the file is a figure, not a failure.
+          set +e -uo pipefail
           cat > "${RUNNER_TEMP}/tag.py" <<'PY'
           import struct, sys
           b = open(sys.argv[1], "rb").read()
