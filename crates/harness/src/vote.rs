@@ -664,7 +664,9 @@ fn ask(run: Run<'_>, path: &Path, master: &[u8], kind: &Kind) -> Result<Asked, S
         let opinions = openjpeg.alone();
         return Ok(Asked { opinions, most });
     }
-    let jasper = reply("jasper", read_by_jasper(run, path), || {
+    // `imginfo` is JasPer's own: it reads the whole picture, and writes none.
+    let whole_read = tried(run, Command::new("imginfo").arg("-f").arg(path));
+    let jasper = reply("jasper", whole_read.map(drop), || {
         let picture = scratch.path().join("jasper.pnm");
         tried(
             run,
@@ -699,22 +701,6 @@ impl Reply {
                 Opinions::None(format!("{why}; {why_other}"))
             }
         }
-    }
-}
-
-/// Have `JasPer` read the master at `path` whole, and write nothing.
-///
-/// # Errors
-///
-/// It does not read it, or cannot be run. `imginfo` ends well either way, and
-/// prints what the picture is only where it has read one.
-fn read_by_jasper(run: Run<'_>, path: &Path) -> Result<(), Stop> {
-    let command = &mut Command::new("imginfo");
-    let ran = run(command.arg("-f").arg(path)).map_err(Stop::Broken)?;
-    if ran.stdout.is_empty() {
-        Err(Stop::Failed(last_words(&ran)))
-    } else {
-        Ok(())
     }
 }
 
