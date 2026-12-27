@@ -43,3 +43,12 @@ path = "tests/fixtures/iiif_validator_reference.tif"
 precedence = "override"
 SPDX-FileCopyrightText = "IIIF Contributors"
 SPDX-License-Identifier = "Apache-2.0"
+
+# Cantaloupe's sample configuration, with the few settings changed that
+# each file's own header names: another project's work under its own
+# licence.
+[[annotations]]
+path = "tools/bench/cantaloupe/*.properties"
+precedence = "override"
+SPDX-FileCopyrightText = "Copyright (c) 2015 The Board of Trustees at the University of Illinois"
+SPDX-License-Identifier = "NCSA"

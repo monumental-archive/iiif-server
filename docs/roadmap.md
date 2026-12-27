@@ -60,10 +60,6 @@ says where it stands. None has a date.
 - Clear the mutants that survive the weekly run ([#220])
 - Drop each expected validator failure once its test is fixed ([#351])
 
-### Operating a release
-
-- Say what to do when one of our own checks stops a release ([#70])
-
 ### What depends on other projects
 
 - Choose which limits of our dependencies to take upstream ([#460])
@@ -126,7 +122,6 @@ to move. If the two ever disagree, the design spec wins.
 [#45]: https://github.com/monumental-archive/iiif-server/issues/45
 [#46]: https://github.com/monumental-archive/iiif-server/issues/46
 [#48]: https://github.com/monumental-archive/iiif-server/issues/48
-[#70]: https://github.com/monumental-archive/iiif-server/issues/70
 [#220]: https://github.com/monumental-archive/iiif-server/issues/220
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
 [#381]: https://github.com/monumental-archive/iiif-server/issues/381
