@@ -1005,7 +1005,7 @@ dependencies = [
 
 [[package]]
 name = "iiif-fuzz"
-version = "0.0.0"
+version = "0.3.4"
 dependencies = [
  "hyper",
  "iiif-core",
