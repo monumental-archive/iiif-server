@@ -94,6 +94,17 @@ identifier · 500 a master that cannot be read or decoded · 503 overload
 accepts names an unimplemented feature. 401, and any 403 about who may ask,
 belong to the proxy layer, not the engine.
 
+**A path is split, then decoded.** Every segment of an Image API request after
+its prefix is percent-decoded once, after the path is split on `/` and before
+anything reads it: the identifier, and the parameters or `info.json` that follow
+it. So a `^` that a browser sends as `%5E` is a `^`; an encoded `/` separates
+nothing; and `%255E` is the text `%5E`, which no parameter holds. The canonical
+link and the `ETag` are made from the request as read, the same however it was
+spelled, and the link is written with a literal `^`. The server's own names are
+matched as they are sent: `/healthz`, `/metrics`, and the prefix's `iiif`, `3`
+and `2`. No client encodes them, and a proxy that refuses `/metrics` by its path
+is not passed by another spelling.
+
 **Capability is baked in, not toggled.** The binary supports exactly one honest
 feature set; info.json is generated from that fact, identical for every image.
 No feature knobs, no way for a deployment to misdeclare itself or fall out of

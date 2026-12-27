@@ -3,7 +3,7 @@
 
 //! Identifier decoding: the security component gets its own test file.
 
-use iiif_core::ident::{Identifier, IdentifierError};
+use iiif_core::ident::{Identifier, IdentifierError, decode_segment};
 use proptest::{collection::vec, prelude::*};
 
 /// The path a raw identifier decodes to.
@@ -34,6 +34,26 @@ fn plain_identifiers() {
     );
     // A space is not a control character.
     assert_eq!(decoded("a%20b").as_deref(), Ok("a b"));
+}
+
+#[test]
+fn a_segment_is_the_bytes_it_spells() {
+    for (raw, bytes) in [
+        ("", Some(&b""[..])),
+        ("^max", Some(b"^max")),
+        ("%5Emax%2f0", Some(b"^max/0")),
+        // Once.
+        ("%255E", Some(b"%5E")),
+        // Of text or not is for its reader to say.
+        ("%FF%00", Some(b"\xFF\x00")),
+        ("%", None),
+        ("max%5", None),
+        ("%G0", None),
+        ("%0G", None),
+        ("%+1", None),
+    ] {
+        assert_eq!(decode_segment(raw).as_deref(), bytes, "input {raw:?}");
+    }
 }
 
 #[test]

@@ -15,9 +15,7 @@ use serde_json::json;
 
 use crate::{
     eval::Plan,
-    grammar::{
-        Component, Format, ImageRequest, ParseError, Quality, Region, Rotation, Size, SizeKind,
-    },
+    grammar::{ImageRequest, ParseError, Size, SizeKind},
     info::{ImageDescription, Limits, PROTOCOL, features_beyond_level_2_1},
 };
 
@@ -33,25 +31,7 @@ use crate::{
 /// [`ParseError`] (HTTP 400) exactly like the v3 grammar.
 #[inline]
 pub fn parse_image_request(path: &str) -> Result<ImageRequest, ParseError> {
-    let structure = || ParseError::malformed(Component::Structure, path);
-    let mut segments = path.split('/');
-    let (region, size, rotation, last) = (
-        segments.next().ok_or_else(structure)?,
-        segments.next().ok_or_else(structure)?,
-        segments.next().ok_or_else(structure)?,
-        segments.next().ok_or_else(structure)?,
-    );
-    if segments.next().is_some() {
-        return Err(structure());
-    }
-    let (quality, format) = last.rsplit_once('.').ok_or_else(structure)?;
-    Ok(ImageRequest {
-        region: Region::parse(region)?,
-        size: parse_size(size)?,
-        rotation: Rotation::parse(rotation)?,
-        quality: Quality::parse(quality)?,
-        format: Format::parse(format)?,
-    })
+    ImageRequest::parse_with(path, parse_size)
 }
 
 /// Parse a v2.1 size parameter into its v3 equivalent.
@@ -62,8 +42,8 @@ pub fn parse_image_request(path: &str) -> Result<ImageRequest, ParseError> {
 ///
 /// # Errors
 ///
-/// [`ParseError`] naming [`Component::Size`] and the size as it was sent,
-/// for any form v2.1 does not define.
+/// [`ParseError`] naming the size as it was read, for any form v2.1 does not
+/// define.
 fn parse_size(input: &str) -> Result<Size, ParseError> {
     if input == "full" || input == "max" {
         return Ok(Size::new(false, SizeKind::Max));
@@ -156,6 +136,7 @@ mod tests {
     use crate::{
         codec::tests::nonzero,
         eval::evaluate,
+        grammar::Component,
         image::Layout,
         info::{SizeEntry, TileSet},
     };
@@ -207,6 +188,7 @@ mod tests {
         for (path, size) in [
             ("full/^max/0/default.jpg", "^max"),
             ("full/^150,/0/default.jpg", "^150,"),
+            ("full/%5E150,/0/default.jpg", "^150,"),
         ] {
             let refusal = ParseError::malformed(Component::Size, size);
             assert_eq!(parse_image_request(path), Err(refusal));
