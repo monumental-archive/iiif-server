@@ -12,6 +12,91 @@ over the surface named in [MAINTENANCE.md](MAINTENANCE.md) — the HTTP API, the
 CLI flags and their variables, and the container contract. Internal Rust APIs
 are not covered: nothing in this workspace is published to a registry.
 
+## [0.4.0](https://github.com/monumental-archive/iiif-server/compare/v0.3.4...v0.4.0) - 2026-12-27
+
+### Breaking
+
+- **core:** a tiled TIFF whose smaller images are not marked as reduced versions (NewSubfileType bit 0) is refused when opened, where it was served. `iiif-server check` names each such file and gives the `vips tiffsave --tile --pyramid` command that converts it. ([#410](https://github.com/monumental-archive/iiif-server/pull/410))
+- **core:** two kinds of TIFF that could be served are refused when they are opened, each with the commands that convert it: one compressed with LZW whose tiles hold whole pixels with an extra sample of no stated meaning, and one whose tiles, counted at their whole width, are past the decoder's limit of 256 MiB, such as a small image in very large tiles. ([#417](https://github.com/monumental-archive/iiif-server/pull/417))
+- **core:** a JPEG whose height is not in its header but after its image data (DNL) is refused when it is opened. Export it again from its source. ([#419](https://github.com/monumental-archive/iiif-server/pull/419))
+- **core:** a JPEG whose image data is cut short, or that lacks its end marker, is refused when its pixels are asked for, where it was served. Copy it again from its source. ([#420](https://github.com/monumental-archive/iiif-server/pull/420))
+- **core:** a lossless JPEG of three components that no marker and no component name says are RGB is refused. Before, it was answered 200: in the wrong colours where the file names no colour, and in the right ones where a marker says YCbCr. `check` rejects it, where it said OK. For a file that names no colour it prints a command whose copy has the right colours; a file marked YCbCr has to be made 8-bit sRGB with another tool, for libvips does not read it. ([#451](https://github.com/monumental-archive/iiif-server/pull/451))
+- **server:** `serve a=b`, for a directory called `a=b`, is refused at start, because it now also means the directory `b` under the name `a`. Write it `./a=b`. `serve --dir`, for a directory called `--dir`, is refused too, because the roots stand before the first flag. Write it `./--dir`. ([#454](https://github.com/monumental-archive/iiif-server/pull/454))
+- **server:** a command line with an argument that no command reads is refused with the usage text and a failure status, where the argument was ignored: `--version extra`, `healthcheck ADDR extra`, `check --x`. ([#484](https://github.com/monumental-archive/iiif-server/pull/484))
+- **server:** an HTTP/1.1 request with no `Host`, and any request with two or with one that is not a host, is a 400 where it was answered. That holds for every path, so a health probe written by hand has to send a `Host`. `id` and the canonical link follow a proxy's forwarding headers where `--public-base` is not set. The `Location` of a base URI's redirect is a full address where it was a path. ([#495](https://github.com/monumental-archive/iiif-server/pull/495))
+- **sources:** `--endpoint` beside a root that is not in S3, a local directory included, is refused at start, where it was ignored. Remove the flag. An `s3://` root with an empty segment in its prefix, as in `s3://bucket/a//`, is refused too. Write it with single slashes. ([#445](https://github.com/monumental-archive/iiif-server/pull/445))
+- **sources:** an object stored under a percent-encoded name is no longer found by the decoded one. The key that is literally `%C3%A9.tif` was found by the identifier `é.tif`, and is now found by the identifier `%C3%A9.tif`, which a URI spells `%25C3%25A9.tif`. ([#485](https://github.com/monumental-archive/iiif-server/pull/485))
+- **sources:** `info.json` can answer 503 with `Retry-After` when the decode pool is full, as an image does. ([#498](https://github.com/monumental-archive/iiif-server/pull/498))
+
+### Added
+
+- signed binaries for Linux (x64, arm64) and macOS (x64, arm64) are published with each release. ([#482](https://github.com/monumental-archive/iiif-server/pull/482))
+- **core:** serve the listed source formats, refuse the rest ([#414](https://github.com/monumental-archive/iiif-server/pull/414))
+- **server:** each flag of `serve` can be set by an environment variable: `IIIF_SERVER_MAX_WIDTH=4096` does what `--max-width 4096` does. A flag holds over its variable, and a message about a bad value names the one that gave it. In the container image every variable takes effect but `IIIF_SERVER_BIND`, because the image's command gives `--bind`. ([#444](https://github.com/monumental-archive/iiif-server/pull/444))
+- **server:** one server can serve several roots, each under a name: `serve maps=./maps photos=s3://bucket/prefix`. The name is the first segment of the identifier, so `sheet1.tif` in `./maps` is `/iiif/3/maps%2Fsheet1.tif/info.json`. A server with one root is unchanged. ([#454](https://github.com/monumental-archive/iiif-server/pull/454))
+- **server:** `check` inspects masters in a bucket, by the address `serve` takes: `iiif-server check s3://bucket/prefix`, or `gs://` or `az://`. It prints for each object what it prints for a file. For a folder that the store's client cannot list, it says why. ([#503](https://github.com/monumental-archive/iiif-server/pull/503))
+- **sources:** `serve` reads masters from Google Cloud Storage (`gs://bucket/prefix`) and Azure Blob Storage (`az://container/prefix`), with credentials from the environment. Before, such a root was taken for a directory that does not exist. ([#445](https://github.com/monumental-archive/iiif-server/pull/445))
+
+### Changed
+
+- **core:** carry an image's sides as nonzero numbers ([#453](https://github.com/monumental-archive/iiif-server/pull/453))
+
+### Fixed
+
+- the canonical link and the `ETag` of a `color` request are those of `default`, and so are those of a `gray` request on a master decoded to one channel, as a gray TIFF, PNG or JPEG 2000 is. Before, `full/200,/0/color.png` named itself as canonical, and one picture had two tags. ([#490](https://github.com/monumental-archive/iiif-server/pull/490))
+- `info.json` lists five extra features where it listed eight. `regionSquare`, `sizeByConfinedWh` and `sizeByWh` are part of level 2, which the document already names. ([#490](https://github.com/monumental-archive/iiif-server/pull/490))
+- a 400 for a number out of range says so. A rotation of 361 is answered `rotation is past 360 degrees: "361"`, where it was `malformed rotation: "361"`. ([#490](https://github.com/monumental-archive/iiif-server/pull/490))
+- a region or a size may name a number of any length. `0,0,4294967296,10/max/0/default.jpg` is served, cropped at the image's edge, where it was `400 malformed region: "0,0,4294967296,10"`. ([#490](https://github.com/monumental-archive/iiif-server/pull/490))
+- **core:** state a master's levels once, when it is opened ([#410](https://github.com/monumental-archive/iiif-server/pull/410))
+- **core:** place a JP2 on its reference grid ([#416](https://github.com/monumental-archive/iiif-server/pull/416))
+- **core:** read lzw tiles that the image's edge cuts ([#417](https://github.com/monumental-archive/iiif-server/pull/417))
+- **core:** read only the header when a plain master is opened ([#419](https://github.com/monumental-archive/iiif-server/pull/419))
+- **core:** refuse a JPEG whose image data is cut short ([#420](https://github.com/monumental-archive/iiif-server/pull/420))
+- **core:** scale a side in whole numbers ([#429](https://github.com/monumental-archive/iiif-server/pull/429))
+- **core:** name a conversion command only where a test proves it ([#437](https://github.com/monumental-archive/iiif-server/pull/437))
+- **core:** advise on large one-level tiffs and lossless jp2s ([#439](https://github.com/monumental-archive/iiif-server/pull/439))
+- **core:** `check` and the refusal of a master too large to decode whole name a command that works for a PNG with transparency. Before, it was `vips tiffsave "in.png[fail_on=warning]" out.tif --tile --pyramid --compression deflate`, whose copy the server refused. Now `vips cast`, `vips flatten`, `vips round` and `vips cast` come before it, and the copy has the pixels served from the PNG. ([#446](https://github.com/monumental-archive/iiif-server/pull/446))
+- **core:** a large CMYK, YCCK or lossless YCbCr JPEG, and a PNG with 16-bit alpha, is told "make it 8-bit gray or sRGB first, then convert with" and the command. Before, it was told the command alone, whose copy was refused, failed or had other colours. ([#446](https://github.com/monumental-archive/iiif-server/pull/446))
+- **core:** the commands for a TIFF with alpha round to the nearest. Before, `vips flatten` alone made a copy up to 1 darker in each sample. ([#446](https://github.com/monumental-archive/iiif-server/pull/446))
+- **core:** a JP2 whose subsampled component starts late is told "encode it again from its source, at the grid's origin or with no component subsampled". Before, it was told `opj_decompress -i in.jp2 -o plain.ppm` and `vips tiffsave`, whose copy was 1 off in places. ([#446](https://github.com/monumental-archive/iiif-server/pull/446))
+- **core:** refuse a lossless jpeg that is not said to be rgb ([#451](https://github.com/monumental-archive/iiif-server/pull/451))
+- **core:** a TIFF in CIELab of 8 or 16 bits, in 8-bit CMYK multiplied by its alpha, or in RGB compressed as JPEG 2000, is told "make it 8-bit gray or sRGB first, then convert with" and the command. Before, it was told commands alone, whose copy was off in colour: by up to 89 of 255 for 8-bit CIELab, and by 1 to 3 for the others. ([#455](https://github.com/monumental-archive/iiif-server/pull/455))
+- **core:** a large PNG with 16-bit alpha is told commands that make a copy with its pixels: `vips msb`, and then those of an 8-bit one. Before, it was told to be made 8-bit gray or sRGB first. ([#455](https://github.com/monumental-archive/iiif-server/pull/455))
+- **core:** the commands that lay a picture over white begin with `vips cast` to `double`. Before, it was to `float`, and a copy of a TIFF with 16-bit alpha was 1 off in a few samples of a million. ([#455](https://github.com/monumental-archive/iiif-server/pull/455))
+- **core:** a JP2 with a component-mapping box and no palette is refused as corrupt, by the server and by `check`. Before, it was served as a gray image. ([#486](https://github.com/monumental-archive/iiif-server/pull/486))
+- **core:** a JP2 with a palette and no component-mapping box is refused as corrupt, in words that name the missing box. Before, it was refused as "a JP2 of 0 channels", with a command to convert it. ([#486](https://github.com/monumental-archive/iiif-server/pull/486))
+- **core:** a JP2 with a header segment whose length is wrong is refused as corrupt. Before, one whose image lies at its grid's origin was served. ([#486](https://github.com/monumental-archive/iiif-server/pull/486))
+- **core:** a JP2 output above about 24 megapixels is made. Before, it was a 500. ([#492](https://github.com/monumental-archive/iiif-server/pull/492))
+- **core:** a large GIF is made in a small part of the time it took, its colours chosen from a sample of the picture. A gray picture, or one of at most 256 colours, is still exact. ([#492](https://github.com/monumental-archive/iiif-server/pull/492))
+- **core:** a PNG is made in a small part of the time it took. That of a photograph is about 13% larger. ([#492](https://github.com/monumental-archive/iiif-server/pull/492))
+- **core:** a request whose region, size, rotation, quality or format is percent-encoded, as browsers send a `^`, is served, where it was refused as malformed: `full/%5Emax/0/default.jpg` was a 400 and is now the image of `full/^max/0/default.jpg`. ([#515](https://github.com/monumental-archive/iiif-server/pull/515))
+- **core:** a gray JPEG master is served as a gray picture. Its PNG, JPEG and TIFF answers hold one channel where they held three, so they are smaller, and `default` and `gray` are one file with one canonical link and one `ETag`. ([#513](https://github.com/monumental-archive/iiif-server/pull/513))
+- **core:** A TIFF pyramid of a picture one pixel high or wide, as GDAL writes it, is served; it was refused as unsupported. A TIFF pyramid whose level is another kind of picture than its first image, gray below RGB or RGB below gray, is refused when it is opened; it was served, with its colours changing with the size asked for. ([#512](https://github.com/monumental-archive/iiif-server/pull/512))
+- **server:** read every line of a list-valued header ([#427](https://github.com/monumental-archive/iiif-server/pull/427))
+- **server:** report a directory whose listing fails part-way ([#426](https://github.com/monumental-archive/iiif-server/pull/426))
+- **server:** `iiif-server check` reads every path it is given. Before, `check a.jpg b.jpg` checked `a.jpg`, said nothing of `b.jpg`, and ended `checked 1 file(s), 0 rejected` with status 0. Now each has its line, the last line counts both, and the status is a failure where either is rejected. ([#484](https://github.com/monumental-archive/iiif-server/pull/484))
+- **server:** behind a proxy, `info.json` and the canonical link name the address the proxy forwards, by `Forwarded` or by `X-Forwarded-Proto` and `X-Forwarded-Host`. With the nginx recipe of the deployment document, `id` was `http://host.docker.internal:6390/iiif/3/a.tif`, the address of the proxy's upstream, and is `https://images.example.org/iiif/3/a.tif`. The recipe has two new lines, which an existing proxy needs too. ([#495](https://github.com/monumental-archive/iiif-server/pull/495))
+- **server:** the redirect from an image's base URI leads to its document under a path prefix too. With `--public-base https://example.org/images`, `/iiif/3/a.tif` led to `/iiif/3/a.tif/info.json`, outside the prefix, and now leads to `https://example.org/images/iiif/3/a.tif/info.json`. ([#495](https://github.com/monumental-archive/iiif-server/pull/495))
+- **sources:** a master in a bucket is found by its own name, whatever letters it has. For the object `é.tif`, `/iiif/3/%C3%A9.tif/info.json` was a 404 and is now a 200. ([#485](https://github.com/monumental-archive/iiif-server/pull/485))
+- **sources:** a master in a bucket is read by range, where a request needs it, and is no longer downloaded whole for each request. One tile of a 178 MB pyramidal TIFF fetched 178,208,300 bytes; it fetches 262,144 at first, and none when it is asked for again. The parts read last are kept in memory, 256 MiB of them unless `--source-cache` (or `IIIF_SERVER_SOURCE_CACHE`) gives another number of bytes; 0 keeps none. ([#498](https://github.com/monumental-archive/iiif-server/pull/498))
+
+### Documentation
+
+- drop counts of the tree from the assurance case ([#425](https://github.com/monumental-archive/iiif-server/pull/425))
+- state the fuzz evidence without figures that move ([#428](https://github.com/monumental-archive/iiif-server/pull/428))
+- say the gate mutates what a change touches ([#480](https://github.com/monumental-archive/iiif-server/pull/480))
+- make the roadmap and the fuzzing paragraph true again ([#481](https://github.com/monumental-archive/iiif-server/pull/481))
+- say what to do when one of our checks is red ([#504](https://github.com/monumental-archive/iiif-server/pull/504))
+
+### Build
+
+- give the fuzz harness the version of the workspace ([#517](https://github.com/monumental-archive/iiif-server/pull/517))
+
+### Dependencies
+
+- pin futures-util to =0.3.34 ([#502](https://github.com/monumental-archive/iiif-server/pull/502))
+- a JP2 of up to 255 quality layers is served, where one of more than 32 was refused as corrupt. The JPEG 2000 decoder moves to `j2k` 0.15.1, a security release by its own notes: a crafted master of 130 bytes took half a minute of a decode worker for each request of it, and is now answered at once. ([#508](https://github.com/monumental-archive/iiif-server/pull/508))
+
 ## [0.3.4](https://github.com/monumental-archive/iiif-server/compare/v0.3.3...v0.3.4) - 2026-12-25
 
 ### Changed
