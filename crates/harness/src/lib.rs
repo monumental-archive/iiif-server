@@ -11,9 +11,10 @@
 //! `compare-formats` binary times this tree's server in one output format
 //! against another, the `load-server` binary asks it for more than it can
 //! answer, and the `scoreboard` binary times it beside other servers. The
-//! server's tests start the server with [`local`], and the benchmark of
-//! `iiif-core` times the [`cases`] of `speed.toml`. Nothing here is
-//! shipped.
+//! `vote` binary holds what `iiif-core` decodes to what other decoders make
+//! of the same masters. The server's tests start the server with [`local`],
+//! and the benchmark of `iiif-core` times the [`cases`] of `speed.toml`.
+//! Nothing here is shipped.
 
 #![doc(test(attr(deny(warnings))))]
 
@@ -30,6 +31,7 @@ mod released;
 mod reply;
 pub mod scoreboard;
 pub mod validator;
+pub mod vote;
 
 #[cfg(test)]
 use std::{os::unix::process::ExitStatusExt as _, process::ExitStatus};
