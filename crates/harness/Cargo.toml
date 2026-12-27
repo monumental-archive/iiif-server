@@ -1,6 +1,6 @@
 [package]
 name = "iiif-harness"
-description = "Runs the official IIIF validators against a server or a container image, the release's checks of a built image and of a built binary, and the audits of the server's output formats, of the server under load and of its speed beside other servers. Test tooling: never shipped."
+description = "Runs the official IIIF validators against a server or a container image, the release's checks of a built image and of a built binary, and the audits of the server's decoders beside others, of its output formats, of the server under load and of its speed beside other servers. Test tooling: never shipped."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -30,7 +30,19 @@ path = "src/bin/scoreboard.rs"
 name = "validate-image"
 path = "src/bin/validate-image.rs"
 
+[[bin]]
+name = "vote"
+path = "src/bin/vote.rs"
+required-features = ["vote"]
+
+[features]
+# The vote of the decoders, with the server's own among them. A program of
+# the release's smoke tests is built without it, and so without the decoder:
+# a slow runner compiles that for more than half an hour.
+vote = ["dep:iiif-core"]
+
 [dependencies]
+iiif-core = { workspace = true, optional = true }
 serde.workspace = true
 serde_json = { workspace = true }
 tempfile.workspace = true
@@ -42,8 +54,7 @@ toml = { version = "1", default-features = false, features = [
 ] }
 
 [dev-dependencies]
-# For the tests alone: the release's smoke tests build this crate first, and a
-# slow runner compiles the decoder for more than half an hour.
+# The tests compare with it, whatever the features.
 iiif-core.workspace = true
 
 [lints]

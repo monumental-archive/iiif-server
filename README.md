@@ -100,9 +100,10 @@ run against the built server on every pull request, both API versions
 of the current release on the Monday audit cron
 (`mise run audit:iiif-validate`), **golden/differential tests** pin
 pixels against libvips, libjpeg, and OpenJPEG — bit-exact where the math
-says bit-exact — and **property tests** cover the grammar
-(parse↔print round-trips, canonicalization, totality) and random
-requests served to pixels. The
+says bit-exact — with a weekly vote of independent decoders over every
+tracked master (`mise run audit:decoders`), and **property tests**
+cover the grammar (parse↔print round-trips, canonicalization, totality)
+and random requests served to pixels. The
 differential/fuzz rig has caught and contained three real defects
 before any user could hit them — two upstream decoder bugs and
 a 25 GB decompression bomb
