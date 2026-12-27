@@ -94,6 +94,17 @@ identifier · 500 a master that cannot be read or decoded · 503 overload
 accepts names an unimplemented feature. 401, and any 403 about who may ask,
 belong to the proxy layer, not the engine.
 
+**A path is split, then decoded.** Every segment of an Image API request after
+its prefix is percent-decoded once, after the path is split on `/` and before
+anything reads it: the identifier, and the parameters or `info.json` that follow
+it. So a `^` that a browser sends as `%5E` is a `^`; an encoded `/` separates
+nothing; and `%255E` is the text `%5E`, which no parameter holds. The canonical
+link and the `ETag` are made from the request as read, the same however it was
+spelled, and the link is written with a literal `^`. The server's own names are
+matched as they are sent: `/healthz`, `/metrics`, and the prefix's `iiif`, `3`
+and `2`. No client encodes them, and a proxy that refuses `/metrics` by its path
+is not passed by another spelling.
+
 **Capability is baked in, not toggled.** The binary supports exactly one honest
 feature set; info.json is generated from that fact, identical for every image.
 No feature knobs, no way for a deployment to misdeclare itself or fall out of
@@ -334,6 +345,14 @@ JP2 and HTJ2K via `j2k`, one or three channels, incl. 16-bit, subsampled
 components and a palette · plain JPEG incl. CMYK/YCCK (zune-jpeg) · PNG of every
 colour type and depth.
 
+A TIFF pyramid is one picture and its reduced levels. A level is an image marked
+reduced (`NewSubfileType`), smaller than the one above it, of the same shape, and
+of the first image's kind, gray or RGB. Each side is smaller than the side above
+it, but that a side of one pixel stays one, and one side at least is smaller. How
+a level is stored is its own: its tiles, compression, predictor, planes and
+depth, and Y′CbCr or RGB. A TIFF with an image after the first that is no level
+is rejected.
+
 Every master is served at 8 bits. A 16-bit TIFF or PNG sample is its high byte,
 so one image is served the same from either; the JPEG 2000 decoder rounds to the
 nearest. Alpha, which only a PNG may have, is flattened over white. A JP2 with a
@@ -347,10 +366,11 @@ levels stop before the first one it does that to, and a master it does it to at
 full size is rejected.
 
 **Rejected, cleanly, with `check`-time advice:** old-style JPEG-in-TIFF (tag 6)
-· a TIFF of several pages, whose images are not one picture's levels · an
-untiled TIFF · a TIFF of 1-bit or CMYK samples, or with alpha · a JPEG whose
-height is not in its header but after its image data (DNL) · a lossless JPEG of
-three components that are not said to be RGB · anything else outside the matrix.
+· a TIFF of several pages, whose images are not one picture's levels · a TIFF
+pyramid with levels of gray and of RGB · an untiled TIFF · a TIFF of 1-bit or
+CMYK samples, or with alpha · a JPEG whose height is not in its header but after
+its image data (DNL) · a lossless JPEG of three components that are not said to
+be RGB · anything else outside the matrix.
 A master's layout, every level's, is settled when it is
 opened: one outside the matrix fails `check` and has no info.json. A rejected
 master produces one error message, never a wrong image. The message says what
@@ -448,18 +468,20 @@ the image's.
   and every output format as a tile, as a whole photograph and at the largest
   size the default limits allow. A kind or a format without a case fails a test.
   `mise run bench` times them from opening the master to the encoded response,
-  compares them with nothing and holds them to no limit. Three scheduled checks
+  compares them with nothing and holds them to no limit. Four scheduled checks
   time a server over HTTP. `mise run audit:speed` compares every case with the
   last release, both built and timed on one machine, and is red past 1.25 times
   as long. `mise run audit:formats` compares the output formats with each other,
   for what was slow when it first shipped: one picture at one size, red on a
   format that takes more than 4 times what JPEG takes. `mise run audit:load`
   asks for more than the server admits, and is red on any answer but a 200, or a
-  503 with `Retry-After`; the figures it prints are held to nothing. The M2
-  comparison with libvips, the gate it was held to and its result are a dated
-  record, [bench/libvips-gate.md](bench/libvips-gate.md). The M0 allocator
-  bench came first so that the comparison measured our pipeline, not musl's
-  malloc.
+  503 with `Retry-After`; the figures it prints are held to nothing.
+  `mise run audit:scoreboard` times the server beside others anyone can run, as
+  [bench/scoreboard.md](bench/scoreboard.md) says, and is red on a missing
+  figure, never on a row this server loses. The M2 comparison with libvips, the
+  gate it was held to and its result are a dated record,
+  [bench/libvips-gate.md](bench/libvips-gate.md). The M0 allocator bench came
+  first so that the comparison measured our pipeline, not musl's malloc.
 
 ## Maintenance policy — scope-freeze, stated loudly
 

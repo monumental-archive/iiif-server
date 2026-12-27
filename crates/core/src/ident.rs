@@ -36,25 +36,7 @@ impl Identifier {
     /// non-UTF-8 or control bytes, backslashes, and any traversal shape.
     #[inline]
     pub fn decode(raw: &str) -> Result<Self, IdentifierError> {
-        // A raw '/' cannot appear: the router hands us one path segment.
-        let mut bytes = Vec::with_capacity(raw.len());
-        let mut it = raw.bytes();
-        while let Some(byte) = it.next() {
-            if byte == b'%' {
-                let hi = it
-                    .next()
-                    .and_then(hex_val)
-                    .ok_or(IdentifierError::BadEscape)?;
-                let lo = it
-                    .next()
-                    .and_then(hex_val)
-                    .ok_or(IdentifierError::BadEscape)?;
-                // mutants:equivalent replace | with ^: the digits share no bit
-                bytes.push((hi << 4_i32) | lo);
-            } else {
-                bytes.push(byte);
-            }
-        }
+        let bytes = decode_segment(raw).ok_or(IdentifierError::BadEscape)?;
         #[expect(
             clippy::map_err_ignore,
             reason = "the `FromUtf8Error` carries a byte offset into an \
@@ -133,6 +115,30 @@ impl Identifier {
         })
         .to_string()
     }
+}
+
+/// The bytes one path segment of an Image API request spells, or `None` where
+/// a `%` in it does not introduce two hexadecimal digits.
+///
+/// The one percent-decoder of the identifier and of all that follows it. It is
+/// given a segment and never a path, so a decoded `/` separates nothing, and
+/// what it gives is never decoded again.
+#[must_use]
+#[inline]
+pub fn decode_segment(raw: &str) -> Option<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(raw.len());
+    let mut it = raw.bytes();
+    while let Some(byte) = it.next() {
+        if byte == b'%' {
+            let hi = it.next().and_then(hex_val)?;
+            let lo = it.next().and_then(hex_val)?;
+            // mutants:equivalent replace | with ^: the digits share no bit
+            bytes.push((hi << 4_i32) | lo);
+        } else {
+            bytes.push(byte);
+        }
+    }
+    Some(bytes)
 }
 
 /// The numeric value of one ASCII hex digit, or `None` if it is not one.

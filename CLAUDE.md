@@ -84,6 +84,9 @@ Set up a clone with the once-per-clone lines in the
   one more than 4 times as slow as JPEG is red
 - `mise run audit:load` — more clients than the server admits (cron);
   any answer but a 200, or a 503 with `Retry-After`, is red
+- `mise run audit:scoreboard` — this server's speed beside Cantaloupe's,
+  IIPImage's and libvips's (cron; needs Linux and Docker); a missing
+  figure is red, a row this server loses is not
 - `mise run image:check <ref>` — what the release asserts about a built
   image: it is of this tree's version, serves, stops cleanly and is under
   its size ceiling (needs Docker)
@@ -128,7 +131,8 @@ changed.
   Each target's corpus is committed under `fuzz/corpus/<target>/`:
   `master_open` links to the image fixtures, and holds `request_*`
   files, each a small fixture followed by the eight bytes that are its
-  image request (in a `free` box in a JP2 file); the other targets hold
+  image request (in a `free` box in a JP2 file), and one hostile file of
+  `j2k`'s corpus, which a server test reads there; the other targets hold
   `seed-NN` files curated from the tests' own literals. A crash
   input the fuzzer finds is committed beside them as a regression seed.
 - **A new Rust or shell file carries the same two-line SPDX header every
@@ -189,9 +193,10 @@ A fourth, `crates/harness` (iiif-harness), is test tooling and never
 shipped: it runs the official IIIF validators, from the locked project in
 `tools/iiif-validator/`, against a running server or a container image,
 the release's own checks of a built image (`image:check`) and of a built
-binary (`binary:check`), and the audits of the decoders, of the output
-formats and of the server under load (`audit:decoders`, `audit:formats`,
-`audit:load`).
+binary (`binary:check`), and the audits of the decoders beside others, of
+the output formats, of the server under load and of its speed beside
+other servers (`audit:decoders`, `audit:formats`, `audit:load`,
+`audit:scoreboard`).
 Validator tests that are broken in the validator itself are expected to
 fail, by name, and the match is exact: one that starts to pass is red
 until its entry is deleted.
@@ -212,8 +217,9 @@ cron runs it. The cron runs the same requests over HTTP against the last
 release (`audit:speed`, the org belt's). A kind of master or an output
 format with no case there is a red test
 ([cases.rs](crates/harness/tests/cases.rs)). The
-comparisons with libvips and Cantaloupe under `docs/bench/` are dated
-records. Raw spike output is gitignored.
+cron also times the server beside others (`audit:scoreboard`), as
+[scoreboard.md](docs/bench/scoreboard.md) says; the other comparisons
+under `docs/bench/` are dated records. Raw spike output is gitignored.
 
 ## What is published
 

@@ -219,6 +219,16 @@ fn a_palette_master_is_served_as_openjpeg_decodes_it() {
     assert_eq!(difference(&ours, &golden).map(|(_, max)| max), Some(0));
 }
 
+#[test]
+fn a_master_of_33_quality_layers_is_served_as_openjpeg_decodes_it() {
+    let bytes = fixture_bytes("33_layers").expect("the master is readable");
+    let (header, theirs) = decoded_by_openjpeg(&bytes).expect("the JP2 decodes in OpenJPEG");
+    assert_eq!(header, ["P6", "256", "192", "255"]);
+    let (size, ours) = answered("jp2_33_layers.jp2", "full/max").expect("the master is served");
+    assert_eq!(size, [256, 192]);
+    assert!(ours == theirs, "every sample is OpenJPEG's");
+}
+
 /// The mean and the largest difference of a sample between the answer to a
 /// region and size, `asked`, of the fixture `name` and the golden decode
 /// `golden`.
@@ -373,34 +383,52 @@ fn decoded_by_openjpeg(encoded: &[u8]) -> Result<([String; 4], Vec<u8>), Box<dyn
     read_ppm(&output.to_string_lossy())
 }
 
-#[test]
-fn a_jp2_answer_decodes_to_the_png_of_the_same_request_here_and_in_openjpeg() {
-    for (master, magic) in [("rgb_pyramid.tif", "P6"), ("layout_gray16.tif", "P5")] {
-        for size in [
-            // One tile, and one whole.
-            "^600,500",
-            "^1024,1024",
-            // Four tiles, three of them a single pixel wide, high or both.
-            "^1025,1025",
-            // The largest output of the server's default limits.
-            "^6688,5016",
-        ] {
-            let request = format!("full/{size}");
-            let ([width, height], pixels) =
-                answered(master, &request).expect("the PNG is served and decodes");
-            let jp2 = serve(master, &format!("{request}/0/default.jp2")).expect("a JP2 is served");
+/// Compare the JP2 answers of the fixture `name` with the PNG of the same
+/// requests, as they decode here and in `OpenJPEG`, whose file starts with
+/// `magic`.
+///
+/// # Errors
+///
+/// An answer cannot be read, or a JP2 does not decode to its PNG.
+fn jp2_is_the_png(name: &str, magic: &str) -> Result<(), Box<dyn Error>> {
+    for size in [
+        // One tile, and one whole.
+        "^600,500",
+        "^1024,1024",
+        // Four tiles, three of them a single pixel wide, high or both.
+        "^1025,1025",
+        // The largest output of the server's default limits.
+        "^6688,5016",
+    ] {
+        let request = format!("full/{size}");
+        let ([width, height], pixels) = answered(name, &request)?;
+        let jp2 = serve(name, &format!("{request}/0/default.jp2"))?;
 
-            let (dimensions, ours) = decoded_here(&jp2).expect("the JP2 decodes here");
-            assert_eq!(dimensions, [width, height], "{master} {size}");
-            assert!(ours == pixels, "{master} {size}: decoded here");
+        let (dimensions, ours) = decoded_here(&jp2)?;
+        if dimensions != [width, height] {
+            return Err(format!("{size}: {dimensions:?} here, not {width} by {height}").into());
+        }
+        if ours != pixels {
+            return Err(format!("{size}: other pixels, decoded here").into());
+        }
 
-            let (header, theirs) = decoded_by_openjpeg(&jp2).expect("the JP2 decodes in OpenJPEG");
-            assert_eq!(
-                header,
-                [magic, &width.to_string(), &height.to_string(), "255"],
-                "{master} {size}"
-            );
-            assert!(theirs == pixels, "{master} {size}: decoded by OpenJPEG");
+        let (header, theirs) = decoded_by_openjpeg(&jp2)?;
+        if header != [magic, &width.to_string(), &height.to_string(), "255"] {
+            return Err(format!("{size}: {header:?} in OpenJPEG").into());
+        }
+        if theirs != pixels {
+            return Err(format!("{size}: other pixels, decoded by OpenJPEG").into());
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_colour_jp2_decodes_to_the_png_here_and_in_openjpeg() {
+    jp2_is_the_png("rgb_pyramid.tif", "P6").expect("each JP2 is its PNG");
+}
+
+#[test]
+fn a_gray_jp2_decodes_to_the_png_here_and_in_openjpeg() {
+    jp2_is_the_png("layout_gray16.tif", "P5").expect("each JP2 is its PNG");
 }

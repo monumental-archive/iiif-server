@@ -5,6 +5,8 @@
 //! served from pyramidal TIFF, lossless JP2, plain JPEG, and plain PNG —
 //! all through `open_master` and the shared pipeline.
 
+#[path = "support/golden.rs"]
+pub mod golden;
 #[path = "support/pattern.rs"]
 pub mod pattern;
 #[path = "support/png_image.rs"]
@@ -17,7 +19,12 @@ pub mod tiled_tiff;
 use core::{error::Error, num::NonZeroU32};
 use std::io::{self, Read as _};
 
-use iiif_core::codec::{CodecError, Master, TiffPyramid, open_master};
+use iiif_core::{
+    codec::{CodecError, Master, TiffPyramid, open_master},
+    eval::evaluate,
+    grammar::ImageRequest,
+    image::Layout,
+};
 use tiff::{
     TiffResult,
     encoder::{
@@ -32,9 +39,10 @@ use tiff::{
 };
 
 use crate::{
+    golden::{difference, read_ppm},
     pattern::{assert_every_pixel, expected_pixel, pixel_at},
     png_image::decode_png,
-    serving::{fixture, serve, serve_from},
+    serving::{fixture, limits, serve, serve_from},
     tiled_tiff::{TiledImage, tiled_tiff},
 };
 
@@ -156,6 +164,29 @@ fn plain_jpeg_master_serves() {
                 "pixel ({x},{y}) channel {channel}: got {got:?} expected {expected:?}"
             );
         }
+    }
+}
+
+#[test]
+fn a_gray_jpeg_is_decoded_to_one_channel() {
+    let (header, golden) = read_ppm("gray_libjpeg.pgm").expect("the golden is a PGM");
+    assert_eq!(header, ["P5", "203", "149", "255"]);
+    for name in ["gray_plain.jpg", "gray_progressive.jpg"] {
+        let file = fixture(name).expect("the fixture is committed");
+        let mut master = open_master(file).expect("the master opens");
+        assert_eq!(master.layout(), Layout::Gray8, "{name}");
+        let (width, height) = master.dimensions();
+        let request = ImageRequest::parse("full/max/0/default.png").expect("a valid request");
+        let within = limits().expect("no limit is zero");
+        let whole = evaluate(&request, width, height, master.layout(), within)
+            .expect("the image is within them");
+        let raster = master
+            .decode_crop(whole.crop, (whole.out_w, whole.out_h))
+            .expect("the master decodes");
+        assert_eq!((raster.width(), raster.height()), (203, 149), "{name}");
+        assert_eq!(raster.layout(), Layout::Gray8, "{name}");
+        let (_, largest) = difference(raster.data(), &golden).expect("there are samples");
+        assert_eq!(largest, 0, "{name} differs from libjpeg");
     }
 }
 
@@ -919,6 +950,112 @@ fn a_marked_level_of_another_shape_is_refused() {
             .map_err(|err| err.to_string()),
         Err(NOT_A_LEVEL.to_owned())
     );
+}
+
+/// What a TIFF is told whose second image is marked as a level of the first,
+/// and is another kind of picture.
+const ANOTHER_KIND: &str = "unsupported master: IFD 1 is marked as a reduced version of the image \
+    before it, and is another kind of picture; the images of a pyramid are all gray or all RGB, \
+    and a copy holds the first image alone \u{2014} convert with: ";
+
+/// `image` in RGB, the three samples of a pixel each its gray one.
+fn in_colour(image: TiledImage) -> TiledImage {
+    let tiles = image.tiles.into_iter().map(|tile| {
+        let pixels: Vec<_> = tile.into_iter().map(|gray| [gray; 3]).collect();
+        pixels.into_flattened()
+    });
+    TiledImage {
+        color: PhotometricInterpretation::RGB,
+        samples: 3,
+        tiles: tiles.collect(),
+        ..image
+    }
+}
+
+#[test]
+fn a_level_of_another_kind_is_refused() {
+    let base = || TiledImage::gray((64, 64), |_, _| 10);
+    let level = || TiledImage::reduced((32, 32), 200);
+    for images in [[base(), in_colour(level())], [in_colour(base()), level()]] {
+        assert_eq!(
+            open_tiff(&images)
+                .map(|master| master.dimensions())
+                .map_err(|err| err.to_string()),
+            Err(format!("{ANOTHER_KIND}{TILE_IT}")),
+            "{:?}, then {:?}",
+            images[0].color,
+            images[1].color
+        );
+    }
+}
+
+#[test]
+fn a_level_may_be_stored_in_another_way_than_its_base() {
+    let images = [
+        in_colour(TiledImage::gray((64, 64), |_, _| 10)),
+        // 16-bit samples, each colour in tiles of its own.
+        TiledImage {
+            color: PhotometricInterpretation::RGB,
+            samples: 3,
+            bits: 16,
+            planes: PlanarConfiguration::Planar,
+            tiles: [50, 60, 70]
+                .into_iter()
+                .flat_map(|value| vec![vec![value; 512]; 4])
+                .collect(),
+            ..TiledImage::reduced((32, 32), 0)
+        },
+        // Luma, and chroma that is none.
+        TiledImage {
+            color: PhotometricInterpretation::YCbCr,
+            samples: 3,
+            tiles: vec![[200, 128, 128].repeat(256)],
+            ..TiledImage::reduced((16, 16), 0)
+        },
+    ];
+    let mut master = open_tiff(&images).expect("the master opens");
+    for (side, pixel) in [(64, [10; 3]), (32, [50, 60, 70]), (16, [200; 3])] {
+        let level = crop_of(master.as_mut(), &format!("full/{side},/0/default.png"))
+            .expect("the level is served");
+        assert_eq!(level.size, (side, side));
+        let (pixels, _) = level.samples.as_chunks();
+        assert!(pixels.iter().all(|got| *got == pixel), "{side}");
+    }
+}
+
+#[test]
+fn a_pyramid_of_a_one_pixel_side_is_served() {
+    // libvips' decode of the three levels, side by side.
+    let golden = crop_via_pipeline("thin_gdal_pyramid_levels.png", "full/max/0/default.png")
+        .expect("the golden is served");
+    assert_eq!(golden.size, (5250, 1));
+    let (levels, _) = golden.samples.as_chunks::<3>();
+
+    let file = fixture("thin_gdal_pyramid.tif").expect("the fixture is committed");
+    let mut master = TiffPyramid::open(file).expect("the master opens");
+    let sizes: Vec<_> = master
+        .describe()
+        .sizes
+        .iter()
+        .map(|size| (size.width, size.height))
+        .collect();
+    assert_eq!(sizes, [(750, 1), (1500, 1), (3000, 1)]);
+    // Column 200 of each, among the levels side by side.
+    for (ifd, first) in [(0, 200), (1, 3200), (2, 4700)] {
+        // Across the edge between two tiles.
+        let region = master
+            .decode_region(
+                ifd,
+                200,
+                0,
+                NonZeroU32::new(400).expect("not zero"),
+                NonZeroU32::MIN,
+            )
+            .expect("the region decodes");
+        let (pixels, _) = region.data().as_chunks::<3>();
+        let expected: Vec<_> = levels.iter().skip(first).take(400).collect();
+        assert!(pixels.iter().eq(expected), "level {ifd}");
+    }
 }
 
 #[test]

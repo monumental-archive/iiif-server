@@ -173,6 +173,49 @@ One pattern in each source format.
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
+## `thin_gdal_pyramid.tif` and `thin_gdal_pyramid_levels.png`
+
+A picture one pixel high with the overviews GDAL gives it, 3000×1, 1500×1 and
+750×1, and libvips' decode of the three side by side. Both are read by
+`crates/core/tests/codec_masters.rs`, and the pyramid by
+`crates/core/tests/pixel_props.rs`, `crates/server/tests/http_semantics.rs` and
+the fuzz target `master_open`.
+`vips tiffsave --pyramid` writes one level for such a picture.
+
+- **Source:** the first row of the pattern above, 3000 pixels of it, written to
+  `$tmp/thin.ppm` by:
+
+  ```python
+  import sys
+
+  W = 3000
+  row = bytearray()
+  for x in range(W):
+      row += bytes((x % 256, 0, (x // 256) * 64 % 256))
+  with open(sys.argv[1], "wb") as f:
+      f.write(b"P6\n%d 1\n255\n" % W)
+      f.write(row)
+  ```
+
+- **Tool:** GDAL 3.13.4 (`conda:libgdal-core`), which is not pinned here,
+  libvips 8.19.0 (`conda:libvips`) and Python 3.15.3, on macOS arm64, on
+  2026-12-26. A second run wrote the same bytes.
+
+- **Commands:**
+
+  ```bash
+  vips tiffsave $tmp/thin.ppm thin_gdal_pyramid.tif \
+    --tile --tile-width 256 --tile-height 256 --compression deflate
+  gdaladdo -r average thin_gdal_pyramid.tif 2 4
+  vips join "thin_gdal_pyramid.tif[page=0]" "thin_gdal_pyramid.tif[page=1]" \
+    $tmp/two.v horizontal
+  vips join $tmp/two.v "thin_gdal_pyramid.tif[page=2]" \
+    thin_gdal_pyramid_levels.png horizontal
+  ```
+
+- **Licence:** this repository's own: the pattern is its own code's
+  output, and the files hold nothing else.
+
 ## `layout_*`
 
 Masters of the TIFF, PNG and JPEG layouts no other fixture has. Those with a
@@ -390,6 +433,46 @@ by `crates/core/src/codec/jp2/tests.rs`.
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
+## `jp2_33_layers.jp2`
+
+A JPEG 2000 master of 33 quality layers, the last of them lossless. Read by
+`crates/core/tests/jp2_vs_openjpeg.rs`, which has OpenJPEG decode it as the
+test runs, so it has no golden.
+
+- **Source:** 256×192 pixels of `rgb_plain.png`.
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`) and OpenJPEG 2.5.4
+  (`conda:openjpeg`), on macOS arm64, on 2026-12-26. A second run wrote the
+  same bytes.
+
+- **Commands:** each rate of `-r` is a layer, from 33 to 1.
+
+  ```bash
+  vips crop rgb_plain.png $tmp/even.v 100 60 256 192
+  vips ppmsave $tmp/even.v $tmp/even.ppm
+  opj_compress -i $tmp/even.ppm -o jp2_33_layers.jp2 \
+    -r "$(seq -s , 33 -1 1 | sed 's/,$//')"
+  ```
+
+- **Licence:** this repository's own: the pattern is its own code's
+  output, and the files hold nothing else.
+
+## `fuzz/corpus/master_open/empty_tiles_1024_thumbnail.j2c`
+
+A JPEG 2000 codestream of 130 bytes that declares 65536×32768 pixels in
+empty tiles: a hostile input and no master, so it is a seed of the fuzz
+corpus and not a file of this directory. It is another project's work.
+Read by `crates/server/tests/http_semantics.rs`.
+
+- **Source:** `crates/j2k/fuzz/corpus/decode_fuzz/empty_tiles_1024_thumbnail.j2c`
+  in [frames-sg/j2k](https://github.com/frames-sg/j2k) at commit
+  `6781a8857231c6a509b2a99ccedbfb3fadc1829c`, copied as it is, SHA-256
+  `f093bc29ebc5babcbe08bf7d6680fa5ab2e5829dc1c040fd93303c5357c1c873`.
+
+- **Licence:** MIT or Apache-2.0, at the user's choice, as the `LICENSE` of
+  the source repository says. The copyright line is the one in its
+  `LICENSE-MIT`, of which [MIT.txt](../../LICENSES/MIT.txt) is a copy.
+
 ## `rgb_rotated_*.png`
 
 Expected outputs of the rotation sampler. Read by
@@ -448,6 +531,34 @@ A 512×384 progressive JPEG. Read by `crates/core/src/codec/simple/tests.rs`.
   ```
 
 - **Licence:** this repository's own.
+
+## `gray_plain.jpg`, `gray_progressive.jpg` and `gray_libjpeg.pgm`
+
+A 203×149 JPEG of one component, baseline and progressive, and libjpeg's decode
+of it, which is the same for both. Neither side is a multiple of 8, so the last
+blocks are cut. Read by `crates/core/tests/codec_masters.rs`, and the baseline
+one also by `crates/core/src/codec/tests.rs` and
+`crates/server/tests/http_semantics.rs`.
+
+- **Source:** the first channel of the crop of `rgb_plain.png` where four of its
+  pattern's blocks meet.
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`, with libjpeg-turbo 3.2.2 for
+  `djpeg`), on macOS arm64, on 2026-12-26. A second run wrote the same bytes.
+
+- **Commands,** from this directory:
+
+  ```bash
+  vips crop rgb_plain.png $tmp/part.v 224 232 203 149
+  vips extract_band $tmp/part.v $tmp/gray.v 0
+  vips jpegsave $tmp/gray.v gray_plain.jpg --Q 92
+  vips jpegsave $tmp/gray.v gray_progressive.jpg --Q 92 --interlace
+  djpeg gray_plain.jpg > gray_libjpeg.pgm
+  djpeg gray_progressive.jpg | cmp - gray_libjpeg.pgm
+  ```
+
+- **Licence:** this repository's own: the pattern is its own code's
+  output, and the files hold nothing else.
 
 ## `lossless_rgb.jpg` and `lossless_unmarked.jpg`
 

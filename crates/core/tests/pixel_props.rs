@@ -42,14 +42,16 @@ use crate::{
     stated_size::stated_size,
 };
 
-/// A master of each kind that keeps every sample.
-const LOSSLESS: [&str; 14] = [
+/// A master of each kind that keeps every sample, and a pyramid one pixel
+/// high.
+const LOSSLESS: [&str; 15] = [
     "rgb_pyramid.tif",
     "layout_lzw.tif",
     "layout_packbits.tif",
     "layout_planar.tif",
     "layout_bigtiff_be.tif",
     "layout_gray16.tif",
+    "thin_gdal_pyramid.tif",
     "rgb_plain.png",
     "layout_palette.png",
     "layout_gray_alpha.png",

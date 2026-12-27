@@ -9,11 +9,12 @@
 //! `validate-image` binary. The `check-image` binary runs the release's
 //! own checks on an image, and `check-binary` on a binary. The
 //! `compare-formats` binary times this tree's server in one output format
-//! against another, and the `load-server` binary asks it for more than it
-//! can answer. The `vote` binary compares what `iiif-core` decodes with what
-//! other decoders make of the same masters. The server's tests start the
-//! server with [`local`], and the benchmark of `iiif-core` times the [`cases`]
-//! of `speed.toml`. Nothing here is shipped.
+//! against another, the `load-server` binary asks it for more than it can
+//! answer, and the `scoreboard` binary times it beside other servers. The
+//! `vote` binary holds what `iiif-core` decodes to what other decoders make
+//! of the same masters. The server's tests start the server with [`local`],
+//! and the benchmark of `iiif-core` times the [`cases`] of `speed.toml`.
+//! Nothing here is shipped.
 
 #![doc(test(attr(deny(warnings))))]
 
@@ -27,6 +28,8 @@ pub mod image;
 pub mod load;
 pub mod local;
 mod released;
+mod reply;
+pub mod scoreboard;
 pub mod validator;
 pub mod vote;
 

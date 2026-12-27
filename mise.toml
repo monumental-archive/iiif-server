@@ -162,3 +162,11 @@ description = "Other decoders make of every tracked master what this server make
 # Monday own-audits run collects it. The corpus it reads is the one the
 # nightly fuzz run adds to, so a file nobody chose is compared too.
 file = "mise-tasks/audit/decoders"
+
+[tasks."audit:scoreboard"]
+description = "This server's speed beside Cantaloupe's, IIPImage's and libvips's, red on a missing figure and never on a lost row — pulls and builds the others, never the gate"
+# audit:*, not lint:*: it reaches the network and times a machine. The
+# Monday own-audits run collects it, and its tables are in that run's
+# summary. docs/bench/scoreboard.md says how they are made. Linux only: a
+# container elsewhere runs in a virtual machine.
+file = "mise-tasks/audit/scoreboard"

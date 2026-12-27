@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Each program refuses a command line it does not take: one image, a
-//! directory and a target for `check-binary`, or nothing for
-//! `compare-formats`, `load-server` and `vote`.
+//! directory and a target for `check-binary`, or nothing for an audit.
 
 use std::process::Command;
 
@@ -51,6 +50,7 @@ fn an_audit_takes_no_argument() {
             "usage: compare-formats\n",
         ),
         (env!("CARGO_BIN_EXE_load-server"), "usage: load-server\n"),
+        (env!("CARGO_BIN_EXE_scoreboard"), "usage: scoreboard\n"),
         (env!("CARGO_BIN_EXE_vote"), "usage: vote\n"),
     ] {
         assert_eq!(

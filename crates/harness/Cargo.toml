@@ -1,6 +1,6 @@
 [package]
 name = "iiif-harness"
-description = "Runs the official IIIF validators against a server or a container image, the release's checks of a built image and of a built binary, and the audits of the server's decoders, of its output formats and of the server under load. Test tooling: never shipped."
+description = "Runs the official IIIF validators against a server or a container image, the release's checks of a built image and of a built binary, and the audits of the server's decoders beside others, of its output formats, of the server under load and of its speed beside other servers. Test tooling: never shipped."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -21,6 +21,10 @@ path = "src/bin/compare-formats.rs"
 [[bin]]
 name = "load-server"
 path = "src/bin/load-server.rs"
+
+[[bin]]
+name = "scoreboard"
+path = "src/bin/scoreboard.rs"
 
 [[bin]]
 name = "validate-image"

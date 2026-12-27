@@ -15,7 +15,7 @@
 
 use core::{error::Error, fmt};
 
-use crate::eval::EvalError;
+use crate::{eval::EvalError, ident::decode_segment};
 
 /// The image region to extract, per §4.1.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -181,7 +181,8 @@ pub struct ParseError {
     pub component: Component,
     /// What is wrong with it.
     pub fault: Fault,
-    /// The exact segment text that failed to parse.
+    /// The text that failed to parse, percent-decoded; as it was sent where
+    /// it does not decode, and where the component is the whole path.
     pub input: String,
 }
 
@@ -210,8 +211,8 @@ impl fmt::Display for ParseError {
     #[inline]
     #[expect(
         clippy::use_debug,
-        reason = "`{:?}` deliberately: `self.input` is the client's raw \
-                      path segment, and Debug's escaping is what keeps a \
+        reason = "`{:?}` deliberately: `self.input` is the client's own \
+                      text, decoded, and Debug's escaping is what keeps a \
                       control character or a newline out of a log line or \
                       an error body verbatim. Display here would echo \
                       attacker bytes unquoted."
@@ -233,6 +234,17 @@ impl fmt::Display for ParseError {
 }
 
 impl Error for ParseError {}
+
+/// The text a segment of a request's path spells, percent-decoded.
+///
+/// One that spells none, for a malformed escape or bytes that are not UTF-8,
+/// is given as it was sent. It holds a `%`, which no component does, so the
+/// component's own parser refuses it by name.
+fn segment_text(raw: &str) -> String {
+    decode_segment(raw)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_else(|| raw.to_owned())
+}
 
 /// One or more ASCII digits, nothing else.
 fn is_digits(input: &str) -> bool {
@@ -607,7 +619,9 @@ impl ImageRequest {
     /// `{region}/{size}/{rotation}/{quality}.{format}`.
     ///
     /// The input is the raw path suffix, already split from the identifier
-    /// by the router; it must contain exactly three `/` separators.
+    /// by the router; it must contain exactly three `/` separators. Each
+    /// segment is percent-decoded once, after the split, so an encoded `/`
+    /// separates nothing.
     ///
     /// # Errors
     ///
@@ -616,28 +630,30 @@ impl ImageRequest {
     /// wrong.
     #[inline]
     pub fn parse(path: &str) -> Result<Self, ParseError> {
-        let mut segs = path.split('/');
-        let (region, size, rotation, last) = (
-            segs.next()
-                .ok_or_else(|| ParseError::malformed(Component::Structure, path))?,
-            segs.next()
-                .ok_or_else(|| ParseError::malformed(Component::Structure, path))?,
-            segs.next()
-                .ok_or_else(|| ParseError::malformed(Component::Structure, path))?,
-            segs.next()
-                .ok_or_else(|| ParseError::malformed(Component::Structure, path))?,
-        );
-        if segs.next().is_some() {
-            return Err(ParseError::malformed(Component::Structure, path));
-        }
+        Self::parse_with(path, Size::parse)
+    }
+
+    /// [`ImageRequest::parse`], with the size read by `parse_size`: all that
+    /// differs between the versions of the API.
+    ///
+    /// # Errors
+    ///
+    /// As [`ImageRequest::parse`].
+    pub(crate) fn parse_with(
+        path: &str,
+        parse_size: impl FnOnce(&str) -> Result<Size, ParseError>,
+    ) -> Result<Self, ParseError> {
+        let structure = || ParseError::malformed(Component::Structure, path);
+        let segments: Vec<String> = path.split('/').map(segment_text).collect();
+        let [region, size, rotation, last] = segments.as_slice() else {
+            return Err(structure());
+        };
         // rsplit: quality values never contain '.', so the first '.' from
         // the right separates quality from format.
-        let (quality, format) = last
-            .rsplit_once('.')
-            .ok_or_else(|| ParseError::malformed(Component::Structure, path))?;
+        let (quality, format) = last.rsplit_once('.').ok_or_else(structure)?;
         Ok(Self {
             region: Region::parse(region)?,
-            size: Size::parse(size)?,
+            size: parse_size(size)?,
             rotation: Rotation::parse(rotation)?,
             quality: Quality::parse(quality)?,
             format: Format::parse(format)?,
@@ -983,6 +999,20 @@ mod tests {
             ("full/max/0/default.bmp", r#"malformed format: "bmp""#),
             // A control character reaches the client escaped.
             ("full/a\nb/0/default.jpg", r#"malformed size: "a\nb""#),
+            ("full/a%0Ab/0/default.jpg", r#"malformed size: "a\nb""#),
+            // Decoded once, and after the split.
+            ("full/%255Emax/0/default.jpg", r#"malformed size: "%5Emax""#),
+            ("full/max%2F0/0/default.jpg", r#"malformed size: "max/0""#),
+            (
+                "full%2Fmax/0/default.jpg",
+                r#"malformed request path: "full%2Fmax/0/default.jpg""#,
+            ),
+            // What does not decode is named as it was sent.
+            ("%5/max/0/default.jpg", r#"malformed region: "%5""#),
+            ("full/%FF/0/default.jpg", r#"malformed size: "%FF""#),
+            ("full/max/%GG/default.jpg", r#"malformed rotation: "%GG""#),
+            ("full/max/0/%FF.jpg", r#"malformed quality: "%FF""#),
+            ("full/max/0/default.%", r#"malformed format: "%""#),
         ] {
             assert_eq!(
                 ImageRequest::parse(path).map_err(|refusal| refusal.to_string()),
