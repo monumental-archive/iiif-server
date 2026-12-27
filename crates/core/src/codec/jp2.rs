@@ -27,7 +27,7 @@ use crate::{
 };
 
 /// The name a command reads a JP2 by.
-const INPUT: &str = "in.jp2";
+pub(super) const INPUT: &str = "in.jp2";
 
 /// The marker a codestream starts with (SOC, ITU-T T.800, A.4.1).
 const START: [u8; 2] = [0xFF, 0x4F];

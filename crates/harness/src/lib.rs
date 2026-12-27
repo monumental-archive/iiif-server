@@ -30,24 +30,50 @@ pub mod local;
 mod released;
 mod reply;
 pub mod scoreboard;
+#[cfg(unix)]
+mod unix;
 pub mod validator;
 #[cfg(feature = "vote")]
 pub mod vote;
+#[cfg(windows)]
+mod windows;
 
 #[cfg(test)]
-use std::{os::unix::process::ExitStatusExt as _, process::ExitStatus};
+use std::process::ExitStatus;
 use std::{
+    io,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
+
+#[cfg(unix)]
+use self::unix as platform;
+#[cfg(windows)]
+use self::windows as platform;
 
 /// A path of this repository, from its root.
 #[must_use]
 #[inline]
 pub fn repository(path: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(path)
+    let mut whole = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    whole.extend(["..", ".."]);
+    whole.extend(path.split('/'));
+    whole
+}
+
+/// Make `path` a symbolic link to `target`, which is read from the directory
+/// that holds the link. Nothing need be there.
+///
+/// # Errors
+///
+/// The link cannot be made. Windows lets an administrator make one, and
+/// anyone in its developer mode.
+#[inline]
+pub fn link<T>(target: T, path: &Path) -> io::Result<()>
+where
+    T: AsRef<Path>,
+{
+    platform::link(target, path)
 }
 
 /// What runs a command to its end: [`output`], or a test's recorded
@@ -109,10 +135,17 @@ fn printed(text: &str) -> Output {
 #[cfg(test)]
 fn failed(words: &str) -> Output {
     Output {
-        status: ExitStatus::from_raw(0x100),
+        status: platform::exit_status(1),
         stdout: Vec::new(),
         stderr: words.into(),
     }
+}
+
+/// What is said of `program` when it answers [`failed`] with `words`. The
+/// system has its own way to write a status.
+#[cfg(test)]
+fn failure_of(program: &str, words: &str) -> String {
+    format!("{program} ended with {}: {words}", failed("").status)
 }
 
 /// The words of `command`, as a shell shows them, for a test's recorded
@@ -129,11 +162,34 @@ fn line(command: &Command) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
     use super::*;
 
     #[test]
     fn a_path_starts_at_the_root_of_this_repository() {
         assert!(repository("Cargo.lock").is_file());
+    }
+
+    #[test]
+    fn a_link_leads_to_what_is_beside_it() {
+        let scratch = TempDir::new().expect("a scratch directory");
+        let path = scratch.path().canonicalize().expect("it exists");
+        fs::create_dir_all(path.join("directory")).expect("a directory");
+        fs::write(path.join("file"), "").expect("a file");
+        for target in ["directory", "file"] {
+            let made = path.join(format!("to_{target}"));
+            link(target, &made).expect("the link is made");
+            assert_eq!(
+                made.canonicalize().map_err(|err| err.kind()),
+                Ok(path.join(target))
+            );
+        }
+        let dangling = path.join("dangling");
+        link("absent", &dangling).expect("the link is made");
+        assert!(dangling.is_symlink() && !dangling.exists());
     }
 
     #[test]
@@ -144,12 +200,12 @@ mod tests {
 
     #[test]
     fn a_failing_command_reports_its_own_words() {
-        let failure = value(
-            &output,
-            Command::new("sh").args(["-c", "echo the reason >&2; exit 3"]),
-        )
-        .expect_err("exit 3 is a failure");
-        assert_eq!(failure, "sh ended with exit status: 3: the reason");
+        let mut failing = Command::new("sh");
+        failing.args(["-c", "echo the reason >&2; exit 3"]);
+        let status = output(&mut failing).expect("sh runs").status;
+        assert_eq!(status.code(), Some(3_i32));
+        let failure = value(&output, &mut failing).expect_err("exit 3 is a failure");
+        assert_eq!(failure, format!("sh ended with {status}: the reason"));
     }
 
     #[test]

@@ -47,6 +47,13 @@ tokio = "1"
 [profile.dev]
 opt-level = 1
 
+# At 0.15.1 this crate does not build with debug information on Windows
+# within the gate's limit: it took 7.5 GB, and 25 minutes did not do (measured
+# 2026-12-27). This goes when a version does. A panic in the crate still
+# names its file and line; a backtrace names its functions alone.
+[profile.dev.package.j2k-native]
+debug = false
+
 # Lint canon: renovate-config templates/rust-lints/Cargo-lints.toml —
 # drift-audited, identical across the Rust repos; decisions recorded there.
 # Manifest levels are warn; the clippy hook and CI escalate with -D warnings.

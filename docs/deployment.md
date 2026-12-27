@@ -88,7 +88,7 @@ gh attestation verify oci://ghcr.io/monumental-archive/iiif-server:0.3.4 \
 ### A binary
 
 Each release after 0.3.4 has the server as a single binary for every platform
-the tests run on, and for macOS on x64:
+the tests run on but Windows, and for macOS on x64:
 
 | Platform | Target |
 | --- | --- |
@@ -429,3 +429,48 @@ NoNewPrivileges=yes
 The binary is static (musl) and needs no shared libraries, no config
 file, and no writable filesystem. [Download it](#a-binary) for the host's
 architecture. For an object store it reads the host's own trusted certificates.
+
+## Windows
+
+The server runs on Windows 10 and Windows Server 2016 or later, on x64. No
+release has a binary for it yet: build it from source, with the pinned
+toolchain (`cargo build --release --locked --bin iiif-server`).
+
+In a console the commands are the ones above. Ctrl-C and Ctrl-Break stop
+it: it takes no more requests, finishes the ones it has and ends.
+
+Stop it that way, or with the service's stop. When the console is closed or
+Windows shuts down, the server starts to finish its requests at once, but
+Windows ends it at a limit of its own: about 5 seconds for a closed console,
+less than the 8 the server allows itself. A request still running then is cut
+off, and no program can extend that limit.
+
+It is also a Windows service. In Windows PowerShell, as an administrator:
+
+```powershell
+New-EventLog -LogName Application -Source iiif-server
+New-Service -Name iiif-server -StartupType Automatic `
+    -BinaryPathName '"C:\iiif\iiif-server.exe" serve "D:\masters"'
+Start-Service iiif-server
+```
+
+`Start-Service` returns once the server listens, and `Stop-Service` once it
+has finished its requests and ended.
+
+A service has no standard output: its log is in the Application event log,
+from the source `iiif-server`. The first line registers that source, and is
+needed once. The service runs without it, but Windows then shows each event
+behind a note that it has no description.
+
+- Write every path in full. A service does not start in the directory it
+  was installed from.
+- The flags of `serve` go in `-BinaryPathName`, after the root.
+- Without `-Credential` the service runs as LocalSystem. The server needs
+  only to read the masters, so give it an account that can do no more.
+
+A name with a colon is not found on Windows, where it names a stream of a
+file and not a file.
+
+Some messages of `check` and of the server name a `vips` command. Of the
+libvips builds for Windows, `web` reads no JP2 and no TIFF in ZSTD. The
+message says so where its command needs the `all` build.

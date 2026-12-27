@@ -13,7 +13,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
-use crate::{Run, value};
+use crate::{Run, platform, value};
 
 /// The master every request asks for, 1024 by 768 pixels.
 const MASTER: &str = "iiif/3/rgb_pyramid.tif";
@@ -62,7 +62,7 @@ pub(crate) fn answers(run: Run<'_>, address: SocketAddr) -> Result<String, Strin
         LIMIT,
         &[
             "--output",
-            "/dev/null",
+            platform::NOWHERE,
             "--write-out",
             "%{http_code}:%{content_type}:%{size_download}",
         ],
@@ -148,7 +148,7 @@ pub(crate) mod tests {
     use std::{net::TcpListener, process::Output};
 
     use super::*;
-    use crate::{failed, line, output, printed};
+    use crate::{failed, failure_of, line, output, printed};
 
     /// The master's `info.json`, as the image built from this tree
     /// answered on 2026-12-23.
@@ -219,8 +219,10 @@ pub(crate) mod tests {
     fn an_unanswered_request_is_refused_with_its_url() {
         assert_eq!(
             refusal("/healthz", &failed("curl: (7) Failed to connect")),
-            "http://127.0.0.1:62252/healthz: curl ended with exit status: 1: curl: (7) Failed to \
-             connect"
+            format!(
+                "http://127.0.0.1:62252/healthz: {}",
+                failure_of("curl", "curl: (7) Failed to connect")
+            )
         );
     }
 
@@ -232,7 +234,10 @@ pub(crate) mod tests {
         let url = format!("http://{address}/healthz");
         let refused =
             get(&output, &url, Duration::from_millis(200), &[]).expect_err("there is no answer");
-        let timed_out = format!("{url}: curl ended with exit status: 28: curl: (28) ");
+        let timed_out = format!(
+            "{url}: curl ended with {}: curl: (28) ",
+            platform::exit_status(28)
+        );
         assert!(refused.starts_with(&timed_out), "{refused}");
     }
 

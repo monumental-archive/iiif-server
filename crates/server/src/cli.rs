@@ -159,7 +159,7 @@ struct Targets {
 
 /// Deployment knobs, all optional but the roots. Parsed by hand: a handful
 /// of flags does not justify a dependency.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Config {
     /// Where each image root is: a local path, or the address of an object
@@ -990,21 +990,19 @@ where
 #[cfg(test)]
 mod tests {
     use std::{
-        ffi::OsString,
         io::Read as _,
         net::{self, TcpListener},
-        os::unix::{
-            ffi::OsStringExt as _,
-            fs::{PermissionsExt as _, symlink},
-        },
-        process,
     };
 
     use iiif_core::codec::Advice;
-    use iiif_harness::{output, repository};
+    use iiif_harness::{link, repository};
     use tempfile::TempDir;
     use tokio::sync::Semaphore;
 
+    #[cfg(unix)]
+    use self::unix::not_unicode;
+    #[cfg(windows)]
+    use self::windows::not_unicode;
     use super::*;
 
     /// A master `check` accepts, as a path in the repository.
@@ -1675,19 +1673,19 @@ mod tests {
                 Err(refusal.to_owned())
             );
         }
+        let text = not_unicode();
         let garbled = |name: &str| {
             Err(if name == "IIIF_SERVER_ENDPOINT" {
-                VarError::NotUnicode(OsString::from_vec(vec![0xff]))
+                VarError::NotUnicode(text.clone())
             } else {
                 VarError::NotPresent
             })
         };
         assert_eq!(
             parse_args(&owned(&["serve", "images"]), garbled, |_| false),
-            Err(
-                "IIIF_SERVER_ENDPOINT: environment variable was not valid unicode: \"\\xFF\""
-                    .to_owned()
-            )
+            Err(format!(
+                "IIIF_SERVER_ENDPOINT: environment variable was not valid unicode: {text:?}"
+            ))
         );
     }
 
@@ -2013,12 +2011,13 @@ mod tests {
     fn every_file_below_the_path_is_checked() {
         let root = TempDir::new().expect("a scratch directory");
         let path = root.path();
-        fs::create_dir_all(path.join("nested")).expect("a subdirectory");
-        for master in ["a.tif", "nested/b.tif"] {
-            fs::copy(repository(MASTER), path.join(master)).expect("the fixture is copied");
+        let nested = path.join("nested");
+        fs::create_dir_all(&nested).expect("a subdirectory");
+        for master in [path.join("a.tif"), nested.join("b.tif")] {
+            fs::copy(repository(MASTER), master).expect("the fixture is copied");
         }
-        for other in ["nested/notes.txt", "notes.txt"] {
-            fs::write(path.join(other), "not an image").expect("a text file");
+        for other in [nested.join("notes.txt"), path.join("notes.txt")] {
+            fs::write(other, "not an image").expect("a text file");
         }
         let refusal = open(&path.join("notes.txt"))
             .err()
@@ -2027,8 +2026,8 @@ mod tests {
             printed(&[path]),
             [
                 accepted(&path.join("a.tif")),
-                accepted(&path.join("nested/b.tif")),
-                rejected(&path.join("nested/notes.txt"), &refusal),
+                accepted(&nested.join("b.tif")),
+                rejected(&nested.join("notes.txt"), &refusal),
                 rejected(&path.join("notes.txt"), &refusal),
                 "checked 4 file(s), 2 rejected".to_owned(),
             ]
@@ -2212,8 +2211,8 @@ mod tests {
         let root = TempDir::new().expect("a scratch directory");
         let path = root.path();
         fs::copy(repository(MASTER), path.join("master.tif")).expect("the fixture is copied");
-        for link in ["a", "b"] {
-            symlink(".", path.join(link)).expect("the link is made");
+        for name in ["a", "b"] {
+            link(".", &path.join(name)).expect("the link is made");
         }
         assert_eq!(
             printed(&[path]),
@@ -2229,7 +2228,7 @@ mod tests {
         let root = TempDir::new().expect("a scratch directory");
         let path = root.path();
         fs::copy(repository(MASTER), path.join("master.tif")).expect("the fixture is copied");
-        symlink("master.tif", path.join("link.tif")).expect("the link is made");
+        link("master.tif", &path.join("link.tif")).expect("the link is made");
         assert_eq!(
             printed(&[path]),
             [
@@ -2242,12 +2241,13 @@ mod tests {
     #[test]
     fn a_link_to_nothing_is_rejected() {
         let root = TempDir::new().expect("a scratch directory");
-        let link = root.path().join("link.tif");
-        symlink("absent.tif", &link).expect("the link is made");
+        let dangling = root.path().join("link.tif");
+        link("absent.tif", &dangling).expect("the link is made");
+        let unopened = dangling.canonicalize().expect_err("it leads nowhere");
         assert_eq!(
             printed(&[root.path()]),
             [
-                rejected(&link, "No such file or directory (os error 2)"),
+                rejected(&dangling, &unopened),
                 "checked 1 file(s), 1 rejected".to_owned(),
             ]
         );
@@ -2258,8 +2258,8 @@ mod tests {
     fn a_loop_of_links_is_rejected() {
         let root = TempDir::new().expect("a scratch directory");
         let (here, there) = (root.path().join("here"), root.path().join("there"));
-        symlink("there", &here).expect("the link is made");
-        symlink("here", &there).expect("the link is made");
+        link("there", &here).expect("the link is made");
+        link("here", &there).expect("the link is made");
         let refusal = here.canonicalize().expect_err("a loop names no file");
         assert_eq!(
             printed(&[root.path()]),
@@ -2275,15 +2275,16 @@ mod tests {
     fn the_lines_are_in_name_order() {
         let root = TempDir::new().expect("a scratch directory");
         let path = root.path();
-        fs::create_dir_all(path.join("b")).expect("a subdirectory");
-        for master in ["c", "a", "b/d"] {
-            fs::copy(repository(MASTER), path.join(master)).expect("the fixture is copied");
+        let below = path.join("b");
+        fs::create_dir_all(&below).expect("a subdirectory");
+        for master in [path.join("c"), path.join("a"), below.join("d")] {
+            fs::copy(repository(MASTER), master).expect("the fixture is copied");
         }
         assert_eq!(
             printed(&[path]),
             [
                 accepted(&path.join("a")),
-                accepted(&path.join("b/d")),
+                accepted(&below.join("d")),
                 accepted(&path.join("c")),
                 "checked 3 file(s), 0 rejected".to_owned(),
             ]
@@ -2303,52 +2304,83 @@ mod tests {
         assert_eq!(paths, [PathBuf::from("a"), PathBuf::from("c")]);
     }
 
-    /// Nothing writes to the pipe, so an open that waited for a writer would
-    /// never end.
-    #[test]
-    fn check_rejects_a_pipe_and_ends() {
-        let root = TempDir::new().expect("a scratch directory");
-        let path = root.path();
-        fs::copy(repository(MASTER), path.join("master.tif")).expect("the fixture is copied");
-        let made =
-            output(process::Command::new("mkfifo").arg(path.join("pipe"))).expect("mkfifo runs");
-        assert!(made.status.success(), "{made:?}");
-        assert_eq!(
-            printed(&[path]),
-            [
-                accepted(&path.join("master.tif")),
-                rejected(&path.join("pipe"), "source not found"),
-                "checked 2 file(s), 1 rejected".to_owned(),
-            ]
-        );
+    /// What only a Unix file system has: a pipe, a mode that lets nobody
+    /// read, and a name of any bytes.
+    #[cfg(unix)]
+    mod unix {
+        use std::{
+            ffi::OsString,
+            os::unix::{ffi::OsStringExt as _, fs::PermissionsExt as _},
+            process::Command,
+        };
+
+        use iiif_harness::output;
+
+        use super::*;
+
+        /// Text of the system's that is no Unicode.
+        pub(super) fn not_unicode() -> OsString {
+            OsString::from_vec(vec![0xff])
+        }
+
+        /// Nothing writes to the pipe, so an open that waited for a writer would
+        /// never end.
+        #[test]
+        fn check_rejects_a_pipe_and_ends() {
+            let root = TempDir::new().expect("a scratch directory");
+            let path = root.path();
+            fs::copy(repository(MASTER), path.join("master.tif")).expect("the fixture is copied");
+            let made = output(Command::new("mkfifo").arg(path.join("pipe"))).expect("mkfifo runs");
+            assert!(made.status.success(), "{made:?}");
+            assert_eq!(
+                printed(&[path]),
+                [
+                    accepted(&path.join("master.tif")),
+                    rejected(&path.join("pipe"), "source not found"),
+                    "checked 2 file(s), 1 rejected".to_owned(),
+                ]
+            );
+        }
+
+        /// Permissions are what makes a directory unreadable, so this holds for
+        /// any user but root.
+        #[test]
+        fn an_unreadable_directory_is_a_failure() {
+            let root = TempDir::new().expect("a scratch directory");
+            let path = root.path();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o000)).expect("a mode of none");
+            let told = checked(&[path]);
+            let mut out = Vec::new();
+            let mut full: &mut [u8] = &mut [];
+            let args = owned(&["check", path.to_str().expect("a UTF-8 path")]);
+            let untold = run(&args, environment(&[]), |_| false, &mut out, &mut full);
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+                .expect("the mode restored");
+            assert_eq!(
+                told,
+                (
+                    ControlFlow::Break(ExitCode::FAILURE),
+                    "checked 0 file(s), 1 rejected\n".to_owned(),
+                    format!(
+                        "{}: unreadable directory: Permission denied (os error 13)\n",
+                        path.display()
+                    )
+                )
+            );
+            // An error stream that refuses the line ends the walk.
+            assert_eq!(untold, ControlFlow::Break(ExitCode::FAILURE));
+            assert_eq!(out, b"");
+        }
     }
 
-    /// Permissions are what makes a directory unreadable, so this holds for
-    /// any user but root.
-    #[test]
-    fn an_unreadable_directory_is_a_failure() {
-        let root = TempDir::new().expect("a scratch directory");
-        let path = root.path();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).expect("a mode of none");
-        let told = checked(&[path]);
-        let mut out = Vec::new();
-        let mut full: &mut [u8] = &mut [];
-        let args = owned(&["check", path.to_str().expect("a UTF-8 path")]);
-        let untold = run(&args, environment(&[]), |_| false, &mut out, &mut full);
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("the mode restored");
-        assert_eq!(
-            told,
-            (
-                ControlFlow::Break(ExitCode::FAILURE),
-                "checked 0 file(s), 1 rejected\n".to_owned(),
-                format!(
-                    "{}: unreadable directory: Permission denied (os error 13)\n",
-                    path.display()
-                )
-            )
-        );
-        // An error stream that refuses the line ends the walk.
-        assert_eq!(untold, ControlFlow::Break(ExitCode::FAILURE));
-        assert_eq!(out, b"");
+    /// What Windows has in its own way.
+    #[cfg(windows)]
+    mod windows {
+        use std::{ffi::OsString, os::windows::ffi::OsStringExt as _};
+
+        /// Text of the system's that is no Unicode: half a surrogate pair.
+        pub(super) fn not_unicode() -> OsString {
+            OsString::from_wide(&[0xd800])
+        }
     }
 }

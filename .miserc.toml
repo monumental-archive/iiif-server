@@ -4,4 +4,7 @@
 # main checkout loads only its own tasks and tools. `config_root` is
 # the directory holding this file; the ceiling is its parent, since
 # with the tree itself as ceiling mise loads none of the tree's config.
-ceiling_paths = ["{{ config_root | dirname }}"]
+# A multi-line literal string: mise fills the path in before it reads the
+# TOML, a Windows path's backslash is an escape between double quotes,
+# and an apostrophe in a directory's name ends a plain literal.
+ceiling_paths = ['''{{ config_root | dirname }}''']

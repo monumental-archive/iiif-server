@@ -893,7 +893,7 @@ mod tests {
     use std::{process::Output, thread};
 
     use super::*;
-    use crate::{failed, line, printed};
+    use crate::{failed, failure_of, line, printed};
 
     /// What this tree's server writes when it starts.
     const LOG: &[u8] = b"listening on http://127.0.0.1:40001, serving x\n";
@@ -1189,12 +1189,17 @@ mod tests {
         let version = pinned(&repository(RECIPE).join("Dockerfile")).expect("it is pinned");
         let commit = version.strip_prefix("develop at ").expect("the branch");
         assert_eq!(commit.len(), 40);
+        let absent = repository("no-such-file");
+        let unread = format!(
+            "no-such-file: {}",
+            fs::read(&absent).expect_err("there is no such file")
+        );
         for (file, said) in [
             (
                 repository("Cargo.toml"),
                 "Cargo.toml: no ARG CANTALOUPE_SHA=",
             ),
-            (repository("no-such-file"), "no-such-file: No such file"),
+            (absent, &unread),
         ] {
             let failure = pinned(&file).expect_err("it pins nothing");
             assert!(failure.contains(said), "{failure}");
@@ -1219,10 +1224,7 @@ mod tests {
             scratch.path(),
             scratch.path(),
         );
-        assert_eq!(
-            refused,
-            Err("opj_compress ended with exit status: 1: no encoder".to_owned())
-        );
+        assert_eq!(refused, Err(failure_of("opj_compress", "no encoder")));
     }
 
     /// Where the container of `image`, run with `options`, is said to
@@ -1277,7 +1279,7 @@ mod tests {
             &|command| {
                 let asked = line(command);
                 assert!(asked.contains("iiif-server serve "), "{asked}");
-                assert!(asked.contains("/masters "), "{asked}");
+                assert!(asked.contains("masters --bind "), "{asked}");
                 starts.set(starts.get() + 1);
                 Ok(((), LOG))
             },
@@ -1321,6 +1323,8 @@ mod tests {
                 .filter(|asked| words.iter().all(|word| asked.contains(word)))
                 .count()
         };
+        let path = Path::new("masters").join("a.jp2");
+        let master = path.display();
         assert_eq!(count(&["docker run ", "iipsrv"]), 31);
         assert_eq!(count(&["docker run ", "eval-cache-off.properties"]), 31);
         assert_eq!(count(&["docker run ", "eval-cache-on.properties"]), 31);
@@ -1331,13 +1335,13 @@ mod tests {
             count(&["127.0.0.1:40002/iiif/3/a.jp2/2048,2048,512,512"]),
             31
         );
-        assert_eq!(count(&["vips crop ", "/masters/a.jp2[page=2] "]), 31);
+        assert_eq!(count(&["vips crop ", &format!("{master}[page=2] ")]), 31);
         assert_eq!(
-            count(&["vips thumbnail ", "/masters/a.jp2 ", "/output.jpg"]),
+            count(&["vips thumbnail ", &format!("{master} "), "output.jpg"]),
             31
         );
         assert_eq!(
-            count(&["opj_compress ", "/picture.ppm ", "/masters/a.jp2 -n 6"]),
+            count(&["opj_compress ", "picture.ppm ", &format!("{master} -n 6")]),
             1
         );
     }
@@ -1361,8 +1365,10 @@ mod tests {
         assert!(!passed);
         assert_eq!(
             err,
-            "Cantaloupe, cache off: docker ended with exit status: 1: no network\n\
-             Cantaloupe, cache on: docker ended with exit status: 1: no network\n"
+            format!(
+                "Cantaloupe, cache off: {why}\nCantaloupe, cache on: {why}\n",
+                why = failure_of("docker", "no network")
+            )
         );
         assert!(
             out.contains("10.00 / 10.00 | no figure | no figure | 5.00 / 5.00, 0.50x | "),

@@ -9,10 +9,11 @@ extern crate alloc;
 
 use alloc::{collections::BTreeSet, sync::Arc};
 use core::{convert::Infallible, error::Error, num::NonZero, pin::pin, str, time::Duration};
+#[cfg(unix)]
+use std::os::unix::net::UnixListener;
 use std::{
     fs::{self, File},
     io,
-    os::unix::{fs::symlink, net::UnixListener},
     path::Path,
     process::Command,
     sync::mpsc,
@@ -25,7 +26,7 @@ use http_body_util::{BodyExt as _, Full};
 use hyper::{
     Request, Response, StatusCode,
     header::HeaderValue,
-    http::{Result as HttpResult, request::Builder},
+    http::{Error as HttpError, Result as HttpResult, request::Builder},
     server::conn::http1,
     service::service_fn,
 };
@@ -34,7 +35,7 @@ use iiif_core::{
     codec::{Master as _, simple::SimpleMaster},
     info::Limits,
 };
-use iiif_harness::{output, repository};
+use iiif_harness::{link, output, repository};
 use iiif_server::{
     app::{App, Roots, SourceRoot},
     cli::PublicBase,
@@ -1094,10 +1095,21 @@ async fn the_largest_output_the_limits_allow_is_made_in_every_format() {
             );
             let file = scratch.path().join(format!("{master}.{format}"));
             fs::write(&file, &body).expect("the answer is written");
-            let header = output(Command::new("vipsheader").arg(&file)).expect("vipsheader runs");
-            let said = String::from_utf8_lossy(&header.stdout);
             // Both masters are 4:3, and a pixel more a side is past the area.
-            assert!(said.contains(": 6688x5016 "), "{format}: {header:?}");
+            let (mut asked, size) = if format == "jp2" {
+                // Not every build of libvips reads one.
+                let mut dump = Command::new("opj_dump");
+                dump.arg("-i");
+                (dump, &["x0=0, y0=0", "x1=6688, y1=5016"][..])
+            } else {
+                (Command::new("vipsheader"), &[": 6688x5016 "][..])
+            };
+            let header = output(asked.arg(&file)).expect("the tool runs");
+            let said = String::from_utf8_lossy(&header.stdout);
+            assert!(
+                size.iter().all(|part| said.contains(part)),
+                "{format}: {header:?}"
+            );
         }
         let mut decoded = Vec::new();
         for format in ["png", "jp2"] {
@@ -1593,57 +1605,77 @@ async fn an_info_json_decodes_no_plain_master() {
     }
 }
 
+/// What a request answers: its identifier, the status and the body.
+type Answer = (String, StatusCode, Bytes);
+
+/// The answer to `name` where it names no image.
+fn unknown(name: &str) -> Answer {
+    (
+        name.to_owned(),
+        StatusCode::NOT_FOUND,
+        "unknown identifier\n".into(),
+    )
+}
+
+/// The answers to `names`, asked of the root at `path`.
+///
 /// The requests are answered on a thread of their own: one that blocks its
 /// runtime would stop a timer there too.
+///
+/// # Errors
+///
+/// The root does not open, a request is not valid, or the answers are not
+/// all there in time.
+fn answers(path: &Path, names: &[&str]) -> Result<Vec<Answer>, Box<dyn Error>> {
+    let app = Arc::new(App {
+        roots: Roots::One(SourceRoot::Local(LocalRoot::new(path)?)),
+        ..unshared_app()?
+    });
+    let runtime = runtime::Builder::new_current_thread().build()?;
+    let asked: Vec<_> = names.iter().map(|&name| name.to_owned()).collect();
+    let (sender, answered) = mpsc::channel();
+    thread::spawn(move || {
+        sender.send(runtime.block_on(async {
+            let mut received = Vec::new();
+            for name in asked {
+                let response = get(&app, &format!("/iiif/3/{name}/info.json")).await?;
+                received.push((name, response.status(), body_of(response).await));
+            }
+            Ok::<_, HttpError>(received)
+        }))
+    });
+    Ok(answered.recv_timeout(Duration::from_secs(5))??)
+}
+
 #[test]
 fn a_name_that_is_no_image_file_answers_404() {
     let root = TempDir::new().expect("a scratch root");
     let path = root.path();
     fs::create_dir_all(path.join("directory")).expect("the directory is made");
     fs::write(path.join("master.tif"), "a file").expect("the file is written");
+    link("there", &path.join("here")).expect("the link is made");
+    link("here", &path.join("there")).expect("the link is made");
+    let too_long = "a".repeat(300);
+    let names = ["directory", "master.tif%2Fx", &too_long, "here"];
+    assert_eq!(
+        answers(path, &names).expect("answered in time"),
+        names.map(unknown)
+    );
+}
+
+/// Windows has neither in a directory.
+#[cfg(unix)]
+#[test]
+fn a_pipe_and_a_socket_answer_404() {
+    let root = TempDir::new().expect("a scratch root");
+    let path = root.path();
     let made = output(Command::new("mkfifo").arg(path.join("pipe"))).expect("mkfifo runs");
     assert!(made.status.success(), "{made:?}");
     let _listener = UnixListener::bind(path.join("socket")).expect("the socket is bound");
-    symlink("there", path.join("here")).expect("the link is made");
-    symlink("here", path.join("there")).expect("the link is made");
-    let app = Arc::new(App {
-        roots: Roots::One(SourceRoot::Local(
-            LocalRoot::new(path).expect("the scratch root opens"),
-        )),
-        ..unshared_app().expect("the fixture root opens")
-    });
-    let too_long = "a".repeat(300);
-    let names = [
-        "directory",
-        "pipe",
-        "socket",
-        "master.tif%2Fx",
-        &too_long,
-        "here",
-    ]
-    .map(str::to_owned);
-    let expected = names
-        .clone()
-        .map(|name| (name, StatusCode::NOT_FOUND, "unknown identifier\n".into()));
-    let (answers, answered) = mpsc::channel();
-    thread::spawn(move || {
-        let runtime = runtime::Builder::new_current_thread()
-            .build()
-            .expect("a runtime");
-        answers.send(runtime.block_on(async {
-            let mut received = Vec::new();
-            for name in names {
-                let response = get(&app, &format!("/iiif/3/{name}/info.json"))
-                    .await
-                    .expect("a valid request");
-                received.push((name, response.status(), body_of(response).await));
-            }
-            received
-        }))
-    });
+    let names = ["pipe", "socket"];
     assert_eq!(
-        answered.recv_timeout(Duration::from_secs(5)),
-        Ok(expected.to_vec())
+        answers(path, &names).expect("answered in time"),
+        names.map(unknown)
     );
 }
 

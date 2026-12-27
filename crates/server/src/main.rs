@@ -10,7 +10,7 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::{convert::Infallible, future, ops::ControlFlow, time::Duration};
+use core::{convert::Infallible, future, ops::ControlFlow, pin::pin};
 use std::{
     env,
     io::{self, IsTerminal as _},
@@ -24,19 +24,29 @@ use iiif_core::info::Limits;
 use iiif_server::{
     app::{App, SourceRoot},
     cli::{self, Config},
+    lifecycle::DRAIN_TIMEOUT,
     metrics::Metrics,
 };
 use iiif_sources::{BlockCache, LocalRoot, ObjectRoot, store_kind};
 use tokio::{
     net::TcpListener,
-    signal::{
-        ctrl_c,
-        unix::{SignalKind, signal},
-    },
     sync::{Semaphore, mpsc, watch},
     time::timeout,
 };
 use tracing::{error, info};
+use tracing_subscriber::EnvFilter;
+
+#[cfg(windows)]
+mod service;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+use unix as platform;
+#[cfg(windows)]
+use windows as platform;
 
 /// Bench-decided allocator (docs/spikes/alloc-bench.md): musl's malloc
 /// contends badly under concurrent decode; mimalloc measured ~2×.
@@ -44,48 +54,33 @@ use tracing::{error, info};
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// Ceiling on draining in-flight connections at shutdown.
-///
-/// Keep-alive means a
-/// polite client can otherwise hold a connection open indefinitely, so the
-/// drain cannot be unbounded; Docker's default stop timeout is 10s and
-/// Kubernetes' default grace period 30s, so this expires first and the exit
-/// stays ours rather than becoming a SIGKILL.
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(8);
-
-/// Resolves when the process is asked to stop.
-///
-/// SIGTERM is what orchestrators
-/// send, and it matters more than it looks: as PID 1 in a container a process
-/// receives no default signal disposition, so an unhandled SIGTERM is ignored
-/// outright and every `docker stop` becomes a ten-second wait ending in
-/// SIGKILL.
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    let terminate = async {
-        match signal(SignalKind::terminate()) {
-            Ok(mut signal) => {
-                signal.recv().await;
-            }
-            Err(err) => {
-                error!("SIGTERM handler registration failed, falling back to SIGINT only: {err}");
-                future::pending::<()>().await;
-            }
+/// Resolves when the signal `name` arrives, which `next` waits for. One
+/// whose handler cannot be registered never does, and the log says so.
+async fn arrival<S>(name: &str, handler: io::Result<S>, next: impl AsyncFnOnce(S) -> Option<()>) {
+    match handler {
+        Ok(registered) => {
+            next(registered).await;
         }
-    };
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    let interrupt = async {
-        if let Err(err) = ctrl_c().await {
-            error!("interrupt handler registration failed: {err}");
+        Err(err) => {
+            error!("{name} handler registration failed: {err}");
             future::pending::<()>().await;
         }
-    };
+    }
+}
 
-    tokio::select! {
-        () = terminate => {},
-        () = interrupt => {},
+/// The levels to log at: what `RUST_LOG` says, or `info`.
+fn levels() -> EnvFilter {
+    EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
+}
+
+/// Log to the standard output.
+fn log_to_output() {
+    let log = tracing_subscriber::fmt().with_env_filter(levels());
+    if io::stdout().is_terminal() {
+        // In colour, unless `NO_COLOR` is set.
+        log.init();
+    } else {
+        log.with_ansi(false).init();
     }
 }
 
@@ -101,24 +96,18 @@ fn main() -> ExitCode {
         ControlFlow::Continue(config) => config,
         ControlFlow::Break(code) => return code,
     };
-    let log = tracing_subscriber::fmt().with_env_filter(
-        tracing_subscriber::EnvFilter::try_from_default_env()
-            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-    );
-    if io::stdout().is_terminal() {
-        // In colour, unless `NO_COLOR` is set.
-        log.init();
-    } else {
-        log.with_ansi(false).init();
-    }
-    let runtime = match config.pool.runtime() {
-        Ok(runtime) => runtime,
-        Err(err) => {
-            error!("runtime startup failed: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
-    match runtime.block_on(serve(config)) {
+    platform::run(&config)
+}
+
+/// Serve on a runtime of its own until `stop` resolves, and call `ready`
+/// once the server listens. The log says why a server failed.
+fn run(config: &Config, stop: impl Future<Output = ()>, ready: impl FnOnce()) -> ExitCode {
+    let served = config
+        .pool
+        .runtime()
+        .map_err(|err| format!("runtime startup failed: {err}"))
+        .and_then(|runtime| runtime.block_on(serve(config, stop, ready)));
+    match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             error!("{message}");
@@ -147,7 +136,7 @@ fn open_root(
     }
 }
 
-/// Bind, serve, and drain on shutdown.
+/// Bind, call `ready`, serve until `stop` resolves, and drain.
 ///
 /// # Errors
 ///
@@ -158,7 +147,11 @@ fn open_root(
     reason = "the rebindings are per-connection `Arc::clone`s that \
               deliberately keep the name of what they clone."
 )]
-async fn serve(config: Config) -> Result<(), String> {
+async fn serve(
+    config: &Config,
+    stop: impl Future<Output = ()>,
+    ready: impl FnOnce(),
+) -> Result<(), String> {
     let cache = Arc::new(BlockCache::new(config.source_cache));
     let roots = config
         .roots
@@ -167,7 +160,7 @@ async fn serve(config: Config) -> Result<(), String> {
     let app = Arc::new(App {
         roots,
         limits: Limits::new(config.max_width, config.max_height, config.max_area),
-        public_base: config.public_base,
+        public_base: config.public_base.clone(),
         admission,
         decode_permits: Arc::new(Semaphore::new(config.pool.workers())),
         pool: config.pool,
@@ -183,6 +176,7 @@ async fn serve(config: Config) -> Result<(), String> {
         config.pool.workers(),
         config.pool.queue_depth()
     );
+    ready();
 
     // Shutdown plumbing. `shutdown` fans the stop request out to every live
     // connection; `drain` is a channel nobody sends on — each connection task
@@ -191,8 +185,7 @@ async fn serve(config: Config) -> Result<(), String> {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let (drain_tx, mut drain_rx) = mpsc::channel::<()>(1);
 
-    let shutdown = shutdown_signal();
-    tokio::pin!(shutdown);
+    let mut shutdown = pin!(stop);
     loop {
         let (stream, _peer) = tokio::select! {
             () = &mut shutdown => {

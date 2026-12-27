@@ -178,7 +178,7 @@ mod tests {
     use iiif_core::{codec::open_master, info::Limits, v2::info_json};
 
     use super::*;
-    use crate::{failed, line, printed, repository};
+    use crate::{failed, failure_of, line, printed, repository};
 
     /// What the server writes when it starts.
     const LOG: &[u8] = b"listening on http://127.0.0.1:40001, serving x\n";
@@ -351,7 +351,7 @@ mod tests {
             (printed("200 -1"), "200 -1, expected 200 and a time"),
             (
                 failed("curl: (7) refused"),
-                "curl ended with exit status: 1: curl: (7) refused",
+                &failure_of("curl", "curl: (7) refused"),
             ),
         ] {
             assert_eq!(

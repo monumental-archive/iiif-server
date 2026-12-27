@@ -14,7 +14,9 @@
 //!    segments, and no segment may be empty, `.`, or `..`; absolute paths,
 //!    backslashes, and NUL never survive.
 //!
-//! The result is a relative path safe to join under a source root.
+//! The result is a relative path safe to join under a source root. On
+//! Windows it is once the root has refused a colon, which there names a
+//! drive or a stream of a file.
 
 use core::{
     error::Error,

@@ -102,6 +102,7 @@ fn copied(what: &str, master: &[u8], remedy: &Remedy) -> Remedied {
         input,
         in_order,
         output,
+        is_past_web_build: _,
     } = remedy.commands.as_ref().expect("the remedy has commands");
     let file = run((input, master), in_order, output)
         .map_err(|err| format!("{what}: {err}"))
@@ -602,6 +603,39 @@ fn the_whole_decode_ceiling_admits_its_own_size() {
                 .to_owned()
         )
     );
+}
+
+/// With commands alone, and after either of the words that come before them.
+#[test]
+fn a_command_on_a_tiff_in_zstd_names_the_build_it_needs_on_windows() {
+    let stored = |samples, compression| Stored {
+        color: PhotometricInterpretation::RGB,
+        samples,
+        extra: Vec::new(),
+        bits: 8,
+        format: SampleFormat::Uint,
+        planes: PlanarConfiguration::Chunky,
+        compression,
+        predictor: Predictor::None,
+    };
+    for (samples, tile, words) in [
+        (3, (256, 256), None),
+        (3, (100, 100), Some(STORED_PLAINLY)),
+        (4, (256, 256), Some(MADE_PLAIN)),
+    ] {
+        let of = |compression| stored(samples, compression).remedy((512, 512), Some(tile));
+        let [zstd, lzw] = [CompressionMethod::ZSTD, CompressionMethod::LZW].map(of);
+        assert_eq!(zstd.first, words);
+        assert_eq!(zstd.told(false), lzw.told(false));
+        assert_eq!(lzw.told(true), lzw.told(false));
+        assert_eq!(
+            zstd.told(true),
+            format!(
+                "{} \u{2014} this command needs libvips' `all` build",
+                zstd.told(false)
+            )
+        );
+    }
 }
 
 #[test]
@@ -1906,6 +1940,7 @@ fn a_master_libvips_cannot_decode_ends_its_command_in_failure() {
         input,
         in_order,
         output,
+        is_past_web_build: _,
     } = Commands::direct(TIFF_INPUT);
     let converted = |file: &[u8]| run((input, file), &in_order, output);
     let tile = file_of(&[TiledImage {

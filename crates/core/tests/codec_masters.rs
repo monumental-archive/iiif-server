@@ -355,6 +355,15 @@ const STORED_PLAINLY: &str = "store it with its planes together, in 256 px tiles
 const TILE_IT: &str =
     "vips tiffsave \"in.tif[fail_on=warning]\" out.tif --tile --pyramid --compression deflate";
 
+/// The same on a TIFF in ZSTD, which not every build of libvips for Windows
+/// reads.
+const TILE_ZSTD: &str = if cfg!(windows) {
+    "vips tiffsave \"in.tif[fail_on=warning]\" out.tif --tile --pyramid --compression deflate \
+    \u{2014} this command needs libvips' `all` build"
+} else {
+    TILE_IT
+};
+
 /// An image whose layout the matrix does not hold, what its refusal says of
 /// it, and what that says to run: words, then commands.
 type Refused = (TiledImage, &'static str, &'static str, &'static str);
@@ -857,7 +866,7 @@ fn every_refusal_names_the_conversion() {
             compressed(CompressionMethod::ZSTD),
             "IFD 0 is compressed with ZSTD, which is not read".to_owned(),
             CONVERT,
-            TILE_IT,
+            TILE_ZSTD,
         ),
         // Old-style JPEG may be in tags of its own.
         (

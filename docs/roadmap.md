@@ -47,7 +47,6 @@ says where it stands. None has a date.
 
 ### Windows
 
-- Build, run and test the server on Windows ([#44])
 - Publish a signed binary for Windows ([#468])
 
 ### Outputs and speed
@@ -119,7 +118,6 @@ changing the design spec, which is a deliberate act with its reasoning
 written down. The "will do" list tracks the issue tracker and is expected
 to move. If the two ever disagree, the design spec wins.
 
-[#44]: https://github.com/monumental-archive/iiif-server/issues/44
 [#45]: https://github.com/monumental-archive/iiif-server/issues/45
 [#48]: https://github.com/monumental-archive/iiif-server/issues/48
 [#220]: https://github.com/monumental-archive/iiif-server/issues/220

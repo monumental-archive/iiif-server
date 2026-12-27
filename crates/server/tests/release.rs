@@ -12,9 +12,11 @@ fn the_built_server_passes_the_check_of_a_binary() {
     let built = Path::new(env!("CARGO_BIN_EXE_iiif-server"));
     let binaries = built.parent().expect("a binary is in a directory");
     let found = binary::check(&output, &spawn, binaries).expect("every check holds");
-    assert_eq!(
-        found.last().map(String::as_str),
-        Some("stops on SIGTERM with status 0"),
+    // What it is asked to stop with is the platform's.
+    assert!(
+        found
+            .last()
+            .is_some_and(|last| last.starts_with("stops on ") && last.ends_with(" with status 0")),
         "{found:?}"
     );
 }

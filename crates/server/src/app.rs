@@ -520,7 +520,7 @@ impl Version {
 /// Where masters come from: one root, or several that each have a name.
 ///
 /// `R` is an open root, or on the command line the location of one.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Roots<R = SourceRoot> {
     /// One root. An identifier is a path in it.

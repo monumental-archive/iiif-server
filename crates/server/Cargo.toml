@@ -37,6 +37,14 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # bytes (design spec, Allocator). The M0 bench decides whether it ships.
 mimalloc = { version = "0.1", optional = true }
 
+[target.'cfg(windows)'.dependencies]
+# The log of a service, which has no standard output: the Application event
+# log. The workspace forbids the unsafe code its system calls need.
+tracing-layer-win-eventlog = "1.0.1"
+# The Service Control Manager's handshake: a console program cannot answer
+# the manager, which then ends it.
+windows-service = "0.8"
+
 [dev-dependencies]
 iiif-harness.workspace = true
 # The object stores of crates/sources/tests/support, and a client for the

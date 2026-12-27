@@ -29,7 +29,9 @@ gate tests. An artifact class is a standing promise of evidence —
 provenance, an SBOM, a signature, a reproducibility check, per release,
 forever — and a platform the suite runs on is one that promise can be made
 for. A platform that joins [`shards.toml`](../shards.toml) joins the release
-in the same change, or the change says which issue adds it.
+in the same change, or the change says which issue adds it. Windows is the one
+that waits: [#468](https://github.com/monumental-archive/iiif-server/issues/468)
+adds its binary.
 
 The binaries are the organisation's four targets: Linux on x64 and arm64,
 statically linked with musl, and macOS on arm64 and x64. The gate does not

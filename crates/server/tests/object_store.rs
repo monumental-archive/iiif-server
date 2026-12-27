@@ -12,7 +12,7 @@ pub mod s3_endpoint;
 pub mod server;
 
 use core::{error::Error, net::SocketAddr, time::Duration};
-use std::{collections::HashMap, fs, io, net::TcpListener, process::Command};
+use std::{collections::HashMap, fs, io, net::TcpListener, path::MAIN_SEPARATOR, process::Command};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Empty};
@@ -533,7 +533,7 @@ async fn check_prints_of_a_store_what_it_prints_of_a_directory() {
     let starts: Vec<_> = expected
         .lines()
         .filter_map(|line| line.split_once(": "))
-        .map(|(name, _)| name.replace(local, ""))
+        .map(|(name, _)| name.replace(local, "").replace(MAIN_SEPARATOR, "/"))
         .collect();
     assert_eq!(starts, ["/a.tif", "/folder/b.tif", "/notes.txt"]);
     assert!(
@@ -550,7 +550,10 @@ async fn check_prints_of_a_store_what_it_prints_of_a_directory() {
             check(&[address], settings).await.expect("check runs"),
             (
                 false,
-                expected.replace(local, address.trim_end_matches('/')),
+                expected.replace(MAIN_SEPARATOR, "/").replace(
+                    &local.replace(MAIN_SEPARATOR, "/"),
+                    address.trim_end_matches('/')
+                ),
                 String::new()
             ),
             "{address}"

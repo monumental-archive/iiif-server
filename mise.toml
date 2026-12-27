@@ -62,7 +62,14 @@ rust = [
 # The tools the commands of a refusal and of `check`'s advice name. The
 # tests of crates/core/src/codec run each command as it is printed, and
 # fail where its tool is missing; nothing shipped links or runs these.
-"conda:libvips" = "8.19.0"
+"conda:libvips" = { version = "8.19.0", os = ["linux", "macos"] }
+# Windows has the libvips project's own build. conda's there neither reads
+# nor writes WebP in a TIFF. `all`, of the several zips the release has: `web`
+# has no JP2 and no PDF, and writes no ZSTD in TIFF, which the tests need, and
+# a command the server prints reads a JP2.
+"github:libvips/build-win64-mxe" = { version = "v8.19.0", os = [
+  "windows",
+], asset_pattern = "vips-dev-x64-all-{{ version }}.zip" }
 "conda:openjpeg" = "2.5.4"
 "conda:openjph" = "0.33.0"
 # The second reference decoder of classic JPEG 2000 in audit:decoders,

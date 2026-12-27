@@ -110,7 +110,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::{failed, line, printed};
+    use crate::{failed, failure_of, line, printed};
 
     /// What `found` is reported as: whether it passed, and what is written
     /// to each stream.
@@ -158,10 +158,7 @@ mod tests {
             &[],
         )
         .map(|server| server.address());
-        assert_eq!(
-            refused,
-            Err("cargo ended with exit status: 1: error: no such package".to_owned())
-        );
+        assert_eq!(refused, Err(failure_of("cargo", "error: no such package")));
     }
 
     #[test]

@@ -21,6 +21,7 @@ use alloc::{
 };
 use core::{fmt, iter, num::NonZero};
 use std::{
+    ffi::OsStr,
     fs::{self, File},
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -299,7 +300,14 @@ fn judged(run: Run<'_>, root: &Path, kinds: &[Kind]) -> Result<Findings, String>
     let mut tally = Tally::default();
     let (mut said, mut faults) = (Vec::new(), Vec::new());
     for path in tracked(run, &home)? {
-        let name = path.strip_prefix(&home).unwrap_or(&path).display();
+        // As git names it, on every platform.
+        let name = path
+            .strip_prefix(&home)
+            .unwrap_or(&path)
+            .iter()
+            .map(OsStr::to_string_lossy)
+            .collect::<Vec<_>>()
+            .join("/");
         let failed = |what: String| format!("{name}: {what}");
         let file = File::open(&path).map_err(|err| failed(err.to_string()))?;
         let Ok(mut master) = open_master(file) else {
@@ -1099,10 +1107,9 @@ fn rgb(picture: &Raster) -> Cow<'_, [u8]> {
 #[cfg(test)]
 mod tests {
     use core::cell::Cell;
-    use std::os::unix::fs::symlink;
 
     use super::*;
-    use crate::{failed, line, output, printed, repository};
+    use crate::{failed, line, link, output, platform, printed, repository};
 
     /// A gray picture of two pixels.
     fn gray(samples: [u8; 2]) -> Raster {
@@ -1616,7 +1623,10 @@ mod tests {
             said("first\n  the reason \n\n"),
             Err(Stop::Failed("the reason".to_owned()))
         );
-        assert_eq!(said("\n"), Err(Stop::Failed("exit status: 1".to_owned())));
+        assert_eq!(
+            said("\n"),
+            Err(Stop::Failed(platform::exit_status(1).to_string()))
+        );
     }
 
     /// Run a command where it is found, and write to stderr when it is not.
@@ -1818,7 +1828,7 @@ mod tests {
                     .arg(fixtures.join("high.j2c"))
                     .args(["-reversible", "true"]),
             )?;
-            symlink("jp2_gray.jp2", fixtures.join("twice.jp2")).map_err(|err| err.to_string())
+            link("jp2_gray.jp2", &fixtures.join("twice.jp2")).map_err(|err| err.to_string())
         })
         .expect("a repository");
         copied(&["rgb_plain.png"], &root.path().join("tests/fixtures")).expect("it is untracked");

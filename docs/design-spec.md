@@ -275,7 +275,13 @@ audit.
   zero-C-parsing-untrusted-input is a security property, not an aesthetic.
 - **Identifier resolution is a named security component:** exactly one
   percent-decode pass (spec rules: encoded slashes and `/ ? # [ ] @ %`), no
-  re-decode, canonical-path traversal rejection. Directly fuzzed.
+  re-decode, canonical-path traversal rejection. Directly fuzzed. On Windows a
+  local root also answers 404 for a segment with a colon, which there names a
+  stream: `a.tif::$DATA` is `a.tif` again. A device's name (`NUL`), a last dot
+  or space and `< > " | ? *` need no rule: the root is in the extended form
+  (`\\?\`), where they are letters of a name like others. Nor does a short name
+  (`A-LONG~1.TIF`): it is a second name the disk gives a file inside the root,
+  as `A.TIF` is for `a.tif` on a disk that folds case.
 - **Near-zero config:** `<binary> serve ./images` or `<binary> serve
   s3://bucket/prefix --endpoint https://…` just works. Every setting is a flag,
   and has an environment variable named from it: `IIIF_SERVER_MAX_WIDTH` for
@@ -386,7 +392,10 @@ are what libvips makes of the same colours stored at the greatest depth a TIFF
 gives them. So Lab is named in 32-bit floats and as 8-bit ICCLab, and CIELab of
 8 or 16 bits is told to be made plain first.
 The commands have libvips read the master strictly, so that a part it cannot
-decode ends them in failure and not in a black copy.
+decode ends them in failure and not in a black copy. On Windows a message whose
+command has libvips read a JP2, or a TIFF in ZSTD, adds that the command needs
+libvips' `all` build: the `web` build, which its install page names there, reads
+neither.
 `vips` does not read the DNL JPEG either, so its message says to export it again
 from its source.
 

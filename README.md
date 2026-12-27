@@ -43,8 +43,8 @@ per architecture and refuses to publish one over 25 MB unpacked, on the
 bytes pulled back from the registry as well as the local build.
 
 **Every release is the image and a binary for each platform the tests run
-on:** Linux on x64 and arm64, macOS on arm64, and macOS on x64 beside
-them. The binaries are on the
+on but Windows:** Linux on x64 and arm64, macOS on arm64, and macOS on x64
+beside them. The binaries are on the
 [releases page](https://github.com/monumental-archive/iiif-server/releases),
 from the first release after 0.3.4. Both are signed with build provenance
 you can verify: [the image](docs/deployment.md#verifying-what-you-pulled),
@@ -146,8 +146,9 @@ A bare `cargo build` or `cargo test` at the root covers the three shipped
 crates, `iiif-core`, `iiif-server` and `iiif-sources`. `mise run test`
 covers the whole workspace, the test tooling and the fuzz harness too.
 
-On every pull request the test suite runs on x86-64 Linux, arm64 Linux
-and arm64 macOS, the platforms [shards.toml](shards.toml) names.
+On every pull request the test suite runs on x86-64 Linux, arm64 Linux,
+arm64 macOS and x86-64 Windows, the platforms [shards.toml](shards.toml)
+names.
 
 The workspace is `#![forbid(unsafe_code)]` throughout, clippy runs at
 every group including `restriction` with `-D warnings` and no `allow`

@@ -7,15 +7,18 @@ use core::{error::Error, time::Duration};
 use std::{
     fs::{self, File},
     io::{self, Read as _},
-    os::unix::{
-        fs::{PermissionsExt as _, symlink},
-        net::UnixListener,
-    },
-    process::Command,
     time::UNIX_EPOCH,
+};
+#[cfg(unix)]
+use std::{
+    os::unix::{fs::PermissionsExt as _, net::UnixListener},
+    process::Command,
 };
 
 use iiif_core::{ident::Identifier, source::SourceError};
+use iiif_harness::link;
+#[cfg(unix)]
+use iiif_harness::output;
 use iiif_sources::{LocalFile, LocalRoot};
 use tempfile::TempDir;
 
@@ -74,26 +77,18 @@ fn a_link_that_leaves_the_root_is_not_found() {
     let outside = TempDir::new().expect("a directory outside the root");
     let secret = outside.path().join("secret.tif");
     fs::write(&secret, MASTER).expect("the outside file is written");
-    symlink(&secret, dir.path().join("escape.tif")).expect("the link is made");
+    link(&secret, &dir.path().join("escape.tif")).expect("the link is made");
     assert!(is_not_found(&root, "escape.tif"));
 }
 
 #[test]
 fn a_name_that_is_no_regular_file_is_not_found() {
     let (dir, root) = served().expect("the master is written");
-    let made = Command::new("mkfifo")
-        .arg(dir.path().join("pipe"))
-        .status()
-        .expect("mkfifo runs");
-    assert!(made.success(), "mkfifo: {made}");
-    let _listener = UnixListener::bind(dir.path().join("socket")).expect("the socket is bound");
-    symlink("there", dir.path().join("here")).expect("the link is made");
-    symlink("here", dir.path().join("there")).expect("the link is made");
+    link("there", &dir.path().join("here")).expect("the link is made");
+    link("here", &dir.path().join("there")).expect("the link is made");
     let too_long = "a".repeat(300);
     for id in [
         "collection",
-        "pipe",
-        "socket",
         "collection%2Fmaster.tif%2Fx",
         &too_long,
         "here",
@@ -102,8 +97,68 @@ fn a_name_that_is_no_regular_file_is_not_found() {
     }
 }
 
+/// Windows has neither in a directory.
+#[cfg(unix)]
+#[test]
+fn a_pipe_and_a_socket_are_not_found() {
+    let (dir, root) = served().expect("the master is written");
+    let made = output(Command::new("mkfifo").arg(dir.path().join("pipe"))).expect("mkfifo runs");
+    assert!(made.status.success(), "{made:?}");
+    let _listener = UnixListener::bind(dir.path().join("socket")).expect("the socket is bound");
+    for id in ["pipe", "socket"] {
+        assert!(is_not_found(&root, id), "{id}");
+    }
+}
+
+/// Each is another name of a master the root has: the stream a file is, and
+/// the one a directory is.
+#[cfg(windows)]
+#[test]
+fn a_name_with_a_colon_names_no_master() {
+    let (dir, root) = served().expect("the master is written");
+    fs::write(dir.path().join("a.tif"), MASTER).expect("the master is written");
+    for id in ["a.tif::$DATA", "collection::$INDEX_ALLOCATION%2Fmaster.tif"] {
+        assert!(is_not_found(&root, id), "{id}");
+    }
+    resolve(&root, "a.tif").expect("the master resolves");
+}
+
+/// No rule holds this: the root is in the extended form, where these are
+/// names like others.
+#[cfg(windows)]
+#[test]
+fn a_name_that_was_a_devices_is_a_files() {
+    let (dir, root) = served().expect("the master is written");
+    fs::write(dir.path().join("a.tif"), MASTER).expect("the master is written");
+    for id in [
+        "NUL",
+        "nul.tif",
+        "COM1",
+        "NUL%20.tif",
+        "a.tif.",
+        "a.tif%20",
+        "a%3F.tif",
+    ] {
+        assert!(is_not_found(&root, id), "{id}");
+    }
+    let extended = dir.path().canonicalize().expect("the root exists");
+    fs::write(extended.join("nul.tif"), MASTER).expect("the master is written");
+    resolve(&root, "nul.tif").expect("the master resolves");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_colon_is_a_letter_like_another_elsewhere() {
+    let (dir, root) = served().expect("the master is written");
+    for name in ["a.tif:stream", "C:x"] {
+        fs::write(dir.path().join(name), MASTER).expect("the master is written");
+        resolve(&root, name).expect("the master resolves");
+    }
+}
+
 /// Permissions are what makes the master unreadable, so this holds for any
-/// user but root.
+/// user but root. Windows has no such mode.
+#[cfg(unix)]
 #[test]
 fn a_file_the_server_may_not_read_is_an_io_error() {
     let (dir, root) = served().expect("the master is written");
