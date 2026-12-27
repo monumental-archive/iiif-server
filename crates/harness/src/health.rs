@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Waiting for a server that was just started.
+//! Waiting for a server to become healthy, or whatever else it is to be.
 
 use core::time::Duration;
 use std::{process::Command, thread, time::Instant};
@@ -23,7 +23,7 @@ const PAUSE: Duration = Duration::from_millis(100);
 /// message holds what it last said.
 #[inline]
 pub fn wait(run: Run<'_>, probe: &mut Command, limit: Duration) -> Result<(), String> {
-    until(limit, || {
+    until("healthy", limit, || {
         let ran = run(probe)?;
         Ok(if ran.status.success() {
             Ok(())
@@ -33,25 +33,26 @@ pub fn wait(run: Run<'_>, probe: &mut Command, limit: Duration) -> Result<(), St
     })
 }
 
-/// Ask `probe` until its answer is `Ok(())`; any other is what the server
-/// is instead of healthy.
+/// Ask `probe` until its answer is `Ok`, and return what that holds; any
+/// other is what the server is instead of `state`.
 ///
 /// # Errors
 ///
-/// The probe cannot ask, or the server is still not healthy after
-/// `limit`; the message holds the last answer.
-pub(crate) fn until<P>(limit: Duration, mut probe: P) -> Result<(), String>
+/// The probe cannot ask, or the server is still not `state` after `limit`;
+/// the message holds the last answer.
+pub(crate) fn until<T, P>(state: &str, limit: Duration, mut probe: P) -> Result<T, String>
 where
-    P: FnMut() -> Result<Result<(), String>, String>,
+    P: FnMut() -> Result<Result<T, String>, String>,
 {
     let started = Instant::now();
     loop {
-        let Err(answer) = probe()? else {
-            return Ok(());
+        let answer = match probe()? {
+            Ok(reached) => return Ok(reached),
+            Err(answer) => answer,
         };
         if started.elapsed() >= limit {
             return Err(format!(
-                "not healthy after {} s: {answer}",
+                "not {state} after {} s: {answer}",
                 limit.as_secs_f32()
             ));
         }
@@ -92,17 +93,17 @@ mod tests {
     /// As Docker answers: `starting` until its own first probe passes.
     #[test]
     fn an_answer_is_awaited_until_it_is_healthy() {
-        let mut answers = [Err("starting".to_owned()), Ok(())].into_iter();
-        let waited = until(LIMIT, || {
+        let mut answers = [Err("starting".to_owned()), Ok("c0")].into_iter();
+        let waited = until("healthy", LIMIT, || {
             answers.next().ok_or_else(|| "asked again".to_owned())
         });
-        assert_eq!(waited, Ok(()));
+        assert_eq!(waited, Ok("c0"));
         assert_eq!(answers.next(), None);
     }
 
     #[test]
     fn a_probe_that_cannot_ask_ends_the_wait() {
-        let waited = until(LIMIT, || Err("no such container".to_owned()));
+        let waited = until::<(), _>("healthy", LIMIT, || Err("no such container".to_owned()));
         assert_eq!(waited, Err("no such container".to_owned()));
     }
 }

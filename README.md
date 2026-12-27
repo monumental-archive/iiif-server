@@ -42,10 +42,13 @@ That comparison is a gate, not a boast: every release builds the image
 per architecture and refuses to publish one over 25 MB unpacked, on the
 bytes pulled back from the registry as well as the local build.
 
-**The image is the whole distribution.** Standalone binaries and the
-installer script are not published: the released artifact is the
-container image, signed with build provenance you can verify
-([docs/deployment.md](docs/deployment.md#verifying-what-you-pulled)).
+**Every release is the image and a binary for each platform the tests run
+on:** Linux on x64 and arm64, macOS on arm64, and macOS on x64 beside
+them. The binaries are on the
+[releases page](https://github.com/monumental-archive/iiif-server/releases),
+from the first release after 0.3.4. Both are signed with build provenance
+you can verify: [the image](docs/deployment.md#verifying-what-you-pulled),
+[a binary](docs/deployment.md#a-binary). There is no installer script.
 Recipes, including a hardened compose file,
 are in [docs/deployment.md](docs/deployment.md).
 
@@ -70,7 +73,7 @@ actually does, identical for every image.
 | ETags, conditionals, CORS, content negotiation, canonical links | complete |
 | Bounded decode pool with honest backpressure (503 + Retry-After) | complete |
 | `/healthz`, Prometheus `/metrics` | complete |
-| `iiif-server check` — offline master inspection with copy-paste fixes | complete |
+| `iiif-server check` — inspection of masters, on disk or in a bucket, with copy-paste fixes | complete |
 
 ¹ Lossy webp requires C libwebp; valid `image/webp` is served losslessly
 instead, at larger byte sizes.
@@ -105,10 +108,12 @@ before any user could hit them — two upstream decoder bugs and
 a 25 GB decompression bomb
 ([session report](docs/session-report-2026-07-26.md)).
 
-How this stacks up against the incumbent server — latency,
-conformance, and ops, measured with the same no-subtractions
-methodology and including where the incumbent wins — is in
-[docs/bench/cantaloupe-eval.md](docs/bench/cantaloupe-eval.md).
+How fast this is beside the other servers is measured every week, and
+the table includes the rows this server loses: it is in the summary of
+each [own-audits run][scoreboard], and
+[docs/bench/scoreboard.md](docs/bench/scoreboard.md) says how it is made.
+
+[scoreboard]: https://github.com/monumental-archive/iiif-server/actions/workflows/own-audits.yml
 
 ## Building and developing
 
@@ -135,6 +140,10 @@ Then run the checks:
 mise run ci                  # exactly what CI runs, same tools, same order
 mise run audit:iiif-validate # official IIIF validators against an image
 ```
+
+A bare `cargo build` or `cargo test` at the root covers the three shipped
+crates, `iiif-core`, `iiif-server` and `iiif-sources`. `mise run test`
+covers the whole workspace, the test tooling and the fuzz harness too.
 
 On every pull request the test suite runs on x86-64 Linux, arm64 Linux
 and arm64 macOS, the platforms [shards.toml](shards.toml) names.
@@ -169,9 +178,10 @@ via `moxcms`) is not implemented
 ([#45](https://github.com/monumental-archive/iiif-server/issues/45)).
 
 Releases are signed and published through the organisation's release
-path: a versioned, multi-architecture image, built per architecture on
-native hardware, proved against the bytes pulled back from the registry,
-signed and attested by the org signer. **Product naming and the first
+path: a versioned, multi-architecture image, proved against the bytes
+pulled back from the registry, and a binary for each platform. Each is
+built and checked on native hardware, signed and attested by the org
+signer. **Product naming and the first
 announcement remain deferred to the launch milestone**; publishing under
 the working name is deliberate, because a GHCR path can be renamed later
 at the cost of one line in a consumer's compose file, whereas the

@@ -44,12 +44,12 @@ rust = [
   # source.
   { version = "nightly-2026-07-20", profile = "minimal", components = "rust-src,llvm-tools" },
 ]
-# Build input of the oci-image class, which builds the binary from the
-# `binary-crate` declaration in publish.yml, in the toolchain pinned
-# here: the shipped binary carries its dependency tree in the .dep-v0
-# linker section, so a scanner reading the IMAGE sees the Rust surface
-# of the artifact inside it. Without it every SBOM this image carries
-# would be empty.
+# Build input of both classes publish.yml declares, which build the
+# binary in the toolchain pinned here, the oci-image class from the
+# `binary-crate` declaration: the shipped binary carries its dependency
+# tree in the .dep-v0 linker section, so a scanner reading the IMAGE
+# sees the Rust surface of the artifact inside it. Without it every SBOM
+# of the image and of the binaries would be empty.
 "github:rust-secure-code/cargo-auditable" = "v0.7.8"
 # Build input of lint:fuzz-build / audit:fuzz (.github#316); cargo
 # backend, sanitizer-none on the stable pin.
@@ -105,10 +105,18 @@ env = { RUSTDOCFLAGS = "-D warnings" }
 file = "mise-tasks/lint/docs"
 
 [tasks."image:check"]
-description = "What the release asserts about a built image: it serves, stops cleanly and is under its size ceiling"
+description = "What the release asserts about a built image: it is of this tree's version, serves, stops cleanly and is under its size ceiling"
 # The oci-image class's smoke test, named in publish.yml, which runs the
-# file itself. Locally: mise run image:check iiif-server:local.
+# file itself. Locally: mise run image:check iiif-server:local, on an
+# image built from this tree.
 file = "mise-tasks/image/check"
+
+[tasks."binary:check"]
+description = "What the release asserts about a built binary: it is of this tree's version, serves and stops cleanly"
+# The rust-binary class's smoke test, named in publish.yml, which runs
+# the file itself with the directory of the binary and its target.
+# Locally: mise run binary:check target/release aarch64-apple-darwin.
+file = "mise-tasks/binary/check"
 
 [tasks."audit:iiif-validate"]
 description = "The official IIIF validators (v3 + v2.1, every level) against the published image — network, never the gate"
@@ -143,3 +151,11 @@ description = "More clients than the server admits: every answer is a 200, or a 
 # Monday own-audits run collects it. The figures it prints are those of the
 # machine it runs on, and are held to nothing.
 file = "mise-tasks/audit/load"
+
+[tasks."audit:scoreboard"]
+description = "This server's speed beside Cantaloupe's, IIPImage's and libvips's, red on a missing figure and never on a lost row — pulls and builds the others, never the gate"
+# audit:*, not lint:*: it reaches the network and times a machine. The
+# Monday own-audits run collects it, and its tables are in that run's
+# summary. docs/bench/scoreboard.md says how they are made. Linux only: a
+# container elsewhere runs in a virtual machine.
+file = "mise-tasks/audit/scoreboard"

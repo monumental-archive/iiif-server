@@ -148,10 +148,10 @@ by deployment.
   and Azure Blob Storage. The tests run it against an S3 server inside the test
   process and against an emulator of each of the other two. The local
   filesystem is read with the standard library. We consume a builder for each
-  store and two calls, `head` and a ranged `get_opts`, so its 0.x breaking
-  majors are mechanical renames absorbed at bump time; in exchange it owns the
-  credential swamp (access keys, IMDS, IRSA). A hand-rolled S3 client was
-  evaluated and rejected.
+  store and three calls, `head`, a ranged `get_opts` and, for `check`,
+  `list_with_delimiter`, so its 0.x breaking majors are mechanical renames
+  absorbed at bump time; in exchange it owns the credential swamp (access keys,
+  IMDS, IRSA). A hand-rolled S3 client was evaluated and rejected.
 - **TLS roots:** the image carries the certificate bundle as a file, and
   `SSL_CERT_FILE` points `rustls` at it: a `FROM scratch` image has no system
   root store. Bundle refreshes are routine Renovate items. The plan of
@@ -301,11 +301,14 @@ audit.
   limits, and the base URI its `id` is built from. For an image also: the
   canonical path, and the output width and height the plan resolved, which the
   path of `max` does not hold. Cheap, correct, no state.
-- **`<binary> check` subcommand:** offline master inspection. It opens each
-  master, prints its size, tiles and scale factors, and rejects one that does
-  not open; one outside the source-format matrix is rejected with its remedy. A
-  plain JPEG or PNG, which any request decodes whole, is decoded once, so one
-  that is cut short is rejected too; a pyramid's tiles are not decoded. It
+- **`<binary> check` subcommand:** master inspection, of a file, a directory,
+  or the address of an object store that `serve` would take. A store is walked
+  as a directory is, folder by folder in name order, and only listed and read.
+  For a local path it opens no connection. It opens each master, prints its
+  size, tiles and scale factors, and rejects one that does not open; one outside
+  the source-format matrix is rejected with its remedy. A plain JPEG or PNG,
+  which any request decodes whole, is decoded once, so one that is cut short is
+  rejected too; a pyramid's tiles are not decoded. It
   advises on a master of more than 4,000,000 pixels that has no reduced level: a
   plain JPEG or PNG, a tiled TIFF without a pyramid, and a JP2 with a single
   resolution level or served from its full size alone. It also advises an HTJ2K
@@ -429,18 +432,20 @@ the image's.
   and every output format as a tile, as a whole photograph and at the largest
   size the default limits allow. A kind or a format without a case fails a test.
   `mise run bench` times them from opening the master to the encoded response,
-  compares them with nothing and holds them to no limit. Three scheduled checks
+  compares them with nothing and holds them to no limit. Four scheduled checks
   time a server over HTTP. `mise run audit:speed` compares every case with the
   last release, both built and timed on one machine, and is red past 1.25 times
   as long. `mise run audit:formats` compares the output formats with each other,
   for what was slow when it first shipped: one picture at one size, red on a
   format that takes more than 4 times what JPEG takes. `mise run audit:load`
   asks for more than the server admits, and is red on any answer but a 200, or a
-  503 with `Retry-After`; the figures it prints are held to nothing. The M2
-  comparison with libvips, the gate it was held to and its result are a dated
-  record, [bench/libvips-gate.md](bench/libvips-gate.md). The M0 allocator
-  bench came first so that the comparison measured our pipeline, not musl's
-  malloc.
+  503 with `Retry-After`; the figures it prints are held to nothing.
+  `mise run audit:scoreboard` times the server beside others anyone can run, as
+  [bench/scoreboard.md](bench/scoreboard.md) says, and is red on a missing
+  figure, never on a row this server loses. The M2 comparison with libvips, the
+  gate it was held to and its result are a dated record,
+  [bench/libvips-gate.md](bench/libvips-gate.md). The M0 allocator bench came
+  first so that the comparison measured our pipeline, not musl's malloc.
 
 ## Maintenance policy — scope-freeze, stated loudly
 
@@ -534,8 +539,8 @@ the stillness is intentional.
 - **M7 — hardening.** Local fuzz burn-in, limit tuning, load-tested
   backpressure.
 - **M8 — naming + packaging + launch.** Name sweep and decision; org
-  creation/transfer; static binaries (not published, see [One artifact
-  class](release-engineering.md#the-deliverable)); scratch image; trust bundle
+  creation/transfer; static binaries (published with each release, see [The
+  deliverable](release-engineering.md#the-deliverable)); scratch image; trust bundle
   (SBOM, reproducible-build verification, cosign); docs and deployment recipes
   (proxy auth, CDN, TLS); **OSS-Fuzz enrollment under the real name**. First
   public announcement happens here and not before.

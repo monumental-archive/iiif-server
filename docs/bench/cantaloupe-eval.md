@@ -57,6 +57,11 @@ corpus generator, the harness `bench_cantaloupe.sh`, and Cantaloupe's
 conformance run, `validate_cantaloupe.sh`. Ours is
 `crates/server/tests/conformance.rs`.
 
+A wider comparison, with IIPImage, libvips and a third request, now runs
+every week: its tables are in the summaries of the
+[own-audits runs](https://github.com/monumental-archive/iiif-server/actions/workflows/own-audits.yml),
+and [scoreboard.md](scoreboard.md) says how they are made.
+
 The processor choice is the identity of a Cantaloupe deployment; these
 numbers are for *a configuration* (the strongest reproducible
 open-source one), not the platform's ceiling. Institutions holding a

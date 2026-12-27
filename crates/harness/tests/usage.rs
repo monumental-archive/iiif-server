@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Each program refuses a command line it does not take: one image, or
-//! nothing for `compare-formats` and `load-server`.
+//! Each program refuses a command line it does not take: one image, a
+//! directory and a target for `check-binary`, or nothing for an audit.
 
 use std::process::Command;
 
@@ -17,6 +17,19 @@ fn started(program: &str, arguments: &[&str]) -> Result<(Option<i32>, String), S
     let ran = output(Command::new(program).args(arguments))?;
     let said = String::from_utf8_lossy(&ran.stderr).into_owned();
     Ok((ran.status.code(), said))
+}
+
+#[test]
+fn check_binary_takes_a_directory_and_a_target() {
+    for arguments in [&[][..], &["one"], &["one", "two", "three"]] {
+        assert_eq!(
+            started(env!("CARGO_BIN_EXE_check-binary"), arguments),
+            Ok((
+                Some(1_i32),
+                "usage: check-binary <directory> <target>\n".to_owned()
+            ))
+        );
+    }
 }
 
 #[test]
@@ -37,6 +50,7 @@ fn an_audit_takes_no_argument() {
             "usage: compare-formats\n",
         ),
         (env!("CARGO_BIN_EXE_load-server"), "usage: load-server\n"),
+        (env!("CARGO_BIN_EXE_scoreboard"), "usage: scoreboard\n"),
     ] {
         assert_eq!(
             started(program, &["one"]),

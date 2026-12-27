@@ -8,11 +8,16 @@
 # Check the graph with every feature enabled — default feature resolution can
 # hide whole feature-gated subtrees from all four checks.
 all-features = true
-# The platforms we actually build for (mirrors mise lockfile_platforms).
+# Every target the gate tests or a release ships. The gate tests on the two
+# Linux gnu targets and on aarch64-apple-darwin. A release ships the two
+# musl targets, in the image and as binaries, and both macOS ones.
 targets = [
   "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
   "x86_64-unknown-linux-gnu",
   "aarch64-unknown-linux-gnu",
+  "x86_64-unknown-linux-musl",
+  "aarch64-unknown-linux-musl",
 ]
 
 [advisories]

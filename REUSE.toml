@@ -51,3 +51,12 @@ path = "fuzz/corpus/master_open/empty_tiles_1024_thumbnail.j2c"
 precedence = "override"
 SPDX-FileCopyrightText = "Copyright (c) 2026 frames-sg contributors"
 SPDX-License-Identifier = "MIT OR Apache-2.0"
+
+# Cantaloupe's sample configuration, with the few settings changed that
+# each file's own header names: another project's work under its own
+# licence.
+[[annotations]]
+path = "tools/bench/cantaloupe/*.properties"
+precedence = "override"
+SPDX-FileCopyrightText = "Copyright (c) 2015 The Board of Trustees at the University of Illinois"
+SPDX-License-Identifier = "NCSA"
