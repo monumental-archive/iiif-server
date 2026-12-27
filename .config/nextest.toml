@@ -10,7 +10,3 @@ filter = '''
 package(iiif-core) and test(/::(a_refusals_commands_|an_htj2k_copy_holds|a_copy_of_|the_words_follow_what_libvips|a_plain_masters_command_makes|the_command_after_the_words|a_master_past_the_ceiling)/)
 '''
 priority = -100
-
-[[profile.default.overrides]]
-filter = 'binary(names)'
-success-output = "immediate"
