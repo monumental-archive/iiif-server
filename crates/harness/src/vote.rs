@@ -9,8 +9,9 @@
 //! HTJ2K, and the decoder of `OpenJPH` is by the author of `OpenJPEG`'s. A
 //! picture the others do not make is a fault here, whatever the file.
 //!
-//! What a master is, and whether it is lossy, is read here from its own
-//! header, and not asked of a decoder that is judged by the answer.
+//! How far apart two right pictures may be follows from the file, by the table
+//! of kinds below. It is read from the master's own header, and not asked of a
+//! decoder that is judged by the answer.
 
 extern crate alloc;
 
@@ -22,7 +23,7 @@ use core::{fmt, iter, num::NonZero};
 use std::{
     fs::{self, File},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output},
 };
 
 use iiif_core::{
@@ -46,55 +47,112 @@ const CONVERTED: u8 = 2;
 /// The furthest it may be where the master is in inks.
 const CONVERTED_INKS: u8 = 6;
 
-/// What a master is, by its first bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Kind {
-    /// JPEG 2000 with the block coding of its first part.
-    Jpeg2000,
-    /// JPEG 2000 with the block coding of its part 15.
-    Htj2k,
-    /// TIFF or `BigTIFF`.
-    Tiff,
-    /// JPEG.
-    Jpeg,
-    /// PNG.
-    Png,
-    /// Any other that the server opens.
-    Other,
+/// Why libvips has no opinion of a master whose colour it takes for sRGB.
+const UNREAD: &str = "it does not read the colour that the file states";
+
+/// A kind of master: how one is known, and what its header says of the
+/// picture.
+struct Kind {
+    /// Its name.
+    name: &'static str,
+    /// Whether a file is one.
+    is: fn(&[u8]) -> bool,
+    /// Whether the coding of one loses nothing.
+    is_lossless: fn(&[u8]) -> bool,
+    /// Whether the samples of one are luma and chroma that a decoder converts
+    /// to RGB. Each rounds that its own way.
+    is_luma_and_chroma: fn(&[u8]) -> bool,
+    /// How its deeper samples are served.
+    depth: Depth,
+    /// Who else decodes one.
+    references: Decoders,
 }
 
-impl fmt::Display for Kind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Jpeg2000 => "JPEG 2000",
-            Self::Htj2k => "HTJ2K",
-            Self::Tiff => "TIFF",
-            Self::Jpeg => "JPEG",
-            Self::Png => "PNG",
-            Self::Other => "other",
-        })
-    }
-}
-
-/// What the header of a master says of it.
+/// How samples of another depth become the 8 bits that are served, by the
+/// design spec's source-format matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Sort {
-    /// What it is.
-    kind: Kind,
-    /// Whether two sound decoders may round a sample of it apart.
-    is_lossy: bool,
+enum Depth {
+    /// They have 8 bits.
+    Eight,
+    /// Each becomes its high byte.
+    HighByte,
+    /// Each is rounded to the nearest.
+    Nearest,
 }
 
-/// Why a reference has no picture of a master.
+/// The reference decoders of a kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Decoders {
+    /// `opj_decompress` and `jasper`, which share no code.
+    OpenJpegAndJasper,
+    /// `opj_decompress`.
+    OpenJpeg,
+    /// `vips`.
+    Libvips,
+}
+
+/// Every kind of master that this server opens. One with no line here fails
+/// the vote.
+const KINDS: [Kind; 5] = [
+    Kind {
+        name: "JPEG 2000",
+        is: |master| codestream(master).is_some_and(|stream| !is_high_throughput(stream)),
+        is_lossless: is_reversible,
+        is_luma_and_chroma: is_a_jp2_of_luma_and_chroma,
+        depth: Depth::Nearest,
+        references: Decoders::OpenJpegAndJasper,
+    },
+    Kind {
+        name: "HTJ2K",
+        is: |master| codestream(master).is_some_and(is_high_throughput),
+        is_lossless: is_reversible,
+        is_luma_and_chroma: is_a_jp2_of_luma_and_chroma,
+        depth: Depth::Nearest,
+        references: Decoders::OpenJpeg,
+    },
+    Kind {
+        name: "TIFF",
+        // None, LZW, JPEG, deflate by its two numbers, and PackBits.
+        is: |master| {
+            (master.starts_with(b"II") || master.starts_with(b"MM"))
+                && matches!(
+                    tag(master, 259),
+                    None | Some(1 | 5 | 7 | 8 | 0x80B2 | 0x8005)
+                )
+        },
+        is_lossless: |master| tag(master, 259) != Some(7),
+        is_luma_and_chroma: |master| tag(master, 262) == Some(6),
+        depth: Depth::HighByte,
+        references: Decoders::Libvips,
+    },
+    Kind {
+        name: "JPEG",
+        is: |master| master.starts_with(b"\xFF\xD8"),
+        is_lossless: is_a_lossless_jpeg,
+        is_luma_and_chroma: is_a_jpeg_of_luma_and_chroma,
+        depth: Depth::Eight,
+        references: Decoders::Libvips,
+    },
+    Kind {
+        name: "PNG",
+        is: |master| master.starts_with(b"\x89PNG"),
+        is_lossless: |_| true,
+        is_luma_and_chroma: |_| false,
+        depth: Depth::HighByte,
+        references: Decoders::Libvips,
+    },
+];
+
+/// Why a program gives nothing.
 #[derive(Debug, PartialEq, Eq)]
 enum Stop {
-    /// It refuses the master, in these words.
-    Refused(String),
+    /// It fails, in these words.
+    Failed(String),
     /// It could not be asked.
     Broken(String),
 }
 
-/// What one reference decoder makes of a master.
+/// What one reference decoder says of a master.
 #[derive(Debug)]
 struct Opinion {
     /// The program.
@@ -103,20 +161,31 @@ struct Opinion {
     answer: Result<Raster, String>,
 }
 
-/// What the reference decoders of a master's kind make of it.
+/// What becomes of asking one reference decoder.
 #[derive(Debug)]
-enum References {
-    /// Its kind has one.
+enum Reply {
+    /// It has an opinion.
+    Opinion(Opinion),
+    /// It has none, for a reason that is its own and not the master's.
+    Silence(String),
+}
+
+/// The opinions there are of a master.
+#[derive(Debug)]
+enum Opinions {
+    /// No reference has one, for these reasons.
+    None(String),
+    /// One has.
     One(Opinion),
-    /// Its kind has two that share no code.
+    /// Two that share no code have.
     Two(Opinion, Opinion),
 }
 
-/// What the references say of a master, and how near a sound picture is.
+/// What the references say of a master, and how near a right picture is.
 #[derive(Debug)]
 struct Asked {
-    /// Their answers.
-    references: References,
+    /// Their opinions.
+    opinions: Opinions,
     /// The furthest one sample may be from another decoder's.
     most: u8,
 }
@@ -124,59 +193,75 @@ struct Asked {
 /// What the vote on a master comes to.
 #[derive(Debug, PartialEq, Eq)]
 enum Verdict {
-    /// Every decoder makes the same picture.
+    /// Every opinion is this server's.
     Agreed,
     /// This server is alone in what it makes, as these words say.
     Finding(String),
-    /// The two references differ, as these words say.
+    /// Two references differ, as these words say.
     Undecided(String),
-    /// The one reference refuses it, in these words.
+    /// The one opinion is a refusal, in these words.
     Alone(String),
+    /// There is no opinion, for this reason.
+    Unheard(String),
     /// This server refuses it.
     Unjudged,
 }
 
-/// How many masters the vote was on.
+/// How many masters came to each verdict, and how many opinions there were.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Tally {
-    /// Those judged, by their kind and how many decoders have a say.
-    judged: BTreeMap<(Kind, u32), u32>,
-    /// Those whose references differ.
+    /// Those served, by their kind and the number of the references' opinions.
+    served: BTreeMap<(&'static str, u8), u32>,
+    /// Those of [`Verdict::Agreed`].
+    agreed: u32,
+    /// Those of [`Verdict::Finding`].
+    findings: u32,
+    /// Those of [`Verdict::Undecided`].
     undecided: u32,
-    /// Those that open here and do not decode.
-    refused: u32,
+    /// Those of [`Verdict::Alone`].
+    alone: u32,
+    /// Those of [`Verdict::Unheard`].
+    unheard: u32,
+    /// Those of [`Verdict::Unjudged`].
+    unjudged: u32,
 }
 
 impl Tally {
-    /// Count a master of this `kind`, by what the `vote` on it came to.
-    fn count(&mut self, kind: Kind, references: &References, vote: &Verdict) {
+    /// Count a master of the kind `name`, by what the `vote` on it came to.
+    fn count(&mut self, name: &'static str, opinions: &Opinions, vote: &Verdict) {
         let masters = match vote {
-            Verdict::Agreed | Verdict::Finding(_) => {
-                let decoders = match references {
-                    References::One(_) => 2,
-                    References::Two(..) => 3,
-                };
-                self.judged.entry((kind, decoders)).or_default()
-            }
-            Verdict::Alone(_) => self.judged.entry((kind, 1)).or_default(),
+            Verdict::Agreed => &mut self.agreed,
+            Verdict::Finding(_) => &mut self.findings,
             Verdict::Undecided(_) => &mut self.undecided,
-            Verdict::Unjudged => &mut self.refused,
+            Verdict::Alone(_) => &mut self.alone,
+            Verdict::Unheard(_) => &mut self.unheard,
+            Verdict::Unjudged => &mut self.unjudged,
         };
         *masters = masters.saturating_add(1);
+        if *vote != Verdict::Unjudged {
+            let number = match opinions {
+                Opinions::None(_) => 0,
+                Opinions::One(_) => 1,
+                Opinions::Two(..) => 2,
+            };
+            let served = self.served.entry((name, number)).or_default();
+            *served = served.saturating_add(1);
+        }
     }
 }
 
 impl fmt::Display for Tally {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "judged {} masters: ", self.judged.values().sum::<u32>())?;
-        for ((kind, decoders), masters) in &self.judged {
-            write!(f, "{masters} {kind} by {decoders}, ")?;
-        }
         write!(
             f,
-            "{} without a verdict, {} that do not decode here",
-            self.undecided, self.refused
-        )
+            "{} agreed, {} findings, {} without a verdict, {} refused by their one reference, {} \
+             without an opinion, {} not decoded here",
+            self.agreed, self.findings, self.undecided, self.alone, self.unheard, self.unjudged
+        )?;
+        for ((name, opinions), masters) in &self.served {
+            write!(f, "; {masters} {name} by {opinions}")?;
+        }
+        Ok(())
     }
 }
 
@@ -188,6 +273,16 @@ impl fmt::Display for Tally {
 /// decoder cannot be run.
 #[inline]
 pub fn check(run: Run<'_>, root: &Path) -> Result<Findings, String> {
+    judged(run, root, &KINDS)
+}
+
+/// Vote on every tracked master of the repository at `root`, each of which has
+/// a line in `kinds` or is a fault.
+///
+/// # Errors
+///
+/// As [`check`].
+fn judged(run: Run<'_>, root: &Path, kinds: &[Kind]) -> Result<Findings, String> {
     let home = root
         .canonicalize()
         .map_err(|err| format!("{}: {err}", root.display()))?;
@@ -203,18 +298,25 @@ pub fn check(run: Run<'_>, root: &Path) -> Result<Findings, String> {
         master.set_internal_parallelism(true);
         let ours = decoded(master.as_mut()).map_err(failed)?;
         let bytes = fs::read(&path).map_err(|err| failed(err.to_string()))?;
-        let kind = Sort::of(&bytes).kind;
-        let Asked { references, most } = ask(run, &path, &bytes).map_err(failed)?;
-        let vote = verdict(ours.as_ref(), &references, most);
-        tally.count(kind, &references, &vote);
+        let kind = match kind_of(&bytes, kinds) {
+            Ok(kind) => kind,
+            Err(what) => {
+                faults.push(failed(what));
+                continue;
+            }
+        };
+        let Asked { opinions, most } = ask(run, &path, &bytes, kind).map_err(failed)?;
+        let vote = verdict(ours.as_ref(), &opinions, most);
+        tally.count(kind.name, &opinions, &vote);
         match vote {
             Verdict::Agreed | Verdict::Unjudged => {}
             Verdict::Finding(what) => faults.push(failed(what)),
             Verdict::Undecided(what) => said.push(format!("{name}: no verdict: {what}")),
             Verdict::Alone(what) => said.push(format!("{name}: one opinion: {what}")),
+            Verdict::Unheard(what) => said.push(format!("{name}: no opinion: {what}")),
         }
     }
-    if tally == Tally::default() {
+    if tally == Tally::default() && faults.is_empty() {
         return Err(format!("{}: no master to judge", root.display()));
     }
     said.push(tally.to_string());
@@ -265,47 +367,132 @@ fn tracked(run: Run<'_>, root: &Path) -> Result<BTreeSet<PathBuf>, String> {
         .collect()
 }
 
-impl Sort {
-    /// What the header of the file `master` says of it.
-    fn of(master: &[u8]) -> Self {
-        let codestream = b"\xFF\x4F\xFF\x51";
-        if master.starts_with(codestream) || master.get(4..8) == Some(b"jP  ") {
-            let start = master
-                .windows(codestream.len())
-                .position(|window| window == codestream);
-            return Self::of_a_codestream(start.and_then(|at| master.get(at..)).unwrap_or(&[]));
-        }
-        let (kind, is_lossy) = if master.starts_with(b"\xFF\xD8") {
-            // The frame headers of the lossless processes (ITU-T T.81, Table
-            // B.1).
-            let is_lossless =
-                segments(master).any(|(marker, _)| matches!(marker, 0xC3 | 0xC7 | 0xCB | 0xCF));
-            (Kind::Jpeg, !is_lossless)
-        } else if master.starts_with(b"II") || master.starts_with(b"MM") {
-            (Kind::Tiff, compression(master) == Some(7))
-        } else if master.starts_with(b"\x89PNG") {
-            (Kind::Png, false)
-        } else {
-            (Kind::Other, false)
-        };
-        Self { kind, is_lossy }
-    }
+/// The line of `kinds` for the file `master`.
+///
+/// # Errors
+///
+/// It has none.
+fn kind_of<'kinds>(master: &[u8], kinds: &'kinds [Kind]) -> Result<&'kinds Kind, String> {
+    kinds.iter().find(|kind| (kind.is)(master)).ok_or_else(|| {
+        let start = master.get(..12).unwrap_or(master);
+        format!(
+            "no line in the vote's table of kinds is for a file, or its compression, that starts \
+             \"{}\"",
+            start.escape_ascii()
+        )
+    })
+}
 
-    /// What the main header of `codestream` says of it (ITU-T T.800, Annex
-    /// A): one with a capabilities segment is HTJ2K, and the last byte of the
-    /// coding style's parameters is 1 for the reversible transformation.
-    fn of_a_codestream(codestream: &[u8]) -> Self {
-        let main = || segments(codestream).take_while(|(marker, _)| *marker != 0x90);
-        let is_reversible = main().any(|(marker, body)| marker == 0x52 && body.get(9) == Some(&1));
-        Self {
-            kind: if main().any(|(marker, _)| marker == 0x50) {
-                Kind::Htj2k
-            } else {
-                Kind::Jpeg2000
-            },
-            is_lossy: !is_reversible,
-        }
+impl Kind {
+    /// The furthest a sample of `master` may be from another decoder's, where
+    /// no profile converts its colour.
+    fn most(&self, master: &[u8]) -> u8 {
+        u8::from(!(self.is_lossless)(master) || (self.is_luma_and_chroma)(master))
     }
+}
+
+/// The JPEG 2000 codestream in `master`: a file of it alone, or one in a JP2.
+fn codestream(master: &[u8]) -> Option<&[u8]> {
+    let start = b"\xFF\x4F\xFF\x51";
+    if master.starts_with(start) || master.get(4..8) == Some(b"jP  ") {
+        let at = master.windows(4).position(|window| window == start)?;
+        master.get(at..)
+    } else {
+        None
+    }
+}
+
+/// The segment `wanted` of the main header of a codestream, which ends where
+/// the first tile-part starts (ITU-T T.800, Annex A).
+fn main_segment(stream: &[u8], wanted: u8) -> Option<&[u8]> {
+    segments(stream)
+        .take_while(|(marker, _)| *marker != 0x90)
+        .find_map(|(marker, body)| (marker == wanted).then_some(body))
+}
+
+/// Whether a codestream is HTJ2K: its header has a capabilities segment.
+fn is_high_throughput(stream: &[u8]) -> bool {
+    main_segment(stream, 0x50).is_some()
+}
+
+/// Whether the coding style of a JPEG 2000 `master` names the reversible
+/// transformation.
+fn is_reversible(master: &[u8]) -> bool {
+    codestream(master)
+        .and_then(|stream| main_segment(stream, 0x52)?.get(9))
+        .is_some_and(|transformation| *transformation == 1)
+}
+
+/// Whether a JPEG 2000 `master` is luma and chroma: its file says that it is
+/// sYCC, or a component is sampled unlike the first, which decoders take for
+/// the same. The transformation of a codestream's own is not that: the
+/// reversible one is exact.
+fn is_a_jp2_of_luma_and_chroma(master: &[u8]) -> bool {
+    let is_sycc = colour_box(master).is_some_and(|content| {
+        content.first() == Some(&1) && content.get(3..7) == Some(&[0, 0, 0, 18])
+    });
+    let is_subsampled = codestream(master)
+        .and_then(|stream| main_segment(stream, 0x51)?.get(36..))
+        .is_some_and(|components| {
+            let mut samplings = components
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|[_, across, down]| (across, down));
+            let first = samplings.next();
+            samplings.any(|each| Some(each) != first)
+        });
+    is_sycc || is_subsampled
+}
+
+/// The marker of a JPEG's frame header, and how many components it has
+/// (ITU-T T.81, B.2.2).
+fn frame(master: &[u8]) -> Option<(u8, u8)> {
+    let (marker, body) = segments(master).find(|(marker, _)| {
+        matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC)
+    })?;
+    Some((marker, *body.get(5)?))
+}
+
+/// Whether a JPEG is of one of the lossless processes (ITU-T T.81, Table B.1).
+fn is_a_lossless_jpeg(master: &[u8]) -> bool {
+    matches!(frame(master), Some((0xC3 | 0xC7 | 0xCB | 0xCF, _)))
+}
+
+/// Whether a JPEG is luma and chroma, by its Adobe segment or its JFIF one. By
+/// libjpeg-turbo's rule one with neither is, unless it is lossless.
+fn is_a_jpeg_of_luma_and_chroma(master: &[u8]) -> bool {
+    let has_colour = frame(master).is_some_and(|(_, components)| components > 1);
+    let marked = segments(master).find_map(|(marker, body)| match marker {
+        0xEE => Some(*body.strip_prefix(b"Adobe")?.get(6)? != 0),
+        0xE0 => body.starts_with(b"JFIF\0").then_some(true),
+        _ => None,
+    });
+    has_colour && marked.unwrap_or_else(|| !is_a_lossless_jpeg(master))
+}
+
+/// Whether what a PNG says of its colour is something that libvips does not
+/// read. The first of these chunks that it has is what it says (PNG, third
+/// edition, 4.3), and libvips 8.19.0 converts by `iCCP` alone.
+fn is_unread_colour(master: &[u8]) -> bool {
+    let chunks: Vec<_> = chunks(master).collect();
+    [b"cICP", b"iCCP", b"sRGB", b"gAMA", b"cHRM"]
+        .into_iter()
+        .find(|name| chunks.contains(name))
+        .is_some_and(|name| !matches!(name, b"iCCP" | b"sRGB"))
+}
+
+/// The names of the chunks of a PNG.
+fn chunks(png: &[u8]) -> impl Iterator<Item = &[u8; 4]> {
+    let mut rest = png.get(8..).unwrap_or(&[]);
+    iter::from_fn(move || {
+        let (size, after) = rest.split_first_chunk()?;
+        let (name, content) = after.split_first_chunk()?;
+        // Four bytes of checksum follow the content.
+        let length = usize::try_from(u32::from_be_bytes(*size)).ok()?;
+        rest = content.get(length..)?.get(4..)?;
+        Some(name)
+    })
 }
 
 /// The marker segments that follow the two bytes `stream` starts with, each a
@@ -324,9 +511,9 @@ fn segments(stream: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
     })
 }
 
-/// How the first image of the TIFF `file` is compressed: the value of its tag
-/// 259.
-fn compression(file: &[u8]) -> Option<usize> {
+/// The value of the tag `wanted`, one of 16 bits, of the first image of the
+/// TIFF `file`.
+fn tag(file: &[u8], wanted: usize) -> Option<usize> {
     let number = |at: usize, width: usize| -> Option<usize> {
         let field = file.get(at..)?.get(..width)?;
         let push = |value: usize, byte: &u8| value.wrapping_shl(8) | usize::from(*byte);
@@ -350,39 +537,50 @@ fn compression(file: &[u8]) -> Option<usize> {
         .step_by(entry)
         .take(number(directory, count)?)
         .map_while(|at| Some((at, number(at, 2)?)))
-        .find(|(_, tag)| *tag == 259)?;
+        .find(|(_, found)| *found == wanted)?;
     number(at.checked_add(value)?, 2)
 }
 
-/// The colour profile in the header of a JP2 file: what follows the method,
-/// the precedence and the approximation in a colour specification box whose
-/// method is 2 (ISO/IEC 15444-1, I.5.3.3).
-fn profile(master: &[u8]) -> Option<&[u8]> {
-    let name = master.windows(4).position(|window| window == b"colr")?;
-    let start = name.checked_sub(4)?;
-    let length = u32::from_be_bytes(*master.get(start..)?.first_chunk()?);
-    let content = master.get(start..)?.get(..usize::try_from(length).ok()?)?;
-    content.get(8..)?.strip_prefix(b"\x02")?.get(2..)
+/// What the first colour specification box of a JP2 holds (ISO/IEC 15444-1,
+/// I.5.3.3).
+fn colour_box(master: &[u8]) -> Option<&[u8]> {
+    let (start, _) = master
+        .windows(8)
+        .enumerate()
+        .find(|(_, window)| window.ends_with(b"colr"))?;
+    let whole = master.get(start..)?;
+    let length = usize::try_from(u32::from_be_bytes(*whole.first_chunk()?)).ok()?;
+    whole.get(8..length)
 }
 
-/// Ask the references of the `master` at `path` for its picture.
+/// The colour profile of a JP2: what follows the method, which is 2, the
+/// precedence and the approximation.
+fn profile(master: &[u8]) -> Option<&[u8]> {
+    colour_box(master)?.strip_prefix(b"\x02")?.get(2..)
+}
+
+/// Ask the references of a `master` of this `kind`, the file at `path`, for
+/// its picture.
 ///
 /// # Errors
 ///
 /// One cannot be asked.
-fn ask(run: Run<'_>, path: &Path, master: &[u8]) -> Result<Asked, String> {
+fn ask(run: Run<'_>, path: &Path, master: &[u8], kind: &Kind) -> Result<Asked, String> {
     let scratch = TempDir::new().map_err(|err| format!("a scratch directory: {err}"))?;
-    let Sort { kind, is_lossy } = Sort::of(master);
-    let mut most = u8::from(is_lossy);
-    if !matches!(kind, Kind::Jpeg2000 | Kind::Htj2k) {
-        let mut source = path.as_os_str().to_owned();
-        source.push("[fail_on=warning]");
-        let mut vips = Vips::new(run, scratch.path(), source.into());
-        let answer = vips.as_served(&mut most);
-        return Ok(Asked {
-            references: References::One(opinion("vips", answer)?),
-            most,
-        });
+    let mut most = kind.most(master);
+    if kind.references == Decoders::Libvips {
+        let mut strictly = path.as_os_str().to_owned();
+        strictly.push("[fail_on=warning]");
+        let mut vips = Vips::new(run, scratch.path(), strictly.into());
+        let read = vips.then("copy", &[]);
+        let picture = || {
+            if is_unread_colour(master) {
+                return Err(Stop::Failed(UNREAD.to_owned()));
+            }
+            vips.as_served(kind.depth, &mut most)
+        };
+        let opinions = reply("vips", read, picture)?.alone();
+        return Ok(Asked { opinions, most });
     }
     // Neither decoder converts colours, or says that there is a profile.
     let icc = scratch.path().join("profile.icc");
@@ -393,76 +591,135 @@ fn ask(run: Run<'_>, path: &Path, master: &[u8]) -> Result<Asked, String> {
     if stated.is_some() {
         most = CONVERTED;
     }
-    let by = |program: &'static str, [input, output]: [&str; 2]| {
-        let decoded = scratch.path().join(program);
-        let mut command = Command::new(program);
-        command
-            .args([input.as_ref(), path.as_os_str()])
-            .args([output.as_ref(), decoded.with_extension("pnm").as_os_str()]);
-        opinion(program, whole(run, &mut command, &decoded, stated))
-    };
-    let openjpeg = by("opj_decompress", ["-i", "-o"])?;
-    let references = if kind == Kind::Htj2k {
-        References::One(openjpeg)
-    } else {
-        References::Two(openjpeg, by("jasper", ["--input", "--output"])?)
-    };
-    Ok(Asked { references, most })
+    let shown = |written: &Path| whole(run, written, stated, kind.depth);
+
+    let written = scratch.path().join("openjpeg.pnm");
+    let read = tried(
+        run,
+        Command::new("opj_decompress")
+            .arg("-i")
+            .arg(path)
+            .arg("-o")
+            .arg(&written),
+    );
+    let openjpeg = reply("opj_decompress", read.map(drop), || shown(&written))?;
+    if kind.references == Decoders::OpenJpeg {
+        let opinions = openjpeg.alone();
+        return Ok(Asked { opinions, most });
+    }
+    let jasper = reply("jasper", read_by_jasper(run, path), || {
+        let picture = scratch.path().join("jasper.pnm");
+        tried(
+            run,
+            Command::new("jasper")
+                .arg("--input")
+                .arg(path)
+                .arg("--output")
+                .arg(&picture),
+        )?;
+        shown(&picture)
+    })?;
+    let opinions = openjpeg.beside(jasper);
+    Ok(Asked { opinions, most })
 }
 
-/// What the program `by` makes of a master, where `answer` is what became of
-/// asking it.
+impl Reply {
+    /// The opinions there are where this reference is the only one.
+    fn alone(self) -> Opinions {
+        match self {
+            Self::Opinion(opinion) => Opinions::One(opinion),
+            Self::Silence(why) => Opinions::None(why),
+        }
+    }
+
+    /// The opinions there are of this reference and the `other`.
+    fn beside(self, other: Self) -> Opinions {
+        match (self, other) {
+            (Self::Opinion(one), Self::Opinion(two)) => Opinions::Two(one, two),
+            (Self::Opinion(opinion), Self::Silence(_))
+            | (Self::Silence(_), Self::Opinion(opinion)) => Opinions::One(opinion),
+            (Self::Silence(why), Self::Silence(why_other)) => {
+                Opinions::None(format!("{why}; {why_other}"))
+            }
+        }
+    }
+}
+
+/// Have `JasPer` read the master at `path` whole, and write nothing.
+///
+/// # Errors
+///
+/// It does not read it, or cannot be run. `imginfo` ends well either way, and
+/// prints what the picture is only where it has read one.
+fn read_by_jasper(run: Run<'_>, path: &Path) -> Result<(), Stop> {
+    let command = &mut Command::new("imginfo");
+    let ran = run(command.arg("-f").arg(path)).map_err(Stop::Broken)?;
+    if ran.stdout.is_empty() {
+        Err(Stop::Failed(last_words(&ran)))
+    } else {
+        Ok(())
+    }
+}
+
+/// What the program `by` says of a master: it refuses one that it does not
+/// `read`, and has no opinion of one that it reads and gives no `picture` of.
 ///
 /// # Errors
 ///
 /// It could not be asked.
-fn opinion(by: &'static str, answer: Result<Raster, Stop>) -> Result<Opinion, String> {
-    match answer {
-        Ok(picture) => Ok(Opinion {
-            by,
-            answer: Ok(picture),
-        }),
-        Err(Stop::Refused(words)) => Ok(Opinion {
+fn reply(
+    by: &'static str,
+    read: Result<(), Stop>,
+    picture: impl FnOnce() -> Result<Raster, Stop>,
+) -> Result<Reply, String> {
+    let refused = |words| {
+        Reply::Opinion(Opinion {
             by,
             answer: Err(words),
-        }),
-        Err(Stop::Broken(words)) => Err(words),
+        })
+    };
+    match read.map(|()| picture()) {
+        Ok(Ok(shown)) => Ok(Reply::Opinion(Opinion {
+            by,
+            answer: Ok(shown),
+        })),
+        Ok(Err(Stop::Failed(words))) => Ok(Reply::Silence(format!(
+            "{by} reads it and gives no picture: {words}"
+        ))),
+        Err(Stop::Failed(words)) => Ok(refused(words)),
+        Ok(Err(Stop::Broken(words))) | Err(Stop::Broken(words)) => Err(words),
     }
 }
 
-/// The picture that `decoder` writes as a PNM file, `place` with that
-/// extension, in sRGB where the master states the profile `stated`, and each
-/// sample rounded to the nearest of 8 bits: what is served of JPEG 2000.
+/// The picture that a decoder has `written` as a PNM file, in sRGB where the
+/// master states the profile `stated`, and at 8 bits by the rule `depth`.
 ///
 /// # Errors
 ///
-/// The decoder refuses the master or cannot be run, or the file cannot be
-/// read.
+/// The file is not there or is no PNM, or libvips cannot be run on it.
 fn whole(
     run: Run<'_>,
-    decoder: &mut Command,
-    place: &Path,
+    written: &Path,
     stated: Option<&Path>,
+    depth: Depth,
 ) -> Result<Raster, Stop> {
-    tried(run, decoder)?;
-    let written = place.with_extension("pnm");
     let broken = |what: &dyn fmt::Display| Stop::Broken(format!("{}: {what}", written.display()));
-    let picture = fs::read(&written).map_err(|err| broken(&err))?;
+    let picture = fs::read(written).map_err(|err| broken(&err))?;
     let largest = largest_sample(&picture).ok_or_else(|| broken(&"not a PNM file"))?;
-    fs::create_dir_all(place).map_err(|err| broken(&err))?;
-    let mut vips = Vips::new(run, place, written.clone());
-    let whitest = f64::from(largest);
-    let deepest = f64::from(u16::MAX);
+    let steps = written.with_extension("steps");
+    fs::create_dir_all(&steps).map_err(|err| broken(&err))?;
+    let mut vips = Vips::new(run, &steps, written.to_owned());
     match stated.map(Path::to_string_lossy) {
-        None => vips.rounded(255.0_f64 / whitest)?,
+        None => vips.cut_to_8_bits(depth, largest)?,
         Some(icc) if largest > 255 => {
-            vips.then("linear", &[&(deepest / whitest).to_string(), "0.5"])?;
+            let deepened = f64::from(u16::MAX) / f64::from(largest);
+            vips.then("linear", &[&deepened.to_string(), "0.5"])?;
             vips.then("cast", &["ushort"])?;
             vips.convert(&["--input-profile", &icc], true)?;
-            vips.rounded(255.0_f64 / deepest)?;
+            vips.cut_to_8_bits(depth, u16::MAX)?;
         }
         Some(icc) => {
-            vips.rounded(255.0_f64 / whitest)?;
+            vips.cut_to_8_bits(depth, largest)?;
             vips.convert(&["--input-profile", &icc], false)?;
         }
     }
@@ -488,19 +745,23 @@ fn largest_sample(file: &[u8]) -> Option<u16> {
 ///
 /// # Errors
 ///
-/// [`Stop::Refused`] with the last line it says when it fails, and
+/// [`Stop::Failed`] with the last line it says when it fails, and
 /// [`Stop::Broken`] when it cannot be started.
 fn tried(run: Run<'_>, command: &mut Command) -> Result<String, Stop> {
     let ran = run(command).map_err(Stop::Broken)?;
     if ran.status.success() {
-        return Ok(String::from_utf8_lossy(&ran.stdout).into_owned());
+        Ok(String::from_utf8_lossy(&ran.stdout).into_owned())
+    } else {
+        Err(Stop::Failed(last_words(&ran)))
     }
+}
+
+/// The last line that a program said was wrong, or its status where it said
+/// nothing.
+fn last_words(ran: &Output) -> String {
     let words = String::from_utf8_lossy(&ran.stderr);
     let last = words.lines().rfind(|line| !line.trim().is_empty());
-    Err(Stop::Refused(last.map_or_else(
-        || ran.status.to_string(),
-        |line| line.trim().to_owned(),
-    )))
+    last.map_or_else(|| ran.status.to_string(), |line| line.trim().to_owned())
 }
 
 /// What `vipsheader` says of a picture.
@@ -546,16 +807,17 @@ impl<'run> Vips<'run> {
     }
 
     /// The picture of a master as the design spec says it is served: in sRGB
-    /// where the file says what its colours are, at 8 bits, each the high byte
-    /// of a deeper sample, and over white.
+    /// where the file says what its colours are, at 8 bits by the rule `depth`,
+    /// and over white.
     ///
     /// The conversion of a colour raises `most`, the furthest a sample may be
     /// from another decoder's.
     ///
     /// # Errors
     ///
-    /// libvips does not read the master whole, or cannot be run.
-    fn as_served(&mut self, most: &mut u8) -> Result<Raster, Stop> {
+    /// libvips does not read the colour that the file states, does not make the
+    /// picture, or cannot be run.
+    fn as_served(&mut self, depth: Depth, most: &mut u8) -> Result<Raster, Stop> {
         let header = self.header()?;
         let is_deep = header.get("format") == "ushort";
         let is_ink = header.get("interpretation") == "cmyk";
@@ -567,10 +829,14 @@ impl<'run> Vips<'run> {
         }
         if has_profile {
             self.convert(&["--embedded"], is_deep)?;
+        } else if header
+            .get("exif-ifd4-InteroperabilityIndex")
+            .starts_with("R03")
+        {
+            // Adobe RGB, by EXIF.
+            return Err(Stop::Failed(UNREAD.to_owned()));
         }
-        if is_deep {
-            self.then("cast", &["uchar", "--shift"])?;
-        }
+        self.cut_to_8_bits(depth, if is_deep { u16::MAX } else { 255 })?;
         if is_ink && !has_profile {
             return self.of_plain_inks();
         }
@@ -611,6 +877,20 @@ impl<'run> Vips<'run> {
         let depth = if is_deep { "16" } else { "8" };
         let options = [&["srgb", "--depth", depth], stated].concat();
         self.then("icc_transform", &options)
+    }
+
+    /// Bring samples of which the `largest` is white to 8 bits, by the rule
+    /// `depth`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::then`].
+    fn cut_to_8_bits(&mut self, depth: Depth, largest: u16) -> Result<(), Stop> {
+        match depth {
+            Depth::Nearest => self.rounded(255.0_f64 / f64::from(largest)),
+            Depth::HighByte if largest > 255 => self.then("cast", &["uchar", "--shift"]),
+            Depth::Eight | Depth::HighByte => Ok(()),
+        }
     }
 
     /// Multiply every sample by `scale`, and round it to the nearest of 8 bits.
@@ -705,17 +985,18 @@ impl<'run> Vips<'run> {
 
 /// What the vote on a master comes to, where this server makes `ours` of it,
 /// or nothing, and a sample may be `most` from another decoder's.
-fn verdict(ours: Option<&Raster>, references: &References, most: u8) -> Verdict {
+fn verdict(ours: Option<&Raster>, opinions: &Opinions, most: u8) -> Verdict {
     let Some(here) = ours else {
         return Verdict::Unjudged;
     };
-    match references {
-        References::One(Opinion { by, answer }) => match answer {
+    match opinions {
+        Opinions::None(why) => Verdict::Unheard(why.clone()),
+        Opinions::One(Opinion { by, answer }) => match answer {
             Err(words) => Verdict::Alone(format!("{by} refuses it: {words}")),
             Ok(theirs) => difference(("here", here), (by, theirs), most)
                 .map_or(Verdict::Agreed, Verdict::Finding),
         },
-        References::Two(one, other) => match (&one.answer, &other.answer) {
+        Opinions::Two(one, other) => match (&one.answer, &other.answer) {
             (Err(first), Err(second)) => Verdict::Finding(format!(
                 "served here, and {} refuses it: {first}; {} refuses it: {second}",
                 one.by, other.by
@@ -803,13 +1084,13 @@ mod tests {
     /// The vote where this server makes `ours`, and `one` and `two` are the
     /// answers of two references.
     fn of_two(ours: [u8; 2], one: Result<[u8; 2], &str>, two: Result<[u8; 2], &str>) -> Verdict {
-        let references = References::Two(by("one", one), by("two", two));
+        let references = Opinions::Two(by("one", one), by("two", two));
         verdict(Some(&gray(ours)), &references, 1)
     }
 
     /// The vote where this server makes `ours`, and one reference `answer`.
     fn of_one(ours: [u8; 2], answer: Result<[u8; 2], &str>) -> Verdict {
-        verdict(Some(&gray(ours)), &References::One(by("one", answer)), 1)
+        verdict(Some(&gray(ours)), &Opinions::One(by("one", answer)), 1)
     }
 
     #[test]
@@ -839,6 +1120,45 @@ mod tests {
                 "served here, and one refuses it: no palette; two refuses it: bad box".to_owned()
             )
         );
+    }
+
+    #[test]
+    fn a_master_of_which_no_reference_has_an_opinion_is_said_with_the_reason() {
+        assert_eq!(
+            verdict(
+                Some(&gray([5, 9])),
+                &Opinions::None("no tool".to_owned()),
+                1
+            ),
+            Verdict::Unheard("no tool".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_reference_without_an_opinion_leaves_the_other_to_judge_alone() {
+        let silent = |why: &str| Reply::Silence(why.to_owned());
+        let speaks = || Reply::Opinion(by("one", Ok([5, 11])));
+        let finding =
+            Verdict::Finding("the pixel at 1,0 is [9, 9, 9] here, [11, 11, 11] one".to_owned());
+        for opinions in [
+            speaks().alone(),
+            speaks().beside(silent("no tool")),
+            silent("no tool").beside(speaks()),
+        ] {
+            assert_eq!(verdict(Some(&gray([5, 9])), &opinions, 1), finding);
+        }
+        for (opinions, why) in [
+            (silent("no tool").alone(), "no tool"),
+            (
+                silent("no tool").beside(silent("no format")),
+                "no tool; no format",
+            ),
+        ] {
+            assert_eq!(
+                verdict(Some(&gray([5, 9])), &opinions, 1),
+                Verdict::Unheard(why.to_owned())
+            );
+        }
     }
 
     #[test]
@@ -881,8 +1201,9 @@ mod tests {
     #[test]
     fn a_master_this_server_refuses_is_not_judged() {
         for references in [
-            References::One(by("one", Ok([5, 9]))),
-            References::Two(by("one", Err("bad")), by("two", Err("bad"))),
+            Opinions::None("no tool".to_owned()),
+            Opinions::One(by("one", Ok([5, 9]))),
+            Opinions::Two(by("one", Err("bad")), by("two", Err("bad"))),
         ] {
             assert_eq!(verdict(None, &references, 1), Verdict::Unjudged);
         }
@@ -914,34 +1235,206 @@ mod tests {
         );
     }
 
-    /// What the header of the fixture `name` says of it.
-    fn sort(name: &str) -> Sort {
-        Sort::of(&fs::read(repository("tests/fixtures").join(name)).expect("it is committed"))
+    /// What the table says of `master`: its kind, whether its coding is
+    /// lossless, whether it is luma and chroma, and the rule for its depth.
+    ///
+    /// # Errors
+    ///
+    /// As [`kind_of`].
+    fn facts(master: &[u8]) -> Result<(&'static str, bool, bool, Depth), String> {
+        kind_of(master, &KINDS).map(|kind| {
+            (
+                kind.name,
+                (kind.is_lossless)(master),
+                (kind.is_luma_and_chroma)(master),
+                kind.depth,
+            )
+        })
     }
 
     #[test]
-    fn the_header_of_a_master_says_what_it_is_and_whether_it_is_lossy() {
-        for (name, kind, is_lossy) in [
-            ("jp2_gray.jp2", Kind::Jpeg2000, false),
-            ("jp2_lossy.jp2", Kind::Jpeg2000, true),
-            ("layout_lzw.tif", Kind::Tiff, false),
-            ("layout_bigtiff_be.tif", Kind::Tiff, false),
-            ("layout_bigtiff_le.tif", Kind::Tiff, false),
-            ("jpeg_tiff_ycbcr420.tif", Kind::Tiff, true),
-            ("rgb_plain.jpg", Kind::Jpeg, true),
-            ("rgb_progressive.jpg", Kind::Jpeg, true),
-            ("lossless_rgb.jpg", Kind::Jpeg, false),
-            ("rgb_plain.png", Kind::Png, false),
+    fn the_table_reads_three_facts_from_a_master_of_each_kind() {
+        for (name, kind, is_lossless, is_luma_and_chroma, depth) in [
+            ("jp2_gray.jp2", "JPEG 2000", true, false, Depth::Nearest),
+            ("jp2_lossy.jp2", "JPEG 2000", false, false, Depth::Nearest),
+            (
+                "jp2_subsampled.jp2",
+                "JPEG 2000",
+                false,
+                true,
+                Depth::Nearest,
+            ),
+            (
+                "jp2_subsampled_corner_2_2.jp2",
+                "JPEG 2000",
+                true,
+                true,
+                Depth::Nearest,
+            ),
+            (
+                "jp2_half_sampled.jp2",
+                "JPEG 2000",
+                true,
+                false,
+                Depth::Nearest,
+            ),
+            ("layout_lzw.tif", "TIFF", true, false, Depth::HighByte),
+            (
+                "layout_bigtiff_be.tif",
+                "TIFF",
+                true,
+                false,
+                Depth::HighByte,
+            ),
+            (
+                "layout_bigtiff_le.tif",
+                "TIFF",
+                true,
+                false,
+                Depth::HighByte,
+            ),
+            (
+                "jpeg_tiff_ycbcr420.tif",
+                "TIFF",
+                false,
+                true,
+                Depth::HighByte,
+            ),
+            ("rgb_plain.jpg", "JPEG", false, true, Depth::Eight),
+            ("rgb_progressive.jpg", "JPEG", false, true, Depth::Eight),
+            ("lossless_rgb.jpg", "JPEG", true, false, Depth::Eight),
+            ("cut_lossless_gray.jpg", "JPEG", true, false, Depth::Eight),
+            ("rgb_plain.png", "PNG", true, false, Depth::HighByte),
         ] {
-            assert_eq!(sort(name), Sort { kind, is_lossy }, "{name}");
+            let master = fs::read(repository("tests/fixtures").join(name)).expect("committed");
+            assert_eq!(
+                facts(&master),
+                Ok((kind, is_lossless, is_luma_and_chroma, depth)),
+                "{name}"
+            );
         }
-        assert_eq!(
-            Sort::of(b"GIF89a"),
-            Sort {
-                kind: Kind::Other,
-                is_lossy: false
+        // HTJ2K: the size of an image of one component, its capabilities, and
+        // a coding style of the reversible transformation.
+        let size = [&b"\xFF\x51\0\x29"[..], &[0; 36], b"\x07\x01\x01"].concat();
+        let high = [
+            b"\xFF\x4F",
+            &*size,
+            b"\xFF\x50\0\x08\0\x02\0\0\0\0",
+            b"\xFF\x52\0\x0C\0\0\0\x01\0\0\x04\x04\x40\x01",
+        ]
+        .concat();
+        assert_eq!(facts(&high), Ok(("HTJ2K", true, false, Depth::Nearest)));
+    }
+
+    #[test]
+    fn a_kind_with_no_line_is_an_error_that_shows_how_it_starts() {
+        // A TIFF whose compression is WebP's.
+        let webp = b"MM\0\x2A\0\0\0\x08\0\x01\x01\x03\0\x03\0\0\0\x01\xC3\x51\0\0";
+        for (master, start) in [
+            (&b"GIF89a"[..], "GIF89a"),
+            (webp, "MM\\x00*\\x00\\x00\\x00\\x08\\x00\\x01\\x01\\x03"),
+        ] {
+            assert_eq!(
+                facts(master),
+                Err(format!(
+                    "no line in the vote's table of kinds is for a file, or its compression, that \
+                     starts \"{start}\""
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn a_picture_is_held_to_0_only_where_nothing_rounds_it() {
+        for (name, most) in [
+            ("jp2_gray.jp2", 0),
+            ("jp2_lossy.jp2", 1),
+            ("jp2_subsampled_corner_2_2.jp2", 1),
+            ("rgb_plain.jpg", 1),
+            ("lossless_rgb.jpg", 0),
+        ] {
+            let master = fs::read(repository("tests/fixtures").join(name)).expect("committed");
+            let kind = kind_of(&master, &KINDS).expect("it has a line");
+            assert_eq!(kind.most(&master), most, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_jp2_is_luma_and_chroma_by_its_colour_box_or_by_its_sampling() {
+        let boxed = |colour: &[u8], samplings: &[u8]| {
+            [
+                b"\0\0\0\x0CjP  \r\n\x87\n\0\0\0\x0Fcolr",
+                colour,
+                b"\xFF\x4F\xFF\x51\0\x2F",
+                &[0; 36],
+                samplings,
+            ]
+            .concat()
+        };
+        let even = b"\x07\x01\x01\x07\x01\x01\x07\x01\x01";
+        let sycc = b"\x01\0\0\0\0\0\x12";
+        let srgb = b"\x01\0\0\0\0\0\x10";
+        for (colour, samplings, expected) in [
+            (sycc, even, true),
+            (srgb, even, false),
+            // Another method's bytes are not an enumerated colour space.
+            (b"\x02\0\0\0\0\0\x12", even, false),
+            (srgb, b"\x07\x01\x01\x07\x02\x01\x07\x02\x01", true),
+            (srgb, b"\x07\x01\x01\x07\x01\x01\x07\x01\x02", true),
+        ] {
+            assert_eq!(
+                is_a_jp2_of_luma_and_chroma(&boxed(colour, samplings)),
+                expected,
+                "{colour:?} {samplings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_jpeg_is_luma_and_chroma_by_its_marker_or_by_its_process() {
+        let adobe =
+            |transform: u8| [&b"\xFF\xEE\0\x0EAdobe\0\x64\0\0\0\0"[..], &[transform]].concat();
+        let jfif = b"\xFF\xE0\0\x07JFIF\0".to_vec();
+        // Such a segment without the name says nothing.
+        let other = b"\xFF\xE0\0\x07JFXX\0".to_vec();
+        for (marker, process, components, expected) in [
+            (adobe(1), 0xC0, 3, true),
+            (adobe(0), 0xC0, 3, false),
+            (adobe(2), 0xC0, 4, true),
+            (jfif.clone(), 0xC3, 3, true),
+            (jfif, 0xC0, 1, false),
+            (other, 0xC3, 3, false),
+            (Vec::new(), 0xC0, 3, true),
+            (Vec::new(), 0xC3, 3, false),
+        ] {
+            let frame = [0xFF, process, 0, 8, 8, 0, 1, 0, 1, components];
+            // A Huffman table's marker lies among those of the frames.
+            let jpeg = [b"\xFF\xD8", &*marker, b"\xFF\xC4\0\x02", &frame].concat();
+            assert_eq!(
+                is_a_jpeg_of_luma_and_chroma(&jpeg),
+                expected,
+                "{marker:?} {process:#X} {components}"
+            );
+        }
+    }
+
+    #[test]
+    fn libvips_reads_the_colour_of_a_png_from_its_profile_alone() {
+        for (names, expected) in [
+            (&[][..], false),
+            (&[b"gAMA"], true),
+            (&[b"cHRM"], true),
+            (&[b"gAMA", b"cHRM"], true),
+            (&[b"gAMA", b"sRGB"], false),
+            (&[b"cHRM", b"gAMA", b"iCCP"], false),
+            (&[b"iCCP", b"cICP"], true),
+        ] {
+            let mut png = b"\x89PNG\r\n\x1A\n".to_vec();
+            for name in names {
+                png.extend([&b"\0\0\0\x02"[..], *name, b"..", b"crc."].concat());
             }
-        );
+            assert_eq!(is_unread_colour(&png), expected, "{names:?}");
+        }
     }
 
     #[test]
@@ -949,17 +1442,17 @@ mod tests {
         let classic = b"MM\0\x2A\0\0\0\x08\0\x02\
             \x01\0\0\x03\0\0\0\x01\0\x07\0\0\
             \x01\x03\0\x03\0\0\0\x01\0\x07\0\0";
-        assert_eq!(compression(classic), Some(7));
+        assert_eq!(tag(classic, 259), Some(7));
         // Without the entry, a tag's value is not taken for another's.
-        assert_eq!(compression(classic.get(..22).expect("it is longer")), None);
+        assert_eq!(tag(classic.get(..22).expect("it is longer"), 259), None);
         let big = b"II\x2B\0\x08\0\0\0\x10\0\0\0\0\0\0\0\
             \x01\0\0\0\0\0\0\0\
             \x03\x01\x03\0\x01\0\0\0\0\0\0\0\x05\x80\0\0\0\0\0\0";
-        assert_eq!(compression(big), Some(0x8005));
+        assert_eq!(tag(big, 259), Some(0x8005));
         // More entries than any file holds, and none of them the tag.
         let endless = b"II\x2B\0\x08\0\0\0\x10\0\0\0\0\0\0\0\
             \xFF\xFF\xFF\xFF\xFF\xFF\xFF\x7F";
-        assert_eq!(compression(endless), None);
+        assert_eq!(tag(endless, 259), None);
     }
 
     #[test]
@@ -1045,8 +1538,13 @@ mod tests {
 
         let one = |path: &Path| {
             let master = fs::read(path).expect("it is made");
-            let asked = ask(&output, path, &master).expect("the references are asked");
-            let (References::One(first) | References::Two(first, _)) = asked.references;
+            let kind = kind_of(&master, &KINDS).expect("it has a line");
+            let asked = ask(&output, path, &master, kind).expect("the references are asked");
+            let first = match asked.opinions {
+                Opinions::One(first) | Opinions::Two(first, _) => Some(first),
+                Opinions::None(_) => None,
+            }
+            .expect("a reference has an opinion");
             (asked.most, first.answer.expect("it reads the file"))
         };
         // libvips converts the PNG by the profile it holds.
@@ -1073,16 +1571,16 @@ mod tests {
     }
 
     #[test]
-    fn a_command_that_fails_refuses_in_its_last_words_or_by_its_status() {
+    fn a_command_that_fails_ends_in_its_last_words_or_its_status() {
         let said = |words: &str| {
             let answer = failed(words);
             tried(&|_| Ok(answer.clone()), &mut Command::new("vips"))
         };
         assert_eq!(
             said("first\n  the reason \n\n"),
-            Err(Stop::Refused("the reason".to_owned()))
+            Err(Stop::Failed("the reason".to_owned()))
         );
-        assert_eq!(said("\n"), Err(Stop::Refused("exit status: 1".to_owned())));
+        assert_eq!(said("\n"), Err(Stop::Failed("exit status: 1".to_owned())));
     }
 
     /// Run a command where it is found, and write to stderr when it is not.
@@ -1131,41 +1629,105 @@ mod tests {
         })
     }
 
-    /// `jp2_palette.jp2` with the length of its coding-style segment one too
-    /// long. `j2k` 0.15.1 does not read the length
-    /// (<https://github.com/frames-sg/j2k/issues/500>), so it is served.
-    fn wrong_length() -> Vec<u8> {
-        let mut file = fs::read(repository("tests/fixtures/jp2_palette.jp2")).expect("committed");
-        let at = file
-            .windows(4)
-            .position(|window| window == b"\xFF\x52\0\x0C")
-            .expect("it has a coding style");
-        *file
-            .iter_mut()
-            .skip(at)
-            .nth(3)
-            .expect("the segment is whole") = 13;
-        file
-    }
-
     #[test]
-    fn a_master_served_here_and_refused_by_both_references_fails_the_vote_by_name() {
+    fn masters_that_every_reference_refuses_fail_the_vote_and_are_named() {
         let root = planted(|fixtures| {
-            fs::write(fixtures.join("wrong.jp2"), wrong_length()).map_err(|err| err.to_string())
+            copied(
+                &["PROVENANCE.md", "jp2_gray.jp2", "layout_gray_twin.png"],
+                fixtures,
+            )
         })
         .expect("a repository");
+        // In the place of each reference, a program that refuses every file.
+        let run = |command: &mut Command| {
+            if command.get_program() == "git" {
+                output(command)
+            } else {
+                Ok(failed("not a picture"))
+            }
+        };
+        assert_eq!(
+            check(&run, root.path()),
+            Ok(Findings::new(
+                vec![
+                    "tests/fixtures/layout_gray_twin.png: one opinion: vips refuses it: not a \
+                     picture"
+                        .to_owned(),
+                    "0 agreed, 1 findings, 0 without a verdict, 1 refused by their one reference, \
+                     0 without an opinion, 0 not decoded here; 1 JPEG 2000 by 2; 1 PNG by 1"
+                        .to_owned(),
+                ],
+                vec![
+                    "tests/fixtures/jp2_gray.jp2: served here, and opj_decompress refuses it: not \
+                     a picture; jasper refuses it: not a picture"
+                        .to_owned()
+                ]
+            ))
+        );
+    }
+
+    /// The colour that a JPEG states by EXIF: the three directories that lead
+    /// to an interoperability index of `R03`, which is Adobe RGB.
+    const R03: &[u8] = b"\xFF\xE1\0\x46Exif\0\0II*\0\x08\0\0\0\
+        \x01\0\x69\x87\x04\0\x01\0\0\0\x1A\0\0\0\0\0\0\0\
+        \x01\0\x05\xA0\x04\0\x01\0\0\0\x2C\0\0\0\0\0\0\0\
+        \x01\0\x01\0\x02\0\x04\0\0\0R03\0\0\0\0\0";
+
+    #[test]
+    fn a_colour_that_libvips_does_not_read_leaves_no_opinion() {
+        let root = planted(|fixtures| {
+            let read = |name: &str| {
+                fs::read(repository("tests/fixtures").join(name)).map_err(|err| err.to_string())
+            };
+            let write = |name: &str, parts: &[&[u8]]| {
+                fs::write(fixtures.join(name), parts.concat()).map_err(|err| err.to_string())
+            };
+            // After the first chunk, a gamma of 1 with its checksum.
+            let png = read("layout_gray_twin.png")?;
+            let (start, rest) = png.split_at(33);
+            let gamma = b"\0\0\0\x04gAMA\0\x01\x86\xA0\x31\xE8\x96\x5F";
+            write("gamma.png", &[start, gamma, rest])?;
+            // The fixture's own EXIF does not say what its colour is.
+            let plain = fixtures.join("plain.jpg[keep=none]");
+            run_well(
+                Command::new("vips")
+                    .arg("copy")
+                    .arg(repository("tests/fixtures/layout_gray_twin.png"))
+                    .arg(plain),
+            )?;
+            let jpeg = fs::read(fixtures.join("plain.jpg")).map_err(|err| err.to_string())?;
+            let (first, after) = jpeg.split_at(2);
+            write("adobe.jpg", &[first, R03, after])
+        })
+        .expect("a repository");
+        let why = "no opinion: vips reads it and gives no picture: it does not read the colour \
+                   that the file states";
         assert_eq!(
             check(&output, root.path()),
             Ok(Findings::new(
                 vec![
-                    "judged 1 masters: 1 JPEG 2000 by 3, 0 without a verdict, 0 that do not \
-                     decode here"
-                        .to_owned()
+                    format!("tests/fixtures/adobe.jpg: {why}"),
+                    format!("tests/fixtures/gamma.png: {why}"),
+                    "1 agreed, 0 findings, 0 without a verdict, 0 refused by their one reference, \
+                     2 without an opinion, 0 not decoded here; 1 JPEG by 0; 1 JPEG by 1; 1 PNG by 0"
+                        .to_owned(),
                 ],
+                Vec::new()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_master_of_a_kind_with_no_line_fails_the_vote_by_name() {
+        let root =
+            planted(|fixtures| copied(&["layout_gray_twin.png"], fixtures)).expect("a repository");
+        assert_eq!(
+            judged(&output, root.path(), &[]),
+            Ok(Findings::new(
+                vec![Tally::default().to_string()],
                 vec![
-                    "tests/fixtures/wrong.jp2: served here, and opj_decompress refuses it: ERROR \
-                     -> opj_decompress: failed to read the header; jasper refuses it: error: \
-                     cannot load image data"
+                    "tests/fixtures/layout_gray_twin.png: no line in the vote's table of kinds is \
+                     for a file, or its compression, that starts \"\\x89PNG\\r\\n\\x1a\\n\\x00\\x00\\x00\\r\""
                         .to_owned()
                 ]
             ))
@@ -1215,13 +1777,11 @@ mod tests {
             found,
             Findings::new(
                 vec![
-                    "tests/fixtures/jp2_subsampled.jp2: no verdict: jasper alone refuses it: \
-                     error: cannot encode image"
-                        .to_owned(),
                     "tests/fixtures/layout_planar.tif: one opinion: vips refuses it: planes apart"
                         .to_owned(),
-                    "judged 7 masters: 2 JPEG 2000 by 3, 1 HTJ2K by 2, 1 TIFF by 1, 1 TIFF by 2, \
-                     1 JPEG by 2, 1 PNG by 2, 1 without a verdict, 1 that do not decode here"
+                    "7 agreed, 0 findings, 0 without a verdict, 1 refused by their one reference, \
+                     0 without an opinion, 1 not decoded here; 1 HTJ2K by 1; 1 JPEG by 1; 1 JPEG \
+                     2000 by 1; 2 JPEG 2000 by 2; 1 PNG by 1; 2 TIFF by 1"
                         .to_owned(),
                 ],
                 Vec::new()
@@ -1245,7 +1805,8 @@ mod tests {
             check(&output, root.path()),
             Ok(Findings::new(
                 vec![
-                    "judged 1 masters: 1 JPEG by 2, 0 without a verdict, 0 that do not decode here"
+                    "1 agreed, 0 findings, 0 without a verdict, 0 refused by their one reference, \
+                     0 without an opinion, 0 not decoded here; 1 JPEG by 1"
                         .to_owned()
                 ],
                 Vec::new()
@@ -1269,7 +1830,8 @@ mod tests {
             check(&output, root.path()),
             Ok(Findings::new(
                 vec![
-                    "judged 1 masters: 1 PNG by 2, 0 without a verdict, 0 that do not decode here"
+                    "0 agreed, 1 findings, 0 without a verdict, 0 refused by their one reference, \
+                     0 without an opinion, 0 not decoded here; 1 PNG by 1"
                         .to_owned()
                 ],
                 vec![

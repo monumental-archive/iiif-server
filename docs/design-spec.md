@@ -406,12 +406,20 @@ the image's.
   nightly fuzz run kept included. Classic JPEG 2000 has three decoders that
   share no code: `j2k`, OpenJPEG and JasPer. HTJ2K has two opinions, `j2k` and
   OpenJPEG, whose HTJ2K decoder is by the author of OpenJPH. Every other kind
-  has two, this server's decoder and libvips. A master is judged whole, at 8
-  bits, over white: equal at every sample if it is lossless, and within 1 if it
-  is lossy. The audit fails on a picture the references do not make, and on a
-  master that both references of classic JPEG 2000 refuse and this server
-  serves. Where those two differ from each other there is no verdict, and it
-  says so.
+  has two, this server's decoder and libvips. A master is judged whole, as the
+  picture this document says is served.
+  - Two pictures are equal at every sample where the master's coding is lossless
+    and its samples are not luma and chroma, within 1 otherwise, and within 2, or
+    6 for CMYK, where a colour is converted. A table in the vote says how that is
+    read from a file of each kind. A master of a kind with no line there fails
+    the audit.
+  - The audit fails on a picture the references do not make, and on a master that
+    both references of classic JPEG 2000 refuse and this server serves. Where
+    those two differ from each other there is no verdict, and it says so.
+  - A reference has no opinion of a master that it reads and its tool gives no
+    right picture of: JasPer writes no subsampled JP2, and libvips reads a PNG's
+    colour from an ICC profile alone. The other then judges alone, or the audit
+    says that there is no opinion.
 - **Official IIIF validators** (v3 + v2) run in the gate on every pull request,
   against the built server, and every week against the published image of the
   current release (`mise run audit:iiif-validate`). Those public runs are the
