@@ -282,6 +282,10 @@ checksum = "sha256:4f753802405a03ef72de2e81666a16150c71f0f905fd6c2e86d1e59a78e96
 url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libgl-1.7.1-hd24410f_0.conda"
 checksum = "sha256:705d12348deb8e5de30d765ce4895908aca743a5b397901a816c78b1f783e302"
 
+[conda-packages.linux-arm64."libgl-1.7.1-hd24410f_1@c0a10c7ebd82c33a94bf80669094e8e6"]
+url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libgl-1.7.1-hd24410f_1.conda"
+checksum = "sha256:2ae3c5cd7744650dffb9e2da82fd2ee1be15ee7c06e7886941b15474b61781ef"
+
 [conda-packages.linux-arm64."libgl-devel-1.7.1-hd24410f_0@c0a10c7ebd82c33a94bf80669094e8e6"]
 url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libgl-devel-1.7.1-hd24410f_0.conda"
 checksum = "sha256:b68137a738b6104b0baed738c641ed6562686dd8a29fc76a4247709c54efd09a"
@@ -298,9 +302,17 @@ checksum = "sha256:2bac4b580a5fbc1575cfa58c244e91fa651db0f575d4f2fd10744fbc9bba6
 url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libglvnd-1.7.1-hd24410f_0.conda"
 checksum = "sha256:d60736eb86122abe34b414d973058c48093cc4e556ae10cbc77bbd261909cd19"
 
+[conda-packages.linux-arm64."libglvnd-1.7.1-hd24410f_1@c0a10c7ebd82c33a94bf80669094e8e6"]
+url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libglvnd-1.7.1-hd24410f_1.conda"
+checksum = "sha256:f1d197b44709e533d7f6e160fd32671ec8a87e7d3084f39c87eeb4941665971c"
+
 [conda-packages.linux-arm64."libglx-1.7.1-hd24410f_0@c0a10c7ebd82c33a94bf80669094e8e6"]
 url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libglx-1.7.1-hd24410f_0.conda"
 checksum = "sha256:76f17e9cc6990409f5d4ad7aa4e0ace34cdd491070179111ae59df25bfa15123"
+
+[conda-packages.linux-arm64."libglx-1.7.1-hd24410f_1@c0a10c7ebd82c33a94bf80669094e8e6"]
+url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libglx-1.7.1-hd24410f_1.conda"
+checksum = "sha256:783df8f5430120400ac8b7349d9194ab8b14391f0248f1d8d7506f3e61e3d4df"
 
 [conda-packages.linux-arm64."libglx-devel-1.7.1-hd24410f_0@c0a10c7ebd82c33a94bf80669094e8e6"]
 url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libglx-devel-1.7.1-hd24410f_0.conda"
@@ -357,6 +369,10 @@ checksum = "sha256:10a2c480fd896d7cb40f50d885da4fcf1127357f2ebf2adfd2c4aa2bcea57
 [conda-packages.linux-arm64."libopengl-1.7.1-hd24410f_0@c0a10c7ebd82c33a94bf80669094e8e6"]
 url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libopengl-1.7.1-hd24410f_0.conda"
 checksum = "sha256:77ab4a9267f16a6cdf6c26364cec596320f7822f5bfe5f6daa3b67e5ee7bc27a"
+
+[conda-packages.linux-arm64."libopengl-1.7.1-hd24410f_1@c0a10c7ebd82c33a94bf80669094e8e6"]
+url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libopengl-1.7.1-hd24410f_1.conda"
+checksum = "sha256:8c8acaff563c53daf58bb3cc387e72f106cf9d4dc49f0928015d3cfd47f78e48"
 
 [conda-packages.linux-arm64."libpango-1.58.3-h1a0baab_1@c0a10c7ebd82c33a94bf80669094e8e6"]
 url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libpango-1.58.3-h1a0baab_1.conda"
@@ -890,6 +906,10 @@ checksum = "sha256:4f753802405a03ef72de2e81666a16150c71f0f905fd6c2e86d1e59a78e96
 url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libgl-1.7.1-hd24410f_0.conda"
 checksum = "sha256:705d12348deb8e5de30d765ce4895908aca743a5b397901a816c78b1f783e302"
 
+[conda-packages.linux-arm64-musl."libgl-1.7.1-hd24410f_1@c0a10c7ebd82c33a94bf80669094e8e6"]
+url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libgl-1.7.1-hd24410f_1.conda"
+checksum = "sha256:2ae3c5cd7744650dffb9e2da82fd2ee1be15ee7c06e7886941b15474b61781ef"
+
 [conda-packages.linux-arm64-musl."libgl-devel-1.7.1-hd24410f_0@c0a10c7ebd82c33a94bf80669094e8e6"]
 url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libgl-devel-1.7.1-hd24410f_0.conda"
 checksum = "sha256:b68137a738b6104b0baed738c641ed6562686dd8a29fc76a4247709c54efd09a"
@@ -906,9 +926,17 @@ checksum = "sha256:2bac4b580a5fbc1575cfa58c244e91fa651db0f575d4f2fd10744fbc9bba6
 url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libglvnd-1.7.1-hd24410f_0.conda"
 checksum = "sha256:d60736eb86122abe34b414d973058c48093cc4e556ae10cbc77bbd261909cd19"
 
+[conda-packages.linux-arm64-musl."libglvnd-1.7.1-hd24410f_1@c0a10c7ebd82c33a94bf80669094e8e6"]
+url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libglvnd-1.7.1-hd24410f_1.conda"
+checksum = "sha256:f1d197b44709e533d7f6e160fd32671ec8a87e7d3084f39c87eeb4941665971c"
+
 [conda-packages.linux-arm64-musl."libglx-1.7.1-hd24410f_0@c0a10c7ebd82c33a94bf80669094e8e6"]
 url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libglx-1.7.1-hd24410f_0.conda"
 checksum = "sha256:76f17e9cc6990409f5d4ad7aa4e0ace34cdd491070179111ae59df25bfa15123"
+
+[conda-packages.linux-arm64-musl."libglx-1.7.1-hd24410f_1@c0a10c7ebd82c33a94bf80669094e8e6"]
+url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libglx-1.7.1-hd24410f_1.conda"
+checksum = "sha256:783df8f5430120400ac8b7349d9194ab8b14391f0248f1d8d7506f3e61e3d4df"
 
 [conda-packages.linux-arm64-musl."libglx-devel-1.7.1-hd24410f_0@c0a10c7ebd82c33a94bf80669094e8e6"]
 url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libglx-devel-1.7.1-hd24410f_0.conda"
@@ -965,6 +993,10 @@ checksum = "sha256:10a2c480fd896d7cb40f50d885da4fcf1127357f2ebf2adfd2c4aa2bcea57
 [conda-packages.linux-arm64-musl."libopengl-1.7.1-hd24410f_0@c0a10c7ebd82c33a94bf80669094e8e6"]
 url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libopengl-1.7.1-hd24410f_0.conda"
 checksum = "sha256:77ab4a9267f16a6cdf6c26364cec596320f7822f5bfe5f6daa3b67e5ee7bc27a"
+
+[conda-packages.linux-arm64-musl."libopengl-1.7.1-hd24410f_1@c0a10c7ebd82c33a94bf80669094e8e6"]
+url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libopengl-1.7.1-hd24410f_1.conda"
+checksum = "sha256:8c8acaff563c53daf58bb3cc387e72f106cf9d4dc49f0928015d3cfd47f78e48"
 
 [conda-packages.linux-arm64-musl."libpango-1.58.3-h1a0baab_1@c0a10c7ebd82c33a94bf80669094e8e6"]
 url = "https://conda.anaconda.org/conda-forge/linux-aarch64/libpango-1.58.3-h1a0baab_1.conda"
@@ -1498,6 +1530,10 @@ checksum = "sha256:e9a8cc72a0e8db37333c02db10a883b050d92e02b008b2902c1dcca227604
 url = "https://conda.anaconda.org/conda-forge/linux-64/libgl-1.7.1-ha4b6fd6_0.conda"
 checksum = "sha256:f99e802130f9abffe8bfd0d49a8a6aca4229facfb0ffab4778eb8a46678a814f"
 
+[conda-packages.linux-x64."libgl-1.7.1-ha4b6fd6_1@5ccb58a007fe5626d5765256a0c18b6f"]
+url = "https://conda.anaconda.org/conda-forge/linux-64/libgl-1.7.1-ha4b6fd6_1.conda"
+checksum = "sha256:fa660daf2975299784661885dbb31007df30433a4d61aaf3500ded37558807a3"
+
 [conda-packages.linux-x64."libgl-devel-1.7.1-ha4b6fd6_0@5ccb58a007fe5626d5765256a0c18b6f"]
 url = "https://conda.anaconda.org/conda-forge/linux-64/libgl-devel-1.7.1-ha4b6fd6_0.conda"
 checksum = "sha256:e75d118d94f7d9e10ec1c0ab805d71c449b71a275e152250288107ea7306f09b"
@@ -1514,9 +1550,17 @@ checksum = "sha256:38a8ba514cfe32edd0c547feaab095916336247603cd20e915d83212a1e60
 url = "https://conda.anaconda.org/conda-forge/linux-64/libglvnd-1.7.1-ha4b6fd6_0.conda"
 checksum = "sha256:e31c2436dd5bae4f8f4f0d7ec49915f7da258086f6e021ffca655a34fe03aa8e"
 
+[conda-packages.linux-x64."libglvnd-1.7.1-ha4b6fd6_1@5ccb58a007fe5626d5765256a0c18b6f"]
+url = "https://conda.anaconda.org/conda-forge/linux-64/libglvnd-1.7.1-ha4b6fd6_1.conda"
+checksum = "sha256:1679deba9200609815258ab4dcca4101230f9b25d09d89aadd442a727d00fd9d"
+
 [conda-packages.linux-x64."libglx-1.7.1-ha4b6fd6_0@5ccb58a007fe5626d5765256a0c18b6f"]
 url = "https://conda.anaconda.org/conda-forge/linux-64/libglx-1.7.1-ha4b6fd6_0.conda"
 checksum = "sha256:158da6ed76473cc3e54135f8b1cc3bf4720b793c38f70ea7ae06c5a1477eeb7a"
+
+[conda-packages.linux-x64."libglx-1.7.1-ha4b6fd6_1@5ccb58a007fe5626d5765256a0c18b6f"]
+url = "https://conda.anaconda.org/conda-forge/linux-64/libglx-1.7.1-ha4b6fd6_1.conda"
+checksum = "sha256:2704f777b4e0a017a8480950a8e16f2fa4d79c28e0bf52352d2431e28b79318d"
 
 [conda-packages.linux-x64."libglx-devel-1.7.1-ha4b6fd6_0@5ccb58a007fe5626d5765256a0c18b6f"]
 url = "https://conda.anaconda.org/conda-forge/linux-64/libglx-devel-1.7.1-ha4b6fd6_0.conda"
@@ -1573,6 +1617,10 @@ checksum = "sha256:cbb356cce0fad6599de5aca00f1830c0a695e905c32ee6ae5c76af0df0eee
 [conda-packages.linux-x64."libopengl-1.7.1-ha4b6fd6_0@5ccb58a007fe5626d5765256a0c18b6f"]
 url = "https://conda.anaconda.org/conda-forge/linux-64/libopengl-1.7.1-ha4b6fd6_0.conda"
 checksum = "sha256:dd7669a538309ba454d273b78985c9646ae2822f8e595f47cab68b5f7d6a3be0"
+
+[conda-packages.linux-x64."libopengl-1.7.1-ha4b6fd6_1@5ccb58a007fe5626d5765256a0c18b6f"]
+url = "https://conda.anaconda.org/conda-forge/linux-64/libopengl-1.7.1-ha4b6fd6_1.conda"
+checksum = "sha256:985654b8aa8ab50ecb5fe503421f5d5d9e717141a10854cbc1b799bd376df2eb"
 
 [conda-packages.linux-x64."libpango-1.58.3-hce4e988_1@5ccb58a007fe5626d5765256a0c18b6f"]
 url = "https://conda.anaconda.org/conda-forge/linux-64/libpango-1.58.3-hce4e988_1.conda"
@@ -2106,6 +2154,10 @@ checksum = "sha256:e9a8cc72a0e8db37333c02db10a883b050d92e02b008b2902c1dcca227604
 url = "https://conda.anaconda.org/conda-forge/linux-64/libgl-1.7.1-ha4b6fd6_0.conda"
 checksum = "sha256:f99e802130f9abffe8bfd0d49a8a6aca4229facfb0ffab4778eb8a46678a814f"
 
+[conda-packages.linux-x64-musl."libgl-1.7.1-ha4b6fd6_1@5ccb58a007fe5626d5765256a0c18b6f"]
+url = "https://conda.anaconda.org/conda-forge/linux-64/libgl-1.7.1-ha4b6fd6_1.conda"
+checksum = "sha256:fa660daf2975299784661885dbb31007df30433a4d61aaf3500ded37558807a3"
+
 [conda-packages.linux-x64-musl."libgl-devel-1.7.1-ha4b6fd6_0@5ccb58a007fe5626d5765256a0c18b6f"]
 url = "https://conda.anaconda.org/conda-forge/linux-64/libgl-devel-1.7.1-ha4b6fd6_0.conda"
 checksum = "sha256:e75d118d94f7d9e10ec1c0ab805d71c449b71a275e152250288107ea7306f09b"
@@ -2122,9 +2174,17 @@ checksum = "sha256:38a8ba514cfe32edd0c547feaab095916336247603cd20e915d83212a1e60
 url = "https://conda.anaconda.org/conda-forge/linux-64/libglvnd-1.7.1-ha4b6fd6_0.conda"
 checksum = "sha256:e31c2436dd5bae4f8f4f0d7ec49915f7da258086f6e021ffca655a34fe03aa8e"
 
+[conda-packages.linux-x64-musl."libglvnd-1.7.1-ha4b6fd6_1@5ccb58a007fe5626d5765256a0c18b6f"]
+url = "https://conda.anaconda.org/conda-forge/linux-64/libglvnd-1.7.1-ha4b6fd6_1.conda"
+checksum = "sha256:1679deba9200609815258ab4dcca4101230f9b25d09d89aadd442a727d00fd9d"
+
 [conda-packages.linux-x64-musl."libglx-1.7.1-ha4b6fd6_0@5ccb58a007fe5626d5765256a0c18b6f"]
 url = "https://conda.anaconda.org/conda-forge/linux-64/libglx-1.7.1-ha4b6fd6_0.conda"
 checksum = "sha256:158da6ed76473cc3e54135f8b1cc3bf4720b793c38f70ea7ae06c5a1477eeb7a"
+
+[conda-packages.linux-x64-musl."libglx-1.7.1-ha4b6fd6_1@5ccb58a007fe5626d5765256a0c18b6f"]
+url = "https://conda.anaconda.org/conda-forge/linux-64/libglx-1.7.1-ha4b6fd6_1.conda"
+checksum = "sha256:2704f777b4e0a017a8480950a8e16f2fa4d79c28e0bf52352d2431e28b79318d"
 
 [conda-packages.linux-x64-musl."libglx-devel-1.7.1-ha4b6fd6_0@5ccb58a007fe5626d5765256a0c18b6f"]
 url = "https://conda.anaconda.org/conda-forge/linux-64/libglx-devel-1.7.1-ha4b6fd6_0.conda"
@@ -2181,6 +2241,10 @@ checksum = "sha256:cbb356cce0fad6599de5aca00f1830c0a695e905c32ee6ae5c76af0df0eee
 [conda-packages.linux-x64-musl."libopengl-1.7.1-ha4b6fd6_0@5ccb58a007fe5626d5765256a0c18b6f"]
 url = "https://conda.anaconda.org/conda-forge/linux-64/libopengl-1.7.1-ha4b6fd6_0.conda"
 checksum = "sha256:dd7669a538309ba454d273b78985c9646ae2822f8e595f47cab68b5f7d6a3be0"
+
+[conda-packages.linux-x64-musl."libopengl-1.7.1-ha4b6fd6_1@5ccb58a007fe5626d5765256a0c18b6f"]
+url = "https://conda.anaconda.org/conda-forge/linux-64/libopengl-1.7.1-ha4b6fd6_1.conda"
+checksum = "sha256:985654b8aa8ab50ecb5fe503421f5d5d9e717141a10854cbc1b799bd376df2eb"
 
 [conda-packages.linux-x64-musl."libpango-1.58.3-hce4e988_1@5ccb58a007fe5626d5765256a0c18b6f"]
 url = "https://conda.anaconda.org/conda-forge/linux-64/libpango-1.58.3-hce4e988_1.conda"
@@ -3398,6 +3462,10 @@ checksum = "sha256:d56bf285212f994bd5a5dada92a97a417b4f8c5effdf0e4039c54ad6d57b6
 url = "https://conda.anaconda.org/conda-forge/win-64/bzip2-1.0.8-h0ad9c76_10.conda"
 checksum = "sha256:04767466ee9227c9c57ab2c6503e0149177d34111c7418d2f420297acb1eb229"
 
+[conda-packages.windows-x64."freeglut-3.2.2-hac47afa_4@ad2b2c719e3bc119b59a76c9f466fc27"]
+url = "https://conda.anaconda.org/conda-forge/win-64/freeglut-3.2.2-hac47afa_4.conda"
+checksum = "sha256:d4d255236a305e0fde4f9b360cca647331fad5348f70333c88fc50b3a6eabccc"
+
 [conda-packages.windows-x64."lerc-4.3.0-hd936e49_0@ad2b2c719e3bc119b59a76c9f466fc27"]
 url = "https://conda.anaconda.org/conda-forge/win-64/lerc-4.3.0-hd936e49_0.conda"
 checksum = "sha256:e96230bcb2e65df55c14c52ef2cbd5b688482fbb8760de59688879edcdfa3679"
@@ -3458,6 +3526,144 @@ checksum = "sha256:695ba7625e42c1daf7d8bc1182ffa323c3792c56bda054bf29a2a4536b40b
 version = "0.13.2"
 backend = "cargo:cargo-fuzz"
 specifiers = ["0.13.2"]
+
+[[tools."conda:jasper"]]
+version = "4.2.9"
+backend = "conda:jasper"
+specifiers = ["4.2.9"]
+
+[tools."conda:jasper".options]
+channel = "conda-forge"
+
+[tools."conda:jasper"."platforms.linux-arm64"]
+checksum = "sha256:472495512858fd28c66917412ed794a780e9b3a334eb233af512896a2485a4d3"
+url = "https://conda.anaconda.org/conda-forge/linux-aarch64/jasper-4.2.9-h8d4df48_2.conda"
+conda_deps = [
+    "libjpeg-turbo-3.2.2-h29ee22c_2@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libglu-9.0.3-h4154aff_2@c0a10c7ebd82c33a94bf80669094e8e6",
+    "freeglut-3.2.2-hddf9bb5_4@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libgcc-16.2.0-h205dda4_10@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libstdcxx-16.2.0-hef695bb_10@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libgl-1.7.1-hd24410f_1@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libglx-1.7.1-hd24410f_1@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libglvnd-1.7.1-hd24410f_1@c0a10c7ebd82c33a94bf80669094e8e6",
+    "xorg-libx11-1.8.14-h3f04742_0@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libopengl-1.7.1-hd24410f_1@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libexpat-2.11.0-h4154aff_0@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libxcb-1.17.0-h3f04742_3@c0a10c7ebd82c33a94bf80669094e8e6",
+    "xorg-libxdmcp-1.1.5-h5bc82ec_2@c0a10c7ebd82c33a94bf80669094e8e6",
+    "xorg-libxext-1.3.7-h5bc82ec_1@c0a10c7ebd82c33a94bf80669094e8e6",
+    "xorg-libxfixes-6.0.2-h5bc82ec_1@c0a10c7ebd82c33a94bf80669094e8e6",
+    "xorg-libxxf86vm-1.1.7-h5bc82ec_1@c0a10c7ebd82c33a94bf80669094e8e6",
+    "xorg-libxau-1.0.12-h5bc82ec_2@c0a10c7ebd82c33a94bf80669094e8e6",
+    "xorg-libxi-1.8.4-h5bc82ec_0@c0a10c7ebd82c33a94bf80669094e8e6",
+    "_openmp_mutex-4.5-20_gnu@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libgomp-16.2.0-h8acb6b2_10@c0a10c7ebd82c33a94bf80669094e8e6",
+    "pthread-stubs-0.4-h5bc82ec_1004@c0a10c7ebd82c33a94bf80669094e8e6",
+]
+
+[tools."conda:jasper"."platforms.linux-arm64-musl"]
+checksum = "sha256:472495512858fd28c66917412ed794a780e9b3a334eb233af512896a2485a4d3"
+url = "https://conda.anaconda.org/conda-forge/linux-aarch64/jasper-4.2.9-h8d4df48_2.conda"
+conda_deps = [
+    "libjpeg-turbo-3.2.2-h29ee22c_2@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libglu-9.0.3-h4154aff_2@c0a10c7ebd82c33a94bf80669094e8e6",
+    "freeglut-3.2.2-hddf9bb5_4@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libgcc-16.2.0-h205dda4_10@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libstdcxx-16.2.0-hef695bb_10@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libgl-1.7.1-hd24410f_1@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libglx-1.7.1-hd24410f_1@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libglvnd-1.7.1-hd24410f_1@c0a10c7ebd82c33a94bf80669094e8e6",
+    "xorg-libx11-1.8.14-h3f04742_0@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libopengl-1.7.1-hd24410f_1@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libexpat-2.11.0-h4154aff_0@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libxcb-1.17.0-h3f04742_3@c0a10c7ebd82c33a94bf80669094e8e6",
+    "xorg-libxdmcp-1.1.5-h5bc82ec_2@c0a10c7ebd82c33a94bf80669094e8e6",
+    "xorg-libxext-1.3.7-h5bc82ec_1@c0a10c7ebd82c33a94bf80669094e8e6",
+    "xorg-libxfixes-6.0.2-h5bc82ec_1@c0a10c7ebd82c33a94bf80669094e8e6",
+    "xorg-libxxf86vm-1.1.7-h5bc82ec_1@c0a10c7ebd82c33a94bf80669094e8e6",
+    "xorg-libxau-1.0.12-h5bc82ec_2@c0a10c7ebd82c33a94bf80669094e8e6",
+    "xorg-libxi-1.8.4-h5bc82ec_0@c0a10c7ebd82c33a94bf80669094e8e6",
+    "_openmp_mutex-4.5-20_gnu@c0a10c7ebd82c33a94bf80669094e8e6",
+    "libgomp-16.2.0-h8acb6b2_10@c0a10c7ebd82c33a94bf80669094e8e6",
+    "pthread-stubs-0.4-h5bc82ec_1004@c0a10c7ebd82c33a94bf80669094e8e6",
+]
+
+[tools."conda:jasper"."platforms.linux-x64"]
+checksum = "sha256:a7b36f828a4d85171e61b3153997b5513f766d02501b2b596129edb0e8896d04"
+url = "https://conda.anaconda.org/conda-forge/linux-64/jasper-4.2.9-hd038ad9_2.conda"
+conda_deps = [
+    "libjpeg-turbo-3.2.2-hebe6cf0_2@5ccb58a007fe5626d5765256a0c18b6f",
+    "libglu-9.0.3-hd2095e1_2@5ccb58a007fe5626d5765256a0c18b6f",
+    "freeglut-3.2.2-h215f996_4@5ccb58a007fe5626d5765256a0c18b6f",
+    "libgcc-16.2.0-ha9f2e26_10@5ccb58a007fe5626d5765256a0c18b6f",
+    "libstdcxx-16.2.0-h934c35e_10@5ccb58a007fe5626d5765256a0c18b6f",
+    "libexpat-2.11.0-hd2095e1_0@5ccb58a007fe5626d5765256a0c18b6f",
+    "libgl-1.7.1-ha4b6fd6_1@5ccb58a007fe5626d5765256a0c18b6f",
+    "libglx-1.7.1-ha4b6fd6_1@5ccb58a007fe5626d5765256a0c18b6f",
+    "libglvnd-1.7.1-ha4b6fd6_1@5ccb58a007fe5626d5765256a0c18b6f",
+    "xorg-libx11-1.8.14-hb83e432_0@5ccb58a007fe5626d5765256a0c18b6f",
+    "libopengl-1.7.1-ha4b6fd6_1@5ccb58a007fe5626d5765256a0c18b6f",
+    "libxcb-1.17.0-hb83e432_3@5ccb58a007fe5626d5765256a0c18b6f",
+    "xorg-libxext-1.3.7-h7cc23a3_1@5ccb58a007fe5626d5765256a0c18b6f",
+    "xorg-libxfixes-6.0.2-h7cc23a3_1@5ccb58a007fe5626d5765256a0c18b6f",
+    "xorg-libxxf86vm-1.1.7-h7cc23a3_1@5ccb58a007fe5626d5765256a0c18b6f",
+    "xorg-libxau-1.0.12-h7cc23a3_2@5ccb58a007fe5626d5765256a0c18b6f",
+    "xorg-libxi-1.8.4-h7cc23a3_0@5ccb58a007fe5626d5765256a0c18b6f",
+    "_openmp_mutex-4.5-20_gnu@5ccb58a007fe5626d5765256a0c18b6f",
+    "libgomp-16.2.0-he0feb66_10@5ccb58a007fe5626d5765256a0c18b6f",
+    "pthread-stubs-0.4-h7cc23a3_1004@5ccb58a007fe5626d5765256a0c18b6f",
+    "xorg-libxdmcp-1.1.5-h7cc23a3_2@5ccb58a007fe5626d5765256a0c18b6f",
+]
+
+[tools."conda:jasper"."platforms.linux-x64-musl"]
+checksum = "sha256:a7b36f828a4d85171e61b3153997b5513f766d02501b2b596129edb0e8896d04"
+url = "https://conda.anaconda.org/conda-forge/linux-64/jasper-4.2.9-hd038ad9_2.conda"
+conda_deps = [
+    "libjpeg-turbo-3.2.2-hebe6cf0_2@5ccb58a007fe5626d5765256a0c18b6f",
+    "libglu-9.0.3-hd2095e1_2@5ccb58a007fe5626d5765256a0c18b6f",
+    "freeglut-3.2.2-h215f996_4@5ccb58a007fe5626d5765256a0c18b6f",
+    "libgcc-16.2.0-ha9f2e26_10@5ccb58a007fe5626d5765256a0c18b6f",
+    "libstdcxx-16.2.0-h934c35e_10@5ccb58a007fe5626d5765256a0c18b6f",
+    "libexpat-2.11.0-hd2095e1_0@5ccb58a007fe5626d5765256a0c18b6f",
+    "libgl-1.7.1-ha4b6fd6_1@5ccb58a007fe5626d5765256a0c18b6f",
+    "libglx-1.7.1-ha4b6fd6_1@5ccb58a007fe5626d5765256a0c18b6f",
+    "libglvnd-1.7.1-ha4b6fd6_1@5ccb58a007fe5626d5765256a0c18b6f",
+    "xorg-libx11-1.8.14-hb83e432_0@5ccb58a007fe5626d5765256a0c18b6f",
+    "libopengl-1.7.1-ha4b6fd6_1@5ccb58a007fe5626d5765256a0c18b6f",
+    "libxcb-1.17.0-hb83e432_3@5ccb58a007fe5626d5765256a0c18b6f",
+    "xorg-libxext-1.3.7-h7cc23a3_1@5ccb58a007fe5626d5765256a0c18b6f",
+    "xorg-libxfixes-6.0.2-h7cc23a3_1@5ccb58a007fe5626d5765256a0c18b6f",
+    "xorg-libxxf86vm-1.1.7-h7cc23a3_1@5ccb58a007fe5626d5765256a0c18b6f",
+    "xorg-libxau-1.0.12-h7cc23a3_2@5ccb58a007fe5626d5765256a0c18b6f",
+    "xorg-libxi-1.8.4-h7cc23a3_0@5ccb58a007fe5626d5765256a0c18b6f",
+    "_openmp_mutex-4.5-20_gnu@5ccb58a007fe5626d5765256a0c18b6f",
+    "libgomp-16.2.0-he0feb66_10@5ccb58a007fe5626d5765256a0c18b6f",
+    "pthread-stubs-0.4-h7cc23a3_1004@5ccb58a007fe5626d5765256a0c18b6f",
+    "xorg-libxdmcp-1.1.5-h7cc23a3_2@5ccb58a007fe5626d5765256a0c18b6f",
+]
+
+[tools."conda:jasper"."platforms.macos-arm64"]
+checksum = "sha256:b717ed9222e06ee94304aee16c0b205bc40db10b379b04326944cf481cea09a6"
+url = "https://conda.anaconda.org/conda-forge/osx-arm64/jasper-4.2.9-hc111fee_2.conda"
+conda_deps = ["libjpeg-turbo-3.2.2-h4c53d1a_2@c1b73878875fcef502c3d18f6926f84c"]
+
+[tools."conda:jasper"."platforms.macos-x64"]
+checksum = "sha256:ba567162a0168ea81d717795b6cc7e02472beb683f32e0c808b71fed839c5b26"
+url = "https://conda.anaconda.org/conda-forge/osx-64/jasper-4.2.9-h36fbcc0_2.conda"
+conda_deps = ["libjpeg-turbo-3.2.2-h5a9b756_2@981feda30d3822e8472ce1f0b2a75abb"]
+
+[tools."conda:jasper"."platforms.windows-x64"]
+checksum = "sha256:f22e46c48963ffeeba896cfe0da39c79af42a9d0fcc54539448e38f175e77b63"
+url = "https://conda.anaconda.org/conda-forge/win-64/jasper-4.2.9-h1339676_2.conda"
+conda_deps = [
+    "libjpeg-turbo-3.2.2-h7a3f0e1_2@ad2b2c719e3bc119b59a76c9f466fc27",
+    "freeglut-3.2.2-hac47afa_4@ad2b2c719e3bc119b59a76c9f466fc27",
+    "vc-14.5-h17caf24_46@ad2b2c719e3bc119b59a76c9f466fc27",
+    "vc14_runtime-14.52.37029-h0e191be_46@ad2b2c719e3bc119b59a76c9f466fc27",
+    "vcomp14-14.52.37029-h54d7a3b_46@ad2b2c719e3bc119b59a76c9f466fc27",
+    "ucrt-10.0.28000.0-h57928b3_0@ad2b2c719e3bc119b59a76c9f466fc27",
+]
 
 [[tools."conda:libmagic"]]
 version = "5.48"

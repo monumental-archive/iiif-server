@@ -1008,8 +1008,9 @@ async fn resident_pixel_ceiling_refusal_is_a_403_not_a_500() {
 
 #[tokio::test]
 async fn a_file_that_declares_far_more_than_it_holds_is_answered_at_once() {
-    // 130 bytes that declare 65536×32768 pixels in empty tiles of 2048×1024:
-    // `j2k` 0.15.0 walked every block they could have held.
+    // 130 bytes that declare 65536×32768 pixels in 1,024 tiles, and hold one
+    // tile-part with no data: `j2k` 0.15.0 walked every block they could have
+    // held.
     let app = Arc::new(App {
         roots: Roots::One(SourceRoot::Local(
             LocalRoot::new(&repository("fuzz/corpus/master_open")).expect("the corpus opens"),
@@ -1026,7 +1027,11 @@ async fn a_file_that_declares_far_more_than_it_holds_is_answered_at_once() {
     .await
     .expect("an answer within five seconds")
     .expect("a valid request");
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body_of(response).await,
+        "corrupt master: JP2 plan: the codestream lacks 1023 of its 1024 tiles\n"
+    );
 }
 
 #[tokio::test]

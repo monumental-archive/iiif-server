@@ -71,6 +71,10 @@ rust = [
 ], asset_pattern = "vips-dev-x64-web-{{ version }}.zip" }
 "conda:openjpeg" = "2.5.4"
 "conda:openjph" = "0.33.0"
+# The second reference decoder of classic JPEG 2000 in audit:decoders,
+# beside OpenJPEG. It shares no code with it, or with the decoder the
+# server ships, so where the three differ one of them is shown wrong.
+"conda:jasper" = "4.2.9"
 # The emulators of the two object stores no test can serve in its own
 # process: Google Cloud Storage, and Azure Blob Storage with the Node.js it
 # runs on. The tests of crates/sources and crates/server start them, and
@@ -157,6 +161,13 @@ description = "More clients than the server admits: every answer is a 200, or a 
 # Monday own-audits run collects it. The figures it prints are those of the
 # machine it runs on, and are held to nothing.
 file = "mise-tasks/audit/load"
+
+[tasks."audit:decoders"]
+description = "Other decoders make of every tracked master what this server makes of it — runs OpenJPEG, JasPer and libvips, never the gate"
+# audit:*, not lint:*: it decodes the whole corpus several times over. The
+# Monday own-audits run collects it. The corpus it reads is the one the
+# nightly fuzz run adds to, so a file nobody chose is compared too.
+file = "mise-tasks/audit/decoders"
 
 [tasks."audit:scoreboard"]
 description = "This server's speed beside Cantaloupe's, IIPImage's and libvips's, red on a missing figure and never on a lost row — pulls and builds the others, never the gate"

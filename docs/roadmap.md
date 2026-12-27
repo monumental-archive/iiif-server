@@ -56,7 +56,6 @@ says where it stands. None has a date.
 
 ### Testing
 
-- Compare every decoder with references, on the fuzz corpus too ([#46])
 - Clear the mutants that survive the weekly run ([#220])
 - Drop each expected validator failure once its test is fixed ([#351])
 
@@ -120,7 +119,6 @@ written down. The "will do" list tracks the issue tracker and is expected
 to move. If the two ever disagree, the design spec wins.
 
 [#45]: https://github.com/monumental-archive/iiif-server/issues/45
-[#46]: https://github.com/monumental-archive/iiif-server/issues/46
 [#48]: https://github.com/monumental-archive/iiif-server/issues/48
 [#220]: https://github.com/monumental-archive/iiif-server/issues/220
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351

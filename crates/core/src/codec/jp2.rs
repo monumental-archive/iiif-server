@@ -5,6 +5,9 @@
 //! `OpenJPEG`-based incumbent has, validated bit-exact against `OpenJPEG` by
 //! SPIKE 2.
 
+extern crate alloc;
+
+use alloc::collections::BTreeSet;
 use core::{fmt, num::NonZeroU32};
 
 use j2k::{
@@ -25,6 +28,12 @@ use crate::{
 
 /// The name a command reads a JP2 by.
 const INPUT: &str = "in.jp2";
+
+/// The marker a codestream starts with (SOC, ITU-T T.800, A.4.1).
+const START: [u8; 2] = [0xFF, 0x4F];
+
+/// The code of the marker a tile-part starts with (SOT, ITU-T T.800, A.4.2).
+const TILE_PART: u8 = 0x90;
 
 /// What makes a master whose every component has a sample at each level's first
 /// pixel. No command does: libvips does not read components that differ in
@@ -157,8 +166,8 @@ impl Jp2Master {
     /// # Errors
     ///
     /// [`CodecError::Corrupt`] when the stream does not parse, its header
-    /// cannot be read as it is written, or its file has a palette or a component
-    /// mapping without the other;
+    /// cannot be read as it is written, its codestream lacks a tile, or its file
+    /// has a palette or a component mapping without the other;
     /// [`CodecError::Unsupported`] for a file outside the matrix: neither
     /// gray nor RGB, or of a kind the decoder does not read, or reads wrong.
     #[inline]
@@ -178,6 +187,10 @@ impl Jp2Master {
         };
         let channels = mapped.unwrap_or_else(|| support.info.components.into());
         let resolution_levels = support.info.resolution_levels;
+        let tiles = support
+            .info
+            .tile_layout
+            .map_or(0, |layout| layout.tiles_x.saturating_mul(layout.tiles_y));
         let samplings: Vec<(u8, u8)> = support
             .components
             .iter()
@@ -202,6 +215,11 @@ impl Jp2Master {
         decoder
             .region_decode_plan(output.0, Rect::full(grid.image_size), 0)
             .map_err(|err| refusal(&err, "plan"))?;
+        if let Some(missing @ 1..) = missing_tiles(&bytes, tiles) {
+            return Err(CodecError::corrupt(format!(
+                "JP2 plan: the codestream lacks {missing} of its {tiles} tiles"
+            )));
+        }
         let (columns, rows) = sides_of(&grid);
         // `j2k` 0.15.1 leaves a component at zero in the pixels before its
         // first sample, which are there when it is subsampled more than
@@ -282,6 +300,83 @@ fn refusal(err: &J2kError, step: &str) -> CodecError {
         outside_the_matrix(format_args!("a JP2 that is not read: {err}"), INPUT)
     } else {
         CodecError::corrupt(format!("JP2 {step}: {err}"))
+    }
+}
+
+/// How many of the `declared` tiles of `file`, which the decoder has opened,
+/// have no tile-part. A tile-part that is there and holds no data is left to
+/// the decoder: a sound tile may need none.
+///
+/// `None` where the markers do not lead from one to the next, as in a main
+/// header with a segment of a wrong length, which `j2k` 0.15.1 reads without
+/// it (<https://github.com/frames-sg/j2k/issues/500>): that file too is the
+/// decoder's to judge.
+///
+/// `j2k` 0.15.1 decodes a tile that is not there to mid-gray, and calls the
+/// codestream complete (<https://github.com/frames-sg/j2k/issues/502>). This
+/// goes, with what it calls, when a release refuses the file or says that it
+/// is not whole.
+fn missing_tiles(file: &[u8], declared: u32) -> Option<u32> {
+    let mut rest = codestream_of(file)?.strip_prefix(&START)?;
+    while !rest.starts_with(&[0xFF, TILE_PART]) {
+        rest = after_marker(rest)?;
+    }
+    let mut present = BTreeSet::new();
+    while let Some((&[0xFF, TILE_PART, _, _, high, low, length @ ..], _)) =
+        rest.split_first_chunk::<10>()
+    {
+        present.insert([high, low]);
+        rest = match usize::try_from(u32::from_be_bytes(length)).ok()? {
+            // The last: it ends with the codestream.
+            0 => break,
+            size => rest.get(size..)?,
+        };
+    }
+    Some(declared.saturating_sub(u32::try_from(present.len()).ok()?))
+}
+
+/// The codestream in `file`: all of it, or the contents of its first `jp2c`
+/// box (ISO/IEC 15444-1, I.4 and I.5.4). `None` where there is none.
+fn codestream_of(file: &[u8]) -> Option<&[u8]> {
+    if file.starts_with(&START) {
+        return Some(file);
+    }
+    let mut rest = file;
+    loop {
+        let (&length, after) = rest.split_first_chunk()?;
+        let (&kind, contents) = after.split_first_chunk::<4>()?;
+        let (payload, next) = match u32::from_be_bytes(length) {
+            // The last box, to the end of the file.
+            0 => (contents, [].as_slice()),
+            // The length is in the eight bytes that follow.
+            1 => {
+                let (&long, held) = contents.split_first_chunk()?;
+                let size = usize::try_from(u64::from_be_bytes(long)).ok()?;
+                held.split_at_checked(size.checked_sub(16)?)?
+            }
+            short => {
+                let size = usize::try_from(short).ok()?;
+                contents.split_at_checked(size.checked_sub(8)?)?
+            }
+        };
+        if kind == *b"jp2c" {
+            return Some(payload);
+        }
+        rest = next;
+    }
+}
+
+/// What follows the marker `header` starts with, and its segment. `None` where
+/// there is no marker, or its segment goes past the end.
+fn after_marker(header: &[u8]) -> Option<&[u8]> {
+    match header {
+        // These have no segment (ITU-T T.800, Table A.1).
+        [0xFF, 0x30..=0x3F, after @ ..] => Some(after),
+        [0xFF, _, segment @ ..] => {
+            let &length = segment.first_chunk()?;
+            segment.get(usize::from(u16::from_be_bytes(length))..)
+        }
+        _ => None,
     }
 }
 
