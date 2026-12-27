@@ -195,7 +195,7 @@ hold. The parts in angle brackets vary.
 | It prints | It means |
 | --- | --- |
 | `--version printed "<what it printed>", expected iiif-server <version>` | the server was not built from this tree |
-| `<url>: curl ended with exit status: <code>: <curl's words>` | the server started and did not answer that request, or answered it with an error status; for `/healthz`, it serves nothing |
+| `<url>: curl ended with exit status: <code>: <curl's words>` | the server started and did not answer that request, or answered it with an error status; for `/healthz`, it serves nothing. Code 28 is no answer within 30 seconds |
 | `info.json is not JSON: <why>: <the answer>` | `info.json` is broken |
 | `info.json: <field> is <value>, expected <value>: <the answer>` | the server does not claim level 2, or read the master's size wrongly |
 | `info.json has no <field>, expected <value>: <the answer>` | the same, with the field left out |
@@ -292,6 +292,7 @@ default limits allow, in every output format. It stops no release.
 | --- | --- |
 | `<format>: <time> ms, <number> times JPEG, more than 4` | that format's encoder is far slower than JPEG's |
 | `<url>: <answer>, expected 200 and a time` | the server did not answer with a picture: a fault, and not one of speed |
+| `<url>: no list of formats: <the answer>` | the 2.1 `info.json` does not name the formats, so nothing was compared |
 
 A slow format asks for its encoder to be looked at. `mise run audit:formats`
 repeats the comparison, and since every time is taken on one server in one run,
