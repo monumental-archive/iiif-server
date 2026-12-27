@@ -22,7 +22,7 @@ use std::{
 use bytes::Bytes;
 use iiif_core::{ident::Identifier, source::SourceError};
 use iiif_harness::repository;
-use iiif_sources::{BlockCache, ObjectMaster, ObjectRoot, init_tls};
+use iiif_sources::{BlockCache, ListError, ObjectEntry, ObjectMaster, ObjectRoot, init_tls};
 use object_store::{
     ObjectStore, RetryConfig,
     aws::{AmazonS3, AmazonS3Builder},
@@ -526,4 +526,152 @@ async fn two_roots_share_a_cache_and_no_block() {
         let (read, _) = resolve(&root, "a.tif").await.expect("the object resolves");
         assert_eq!(read, bytes);
     }
+}
+
+/// The root of what is under `prefix` in a bucket that holds `keys`, each an
+/// object whose bytes are its own key.
+///
+/// # Errors
+///
+/// The endpoint does not start, or the client cannot be built.
+async fn holding_keys(
+    keys: &[&'static str],
+    prefix: &str,
+    secret: &str,
+) -> Result<ObjectRoot, Box<dyn Error>> {
+    let objects = keys
+        .iter()
+        .map(|key| {
+            let object = Object::new(Bytes::from_static(key.as_bytes()), "a", 1_000);
+            (("masters", *key), object)
+        })
+        .collect();
+    let endpoint = s3_endpoint::start(objects).await?;
+    Ok(s3_root(endpoint.address(), prefix, secret)?)
+}
+
+/// What `root` lists of `folder`: the key of each entry, and whether it is a
+/// folder.
+///
+/// # Errors
+///
+/// As [`ObjectRoot::list`].
+async fn listed(root: &ObjectRoot, folder: &ObjectEntry) -> Result<Vec<(String, bool)>, ListError> {
+    let entries = root.list(folder).await?;
+    Ok(entries
+        .iter()
+        .map(|entry| (root.key_of(entry), entry.is_folder()))
+        .collect())
+}
+
+/// The bytes of the object `entry` under `root`.
+///
+/// # Errors
+///
+/// There is no such object, or it cannot be read.
+async fn bytes_of(root: &ObjectRoot, entry: &ObjectEntry) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut master = root.open(entry).await?;
+    let read = spawn_blocking(move || {
+        let mut bytes = Vec::new();
+        master.read_to_end(&mut bytes).map(|_| bytes)
+    });
+    Ok(read.await??)
+}
+
+#[tokio::test]
+async fn a_folder_lists_what_is_directly_in_it_by_name() {
+    // The folder `p/m` has an object of its own name, which some tools make.
+    const KEYS: [&str; 4] = ["p/z.tif", "p/m/b.tif", "p/m/", "p/a.tif"];
+    for (prefix, under) in [("", "p/"), ("p", "")] {
+        let root = holding_keys(&KEYS, prefix, SECRET_KEY)
+            .await
+            .expect("the root is built");
+        let top = root.folder();
+        assert_eq!((root.key_of(&top), top.is_folder()), (String::new(), true));
+        let p = if prefix.is_empty() {
+            assert_eq!(
+                listed(&root, &top).await.expect("it lists"),
+                [("p".to_owned(), true)]
+            );
+            root.list(&top).await.expect("it lists").remove(0)
+        } else {
+            top
+        };
+        assert_eq!(
+            listed(&root, &p).await.expect("it lists"),
+            [
+                (format!("{under}a.tif"), false),
+                (format!("{under}m"), true),
+                (format!("{under}z.tif"), false),
+            ],
+            "{prefix:?}"
+        );
+        let entries = root.list(&p).await.expect("it lists");
+        let [a, m, _] = <[_; 3]>::try_from(entries).expect("three entries");
+        assert_eq!(bytes_of(&root, &a).await.expect("it opens"), b"p/a.tif");
+        assert_eq!(
+            listed(&root, &m).await.expect("it lists"),
+            [(format!("{under}m/b.tif"), false)],
+            "{prefix:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_name_with_nothing_under_it_is_an_objects() {
+    let root = holding_keys(&["p/a.tif"], "p/a.tif", SECRET_KEY)
+        .await
+        .expect("the root is built");
+    let entries = root.list(&root.folder()).await.expect("it lists");
+    let [object] = <[_; 1]>::try_from(entries).expect("one entry");
+    assert_eq!(
+        (root.key_of(&object), object.is_folder()),
+        (String::new(), false)
+    );
+    assert_eq!(
+        bytes_of(&root, &object).await.expect("it opens"),
+        b"p/a.tif"
+    );
+}
+
+#[tokio::test]
+async fn an_empty_bucket_and_an_empty_folder_list_nothing() {
+    for (keys, prefix) in [(&[][..], ""), (&["p/"], "p")] {
+        let root = holding_keys(keys, prefix, SECRET_KEY)
+            .await
+            .expect("the root is built");
+        assert_eq!(
+            listed(&root, &root.folder()).await.expect("it lists"),
+            [],
+            "{prefix:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_key_the_client_has_no_path_for_is_told_from_a_refused_listing() {
+    let odd = holding_keys(&["e/a.tif", "e//f.tif"], "e", SECRET_KEY)
+        .await
+        .expect("the root is built");
+    let unnamed = odd
+        .list(&odd.folder())
+        .await
+        .expect_err("a segment is empty");
+    assert!(matches!(unnamed, ListError::UnnamedKey(_)), "{unnamed:?}");
+    assert_eq!(
+        unnamed.to_string(),
+        "Encountered object with invalid path: Path \"e//\" contained empty path segment"
+    );
+    let refusing = holding_keys(&["a.tif"], "", "wrong")
+        .await
+        .expect("the root is built");
+    let refused = refusing
+        .list(&refusing.folder())
+        .await
+        .expect_err("the signature does not match");
+    assert!(matches!(refused, ListError::Io(_)), "{refused:?}");
+    assert!(
+        refused.to_string().contains("SignatureDoesNotMatch"),
+        "{refused}"
+    );
 }

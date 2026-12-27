@@ -20,15 +20,36 @@ delivered by a shared file.
 
 | Artifact | Where | Who it is for |
 | --- | --- | --- |
-| Container image, multi-architecture | `ghcr.io/monumental-archive/iiif-server` | deployment — and it is the whole distribution |
+| Container image, multi-architecture | `ghcr.io/monumental-archive/iiif-server` | deployment in containers |
+| Binary, one archive a platform | the release's assets, `iiif-server-<version>-<target>.tar.gz` | a host without containers, or trying the server |
 
-**One artifact class, `oci-image`.** Standalone binaries, their
-checksums, `install.sh` and the attached validator report were published
-by the pre-import pipeline and are not published now. An artifact class
-is a standing promise of evidence — provenance, an SBOM, a signature,
-a reproducibility check, per release, forever — and a class whose
-artifacts nobody pulls is evidence owed for nothing. Declaring a second
-class later is additive and costs no history.
+**Two artifact classes, `oci-image` and `rust-binary`, by one rule:** a
+release is the container image, and a signed binary for every platform the
+gate tests. An artifact class is a standing promise of evidence —
+provenance, an SBOM, a signature, a reproducibility check, per release,
+forever — and a platform the suite runs on is one that promise can be made
+for. A platform that joins [`shards.toml`](../shards.toml) joins the release
+in the same change, or the change says which issue adds it.
+
+The binaries are the organisation's four targets: Linux on x64 and arm64,
+statically linked with musl, and macOS on arm64 and x64. The gate does not
+run on macOS on x64. The release does: it builds and checks every target on
+that target's own hardware.
+
+The class builds cargo's default members, which `default-members` in the root
+`Cargo.toml` names: the three crates of the product. The test tooling in
+`crates/harness` and the fuzz harness are not among them, so an archive holds
+`iiif-server` alone.
+
+`binary:check` is that class's smoke test, as `image:check` is the image's.
+It asserts that `--version` prints the version this tree releases, that
+`/healthz` answers, that `info.json` is a level 2 document, that a derivative
+is a JPEG, and that the server ends with status 0 on SIGTERM. What it shares
+with `image:check` is written once, in `crates/harness/src/released.rs`.
+
+There is no installer script: it would be a second thing to sign, and a
+download is verified with the release's own evidence
+([deployment.md](deployment.md#a-binary)).
 
 Nothing is published to crates.io. See below — a standing decision, not
 a naming delay.
@@ -77,14 +98,16 @@ MB on amd64, against the incumbent's 769 MB — is asserted rather than
 remembered. The `image:check` task is the class's smoke test, which the
 release runs twice: on the locally built image before anything is
 published, and again on the bytes pulled back from the registry by
-digest. It fails above 25 MB unpacked, about 40% above the amd64 build
-(`CEILING` in `crates/harness/src/image.rs`). It measures with
-`docker export`, because `docker image inspect .Size` means the unpacked
-total under one image store and the compressed total under the other.
-The ceiling is meant to be raised when growth is real; the gate exists
-so raising it is a decision recorded in a diff, alongside the figures in
-README.md and docs/deployment.md, rather than a claim that quietly
-stopped being true.
+digest. It compares the version the image reports with the tree it runs
+from, which at a release are the same, so `mise run image:check <ref>`
+refuses an image of another release. It fails above 25 MB unpacked,
+about 40% above the amd64 build (`CEILING` in
+`crates/harness/src/image.rs`). It measures with `docker export`,
+because `docker image inspect .Size` means the unpacked total under one
+image store and the compressed total under the other. The ceiling is
+meant to be raised when growth is real; the gate exists so raising it is
+a decision recorded in a diff, alongside the figures in README.md and
+docs/deployment.md, rather than a claim that quietly stopped being true.
 
 ## Why nothing is compiled inside the Dockerfile
 
@@ -134,14 +157,179 @@ Two consequences:
   this. Without it the SBOM would be durable, digest-attached and
   completely useless, while *looking* like diligence.
 
-## Owner-side prerequisites
+## When one of this repository's checks is red
 
-The pre-import list — `RELEASE_TOKEN`, a hand-made tag ruleset — is
-gone: tags are minted by the organisation's App under org-level rulesets
-that cover a repository the moment it lands, and the release path holds
-its own credentials. What is left is one thing nobody else can do:
+Five checks here belong to this repository and not to the shared pipeline.
+Two stop a release, and three run every Monday on what is already on `main` or
+published.
 
-- **GHCR package visibility** set to public after the first publish.
+| Check | Where it runs | A red one stops a release |
+| --- | --- | --- |
+| [`image:check`](#the-image-imagecheck) | in the publish run, on each architecture's image before anything is published, and on the bytes pulled back from the registry | yes |
+| [`binary:check`](#a-binary-binarycheck) | in the publish run, on each target's own hardware, before anything is published | yes |
+| [`audit:iiif-validate`](#the-weekly-validators-auditiiif-validate) | the weekly `own-audits` run, on the published image | no |
+| [`audit:formats`](#the-output-formats-auditformats) | the weekly `own-audits` run, on the server built from `main` | no |
+| [`audit:load`](#the-server-under-load-auditload) | the weekly `own-audits` run, on the server built from `main` | no |
+
+`audit:speed`, the nightly comparison with the last release, is not one of them:
+it is the organisation's, it times the requests of [`speed.toml`](../speed.toml),
+and it stops no release. The organisation's [testing
+standard](https://github.com/monumental-archive/.github/blob/main/CONTRIBUTING.md#testing-standard)
+says what a red one means.
+
+What happens next is the organisation's, in [When something goes
+wrong](https://github.com/monumental-archive/.github/blob/main/docs/runbook.md#when-something-goes-wrong)
+of its runbook. The sections below name the case of it that applies. The
+choice is always the same one:
+
+- **The cause is in the tree:** fix it on `main` and release the next version.
+  A dispatch builds the tree at the tag, so it cannot pick the fix up.
+- **The cause is not in the tree** (a runner, the registry, the network):
+  dispatch the publish workflow again on the tag.
+
+### What both smoke tests assert
+
+`image:check` and `binary:check` stop at the first of these that does not
+hold. The parts in angle brackets vary.
+
+| It prints | It means |
+| --- | --- |
+| `--version printed "<what it printed>", expected iiif-server <version>` | the server was not built from this tree |
+| `<url>: curl ended with exit status: <code>: <curl's words>` | the server started and did not answer that request, or answered it with an error status; for `/healthz`, it serves nothing |
+| `info.json is not JSON: <why>: <the answer>` | `info.json` is broken |
+| `info.json: <field> is <value>, expected <value>: <the answer>` | the server does not claim level 2, or read the master's size wrongly |
+| `info.json has no <field>, expected <value>: <the answer>` | the same, with the field left out |
+| `derivative: <status>:<type>:<bytes>, expected 200:image/jpeg: and more than 1000 bytes` | the decode or the encode of a real master failed |
+
+Every row but the second is a fault of the tree. So is the second, unless
+`curl`'s words name the runner's network.
+
+### The image: `image:check`
+
+It asserts what is above, and:
+
+| It prints | It means |
+| --- | --- |
+| `not healthy after <limit> s: <the last answer>` | with `starting` or `unhealthy`, the server answers and the image's own `HEALTHCHECK` does not pass; with anything else, the server never came up, and its log follows |
+| `docker stop: the container exited <code> (137 means it was killed, not stopped)` | the server did not end by itself on SIGTERM, so requests in flight were cut off |
+| `size: <bytes> bytes uncompressed, over the ceiling of 25000000. …` | the image grew past what the README claims |
+| `the exported filesystem is empty` | Docker exported nothing: the runner, not the image |
+| `docker ended with exit status: <code>: <Docker's words>` | Docker itself refused a command; its words say whether the image or the runner is at fault |
+
+What to do:
+
+- **Before anything is published**, a fault of the tree is the runbook's "A
+  cell of a matrix class failed": the version is spent, and the next one
+  carries the fix. Any other cause is its "Publish run failed before anything
+  published": dispatch again on the tag.
+- **On the bytes pulled back**, the same bytes had passed once, so look at the
+  registry and the runner first. That is the runbook's "Half-published":
+  dispatch again on the tag. A cause in the tree is still fixed on `main` and
+  released as the next version. The image is neither signed nor tagged yet, so
+  nobody was given it.
+- **Over the ceiling**, `docker history` on a local build shows which layer
+  grew. Growth nobody meant is a fault of the tree. Growth that is real is
+  answered by raising `CEILING` in `crates/harness/src/image.rs`, in a reviewed
+  change that also updates the figures in `README.md`, `docs/deployment.md` and
+  wherever else its comment names. That is what the ceiling is for. Either way
+  the next version carries it.
+
+### A binary: `binary:check`
+
+It asserts what is above, and:
+
+| It prints | It means |
+| --- | --- |
+| `<program>: ended before it was listening: <its log>` | the server did not start; its log says why |
+| `<program>: not listening after <limit> s: <its log>` | the server started and never said where it listens |
+| `SIGTERM: the server ended with <status>, expected exit status: 0` | the server did not end cleanly; `signal: 15 (SIGTERM)` is a server that does not handle the signal |
+| `not stopped after <limit> s: SIGTERM did not end it` | the server took the signal and still runs |
+
+What to do: repeat it on a machine of the red target, with `mise run
+binary:check <directory> <target>`. The first target to fail stops the others,
+so one red target does not say that the rest would pass. A fault that repeats is
+in the tree, and is the runbook's "A cell of a matrix class failed": fix it on
+`main` and release the next version. One that does not was the runner's, and is
+"Publish run failed before anything published": dispatch again on the tag. No
+binary was signed or published in either case.
+
+### The weekly validators: `audit:iiif-validate`
+
+The official validators run against the published image of the current
+release. Each line that makes it red starts with the version of the API:
+
+| It prints | It means |
+| --- | --- |
+| `<test> failed` | a validator test that should pass did not |
+| `<test> did not fail: delete its entry from the expected failures (it was there because <reason>)` | a test that is broken in the validator now passes |
+| `the validator did not finish:` and its log | the validator stopped early: a tool, not the image |
+
+To tell a fault in the published image from one in the audit's own tools, look
+at the same validators in the gate, which run on the server built from the tree
+(`crates/server/tests/conformance.rs`), from the same locked project:
+
+- **They pass in the gate, and a test failed here:** the fault is in the
+  published image. Either `main` has fixed it since the release, or the request
+  is one the gate does not make: the audit draws its sizes, regions and
+  rotations at random, and the gate's are fixed. The log holds the URL. Ask a
+  server built from `main` for it, and fix that server if it answers wrongly too.
+- **They fail in the gate as well**, or the validator did not finish: the fault
+  is in the tools or in the tree, and the published image is not shown to be
+  wrong. Fix it on `main`.
+- **A test did not fail:** delete its entry in
+  `crates/harness/src/validator.rs`, as the message says.
+
+A published release cannot be changed, so a fault in the image is fixed on
+`main` and released as the next version: the rules at the top of the runbook's
+section. There is nothing to dispatch. The audit stays red until that release.
+
+### The output formats: `audit:formats`
+
+It asks a server built from `main` for one picture, at the largest size the
+default limits allow, in every output format. It stops no release.
+
+| It prints | It means |
+| --- | --- |
+| `<format>: <time> ms, <number> times JPEG, more than 4` | that format's encoder is far slower than JPEG's |
+| `<url>: <answer>, expected 200 and a time` | the server did not answer with a picture: a fault, and not one of speed |
+
+A slow format asks for its encoder to be looked at. `mise run audit:formats`
+repeats the comparison, and since every time is taken on one server in one run,
+a slow machine alone does not make it red. If the format became slow since the
+last release, `audit:speed` is red on it too, and the change is among the
+commits since. If it was always slow, only this audit says so. A request that is
+not answered is reproduced by asking for the URL it names.
+
+### The server under load: `audit:load`
+
+It asks a server built from `main` for more than it can answer, first with 64
+clients and then with twice as many as its pool admits. It stops no release, and
+the figures it prints are held to nothing.
+
+| It prints | It means |
+| --- | --- |
+| `<number> clients: <count> answered <answer>, expected 200, or 503 with Retry-After` | under load the server gave an answer it never should: `503 without Retry-After` does not say when to come back, `000` is a request that had no answer, or none within 30 seconds, and any other is a request that failed |
+| `the server ended under load` | the server crashed or was killed, for want of memory among other causes |
+| `curl ended with exit status: <code>: <curl's words>` | a client's last request had no answer, or none within 30 seconds, and the server was still running |
+
+The first two are faults of the server, and are what a deployment would meet on
+a busy day. `mise run audit:load` repeats it. The third can also be the
+runner: run the `own-audits` workflow again, and take it for the server's if it
+comes back.
+
+For both audits the cause, where it is in the tree, is fixed on `main` and
+released as the next version, and there is nothing to dispatch: they judge
+`main`, and not a release. Where `cargo ended with exit status: <code>` is all
+that either prints, the server was not built, and nothing was measured.
+
+### The owner's step
+
+One thing in a release nobody else can do. After the **first** publish of a
+container package, GitHub keeps it private, and nobody outside the organisation
+can pull it. On the organisation's page: **Packages**, the package, **Package
+settings**, then under **Danger Zone** **Change visibility**, **Public**. It is
+done for `iiif-server` and is not repeated for later versions. The binaries need
+no such step: they are assets of the release.
 
 ## History
 
