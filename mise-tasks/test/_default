@@ -2,4 +2,22 @@
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
 set -euo pipefail
-"${ORG_PYTHON:?${ORG_PYTHON_UNSET}}" -I "${ORG_CANON_DIR:?}" measured cargo nextest run --workspace --all-features --locked
+# For the draft of #493 alone, and gone before it leaves draft: every failure
+# on Windows in one run, less the tests that start libvips, OpenJPEG or
+# OpenJPH in number, what one start of each tool costs there, and whether
+# libvips there reads a WebP in a TIFF.
+options=(--no-fail-fast)
+if [[ ${OS:-} == Windows_NT ]]; then
+  options+=(-E 'not (package(iiif-core) and test(/::(a_refusals_commands_make|an_htj2k_copy_holds|a_copy_of_changed_colour|the_words_follow_what_libvips|a_plain_masters_command_makes|the_command_after_the_words|a_one_level_jp2_is_told|a_master_past_the_ceiling|a_large_master|a_kind_is_converted|a_large_tiled_tiff)/))')
+  TIMEFORMAT='%R s'
+  for command in 'sh -c true' 'vips --version' 'opj_decompress -h' 'ojph_compress' 'vips tiffsave tests/fixtures/rgb_plain.png target/timed.tif --tile --pyramid --compression deflate'; do
+    for _ in 1 2 3; do
+      echo "timed: ${command}"
+      time ${command} > /dev/null 2>&1 || true
+    done
+  done
+  echo 'measured: a WebP in a TIFF, by the command its refusal prints; its average on macOS is 119,611111'
+  vips tiffsave 'tools/draft-493/webp.tif[fail_on=warning]' target/webp.tif --tile --pyramid --compression deflate || true
+  vips avg target/webp.tif || true
+fi
+"${ORG_PYTHON:?${ORG_PYTHON_UNSET}}" -I "${ORG_CANON_DIR:?}" measured cargo nextest run --workspace --all-features --locked "${options[@]}"
