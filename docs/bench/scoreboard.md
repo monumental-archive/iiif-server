@@ -54,7 +54,7 @@ of the [July 2026 record](cantaloupe-eval.md#corpus): one picture of
 smooth waves, at 6500×4300, 6144×4096 and 15000×11000 pixels, as
 pyramidal TIFF, JPEG, JPEG 2000 and High-Throughput JPEG 2000 (HTJ2K).
 libvips, OpenJPEG and OpenJPH write them, at the versions
-[mise.toml](../../mise.toml) pins. Real scans hold more detail, and take
+[mise.rust.toml](../../mise.rust.toml) pins. Real scans hold more detail, and take
 every server longer.
 
 ## The requests

@@ -8,3 +8,6 @@
 # TOML, a Windows path's backslash is an escape between double quotes,
 # and an apostrophe in a directory's name ends a plain literal.
 ceiling_paths = ['''{{ config_root | dirname }}''']
+# mise.linux.toml is read on Linux and nowhere else (#3462): mise names the
+# platform as an environment of its own, beside any a task names.
+auto_env = true

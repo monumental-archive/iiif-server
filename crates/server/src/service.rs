@@ -68,13 +68,15 @@ fn service_main(_arguments: Vec<OsString>) {
         .init();
     let asked = Arc::new(Notify::new());
     let stop = Arc::clone(&asked);
-    let registered = register(NAME, move |control| match control {
-        ServiceControl::Stop | ServiceControl::Shutdown => {
+    let registered = register(NAME, move |control| {
+        if matches!(control, ServiceControl::Stop | ServiceControl::Shutdown) {
             stop.notify_one();
             ServiceControlHandlerResult::NoError
+        } else if matches!(control, ServiceControl::Interrogate) {
+            ServiceControlHandlerResult::NoError
+        } else {
+            ServiceControlHandlerResult::NotImplemented
         }
-        ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
-        _ => ServiceControlHandlerResult::NotImplemented,
     });
     let manager = match registered {
         Ok(manager) => manager,

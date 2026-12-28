@@ -1,8 +1,5 @@
-# The org's one written indentation rule (#403). Until this file, 2-space
-# was practice plus two tool settings (shfmt -i 2, biome indentStyle) and
-# no convention — docs/tooling-verdicts.md recorded the gap. This is the
-# single source; editorconfig-checker enforces it in the gate
-# (lint:editorconfig), and editors pick it up natively.
+# The org's one written indentation and width rule, read natively by
+# editors.
 #
 # Per-type sections defer to the formatter that owns the language: a cap
 # or width stated here never fights a belt formatter, it states the same
@@ -29,12 +26,8 @@ indent_size = 4
 # indent_style check is line-based and cannot distinguish code
 # indentation from bytes inside raw string literals, so under
 # `tab` it reds every space-indented fixture a Go test carries —
-# content gofumpt itself is required to leave verbatim. The reason is
-# about the check, not its reach: the same measured class as the
-# task-wide -disable-indent-size. Style stays enforced by the
-# language's owner; ec keeps charset, EOL, final-newline and
-# trailing-whitespace for Go files. Measured on stele, the org's
-# first Go consumer — the canon tracks no Go and could not see it.
+# content gofumpt itself is required to leave verbatim. Charset, EOL,
+# final newline and trailing whitespace stay checked for Go files.
 [*.go]
 indent_style = unset
 
@@ -46,27 +39,22 @@ indent_style = tab
 [{gitconfig,.gitconfig,.gitmodules}]
 indent_style = tab
 
-# The per-language column caps yamllint's single global knob could not
-# express (its 130 is the mandatory-pin-format ceiling, derived in
-# .yamllint.yaml). Here the caps are per-type, so each format gets the
-# tightest cap its content admits.
+# Caps are per type, so each format gets the tightest its content
+# admits: a pinned `uses:` line with its version comment cannot be
+# broken, and runs to 127 columns.
 [*.{yml,yaml}]
 max_line_length = 130
 
-# Standalone shell matches the embedded cap: run: blocks are already
-# held to 130 through yamllint, and a standalone script held to a
-# LOOSER bar than the same code pasted into a workflow would be
-# incoherent — the lint:shell reasoning, other direction. Markdown and
-# Python need no row here: rumdl and ruff already cap them.
+# A standalone script is held to the same cap as the same code in a
+# workflow's `run:` block.
 [*.sh]
 max_line_length = 130
 
 # A fuzzing corpus is machine-generated binary input, not source: the
 # files have no encoding, no line endings and no final newline by
 # construction, and libFuzzer rewrites them on every run. Checking them
-# as text fails a repo for the shape of its own evidence — the Go
-# raw-string lesson (#403, #421) in a second costume. Scoped to the one
-# path cargo-fuzz owns, so nothing else loses the rules (#445).
+# as text fails a repo for the shape of its own evidence. Scoped to the
+# one path cargo-fuzz owns, so nothing else loses the rules.
 [fuzz/corpus/**]
 charset = unset
 end_of_line = unset
@@ -74,3 +62,5 @@ insert_final_newline = unset
 trim_trailing_whitespace = unset
 indent_style = unset
 indent_size = unset
+
+# The canon writes what is above this line; what is below is this repository's.

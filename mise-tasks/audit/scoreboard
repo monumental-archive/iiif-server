@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
+#MISE description="This server's speed beside Cantaloupe's, IIPImage's and libvips's, red on a missing figure and never on a lost row — pulls and builds the others, never the gate"
+#MISE mise_env="rust"
+#
+# audit:*, not lint:*: it reaches the network and times a machine. The
+# Monday own-audits run collects it, and its tables are in that run's
+# summary. docs/bench/scoreboard.md says how they are made. Linux only: a
+# container elsewhere runs in a virtual machine.
 set -euo pipefail
 cargo run --locked -p iiif-harness --bin scoreboard

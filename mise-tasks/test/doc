@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
+#MISE description="The workspace doc tests, all features, against the reviewed lockfile"
+#MISE mise_env="rust"
 set -euo pipefail
-"${ORG_PYTHON:?${ORG_PYTHON_UNSET}}" -I "${ORG_CANON_DIR:?}" measured cargo test --doc --workspace --all-features --locked
+mise run belt -- measured cargo test --doc --workspace --all-features --locked

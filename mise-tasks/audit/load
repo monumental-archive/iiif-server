@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
+#MISE description="More clients than the server admits: every answer is a 200, or a 503 with Retry-After — builds a server and loads it, never the gate"
+#MISE mise_env="rust"
+#
+# audit:*, not lint:*: it takes every processor for most of a minute. The
+# Monday own-audits run collects it. The figures it prints are those of the
+# machine it runs on, and are held to nothing.
 set -euo pipefail
 cargo run --locked -p iiif-harness --bin load-server
