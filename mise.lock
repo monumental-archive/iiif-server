@@ -5014,7 +5014,7 @@ url = "https://nodejs.org/dist/v26.15.1/node-v26.15.1-win-x64.zip"
 
 [[tools."npm:azurite"]]
 version = "3.38.0"
-aube = { path = ".mise/locks/npm-azurite/3.38.0", digest = "sha256:6d377c06f29692539fa481306830cd6b513c168d3caafc042e7c4b4370a2bff9" }
+aube = { path = ".mise/locks/npm-azurite/3.38.0", digest = "sha256:4ff300bae3013856f6a7b59bf8aa1d1dbdb5eea1d689d1df764819e5eb66adc0" }
 backend = "npm:azurite"
 specifiers = ["3.38.0"]
 
