@@ -12,6 +12,22 @@ over the surface named in [MAINTENANCE.md](MAINTENANCE.md) — the HTTP API, the
 CLI flags and their variables, and the container contract. Internal Rust APIs
 are not covered: nothing in this workspace is published to a registry.
 
+## [0.5.0](https://github.com/monumental-archive/iiif-server/compare/v0.4.1...v0.5.0) - 2026-12-28
+
+### Added
+
+- the server builds and is tested on Windows 10 and Windows Server 2016 or later. ([#493](https://github.com/monumental-archive/iiif-server/pull/493))
+- a signed binary for Windows on x64 is published with each release. ([#544](https://github.com/monumental-archive/iiif-server/pull/544))
+
+### Documentation
+
+- give the image's size as it is, and warn about macos ([#537](https://github.com/monumental-archive/iiif-server/pull/537))
+- name the canon's five binary targets ([#545](https://github.com/monumental-archive/iiif-server/pull/545))
+
+### Dependencies
+
+- lock file maintenance ([#548](https://github.com/monumental-archive/iiif-server/pull/548))
+
 ## [0.4.1](https://github.com/monumental-archive/iiif-server/compare/v0.4.0...v0.4.1) - 2026-12-27
 
 `v0.4.0` was tagged and never published. This release carries what it held.
