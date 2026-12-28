@@ -1,0 +1,65 @@
+# What this repository tells the canon's files. `mise run fix` writes
+# them from here; nobody edits them by hand.
+#
+# Each table is a workflow the repository runs, named for its file in
+# workflow-templates/ of monumental-archive/.github. Its keys are the
+# inputs the workflow passes; an empty table passes none.
+default-branch = "main"
+
+[workflows."ci.yml"]
+
+[workflows."deep-tests.yml"]
+
+[workflows."dependencies.yml"]
+
+[workflows."dependency-review.yml"]
+
+[workflows."level.yml"]
+tracks = "build source dependency"
+
+[workflows."mutants.yml"]
+
+[workflows."own-audits.yml"]
+
+[workflows."public-api.yml"]
+
+[workflows."publish.yml"]
+# Two classes: the container image, and a binary for each platform the
+# gate tests (docs/release-engineering.md, "The deliverable"). The crates
+# are workspace-internal (`publish = false`), so no class publishes them.
+classes = "oci-image,rust-binary"
+# The canon's five: every platform shards.toml names, and macOS on x64
+# beside them. Left out, it is the four without Windows.
+binary-targets = "x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,x86_64-apple-darwin,aarch64-apple-darwin,x86_64-pc-windows-msvc"
+# The compile lives outside the Dockerfile, and is declared, not scripted
+# (.github#295, .github#775): the class builds this crate in this
+# repository's own mise-pinned toolchain, and installs the binary at
+# dist/iiif-server for the Dockerfile to COPY.
+binary-crate = "crates/server"
+# Run on the loaded image before anything is published, and again on the
+# bytes pulled back from the registry by digest: the image reports the
+# released version, serves IIIF under the hardened flags
+# docs/deployment.md gives, reaches healthy, stops on SIGTERM and is under
+# its size ceiling. Conformance is not checked here: the official
+# validators run in the gate, on the built server, and in
+# audit:iiif-validate, on the published image.
+smoke-test = "mise-tasks/image/check"
+# Run on every target's own hardware before its binary is signed: the
+# binary reports the released version, serves IIIF, and ends with status 0
+# on SIGTERM, or on Ctrl-Break on Windows.
+binary-smoke-test = "mise-tasks/binary/check"
+# An image server that libraries, museums and archives run should be
+# citable by the people who document that infrastructure in papers and
+# dataset descriptions. Licence and creators come from the derived
+# CITATION.cff, and the pipeline stamps version and date-released.
+mint-doi = true
+
+[workflows."records.yml"]
+
+[workflows."release.yml"]
+
+[workflows."scorecard.yml"]
+
+[workflows."security-release.yml"]
+
+[workflows."source-attest.yml"]

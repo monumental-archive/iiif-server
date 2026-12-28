@@ -1,0 +1,49 @@
+# mise reads this file on Linux alone (`auto_env`, .miserc.toml): the one
+# system where it has the sandbox that refuses a read a cached task does not
+# declare (#3462). A task that extends this template is skipped while what
+# its header lists, and the names git tracks, stand unchanged. It pins no
+# tool, so it has no lock.
+[vars]
+# Where git keeps this tree's own files, read from the files that say it and
+# never asked of git: mise fills these in at every start (#3545). `.git` is
+# a directory, or in a linked worktree or a submodule a file that names one.
+# A linked worktree's own holds `commondir`, which names the one it shares.
+# Either name may be relative to the directory its file is in.
+git_file = "{% if config_root ~ '/.git' is file %}.git{% endif %}"
+git_dir = "{% if vars.git_file %}{{ [config_root, read_file(path=vars.git_file) | trim | trim_start(pat='gitdir: ')] | join_path }}{% else %}{{ config_root }}/.git{% endif %}"
+git_common_dir = "{% if vars.git_dir ~ '/commondir' is file %}{{ [vars.git_dir, read_file(path=vars.git_dir ~ '/commondir') | trim] | join_path }}{% else %}{{ vars.git_dir }}{% endif %}"
+
+[task_templates.cached]
+# Where mise keeps the belt it fetched, then what `git ls-files` opens, here
+# and in the task; the last two only where they exist, since mise warns of a
+# path that does not. No ref is among them: a lint whose verdict depends on
+# a tag or a branch is not cached. The lists are here and not in a lint's
+# header, where one starts a sandbox with none of the lint's sources in it.
+allow_read = [
+  "~/.cache/mise",
+  "{{ vars.git_file }}",
+  "{{ vars.git_dir }}/HEAD",
+  "{{ vars.git_dir }}/index",
+  "{{ vars.git_common_dir }}/config",
+  "{% if vars.git_dir ~ '/commondir' is file %}{{ vars.git_dir }}/commondir{% endif %}",
+  "{% if vars.git_dir ~ '/config.worktree' is file %}{{ vars.git_dir }}/config.worktree{% endif %}",
+]
+# Where a runner's task writes what it found.
+allow_write = ["{{ get_env(name='RUNNER_TEMP', default='') }}"]
+pass_through_env = [
+  "GITHUB_ACTIONS",
+  "GITHUB_JOB",
+  "ORG_FINDINGS",
+  "RUNNER_TEMP",
+]
+
+[task_templates.cached.env]
+# A user's own git settings are no input a lint declares: git is not to open
+# them, and in the sandbox it ends where it cannot.
+GIT_CONFIG_GLOBAL = "/dev/null"
+
+[task_templates.cached.cache]
+enabled = true
+sandbox = true
+env = ["MISE_TASK_DIR", "MISE_TASK_NAME"]
+command_inputs = ["git ls-files --format='%(objectmode) %(path)'"]

@@ -117,7 +117,7 @@ rather than a claim that quietly stopped being true.
 The organisation's reproducibility gate measured the in-container cargo
 build nondeterministic while the same crates built bit-for-bit under a
 pinned native toolchain (`.github#295`). So the binary is built outside,
-natively per architecture, in the toolchain `mise.toml` pins, and the
+natively per architecture, in the toolchain `mise.rust.toml` pins, and the
 Dockerfile only assembles pinned inputs. One toolchain, not two;
 determinism by construction rather than by audit.
 

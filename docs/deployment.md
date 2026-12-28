@@ -8,10 +8,10 @@ derivative cache. Each of those is one proven layer in front of it.
 ### Container
 
 The official image is `ghcr.io/monumental-archive/iiif-server` — one
-static binary and a certificate bundle on nothing else. No shell, no
-package manager, no distro. At v0.4.1 it is 7 to 9 MB to pull and 15 to 23 MB
-unpacked, by architecture. No release is published with an image over 25 MB
-unpacked.
+static binary, a certificate bundle and the licence texts, on nothing else.
+No shell, no package manager, no distro. At v0.4.1 it is 7 to 9 MB to pull
+and 15 to 23 MB unpacked, by architecture. No release is published with an
+image over 25 MB unpacked.
 
 ```bash
 docker run --rm -p 6363:6363 -v ./masters:/imageroot:ro \
@@ -162,7 +162,13 @@ anyway for that one file. Microsoft describes [the
 warning](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation).
 
 There is no installer script. To build from source instead, use the pinned
-toolchain: `mise install && cargo build --release --locked --bin iiif-server`.
+toolchain:
+
+```bash
+mise trust
+MISE_ENV=rust mise install
+MISE_ENV=rust mise x -- cargo build --release --locked --bin iiif-server
+```
 
 The invocations are the same either way:
 

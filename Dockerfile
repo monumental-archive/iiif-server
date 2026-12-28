@@ -1,12 +1,13 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
-# The official image: one static musl binary and a certificate bundle, on
-# nothing at all. No distro, no shell, no package manager, no writable
-# filesystem — the container-shaped twin of "one static binary".
+# The official image: one static musl binary, a certificate bundle and the
+# licence texts, on nothing at all. No distro, no shell, no package
+# manager, no writable filesystem — the container-shaped twin of "one
+# static binary".
 #
 # NO COMPILE HAPPENS HERE, by rule (.github#295). The binary is built by
 # the oci-image class from this repository's `binary-crate` declaration
-# (.github#775), natively per architecture in the toolchain `mise.toml`
+# (.github#775), natively per architecture in the toolchain `mise.rust.toml`
 # pins, and COPYed in: the org's repro gate measured the in-container
 # cargo build nondeterministic while the same crates built bit-for-bit
 # under the pinned native toolchain, so a Dockerfile that compiles IS
@@ -38,6 +39,10 @@ COPY LICENSE /LICENSE
 # dependency surface visible to a scanner reading the published bytes.
 # The path is the class's contract: <context>/dist/<binary name>.
 COPY dist/iiif-server /iiif-server
+# This repository's licence texts, and those of what is compiled into the
+# program, which the same build puts beside it.
+COPY dist/LICENSES/ /usr/share/licenses/iiif-server/LICENSES/
+COPY dist/THIRD-PARTY-LICENSES/ /usr/share/licenses/iiif-server/THIRD-PARTY-LICENSES/
 
 ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 

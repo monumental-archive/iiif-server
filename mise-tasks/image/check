@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
+#MISE description="What the release asserts about a built image: it is of this tree's version, serves, stops cleanly and is under its size ceiling"
+#MISE mise_env="rust"
+#
+# The oci-image class's smoke test, named in publish.yml, which runs the
+# file itself. Locally: mise run image:check iiif-server:local, on an
+# image built from this tree.
 set -euo pipefail
 cargo run --locked -p iiif-harness --bin check-image -- "$1"

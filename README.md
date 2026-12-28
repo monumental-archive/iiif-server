@@ -35,9 +35,10 @@ docker run --rm -p 6363:6363 -v ./masters:/imageroot:ro \
 iiif-server serve s3://bucket/prefix --endpoint https://objects.example.com
 ```
 
-The image is one static binary and a certificate bundle on nothing else
-— no shell, no package manager, no distro. At v0.4.1 it is 7 to 9 MB to pull
-and 15 to 23 MB unpacked, by architecture, against the incumbent's 769 MB.
+The image is one static binary, a certificate bundle and the licence
+texts, on nothing else — no shell, no package manager, no distro. At
+v0.4.1 it is 7 to 9 MB to pull and 15 to 23 MB unpacked, by architecture,
+against the incumbent's 769 MB.
 That comparison is a gate, not a boast: every release builds the image
 per architecture and refuses to publish one over 25 MB unpacked, on the
 bytes pulled back from the registry as well as the local build.
@@ -120,20 +121,20 @@ each [own-audits run][scoreboard], and
 ## Building and developing
 
 Toolchain is pinned with [mise](https://mise.jdx.dev): build with the
-stable Rust [mise.toml](mise.toml) names. No crate here is published, so
+stable Rust [mise.rust.toml](mise.rust.toml) names. No crate here is published, so
 none promises to build on an older one.
 CI, linters and release machinery are the organisation's, consumed from
 [monumental-archive/.github](https://github.com/monumental-archive/.github)
-— this repository carries a six-line gate caller and nothing else.
+— this repository carries callers of its workflows, and files the
+organisation generates from [.github/canon.toml](.github/canon.toml).
 
-Once per clone, trust the configuration, install the git hooks and the
-toolchain:
+Once per clone, trust the configuration, then install the tools and the
+git hooks:
 
 ```bash
 mise trust
-mise x lefthook -- lefthook install
-mise x lefthook -- lefthook run post-checkout
 mise install
+mise x lefthook -- lefthook install
 ```
 
 Then run the checks:
@@ -141,6 +142,15 @@ Then run the checks:
 ```bash
 mise run ci                  # exactly what CI runs, same tools, same order
 mise run audit:iiif-validate # official IIIF validators against an image
+```
+
+A task installs the tools it needs the first time it runs. To run cargo
+yourself, in the same toolchain, install that once and start cargo through
+mise:
+
+```bash
+MISE_ENV=rust mise install
+MISE_ENV=rust mise x -- cargo build
 ```
 
 A bare `cargo build` or `cargo test` at the root covers the three shipped

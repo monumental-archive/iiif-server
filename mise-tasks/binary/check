@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
+#MISE description="What the release asserts about a built binary: it is of this tree's version, serves and stops cleanly"
+#MISE mise_env="rust"
+#
+# The rust-binary class's smoke test, named in publish.yml, which runs
+# the file itself with the directory of the binary and its target.
+# Locally: mise run binary:check target/release aarch64-apple-darwin.
 set -euo pipefail
 cargo run --locked -p iiif-harness --bin check-binary -- "$1" "$2"

@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
+#MISE description="Other decoders make of every tracked master what this server makes of it — runs OpenJPEG, JasPer and libvips, never the gate"
+#MISE mise_env="rust"
+#
+# audit:*, not lint:*: it decodes the whole corpus several times over. The
+# Monday own-audits run collects it. The corpus it reads is the one the
+# nightly fuzz run adds to, so a file nobody chose is compared too.
 set -euo pipefail
 cargo run --release --locked -p iiif-harness --features vote --bin vote

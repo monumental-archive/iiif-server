@@ -1,6 +1,24 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
+#MISE description="The official IIIF validators (v3 + v2.1, every level) against the published image — network, never the gate"
+#MISE mise_env="rust"
+#
+# The gate runs the same validators, from the same locked project
+# (tools/iiif-validator) and against the same committed master, on the
+# server built from the tree: crates/server/tests/conformance.rs. This
+# task asks the other question, whether the bytes a stranger pulls
+# conform, so it needs a registry and is audit:*, not lint:*.
+#
+# The image is the current release's, by the version in this workspace's
+# own manifest, so a release moves it and there is no pin to bump. The
+# validator's random draws are left random here: the gate's are seeded.
+#
+# The validator's own broken tests are expected to fail, by name, here
+# and in the gate: the table is in crates/harness/src/validator.rs.
+#
+# The Monday own-audits run collects it. Override for a local build:
+# IMAGE=iiif-server:local mise run audit:iiif-validate.
 set -euo pipefail
 version=$(cargo metadata --locked --no-deps --format-version 1 \
   | jq --exit-status --raw-output '.packages[] | select(.name == "iiif-server").version')

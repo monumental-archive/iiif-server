@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
+#MISE description="One picture in every output format, none more than 4 times as slow as JPEG — builds a server and times it, never the gate"
+#MISE mise_env="rust"
+#
+# audit:*, not lint:*: timing is not deterministic. The Monday own-audits
+# run collects it. The nightly speed check compares each request with the
+# last release, so it never finds a format that was slow from the start;
+# this one compares the formats with each other, in one run of one server.
 set -euo pipefail
 cargo run --locked -p iiif-harness --bin compare-formats

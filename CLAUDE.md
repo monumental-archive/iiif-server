@@ -30,29 +30,39 @@ adapts to the canon, never the reverse.
 Concretely, and this is the thing to internalise before changing
 anything here:
 
-- **There is no repo CI.** `.github/workflows/ci.yml` is a six-line
+- **There is no repo CI.** `.github/workflows/ci.yml` is a
   caller of the shared org gate, pinned by SHA. The linters, their
   versions and their settings arrive with that pin.
+- **The canon writes its own files here.** Every workflow, `lefthook.yml`,
+  `.github/CODEOWNERS`, `.miserc.toml`, `mise.linux.toml`,
+  `.config/mise/conf.d/canon.toml`, `SECURITY-INSIGHTS.yml`, the top of
+  `.editorconfig` and this file's "Code standard" section are generated.
+  Change `.github/canon.toml`, which holds this repository's inputs, and
+  run `mise run fix:canon-files`; never edit one by hand.
 - **There is no repo lint config.** clippy, rustfmt, typos, yamllint,
-  rumdl and the rest are configured once in the canon's `mise/` and
-  delivered to the tool at run time (`ORG_BELT_DIR`). A repo-local
+  rumdl and the rest are configured once in the canon's `mise/`, which
+  the `include` of `mise.toml` brings at the gate's pin. A repo-local
   `clippy.toml` is refused outright by `lint:rust`. Do not reintroduce
   one.
 - **There is no task runner but mise.** `mise run ci` locally is exactly
   what CI runs — same tools, same versions, same order, from the same
-  lockfile.
+  lockfiles.
 - **Releases are the canon's**, phase 1 (`release.yml`) and phase 2
   (`publish.yml`) both calling shared workflows. Merging the Release PR
   is the commitment point. Nothing here builds, signs or publishes.
 
-`mise.toml` holds only what is genuinely this repository's: the Rust
-toolchains, the build inputs the artifact classes assert, and the tasks
-below.
+`mise.toml` includes the belt and sets this repository's `[env]`. The
+tools of one kind of work are an environment, a `mise.<env>.toml` with a
+lock of its own: this repository's pins, the Rust toolchains, the build
+inputs the artifact classes assert and the tools its tests start, are in
+`mise.rust.toml`. Each task is a file of `mise-tasks/`, whose `#MISE`
+header holds its description and names its environment.
 
 ## Commands
 
 Set up a clone with the once-per-clone lines in the
-[README](README.md#building-and-developing).
+[README](README.md#building-and-developing). A `cargo` command below runs
+in this repository's toolchain as `MISE_ENV=rust mise x -- cargo …`.
 
 - `mise run ci` — the whole gate: every org `lint:*`, this repo's
   `lint:*`, `test`, and the coverage ratchet
@@ -68,7 +78,7 @@ Set up a clone with the once-per-clone lines in the
 - `mise run fix` — every write-mode fixer (rustfmt, taplo, shfmt, rumdl)
 - `mise run coverage:check` — the committed `.coverage-floor` ratchet
 - `mise run audit:fuzz` — the sanitized fuzz run (cron; needs the dated
-  nightly pinned in `mise.toml`)
+  nightly pinned in `mise.rust.toml`)
 - `cargo nextest run -p iiif-server --test conformance` — the official
   IIIF validators against the built server, as the gate runs them; they
   need the mise tools (`uv`, `conda:libmagic`)

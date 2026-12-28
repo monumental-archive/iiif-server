@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
+#MISE description="Time the requests of speed.toml on committed masters, open to encoded response"
+#MISE mise_env="rust"
+#
+# Not test, lint:* or audit:*, so neither the gate nor the cron collects
+# it: its figures are those of the machine it runs on.
 set -euo pipefail
 cargo bench --locked -p iiif-core --bench serve

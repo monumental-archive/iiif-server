@@ -1,5 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
+#MISE description="rustdoc builds clean (warnings are errors)"
+#MISE mise_env="rust"
+#MISE env={RUSTDOCFLAGS = "-D warnings"}
+#
+# Deterministic and offline (--no-deps builds this workspace's docs
+# only), so it belongs in the gate rather than the cron. The belt's
+# clippy covers code; nothing else covers a broken intra-doc link,
+# which is how a published API reference rots while the tests stay
+# green.
 set -euo pipefail
 cargo doc --workspace --all-features --locked --no-deps
