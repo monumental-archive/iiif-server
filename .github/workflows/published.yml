@@ -15,6 +15,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read # checkout, and the public release
+      actions: read # the rehearsal's Windows archive
     env:
       GH_TOKEN: ${{ github.token }}
       TARGET: x86_64-unknown-linux-musl
@@ -39,7 +40,8 @@ jobs:
           if ($LASTEXITCODE) { "a documented command failed"; exit 1 }
           Get-ChildItem | Format-Table Name, Length
           Get-FileHash *.tar.gz | Format-List Hash
-          if ($env:TARGET -notlike '*windows*') { "not a Windows archive: not run"; exit 0 }
+          gh run download 52184638716 --name binary-x86_64-pc-windows-msvc --dir r
+          tar -xzf (Get-ChildItem r/*.tar.gz).FullName
           ./iiif-server.exe --version
           $server = Start-Process ./iiif-server.exe -PassThru -NoNewWindow `
             -ArgumentList 'serve', "`"$fixtures`"", '--bind', '127.0.0.1:16363'
