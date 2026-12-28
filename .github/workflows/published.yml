@@ -1,0 +1,54 @@
+# TEMPORARY, never merged: a published release's archive on Windows, as a
+# person meets it, by the commands of docs/deployment.md.
+---
+name: published
+
+"on":
+  pull_request: {}
+
+permissions: {}
+
+jobs:
+  windows:
+    name: The published Windows archive
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: read # checkout, and the public release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the documented commands, then the program
+        shell: powershell
+        run: |
+          $text = Get-Content -Raw docs/deployment.md
+          $block = [regex]::Match($text, '(?s)The same on Windows.*?```powershell\r?\n(.*?)```').Groups[1].Value
+          $block = $block.Replace('<version>', '0.5.0').Replace('x86_64-pc-windows-msvc', $env:TARGET)
+          $fixtures = (Resolve-Path tests/fixtures).Path
+          New-Item -ItemType Directory t | Out-Null
+          Set-Location t
+          $checked = '$1; "exit $LASTEXITCODE"; if ($LASTEXITCODE) { exit 1 }'
+          Set-Content -Path run.ps1 -Value ($block -replace '(?m)^(gh (release|attestation) (verify|download)[\s\S]*?[^`\s])\s*$', $checked)
+          Get-Content run.ps1
+          "== output, in PowerShell $($PSVersionTable.PSVersion)"
+          powershell -File run.ps1
+          if ($LASTEXITCODE) { "a documented command failed"; exit 1 }
+          Get-ChildItem | Format-Table Name, Length
+          Get-FileHash *.tar.gz | Format-List Hash
+          if ($env:TARGET -notlike '*windows*') { "not a Windows archive: not run"; exit 0 }
+          ./iiif-server.exe --version
+          $server = Start-Process ./iiif-server.exe -PassThru -NoNewWindow `
+            -ArgumentList 'serve', "`"$fixtures`"", '--bind', '127.0.0.1:16363'
+          Start-Sleep -Seconds 3
+          foreach ($path in 'healthz', 'iiif/3/rgb_plain.jpg/info.json',
+            'iiif/3/rgb_plain.jpg/full/max/0/default.jpg',
+            'iiif/3/jp2_lossless4k.jp2/0,0,1024,1024/512,/0/default.png') {
+            $answer = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:16363/$path"
+            "$($answer.StatusCode) $($answer.Headers['Content-Type']) $($answer.RawContentLength) /$path"
+          }
+          Stop-Process $server
+...
