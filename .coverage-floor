@@ -11,7 +11,7 @@
 # (#1666): a leg it names that a run measures nothing of is red, and a
 # leg leaves it only through a line `dropped: <leg> <why>`.
 #
-# derived: v0.5.0
+# derived: v0.5.1
 # legs: rust
 #
 # rust measured: 97.6

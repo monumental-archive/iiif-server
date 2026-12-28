@@ -12,6 +12,12 @@ over the surface named in [MAINTENANCE.md](MAINTENANCE.md) — the HTTP API, the
 CLI flags and their variables, and the container contract. Internal Rust APIs
 are not covered: nothing in this workspace is published to a registry.
 
+## [0.5.1](https://github.com/monumental-archive/iiif-server/compare/v0.5.0...v0.5.1) - 2026-12-28
+
+### Dependencies
+
+- lock file maintenance ([#553](https://github.com/monumental-archive/iiif-server/pull/553), [#555](https://github.com/monumental-archive/iiif-server/pull/555), [#559](https://github.com/monumental-archive/iiif-server/pull/559))
+
 ## [0.5.0](https://github.com/monumental-archive/iiif-server/compare/v0.4.1...v0.5.0) - 2026-12-28
 
 ### Added

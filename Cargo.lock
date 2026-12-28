@@ -990,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "iiif-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "color_quant",
  "divan",
@@ -1012,7 +1012,7 @@ dependencies = [
 
 [[package]]
 name = "iiif-fuzz"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "hyper",
  "iiif-core",
@@ -1024,7 +1024,7 @@ dependencies = [
 
 [[package]]
 name = "iiif-harness"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "iiif-core",
  "serde",
@@ -1035,7 +1035,7 @@ dependencies = [
 
 [[package]]
 name = "iiif-server"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1059,7 +1059,7 @@ dependencies = [
 
 [[package]]
 name = "iiif-sources"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "async-trait",
  "bytes",
