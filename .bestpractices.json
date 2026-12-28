@@ -11,7 +11,7 @@
   "osps_ac_04_01_status": "Met",
   "osps_ac_04_02_justification": "Every workflow declares an explicit `permissions:` block scoped to what that job actually needs, on top of a read-only default set by the repository baseline. The strongest case is enforced by a lint: no workflow that runs caller-supplied code may hold `id-token: write`, and lint:capability-boundary fails the build if one ever does.",
   "osps_ac_04_02_status": "Met",
-  "osps_br_01_01_justification": "This repository's workflows are callers of the org's shared workflows, which validate their inputs against allowlists (the artifact `classes:` input, the release-stub shape checked by lint:release-stub); zizmor fails the gate on template-injection patterns where untrusted context would reach a shell.",
+  "osps_br_01_01_justification": "This repository's workflows are callers of the org's shared workflows, which validate their inputs against allowlists (the artifact `classes:` input, the release-stub shape checked by lint:release-stub); the workflow linter fails the gate on template-injection patterns where untrusted context would reach a shell.",
   "osps_br_01_01_status": "Met",
   "osps_br_01_03_justification": "Org-level control: no shared workflow that runs caller-supplied code may declare `id-token: write`, enforced by lint:capability-boundary. In this repository only publish.yml and release.yml grant id-token, and the image is signed by the separate org signer, not by a job that runs this repository's build code. https://github.com/monumental-archive/iiif-server/blob/main/.github/workflows/publish.yml",
   "osps_br_01_03_status": "Met",
