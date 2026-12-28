@@ -88,7 +88,7 @@ gh attestation verify oci://ghcr.io/monumental-archive/iiif-server:0.3.4 \
 ### A binary
 
 Each release after 0.3.4 has the server as a single binary for every platform
-the tests run on but Windows, and for macOS on x64:
+the tests run on, and for macOS on x64. Windows has one after 0.4.1:
 
 | Platform | Target |
 | --- | --- |
@@ -96,6 +96,7 @@ the tests run on but Windows, and for macOS on x64:
 | Linux, arm64 | `aarch64-unknown-linux-musl` |
 | macOS, arm64 | `aarch64-apple-darwin` |
 | macOS, x64 | `x86_64-apple-darwin` |
+| Windows, x64 | `x86_64-pc-windows-msvc` |
 
 Download the archive of a platform, check that the organisation's signer
 attested it for that tag and that it is the release's own asset, and unpack it:
@@ -116,6 +117,30 @@ gh release verify-asset "v${version}" "${archive}" \
 tar -xzf "${archive}"
 ```
 
+The same on Windows, in PowerShell:
+
+```powershell
+$version = "<version>"
+$target = "x86_64-pc-windows-msvc"
+$archive = "iiif-server-$version-$target.tar.gz"
+gh release download "v$version" --repo monumental-archive/iiif-server `
+    --pattern $archive
+gh attestation verify $archive `
+    --owner monumental-archive `
+    --signer-workflow monumental-archive/signer/.github/workflows/sign.yml `
+    --source-ref "refs/tags/v$version" `
+    --deny-self-hosted-runners
+gh release verify-asset "v$version" $archive `
+    --repo monumental-archive/iiif-server
+tar -xzf $archive
+```
+
+PowerShell goes on after a command that fails, so read what each `verify`
+prints before you run the program. `tar` is [part of
+Windows](https://devblogs.microsoft.com/commandline/tar-and-curl-come-to-windows/)
+from build 17063, so Windows Server 2016 has none: unpack the archive there
+with a program that reads `.tar.gz`.
+
 The organisation's runbook has more ways to check a release, offline and by
 checksum among them: [Verifying, as a consumer
 would](https://github.com/monumental-archive/.github/blob/main/docs/runbook.md#verifying-as-a-consumer-would).
@@ -128,6 +153,13 @@ within about an hour of the refused attempt, go to System Settings, Privacy &
 Security, and choose Open Anyway for that one file. Apple describes [the
 warning](https://support.apple.com/en-us/102445) and [the
 steps](https://support.apple.com/guide/mac-help/mh40616/mac).
+
+On Windows too, download with those commands and not with a browser. The binary
+has no Authenticode signature, and SmartScreen may stop one that a browser
+downloaded, with "Windows protected your PC". If you have such a file, run the
+two `verify` commands above on its archive first. Only if both pass, choose Run
+anyway for that one file. Microsoft describes [the
+warning](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation).
 
 There is no installer script. To build from source instead, use the pinned
 toolchain: `mise install && cargo build --release --locked --bin iiif-server`.
@@ -432,9 +464,8 @@ architecture. For an object store it reads the host's own trusted certificates.
 
 ## Windows
 
-The server runs on Windows 10 and Windows Server 2016 or later, on x64. No
-release has a binary for it yet: build it from source, with the pinned
-toolchain (`cargo build --release --locked --bin iiif-server`).
+The server runs on Windows 10 and Windows Server 2016 or later, on x64.
+[Download it](#a-binary), or build it from source.
 
 In a console the commands are the ones above. Ctrl-C and Ctrl-Break stop
 it: it takes no more requests, finishes the ones it has and ends.

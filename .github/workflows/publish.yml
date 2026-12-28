@@ -28,15 +28,17 @@ concurrency:
 
 jobs:
   publish:
-    uses: monumental-archive/.github/.github/workflows/publish.yml@8fe6a9799f8fbe734a3bf61da108463c60eb91dc # v5.5.0
+    uses: monumental-archive/.github/.github/workflows/publish.yml@087b793bae160af8b68d6b155b3e691a2890a4e5 # v5.5.1
     with:
       # Two classes: the container image, and a binary for each platform
       # the gate tests (docs/release-engineering.md, "The deliverable").
       # The crates are workspace-internal (`publish = false`), so no
-      # class publishes them. `binary-targets` is left out: the canon's
-      # four targets hold every platform shards.toml names but
-      # Windows, whose binary is #468.
+      # class publishes them.
       classes: oci-image,rust-binary
+      # The canon's five: every platform shards.toml names, and macOS on
+      # x64 beside them. Left out, it is the four without Windows.
+      binary-targets: >-
+        x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,x86_64-apple-darwin,aarch64-apple-darwin,x86_64-pc-windows-msvc
       # The compile lives OUTSIDE the Dockerfile (.github#295) — and it
       # is DECLARED, not scripted (.github#775). The class builds this
       # crate through the same definition the rust-binary class uses,
@@ -57,7 +59,7 @@ jobs:
       smoke-test: mise-tasks/image/check
       # Run on every target's own hardware before its binary is signed:
       # the binary reports the released version, serves IIIF, and ends
-      # with status 0 on SIGTERM.
+      # with status 0 on SIGTERM, or on Ctrl-Break on Windows.
       binary-smoke-test: mise-tasks/binary/check
       # An image server that libraries, museums and archives run should
       # be citable by the people who document that infrastructure in
