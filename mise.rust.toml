@@ -2,7 +2,7 @@
 # the canon commit this repository's gate stub pins, as mise.toml's include
 # is (#3460).
 include = [
-  "git::https://github.com/monumental-archive/.github.git//mise/include/rust.toml?ref=cbad5e9dc61656dc15045657e386de0910bb64b4", # v6.0.0
+  "git::https://github.com/monumental-archive/.github.git//mise/include/rust.toml?ref=294012d3167f4ea6e289ea3e0fc093878e4bb424", # v6.0.1
 ]
 
 [tools]

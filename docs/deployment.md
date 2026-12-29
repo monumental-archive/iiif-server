@@ -9,9 +9,11 @@ derivative cache. Each of those is one proven layer in front of it.
 
 The official image is `ghcr.io/monumental-archive/iiif-server` — one
 static binary, a certificate bundle and the licence texts, on nothing else.
-No shell, no package manager, no distro. At v0.4.1 it is 7 to 9 MB to pull
-and 15 to 23 MB unpacked, by architecture. No release is published with an
-image over 25 MB unpacked.
+No shell, no package manager, no distro. At v0.5.0 it is 7 to 9 MB to pull
+and 15 to 23 MB unpacked, by architecture. The licence texts of what is
+compiled into the binary come with the next release: they are 3.3 MB
+unpacked, and compress to about 0.2 MB. No release is published with an
+image over 28.5 MB unpacked.
 
 ```bash
 docker run --rm -p 6363:6363 -v ./masters:/imageroot:ro \
