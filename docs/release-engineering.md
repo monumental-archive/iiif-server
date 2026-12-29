@@ -94,23 +94,27 @@ the build runner's own `/etc/ssl`, because the runner image rolls
 between builds and its bundle is not an input anything pins — copying it
 would put an unpinned file inside a signed artifact.
 
-The size that buys, against the incumbent's 769 MB, was at v0.4.1 9 MB
+The size that buys, against the incumbent's 769 MB, was at v0.5.0 9 MB
 to pull and 22.8 MB unpacked on amd64, and 7 MB and 15.3 MB on arm64.
+From the next release the image also holds the licence texts of what is
+compiled into the binary, 3.3 MB unpacked for either architecture as
+the canon's v6.0.1 gathers them, which compress to about 0.2 MB.
 The unpacked size has a ceiling that is asserted rather than remembered.
 The `image:check` task is the class's smoke test, which the release runs
 twice: on the locally built image before anything is published, and
 again on the bytes pulled back from the registry by digest. It compares
 the version the image reports with the tree it runs from, which at a
 release are the same, so `mise run image:check <ref>` refuses an image
-of another release. It fails above 25 MB unpacked (`CEILING` in
-`crates/harness/src/image.rs`), which is 2.2 MB above v0.4.1's amd64
-image, so a release that grows by more than that is stopped here, as
-v0.4.0 was. It measures with `docker export`, because `docker image
-inspect .Size` means the unpacked total under one image store and the
-compressed total under the other. The ceiling is meant to be raised when
-growth is real; the gate exists so raising it is a decision recorded in
-a diff, alongside the figures in README.md and docs/deployment.md,
-rather than a claim that quietly stopped being true.
+of another release. It fails above 28.5 MB unpacked (`CEILING` in
+`crates/harness/src/image.rs`), which is v0.5.0's amd64 image, those
+texts and 2.2 MB of room, rounded up, so a release that grows by more
+than the room is stopped here, as v0.4.0 was. It measures with `docker
+export`, because `docker image inspect .Size` means the unpacked total
+under one image store and the compressed total under the other. The
+ceiling is meant to be raised when growth is real; the gate exists so
+raising it is a decision recorded in a diff, alongside the figures in
+README.md and docs/deployment.md, rather than a claim that quietly
+stopped being true.
 
 ## Why nothing is compiled inside the Dockerfile
 
@@ -215,7 +219,7 @@ It asserts what is above, and:
 | --- | --- |
 | `not healthy after <limit> s: <the last answer>` | with `starting` or `unhealthy`, the server answers and the image's own `HEALTHCHECK` does not pass; with anything else, the server never came up, and its log follows |
 | `docker stop: the container exited <code> (137 means it was killed, not stopped)` | the server did not end by itself on SIGTERM, so requests in flight were cut off |
-| `size: <bytes> bytes uncompressed, over the ceiling of 25000000. …` | the image grew past what the README claims |
+| `size: <bytes> bytes uncompressed, over the ceiling of 28500000. …` | the image grew past what the README claims |
 | `the exported filesystem is empty` | Docker exported nothing: the runner, not the image |
 | `docker ended with exit status: <code>: <Docker's words>` | Docker itself refused a command; its words say whether the image or the runner is at fault |
 

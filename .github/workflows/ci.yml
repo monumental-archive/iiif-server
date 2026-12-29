@@ -50,7 +50,7 @@ jobs:
       # default, never the caller's ambient grant, so a shared workflow
       # that gains a permission kills silent callers as startup_failure.
       contents: read # this repository's contents, read-only
-    uses: monumental-archive/.github/.github/workflows/ci.yml@cbad5e9dc61656dc15045657e386de0910bb64b4 # v6.0.0
+    uses: monumental-archive/.github/.github/workflows/ci.yml@294012d3167f4ea6e289ea3e0fc093878e4bb424 # v6.0.1
     secrets:
       # The coverage badge's feed, read only where a `.coverage-floor`
       # is tracked. The org secret.

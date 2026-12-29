@@ -25,5 +25,5 @@ jobs:
       issues: write # the callee's report job: its workflow's red-check issue (#1887)
       actions: read # the callee's report job: the run's job list and job logs (#1887)
       checks: read # a cancelled leg's annotations
-    uses: monumental-archive/.github/.github/workflows/repo-records.yml@cbad5e9dc61656dc15045657e386de0910bb64b4 # v6.0.0
+    uses: monumental-archive/.github/.github/workflows/repo-records.yml@294012d3167f4ea6e289ea3e0fc093878e4bb424 # v6.0.1
 ...

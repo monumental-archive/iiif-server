@@ -41,21 +41,28 @@ const HEALTHY_LIMIT: Duration = Duration::from_secs(30);
 /// that links in ten more megabytes would falsify it and turn nothing
 /// red.
 ///
-/// At v0.4.1 the image is 22.8 MB on amd64 and 15.3 MB on arm64, the
-/// same source in different machine code. It is one number for both
-/// architectures, and amd64 is the one that has to fit: it has 2.2 MB of
-/// room, and a release that grows by more than that is stopped here, as
-/// v0.4.0 was.
+/// It holds the program, and the licence texts of what is compiled into
+/// it. At v0.5.0, which has no such texts, the published image is 22.8 MB
+/// on amd64 and 15.3 MB on arm64 (its layers on ghcr.io), the same source
+/// in different machine code. The texts are 3.3 MB for either
+/// architecture, as the org's release tooling gathers them at the
+/// canon's v6.0.1. From the next release the image holds both.
+///
+/// It is one number for both architectures, and amd64 is the one that has
+/// to fit: v0.5.0's image, the texts and 2.2 MB of room, rounded up. A
+/// release that grows by more than the room is stopped here, as v0.4.0
+/// was.
 ///
 /// Raising it is allowed, and raising it silently is not: the same change
-/// updates the figures in `README.md`, `docs/deployment.md`,
-/// `docs/release-engineering.md` and `docs/bench/cantaloupe-eval.md`.
+/// updates the figures in `README.md` and its badge (`.badge-states`),
+/// `docs/deployment.md`, `docs/release-engineering.md` and
+/// `docs/bench/cantaloupe-eval.md`.
 ///
 /// The compressed size, which the README also quotes, was 8.9 MB on amd64
-/// and 6.8 MB on arm64 at v0.4.1. It is not asserted: it depends on the
+/// and 6.8 MB on arm64 at v0.5.0. It is not asserted: it depends on the
 /// registry's compression and cannot be measured from a local image. This
 /// number bounds it.
-const CEILING: usize = 25_000_000;
+const CEILING: usize = 28_500_000;
 
 /// Check `image`, and return what was found, a line for each check that
 /// has something to tell.
@@ -248,7 +255,7 @@ mod tests {
                 VERSION.to_owned(),
                 "serves hardened, reaches healthy and stops on SIGTERM".to_owned(),
                 "derivative: 200 image/jpeg, 6587 bytes".to_owned(),
-                "size: 12 bytes uncompressed, of 25000000 allowed".to_owned(),
+                "size: 12 bytes uncompressed, of 28500000 allowed".to_owned(),
             ])
         );
         let started = format!(
@@ -313,7 +320,7 @@ mod tests {
             assert_eq!(
                 size("image", exported),
                 Ok(format!(
-                    "size: {exported} bytes uncompressed, of 25000000 allowed"
+                    "size: {exported} bytes uncompressed, of 28500000 allowed"
                 ))
             );
         }
@@ -324,7 +331,7 @@ mod tests {
         assert_eq!(
             size("image", CEILING + 1),
             Err(
-                "size: 25000001 bytes uncompressed, over the ceiling of 25000000. `docker history \
+                "size: 28500001 bytes uncompressed, over the ceiling of 28500000. `docker history \
                  image` shows which layer grew. If the growth is intended, raise CEILING in \
                  crates/harness/src/image.rs and update every figure its comment names, in the \
                  same change"

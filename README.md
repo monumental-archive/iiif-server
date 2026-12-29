@@ -14,7 +14,7 @@
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24267359.svg)](https://doi.org/10.5281/zenodo.24267359)
 [![release](https://img.shields.io/github/v/release/monumental-archive/iiif-server)](https://github.com/monumental-archive/iiif-server/releases/latest)
 [![ghcr iiif-server](https://img.shields.io/badge/ghcr.io-monumental--archive%2Fiiif--server-blue)](https://github.com/orgs/monumental-archive/packages/container/package/iiif-server)
-[![image](https://img.shields.io/badge/image-%3C25%20MB-blue)](mise-tasks/image/check)
+[![image](https://img.shields.io/badge/image-%3C28.5%20MB-blue)](mise-tasks/image/check)
 [![IIIF 3.0](https://img.shields.io/badge/IIIF%203.0-official%20validator,%20every%20PR-blue)](crates/server/tests/conformance.rs)
 [![IIIF 2.1](https://img.shields.io/badge/IIIF%202.1-official%20validator,%20every%20PR-blue)](crates/server/tests/conformance.rs)
 [![fair-software](https://img.shields.io/badge/fair--software.eu-%E2%97%8F%20%E2%97%8F%20%E2%97%8F%20%E2%97%8F%20%E2%97%8F-green)](https://fair-software.eu)
@@ -37,10 +37,11 @@ iiif-server serve s3://bucket/prefix --endpoint https://objects.example.com
 
 The image is one static binary, a certificate bundle and the licence
 texts, on nothing else — no shell, no package manager, no distro. At
-v0.4.1 it is 7 to 9 MB to pull and 15 to 23 MB unpacked, by architecture,
-against the incumbent's 769 MB.
+v0.5.0 it is 7 to 9 MB to pull and 15 to 23 MB unpacked, by architecture,
+against the incumbent's 769 MB. The licence texts of what is compiled into
+the binary come with the next release, and are 3.3 MB unpacked.
 That comparison is a gate, not a boast: every release builds the image
-per architecture and refuses to publish one over 25 MB unpacked, on the
+per architecture and refuses to publish one over 28.5 MB unpacked, on the
 bytes pulled back from the registry as well as the local build.
 
 **Every release is the image and a binary for each platform the tests run
