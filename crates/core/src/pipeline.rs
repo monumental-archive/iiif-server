@@ -5,7 +5,7 @@
 //! rotate → quality → encode, the order of Image API 3.0 §4.6. Pure compute;
 //! the caller owns threading and backpressure.
 
-use core::{error::Error, fmt};
+use core::{cell::RefCell, error::Error, fmt};
 
 use fast_image_resize as fir;
 use num_traits::cast::ToPrimitive as _;
@@ -17,6 +17,12 @@ use crate::{
     grammar::Quality,
     image::{Layout, Picture, Raster, RasterError},
 };
+
+thread_local! {
+    /// This thread's resizer, which keeps its working memory from one
+    /// request to the next.
+    static RESIZER: RefCell<fir::Resizer> = RefCell::new(fir::Resizer::new());
+}
 
 /// Pipeline failure, split by who caused it.
 #[derive(Debug)]
@@ -116,7 +122,7 @@ pub fn execute(source: &mut dyn Master, plan: &Plan) -> Result<Vec<u8>, Pipeline
 }
 
 /// Resample a raster to exactly `out_w` x `out_h`, Lanczos3 via
-/// `fast_image_resize`.
+/// `fast_image_resize`, in the working memory this thread keeps.
 ///
 /// Returns the input untouched when it is already that size, which is
 /// the common `full/max` path.
@@ -138,11 +144,31 @@ fn resize(raster: Raster, out_w: u32, out_h: u32) -> Result<Raster, PipelineErro
         fir::images::ImageRef::new(raster.width(), raster.height(), raster.data(), pixel_type)
             .map_err(|err| PipelineError::Resize(err.to_string()))?;
     let mut dst = fir::images::Image::new(out_w, out_h, pixel_type);
-    let mut resizer = fir::Resizer::new();
     let options = fir::ResizeOptions::new()
         .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Lanczos3));
-    resizer
-        .resize(&src, &mut dst, &options)
+    RESIZER
+        .with_borrow_mut(|resizer| resizer.resize(&src, &mut dst, &options))
         .map_err(|err| PipelineError::Resize(err.to_string()))?;
     Ok(Raster::new(out_w, out_h, raster.layout(), dst.into_vec())?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bytes of working memory this thread's resizer holds after it halves
+    /// a gray raster of 64 × 64.
+    fn kept_after_a_resize() -> usize {
+        let raster = Raster::zeroed(64, 64, Layout::Gray8).expect("a small raster");
+        let halved = resize(raster, 32, 32).expect("it is halved");
+        assert_eq!((halved.width(), halved.height()), (32, 32));
+        RESIZER.with_borrow(fir::Resizer::size_of_internal_buffers)
+    }
+
+    #[test]
+    fn a_worker_reuses_its_scratch() {
+        let first = kept_after_a_resize();
+        assert_ne!(first, 0);
+        assert_eq!(kept_after_a_resize(), first);
+    }
 }
