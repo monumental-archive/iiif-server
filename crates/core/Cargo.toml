@@ -19,7 +19,7 @@ j2k = "0.15.1"
 # Pin-forever class (pure compute, no hostile bytes)
 num-traits = "0.2"
 fast_image_resize = "6"
-jpeg-encoder = "0.7"
+jpeg-encoder = { version = "0.7", features = ["simd"] }
 gif = "0.14"
 color_quant = "1.1"
 image-webp = "0.2"

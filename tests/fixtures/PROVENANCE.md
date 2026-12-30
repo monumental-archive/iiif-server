@@ -555,6 +555,26 @@ Expected outputs of the rotation sampler. Read by
 
 - **Licence:** this repository's own.
 
+## `jpeg_answer_rgb.jpg` and `jpeg_answer_gray.jpg`
+
+A colour and a gray JPEG answer, which every platform must give byte for
+byte: the encoder takes another path on an x86-64 processor with AVX2.
+Read by `crates/core/tests/output_formats.rs`.
+
+- **Source:** `rgb_pyramid.tif`.
+
+- **Tool:** this server, on macOS arm64, on 2026-12-30, by the encoder's
+  portable path: each file is its response, saved as served.
+
+- **Requests:**
+
+  | File | Request |
+  | --- | --- |
+  | `jpeg_answer_rgb.jpg` | `203,205,123,117/max/0/default.jpg` |
+  | `jpeg_answer_gray.jpg` | `203,205,123,117/max/0/gray.jpg` |
+
+- **Licence:** this repository's own.
+
 ## `bomb_declared_512x16777335.png`
 
 A 68-byte PNG whose header declares 512×16777335 pixels.

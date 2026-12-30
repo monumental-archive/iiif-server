@@ -13,7 +13,7 @@ pub mod png_image;
 pub mod serving;
 
 use core::error::Error;
-use std::io;
+use std::io::{self, Read as _};
 
 use gif::{ColorOutput, DecodeOptions, Frame};
 use iiif_core::{
@@ -29,7 +29,7 @@ use zune_jpeg::JpegDecoder;
 use crate::{
     pattern::{assert_every_pixel, expected_pixel, pixel_at},
     png_image::decode_png,
-    serving::serve,
+    serving::{fixture, serve},
 };
 
 const MASTER: &str = "rgb_pyramid.tif";
@@ -315,6 +315,24 @@ fn the_largest_lossless_outputs_hold_the_pixels_of_the_png() {
             let samples = gif.samples().expect("every index is within the palette");
             assert!(samples == rgb, "{master}: the GIF differs");
         }
+    }
+}
+
+#[test]
+fn a_jpeg_answer_is_the_same_bytes_on_every_platform() {
+    // The encoder takes another path on an x86-64 processor with AVX2. The
+    // pattern's edges fall inside a block, and neither side is whole blocks.
+    for (quality, name) in [
+        ("default", "jpeg_answer_rgb.jpg"),
+        ("gray", "jpeg_answer_gray.jpg"),
+    ] {
+        let answer = serve(MASTER, &format!("203,205,123,117/max/0/{quality}.jpg"))
+            .expect("the region is served");
+        let mut recorded = Vec::new();
+        fixture(name)
+            .and_then(|mut file| file.read_to_end(&mut recorded))
+            .expect("the fixture is committed");
+        assert!(answer == recorded, "{name}: the answer is other bytes");
     }
 }
 
