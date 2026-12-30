@@ -457,6 +457,53 @@ test runs, so it has no golden.
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
+## `j2k_lossless.j2c` and `htj2k_lossless.*`
+
+JPEG 2000 masters of the kinds that are no JP2: a bare codestream in the classic
+block coding, one in HTJ2K's, and the second in the boxes of a JPH file. Each is
+1024×768, lossless, in 256 px tiles and at four resolution levels. Read by
+`crates/core/tests/jp2_vs_openjpeg.rs`, which has OpenJPEG decode them as the
+test runs, so they have no golden, by `crates/core/tests/pixel_props.rs` and by
+`crates/harness/src/vote.rs`, and timed by the cases of `speed.toml`.
+
+- **Source:** the full size of `rgb_pyramid.tif`. The pinned `ojph_compress`
+  writes no boxes, so the JPH file is made of the codestream, with an sRGB
+  colour box, by:
+
+  ```python
+  import struct
+  import sys
+
+  box = lambda kind, body: struct.pack(">I4s", 8 + len(body), kind) + body
+  codestream = open(sys.argv[1], "rb").read()
+  # The size of the image, which starts at the grid's origin, is in its first segment.
+  width, height = struct.unpack_from(">II", codestream, 8)
+  ihdr = box(b"ihdr", struct.pack(">IIH4B", height, width, 3, 7, 7, 0, 0))
+  colr = box(b"colr", struct.pack(">BBBI", 1, 0, 0, 16))
+  with open(sys.argv[2], "wb") as f:
+      f.write(box(b"jP  ", b"\r\n\x87\n"))
+      f.write(box(b"ftyp", b"jph " + struct.pack(">I", 0) + b"jph "))
+      f.write(box(b"jp2h", ihdr + colr))
+      f.write(box(b"jp2c", codestream))
+  ```
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`), OpenJPEG 2.5.4
+  (`conda:openjpeg`), OpenJPH 0.33.0 (`conda:openjph`) and Python 3.15.3, on
+  macOS arm64, on 2026-12-30. A second run wrote the same bytes.
+
+- **Commands,** from this directory, the script above being `jph.py`:
+
+  ```bash
+  vips ppmsave rgb_pyramid.tif $tmp/pattern.ppm
+  opj_compress -i $tmp/pattern.ppm -o j2k_lossless.j2c -t 256,256 -n 4
+  ojph_compress -i $tmp/pattern.ppm -o htj2k_lossless.jhc \
+    -reversible true -num_decomps 3 -tile_size "{256,256}"
+  python3 jph.py htj2k_lossless.jhc htj2k_lossless.jph
+  ```
+
+- **Licence:** this repository's own: the pattern is its own code's
+  output, and the files hold nothing else.
+
 ## `fuzz/corpus/master_open/empty_tiles_1024_thumbnail.j2c`
 
 A JPEG 2000 codestream of 130 bytes that declares 65536×32768 pixels in

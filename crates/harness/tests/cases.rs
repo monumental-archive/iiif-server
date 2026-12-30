@@ -6,40 +6,36 @@
 
 extern crate alloc;
 
-use alloc::collections::BTreeSet;
+use alloc::collections::BTreeMap;
 use core::error::Error;
-use std::{
-    fs::{self, File},
-    path::Path,
-};
+use std::fs::{self, File};
 
-use iiif_core::{codec::open_master, grammar::ImageRequest, v2::FORMATS};
+use iiif_core::{
+    codec::{MasterKind, open_master},
+    grammar::ImageRequest,
+    v2::FORMATS,
+};
 use iiif_harness::{
     cases::{Case, read},
     repository,
 };
 
-/// The kind of the master `name`: its extension.
-fn kind(name: &str) -> Option<&str> {
-    Path::new(name).extension()?.to_str()
-}
-
-/// The kinds of master among the fixtures: those of the files that open.
+/// The masters among the fixtures, those of the files that open, and what kind
+/// each opens as.
 ///
 /// # Errors
 ///
-/// A fixture cannot be read, or a master has no extension.
-fn kinds() -> Result<BTreeSet<String>, Box<dyn Error>> {
-    let mut found = BTreeSet::new();
+/// A fixture cannot be read, or a master's name is not Unicode.
+fn masters() -> Result<BTreeMap<String, MasterKind>, Box<dyn Error>> {
+    let mut found = BTreeMap::new();
     for entry in fs::read_dir(repository("tests/fixtures"))? {
         let fixture = entry?;
-        if open_master(File::open(fixture.path())?).is_ok() {
-            let name = fixture.file_name();
-            let extension = name
-                .to_str()
-                .and_then(kind)
-                .ok_or_else(|| format!("{}: no extension", name.display()))?;
-            found.insert(extension.to_owned());
+        if let Ok(master) = open_master(File::open(fixture.path())?) {
+            let name = fixture
+                .file_name()
+                .into_string()
+                .map_err(|name| format!("{}: not Unicode", name.display()))?;
+            found.insert(name, master.kind());
         }
     }
     Ok(found)
@@ -54,16 +50,25 @@ fn cases() -> Result<Vec<Case>, Box<dyn Error>> {
     Ok(read(&fs::read_to_string(repository("speed.toml"))?)?)
 }
 
-/// Which of `kinds` and of `formats` no case asks for.
-fn untimed(cases: &[Case], kinds: &BTreeSet<String>, formats: &[&str]) -> Vec<String> {
-    let no_master = kinds
+/// Which kinds of master have none among `masters`, and which of them and of
+/// `formats` no case asks for.
+fn untimed(
+    cases: &[Case],
+    masters: &BTreeMap<String, MasterKind>,
+    formats: &[&str],
+) -> Vec<String> {
+    let no_master = MasterKind::VARIANTS
+        .iter()
+        .filter(|wanted| !masters.values().any(|kind| kind == *wanted))
+        .map(|wanted| format!("no fixture is a master of the kind {wanted}"));
+    let no_case = MasterKind::VARIANTS
         .iter()
         .filter(|wanted| {
             !cases
                 .iter()
-                .any(|case| kind(&case.master) == Some(wanted.as_str()))
+                .any(|case| masters.get(&case.master) == Some(*wanted))
         })
-        .map(|wanted| format!("no case asks for a {wanted} master"));
+        .map(|wanted| format!("no case asks for a master of the kind {wanted}"));
     let no_output = formats
         .iter()
         .filter(|wanted| {
@@ -73,45 +78,53 @@ fn untimed(cases: &[Case], kinds: &BTreeSet<String>, formats: &[&str]) -> Vec<St
             })
         })
         .map(|wanted| format!("no case asks for {wanted} output"));
-    no_master.chain(no_output).collect()
-}
-
-/// Which of the fixtures' kinds, of `more` kinds and of `formats` the cases
-/// of this repository leave out.
-///
-/// # Errors
-///
-/// As [`kinds`] and [`cases`].
-fn left_out(more: &[&str], formats: &[&str]) -> Result<Vec<String>, Box<dyn Error>> {
-    let mut wanted = kinds()?;
-    wanted.extend(more.iter().map(|&planted| planted.to_owned()));
-    Ok(untimed(&cases()?, &wanted, formats))
+    no_master.chain(no_case).chain(no_output).collect()
 }
 
 #[test]
 fn every_kind_of_master_and_every_format_has_a_case() {
-    let missing = left_out(&[], FORMATS).expect("the cases and the fixtures are read");
-    assert_eq!(missing, Vec::<String>::new());
+    let cases = cases().expect("the cases are read");
+    let masters = masters().expect("the fixtures are read");
+    assert_eq!(untimed(&cases, &masters, FORMATS), Vec::<String>::new());
 }
 
 #[test]
 fn a_kind_without_a_case_is_named() {
-    let missing = left_out(&["j2c"], FORMATS).expect("the cases and the fixtures are read");
-    assert_eq!(missing, ["no case asks for a j2c master"]);
+    let masters = masters().expect("the fixtures are read");
+    for kind in MasterKind::VARIANTS {
+        let mut others = cases().expect("the cases are read");
+        others.retain(|case| masters.get(&case.master) != Some(kind));
+        // The formats are another test's: one kind has most of their cases.
+        assert_eq!(
+            untimed(&others, &masters, &[]),
+            [format!("no case asks for a master of the kind {kind}")]
+        );
+    }
+}
+
+#[test]
+fn a_kind_without_a_master_is_named() {
+    let cases = cases().expect("the cases are read");
+    for kind in MasterKind::VARIANTS {
+        let mut others = masters().expect("the fixtures are read");
+        others.retain(|_, other| other != kind);
+        assert_eq!(
+            untimed(&cases, &others, &[]),
+            [
+                format!("no fixture is a master of the kind {kind}"),
+                format!("no case asks for a master of the kind {kind}"),
+            ]
+        );
+    }
 }
 
 #[test]
 fn a_format_without_a_case_is_named() {
+    let cases = cases().expect("the cases are read");
+    let masters = masters().expect("the fixtures are read");
     let formats = [FORMATS, &["avif"]].concat();
-    let missing = left_out(&[], &formats).expect("the cases and the fixtures are read");
-    assert_eq!(missing, ["no case asks for avif output"]);
-}
-
-/// Without a kind here the first test would hold whatever the cases are.
-#[test]
-fn the_fixtures_hold_every_container_the_server_opens() {
-    let found = kinds().expect("the fixtures are read");
-    for container in ["jp2", "jpg", "png", "tif"] {
-        assert!(found.contains(container), "{container}: {found:?}");
-    }
+    assert_eq!(
+        untimed(&cases, &masters, &formats),
+        ["no case asks for avif output"]
+    );
 }
