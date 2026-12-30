@@ -2,7 +2,7 @@
 # and lint:yaml start (#3580), at the canon commit this repository's gate
 # stub pins, as mise.toml's include is (#3460).
 include = [
-  "git::https://github.com/monumental-archive/.github.git//mise/include/pypi.toml?ref=d2c506ab7a0cdfb83b8689301ef2a9519c916968", # v8.0.0
+  "git::https://github.com/monumental-archive/.github.git//mise/include/pypi.toml?ref=7d325745dc12127e21c9ff32e14ca5f61c8f9793", # v8.0.1
 ]
 
 # The canon writes what is above this line; what is below is this repository's.
