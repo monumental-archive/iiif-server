@@ -142,7 +142,9 @@ changed.
   `master_open` links to the image fixtures, and holds `request_*`
   files, each a small fixture followed by the eight bytes that are its
   image request (in a `free` box in a JP2 file), and one hostile file of
-  `j2k`'s corpus, which a server test reads there; the other targets hold
+  `j2k`'s corpus, which a server test reads there, and
+  `one_tile_65536x32768.j2c`, a copy of that file whose one tile is the
+  whole picture; the other targets hold
   `seed-NN` files curated from the tests' own literals. A crash
   input the fuzzer finds is committed beside them as a regression seed.
 - **A new Rust or shell file carries the same two-line SPDX header every
