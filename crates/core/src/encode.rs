@@ -12,7 +12,10 @@ extern crate alloc;
 
 use alloc::borrow::Cow;
 use core::{error::Error, fmt, iter};
-use std::{collections::HashSet, io};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    io,
+};
 
 use color_quant::NeuQuant;
 use num_traits::cast::ToPrimitive as _;
@@ -181,12 +184,8 @@ fn encode_gif(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
         }
         Layout::Rgb8 => {
             let (pixels, _) = samples.as_chunks();
-            if fits_a_palette(pixels) {
-                gif::Frame::from_rgb(width, height, samples)
-            } else {
-                let (indices, palette) = quantized(pixels)?;
-                gif::Frame::from_palette_pixels(width, height, indices, palette, None)
-            }
+            let (indices, palette) = exact_palette(pixels).map_or_else(|| quantized(pixels), Ok)?;
+            gif::Frame::from_palette_pixels(width, height, indices, palette, None)
         }
     };
     let mut out = Vec::new();
@@ -200,14 +199,24 @@ fn encode_gif(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
     Ok(out)
 }
 
-/// Whether `pixels` hold no more colours than a palette. The count stops at
-/// the first that is one too many.
-fn fits_a_palette(pixels: &[[u8; 3]]) -> bool {
-    let mut colours = HashSet::new();
-    pixels.iter().all(|pixel| {
-        colours.insert(pixel);
-        colours.len() <= PALETTE_COLOURS
-    })
+/// Each of `pixels` as an index into the palette of their own colours, and
+/// that palette, in the order the picture first shows them. `None` at the
+/// first colour that has no index left: a palette holds 256.
+fn exact_palette(pixels: &[[u8; 3]]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let mut palette = Vec::new();
+    let mut places = HashMap::new();
+    let indices = pixels
+        .iter()
+        .map(|pixel| match places.entry(pixel) {
+            Entry::Occupied(place) => Some(*place.get()),
+            Entry::Vacant(place) => {
+                let index = palette.len().to_u8()?;
+                palette.push(*pixel);
+                Some(*place.insert(index))
+            }
+        })
+        .collect::<Option<_>>()?;
+    Some((indices, palette.into_flattened()))
 }
 
 /// Each of `pixels` as an index into a palette learned from a sample of
