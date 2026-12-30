@@ -44,7 +44,7 @@ use crate::{
 
 /// A master of each kind that keeps every sample, and a pyramid one pixel
 /// high.
-const LOSSLESS: [&str; 15] = [
+const LOSSLESS: [&str; 17] = [
     "rgb_pyramid.tif",
     "layout_lzw.tif",
     "layout_packbits.tif",
@@ -60,6 +60,8 @@ const LOSSLESS: [&str; 15] = [
     "rgb_pyramid.jp2",
     "jp2_palette.jp2",
     "jp2_rgb16.jp2",
+    "j2k_lossless.j2c",
+    "htj2k_lossless.jhc",
 ];
 
 /// A master of each kind that keeps an approximation.

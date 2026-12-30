@@ -457,6 +457,32 @@ test runs, so it has no golden.
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
+## `j2k_lossless.j2c` and `htj2k_lossless.jhc`
+
+Bare JPEG 2000 codestreams, with no JP2 file around them: one in the classic
+block coding, and one in HTJ2K's. Each is 1024×768, lossless, in 256 px tiles
+and at four resolution levels. Read by `crates/core/tests/jp2_vs_openjpeg.rs`,
+which has OpenJPEG decode them as the test runs, so they have no golden, and by
+`crates/core/tests/pixel_props.rs`, and timed by the cases of `speed.toml`.
+
+- **Source:** the full size of `rgb_pyramid.tif`.
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`), OpenJPEG 2.5.4
+  (`conda:openjpeg`) and OpenJPH 0.33.0 (`conda:openjph`), on macOS arm64, on
+  2026-12-30. A second run wrote the same bytes.
+
+- **Commands,** from this directory:
+
+  ```bash
+  vips ppmsave rgb_pyramid.tif $tmp/pattern.ppm
+  opj_compress -i $tmp/pattern.ppm -o j2k_lossless.j2c -t 256,256 -n 4
+  ojph_compress -i $tmp/pattern.ppm -o htj2k_lossless.jhc \
+    -reversible true -num_decomps 3 -tile_size "{256,256}"
+  ```
+
+- **Licence:** this repository's own: the pattern is its own code's
+  output, and the files hold nothing else.
+
 ## `fuzz/corpus/master_open/empty_tiles_1024_thumbnail.j2c`
 
 A JPEG 2000 codestream of 130 bytes that declares 65536×32768 pixels in

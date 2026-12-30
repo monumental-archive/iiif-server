@@ -71,7 +71,7 @@ the spec and compliance documents as pulled 2026-07-26.
 | Rotation | Arbitrary floating-point degrees + mirroring (`!n`) | 90° steps and mirroring came with the core milestones, arbitrary rotation with the completionist sweep (M6): pure computation, zero new deps |
 | Quality | `default`, `color`, `gray`, `bitonal` | Complete |
 | Output formats | `jpg`, `png` (core, the L2 requirement), then `tif`, `jp2`, `gif`, `pdf`, `webp` in M6 | tif: `tiff` crate already present · jp2: `j2k` encode path, lossless in 1024 px tiles · gif: a small pure-Rust crate, its palette from `color_quant` · pdf: hand-rolled single-image wrapper · **webp: lossless-only via `image-webp`** — the single asterisk: valid `image/webp`, larger files, documented in one README sentence. No lossy webp because that requires C libwebp |
-| Source formats | Pyramidal/tiled TIFF, JP2 + HTJ2K, plain JPEG, PNG | What real collections hold; working JP2 is the differentiator vs incumbents — and HTJ2K arrives free with `j2k`, a capability no OpenJPEG-based incumbent has. Full matrix in "Source-format matrix" below |
+| Source formats | Pyramidal/tiled TIFF, JP2 + HTJ2K, a bare codestream of either coding, plain JPEG, PNG | What real collections hold; working JP2 is the differentiator vs incumbents — and HTJ2K arrives free with `j2k`, a capability no OpenJPEG-based incumbent has. Full matrix in "Source-format matrix" below |
 | HTTP (required at L2) | CORS + OPTIONS preflight · JSON-LD content negotiation for info.json (with `Vary`) · base-URI → info.json redirect | Conformance items, not polish — they belong to M1 |
 | HTTP (optional) | HEAD · canonical `Link rel="canonical"` · profile `Link` header · float-formatting canonicalization rules | All cheap, all shipped |
 | info.json | All required props · `tiles` and `sizes` **derived from the actual pyramid structure**, less what the limits refuse · `maxWidth`/`maxHeight`/`maxArea` always published | Accurate tiles/sizes make viewers request only natively-cheap tiles — an underrated performance feature incumbents fumble |
@@ -348,8 +348,9 @@ compression, shared `JPEGTables` (the JPEG path delegates to the zune-jpeg we
 ship anyway — zero added deps), 8-bit and 16-bit gray and RGB, chunky and
 planar, chunky 8-bit YCbCr incl. subsampled · BigTIFF: supported, as TIFF is ·
 JP2 and HTJ2K via `j2k`, one or three channels, incl. 16-bit, subsampled
-components and a palette · plain JPEG incl. CMYK/YCCK (zune-jpeg) · PNG of every
-colour type and depth.
+components and a palette · a bare codestream of either coding, classic JPEG 2000
+or HTJ2K, as a JP2 is, but for the palette, which only a JP2 holds · plain JPEG
+incl. CMYK/YCCK (zune-jpeg) · PNG of every colour type and depth.
 
 A TIFF pyramid is one picture and its reduced levels. A level is an image marked
 reduced (`NewSubfileType`), smaller than the one above it, of the same shape, and

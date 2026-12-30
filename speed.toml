@@ -49,6 +49,38 @@ name = "JP2 info.json"
 get = "/iiif/3/jp2_lossless.jp2/info.json"
 
 [[case]]
+name = "J2K codestream tile, native"
+get = "/iiif/3/j2k_lossless.j2c/256,256,256,256/max/0/default.jpg"
+
+[[case]]
+name = "J2K codestream region, reduced"
+get = "/iiif/3/j2k_lossless.j2c/0,0,768,768/384,/0/default.jpg"
+
+[[case]]
+name = "J2K codestream full to 512"
+get = "/iiif/3/j2k_lossless.j2c/full/512,/0/default.jpg"
+
+[[case]]
+name = "J2K codestream info.json"
+get = "/iiif/3/j2k_lossless.j2c/info.json"
+
+[[case]]
+name = "HTJ2K codestream tile, native"
+get = "/iiif/3/htj2k_lossless.jhc/256,256,256,256/max/0/default.jpg"
+
+[[case]]
+name = "HTJ2K codestream region, reduced"
+get = "/iiif/3/htj2k_lossless.jhc/0,0,768,768/384,/0/default.jpg"
+
+[[case]]
+name = "HTJ2K codestream full to 512"
+get = "/iiif/3/htj2k_lossless.jhc/full/512,/0/default.jpg"
+
+[[case]]
+name = "HTJ2K codestream info.json"
+get = "/iiif/3/htj2k_lossless.jhc/info.json"
+
+[[case]]
 name = "JPEG tile, native"
 get = "/iiif/3/rgb_plain.jpg/256,256,256,256/max/0/default.jpg"
 

@@ -64,3 +64,13 @@ indent_style = unset
 indent_size = unset
 
 # The canon writes what is above this line; what is below is this repository's.
+
+# A bare JPEG 2000 codestream is binary. editorconfig-checker knows a JP2
+# as binary, and not a codestream: it reads one as text.
+[tests/fixtures/*.{j2c,jhc}]
+charset = unset
+end_of_line = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset
+indent_style = unset
+indent_size = unset

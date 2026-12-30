@@ -96,8 +96,8 @@ fn every_kind_of_master_and_every_format_has_a_case() {
 
 #[test]
 fn a_kind_without_a_case_is_named() {
-    let missing = left_out(&["j2c"], FORMATS).expect("the cases and the fixtures are read");
-    assert_eq!(missing, ["no case asks for a j2c master"]);
+    let missing = left_out(&["xyz"], FORMATS).expect("the cases and the fixtures are read");
+    assert_eq!(missing, ["no case asks for a xyz master"]);
 }
 
 #[test]
@@ -109,9 +109,9 @@ fn a_format_without_a_case_is_named() {
 
 /// Without a kind here the first test would hold whatever the cases are.
 #[test]
-fn the_fixtures_hold_every_container_the_server_opens() {
+fn the_fixtures_hold_every_kind_the_server_opens() {
     let found = kinds().expect("the fixtures are read");
-    for container in ["jp2", "jpg", "png", "tif"] {
-        assert!(found.contains(container), "{container}: {found:?}");
+    for wanted in ["j2c", "jhc", "jp2", "jpg", "png", "tif"] {
+        assert!(found.contains(wanted), "{wanted}: {found:?}");
     }
 }
