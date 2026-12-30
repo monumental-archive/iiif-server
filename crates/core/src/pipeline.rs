@@ -18,9 +18,17 @@ use crate::{
     image::{Layout, Picture, Raster, RasterError},
 };
 
+/// The most bytes of working memory a thread's resizer keeps from one
+/// request to the next.
+///
+/// A resize works in a buffer of the source's width by the output's height,
+/// so a tile 1,024 pixels square, cut in three channels from a source twice
+/// its size, takes 6 MiB.
+const KEPT_RESIZE_SCRATCH: usize = 8 * 1024 * 1024;
+
 thread_local! {
-    /// This thread's resizer, which keeps its working memory from one
-    /// request to the next.
+    /// This thread's resizer, which keeps its working memory, up to
+    /// [`KEPT_RESIZE_SCRATCH`], from one request to the next.
     static RESIZER: RefCell<fir::Resizer> = RefCell::new(fir::Resizer::new());
 }
 
@@ -147,7 +155,13 @@ fn resize(raster: Raster, out_w: u32, out_h: u32) -> Result<Raster, PipelineErro
     let options = fir::ResizeOptions::new()
         .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Lanczos3));
     RESIZER
-        .with_borrow_mut(|resizer| resizer.resize(&src, &mut dst, &options))
+        .with_borrow_mut(|resizer| {
+            let resized = resizer.resize(&src, &mut dst, &options);
+            if resizer.size_of_internal_buffers() > KEPT_RESIZE_SCRATCH {
+                resizer.reset_internal_buffers();
+            }
+            resized
+        })
         .map_err(|err| PipelineError::Resize(err.to_string()))?;
     Ok(Raster::new(out_w, out_h, raster.layout(), dst.into_vec())?)
 }
@@ -156,19 +170,33 @@ fn resize(raster: Raster, out_w: u32, out_h: u32) -> Result<Raster, PipelineErro
 mod tests {
     use super::*;
 
-    /// Bytes of working memory this thread's resizer holds after it halves
-    /// a gray raster of 64 × 64.
-    fn kept_after_a_resize() -> usize {
-        let raster = Raster::zeroed(64, 64, Layout::Gray8).expect("a small raster");
-        let halved = resize(raster, 32, 32).expect("it is halved");
-        assert_eq!((halved.width(), halved.height()), (32, 32));
+    /// Bytes of working memory this thread's resizer holds after it resizes
+    /// a gray raster of one size to another, each a width and a height.
+    fn kept_after((from_w, from_h): (u32, u32), (to_w, to_h): (u32, u32)) -> usize {
+        let raster = Raster::zeroed(from_w, from_h, Layout::Gray8).expect("a raster");
+        let resized = resize(raster, to_w, to_h).expect("it is resized");
+        assert_eq!((resized.width(), resized.height()), (to_w, to_h));
         RESIZER.with_borrow(fir::Resizer::size_of_internal_buffers)
     }
 
     #[test]
     fn a_worker_reuses_its_scratch() {
-        let first = kept_after_a_resize();
+        let first = kept_after((64, 64), (32, 32));
         assert_ne!(first, 0);
-        assert_eq!(kept_after_a_resize(), first);
+        assert_eq!(kept_after((64, 64), (32, 32)), first);
+    }
+
+    // The scratch of a gray resize is the source's width by the output's
+    // height, and one byte.
+    #[test]
+    fn a_worker_keeps_scratch_of_the_limit() {
+        // 178,481 × 47 is a byte short of 8 MiB.
+        assert_eq!(kept_after((178_481, 48), (64, 47)), KEPT_RESIZE_SCRATCH);
+    }
+
+    #[test]
+    fn a_worker_lets_go_of_scratch_past_the_limit() {
+        // 4,096 × 2,048 is 8 MiB.
+        assert_eq!(kept_after((4096, 2049), (64, 2048)), 0);
     }
 }
