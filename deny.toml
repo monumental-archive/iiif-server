@@ -1,159 +1,206 @@
-# Dependency policy. Canonical baseline: renovate-config/templates/cargo-deny/
-# (issue #5, 2026-07-26); per-repo sections filled for this tree. CI runs
-# `cargo deny check -D unmatched-skip` so stale skips/ignores fail.
-# The workspace itself is AGPL-3.0-only (unpublished, so exempted below);
-# every dependency must be permissive — verified here, forever.
+# What this workspace's dependency tree needs let through, each with its
+# reason. The policy itself is the org's, mise/deny-org.toml of
+# monumental-archive/.github: `mise run lint:deny` checks the bans,
+# licences and sources of this workspace against the two together, and
+# `mise run audit:deny` its advisories. Any other key is refused, and so
+# is an entry nothing in the tree uses.
 
-[graph]
-# Check the graph with every feature enabled — default feature resolution can
-# hide whole feature-gated subtrees from all four checks.
-all-features = true
-# Every target the gate tests or a release ships. The gate tests on the two
-# Linux gnu targets, on aarch64-apple-darwin and on Windows. A release ships the two
-# musl targets, in the image and as binaries, both macOS ones and Windows.
-targets = [
-  "aarch64-apple-darwin",
-  "x86_64-apple-darwin",
-  "x86_64-unknown-linux-gnu",
-  "aarch64-unknown-linux-gnu",
-  "x86_64-unknown-linux-musl",
-  "aarch64-unknown-linux-musl",
-  "x86_64-pc-windows-msvc",
-]
+# Each skip names the old version, behind a newer one already in the
+# tree, so the entry is unused, and red, once the last crate below it
+# moves.
 
-[advisories]
-yanked = "deny"
-# Unmaintained advisories fail for the whole graph, not just direct deps —
-# a transitive unmaintained crate is the same supply-chain exposure.
-unmaintained = "all"
-unused-ignored-advisory = "deny"
+# digest 0.10 (via crc-fast) lags the 0.2 line.
+[[bans.skip]]
+crate = "crypto-common@0.1.7"
 
-[licenses]
-# Exactly the licenses present in the tree today — extended deliberately,
-# fail-closed, when a new dependency arrives with a new (permissive) one.
-allow = [
-  "MIT",
-  "Apache-2.0",
-  "Unicode-3.0",
-  # jpeg-encoder is (MIT OR Apache-2.0) AND IJG; IJG is the Independent
-  # JPEG Group's permissive notice license (FSF Free/Libre).
-  "IJG",
-  # The object_store/rustls tree (M4 sources): ring & rustls are ISC,
-  # subtle is BSD-3-Clause.
-  "ISC",
-  "BSD-3-Clause",
-]
-unused-allowed-license = "deny"
-unused-license-exception = "deny"
-private = { ignore = true }
+# crc-fast has not moved to digest 0.11.
+[[bans.skip]]
+crate = "digest@0.10.7"
 
-# The fuzzer runtime, linked only into the fuzz harness: libfuzzer-sys
-# vendors LLVM's libFuzzer, which is under the permissive NCSA licence.
-[[licenses.exceptions]]
-allow = ["NCSA"]
+# ring still on the 0.2 line.
+[[bans.skip]]
+crate = "getrandom@0.2.17"
+
+# png 0.18 still on the 0.8 line; the rest of the tree is on 0.9.
+[[bans.skip]]
+crate = "miniz_oxide@0.8.9"
+
+# rusty-fork (proptest) still on the 1.x line.
+[[bans.skip]]
+crate = "quick-error@1.2.3"
+
+# Several proc-macro crates lag the syn 3 move.
+[[bans.skip]]
+crate = "syn@2.0.119"
+
+# tracing-layer-win-eventlog is on windows 0.61, a line behind.
+[[bans.skip]]
+crate = "windows-core@0.61.2"
+
+# tracing-layer-win-eventlog is on windows 0.61, a line behind.
+[[bans.skip]]
+crate = "windows-link@0.1.3"
+
+# chrono, jiff, parking_lot_core and windows-sys 0.61 lag the 0.101
+# line.
+[[bans.skip]]
+crate = "windows-link@0.2.1"
+
+# tracing-layer-win-eventlog is on windows 0.61, a line behind.
+[[bans.skip]]
+crate = "windows-result@0.3.4"
+
+# tracing-layer-win-eventlog is on windows 0.61, a line behind.
+[[bans.skip]]
+crate = "windows-strings@0.4.2"
+
+# mio, socket2, rustls-platform-verifier, j2k-core and others lag the
+# 0.101 line.
+[[bans.skip]]
+crate = "windows-sys@0.61.2"
+
+# Reads the rustc version and writes the cfg rules of its CPU features.
+[[bans.build.allow-build-scripts]]
+crate = "cpufeatures"
+
+# Reads the rustc version and sets the cfgs of the CRC32 intrinsics.
+[[bans.build.allow-build-scripts]]
+crate = "crc32fast"
+
+# Sets a cfg under ThreadSanitizer.
+[[bans.build.allow-build-scripts]]
+crate = "crossbeam-deque"
+
+# Sets a cfg under ThreadSanitizer.
+[[bans.build.allow-build-scripts]]
+crate = "crossbeam-epoch"
+
+# Sets cfgs for a target with no atomics and under ThreadSanitizer.
+[[bans.build.allow-build-scripts]]
+crate = "crossbeam-utils"
+
+# Reads the rustc version and sets one cfg.
+[[bans.build.allow-build-scripts]]
+crate = "generic-array"
+
+# Sets a cfg under MemorySanitizer.
+[[bans.build.allow-build-scripts]]
+crate = "getrandom"
+
+# Reads the rustc version and sets the cfgs of its SIMD parsers.
+[[bans.build.allow-build-scripts]]
+crate = "httparse"
+
+# Sets a cfg where ICU4X_DATA_DIR names other data.
+[[bans.build.allow-build-scripts]]
+crate = "icu_normalizer_data"
+
+# Sets a cfg where ICU4X_DATA_DIR names other data.
+[[bans.build.allow-build-scripts]]
+crate = "icu_properties_data"
+
+# Hands its own directory's path to the crates that depend on it.
+[[bans.build.allow-build-scripts]]
+crate = "j2k-codec-math"
+
+# Reads the rustc version and sets the cfgs of the C library it binds.
+[[bans.build.allow-build-scripts]]
+crate = "libc"
+
+# The fuzzer runtime, linked only into the fuzz harness: its script
+# compiles the vendored libFuzzer the targets run under.
+[[bans.build.allow-build-scripts]]
 crate = "libfuzzer-sys"
 
-[bans]
-multiple-versions = "deny"
-multiple-versions-include-dev = true
-wildcards = "deny"
-allow-wildcard-paths = true
-# Cross-major ecosystem lag, all reached through a newer sibling already in
-# the tree; each pin is the OLD version, so the entry dies (-D unmatched-skip)
-# the moment the laggard catches up. Audited 2026-07-26.
-skip = [
-  { crate = "crypto-common@0.1.7", reason = "digest 0.10 (via crc-fast) lags the 0.2 line" },
-  { crate = "digest@0.10.7", reason = "crc-fast has not moved to digest 0.11" },
-  { crate = "getrandom@0.2.17", reason = "ring still on the 0.2 line" },
-  { crate = "miniz_oxide@0.8.9", reason = "png 0.18 still on the 0.8 line; the rest of the tree is on 0.9" },
-  { crate = "quick-error@1.2.3", reason = "rusty-fork (proptest) still on the 1.x line" },
-  { crate = "syn@2.0.119", reason = "several proc-macro crates lag the syn 3 move" },
-  { crate = "windows-core@0.61.2", reason = "tracing-layer-win-eventlog is on windows 0.61, a line behind" },
-  { crate = "windows-link@0.1.3", reason = "tracing-layer-win-eventlog is on windows 0.61, a line behind" },
-  { crate = "windows-link@0.2.1", reason = "chrono, jiff, parking_lot_core and windows-sys 0.61 lag the 0.101 line" },
-  { crate = "windows-result@0.3.4", reason = "tracing-layer-win-eventlog is on windows 0.61, a line behind" },
-  { crate = "windows-strings@0.4.2", reason = "tracing-layer-win-eventlog is on windows 0.61, a line behind" },
-  { crate = "windows-sys@0.61.2", reason = "mio, socket2, rustls-platform-verifier, j2k-core and others lag the 0.101 line" },
-]
+# Sets the cfgs of the float types and intrinsics the target has.
+[[bans.build.allow-build-scripts]]
+crate = "libm"
 
-[bans.workspace-dependencies]
-duplicates = "deny"
-include-path-dependencies = true
-unused = "deny"
+# Compiles mimalloc, the allocator the server ships.
+[[bans.build.allow-build-scripts]]
+crate = "libmimalloc-sys"
 
-[bans.build]
-# Every crate in the tree with a build script or compile-time execution,
-# enumerated from the lockfile (cargo metadata, 2026-07-26). New entries
-# arrive via CI failure -> review -> addition here.
-allow-build-scripts = [
-  "cpufeatures",
-  "crc32fast",
-  "crossbeam-deque",
-  "crossbeam-epoch",
-  "crossbeam-utils",
-  "crunchy",
-  "generic-array",
-  "getrandom",
-  "httparse",
-  "iana-time-zone-haiku",
-  "icu_normalizer_data",
-  "icu_properties_data",
-  "j2k-codec-math",
-  "jni",
-  "jni-macros",
-  "libc",
-  # The fuzzer runtime, linked only into the fuzz harness: its script
-  # compiles the vendored libFuzzer the targets run under.
-  "libfuzzer-sys",
-  "libm",
-  "libmimalloc-sys",
-  "nix",
-  "num-traits",
-  "parking_lot_core",
-  "proc-macro2",
-  "quote",
-  "rayon-core",
-  "ring",
-  "rustix",
-  "rustls",
-  "rustversion",
-  "serde",
-  "serde_core",
-  "serde_json",
-  "thiserror",
-  "valuable",
-  "wasm-bindgen",
-  "wasm-bindgen-shared",
-  "wit-bindgen",
-  "zerocopy",
-  "zmij",
-]
-executables = "deny"
-interpreted = "deny"
-enable-builtin-globs = true
+# Sets the cfg aliases of the systems it supports.
+[[bans.build.allow-build-scripts]]
+crate = "nix"
 
-# Reviewed script shipments inside compile-time crates (audited 2026-07-26).
+# Asks rustc whether it has `total_cmp`, and sets a cfg.
+[[bans.build.allow-build-scripts]]
+crate = "num-traits"
+
+# Compiles probes to see which proc_macro features rustc has.
+[[bans.build.allow-build-scripts]]
+crate = "proc-macro2"
+
+# Reads the rustc version and sets one cfg.
+[[bans.build.allow-build-scripts]]
+crate = "quote"
+
+# Does nothing: a `links` key, which keeps the crate to one version,
+# needs a script.
+[[bans.build.allow-build-scripts]]
+crate = "rayon-core"
+
+# Compiles the C and the assembly of the TLS crypto the server ships.
+[[bans.build.allow-build-scripts]]
+crate = "ring"
+
+# Compiles probes to see which features rustc has, and picks the backend
+# of the target.
+[[bans.build.allow-build-scripts]]
+crate = "rustix"
+
+# Sets a cfg on a nightly rustc, for its `read_buf` feature.
+[[bans.build.allow-build-scripts]]
+crate = "rustls"
+
+# Reads the rustc version and writes it where its macros read it.
+[[bans.build.allow-build-scripts]]
+crate = "rustversion"
+
+# Writes a module named for its version, and sets cfgs by the rustc
+# version.
+[[bans.build.allow-build-scripts]]
+crate = "serde"
+
+# Writes a module named for its version, and sets cfgs by the rustc
+# version.
+[[bans.build.allow-build-scripts]]
+crate = "serde_core"
+
+# Writes a module named for its version, and sets the width of the
+# target's arithmetic.
+[[bans.build.allow-build-scripts]]
+crate = "serde_json"
+
+# Writes a module named for its version, and compiles a probe to see
+# which features rustc has.
+[[bans.build.allow-build-scripts]]
+crate = "thiserror"
+
+# Reads the rustc version and sets a cfg for each version it adapts to.
+[[bans.build.allow-build-scripts]]
+crate = "zerocopy"
+
+# Reads the rustc version and the optimisation level, and sets cfgs.
+[[bans.build.allow-build-scripts]]
+crate = "zmij"
+
+# Perl generators of the vendored BoringSSL assembly. ring's build
+# script runs them in a git checkout of ring alone; the published crate
+# holds the assembly they made.
 [[bans.build.bypass]]
 crate = "ring"
-# Perl xlate generators for the vendored BoringSSL asm; ring's build.rs runs
-# them to emit platform asm — removing them would mean not building ring.
 allow-globs = ["crypto/**/*.pl"]
 
-[[bans.build.bypass]]
-crate = "libc"
-# Maintainer utility script, never executed by build.rs.
-allow-globs = ["etc/libc-util.py"]
-
+# CI and release helpers left in the published crate, which its build
+# script never runs.
 [[bans.build.bypass]]
 crate = "zerocopy"
-# CI/release helper scripts left in the published crate, never executed by
-# build.rs.
 allow-globs = ["ci/**", "*.sh", "*.bat"]
 
-[sources]
-unknown-registry = "deny"
-unknown-git = "deny"
-allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-required-git-spec = "rev"
-unused-allowed-source = "deny"
-unused-allowed-org = "deny"
+# The fuzzer runtime, linked only into the fuzz harness: it vendors
+# LLVM's libFuzzer, which is under the permissive NCSA licence.
+[[licenses.exceptions]]
+crate = "libfuzzer-sys"
+allow = ["NCSA"]

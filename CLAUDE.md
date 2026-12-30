@@ -35,8 +35,10 @@ anything here:
   versions and their settings arrive with that pin.
 - **The canon writes its own files here.** Every workflow, `lefthook.yml`,
   `.github/CODEOWNERS`, `.miserc.toml`, `mise.linux.toml`,
-  `.config/mise/conf.d/canon.toml`, `SECURITY-INSIGHTS.yml`, the top of
-  `.editorconfig` and this file's "Code standard" section are generated.
+  `.config/mise/conf.d/canon.toml`, `SECURITY-INSIGHTS.yml`,
+  `renovate.json`, the top of `.editorconfig`, of `mise.toml` and of each
+  `mise.<env>.toml`, down to the marker line, and this file's "Code
+  standard" section are generated.
   Change `.github/canon.toml`, which holds this repository's inputs, and
   run `mise run fix:canon-files`; never edit one by hand.
 - **There is no repo lint config.** clippy, rustfmt, typos, yamllint,
@@ -129,8 +131,10 @@ changed.
   prose ("fixes owner/repo#N" auto-closes the other repo's issue on
   merge). Use descriptive wording.
 - **Dependencies must survive cargo-deny**: permissive licences only,
-  wildcard bans, reasoned skips for duplicate versions. `deny.toml` is
-  repo content — its skips describe this tree.
+  wildcard bans, reasoned skips for duplicate versions. The policy is the
+  canon's `mise/deny-org.toml`. `deny.toml` holds only the lists that
+  describe this tree, each entry with its reason, and `lint:deny` is red
+  on any other key and on an entry nothing uses.
 - The fuzz harness (`fuzz/`) is a member of the workspace: it inherits
   the edition and the lints, and shares the one
   `Cargo.lock` and `deny.toml`. The root `deny.toml` names
