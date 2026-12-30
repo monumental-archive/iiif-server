@@ -34,8 +34,10 @@ tokio = { workspace = true, features = [
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Optional allocator: C, but trusted-compute C that never parses hostile
-# bytes (design spec, Allocator). The M0 bench decides whether it ships.
-mimalloc = { version = "0.1", optional = true }
+# bytes (design spec, Allocator). `secure_basic` turns on guard pages,
+# randomisation, encoded free lists and detection of a double free: the
+# decoders hold unsafe code and read files nobody here wrote.
+mimalloc = { version = "3", optional = true, features = ["secure_basic"] }
 
 [target.'cfg(windows)'.dependencies]
 # The log of a service, which has no standard output: the Application event
@@ -58,8 +60,10 @@ serde_json = { workspace = true }
 tempfile.workspace = true
 
 [features]
-# Bench-decided (docs/spikes/alloc-bench.md): musl's malloc serializes the
-# concurrent decode workload; mimalloc measured ~2x. Trusted-compute C that
+# The allocator is mimalloc version 3 with its basic mitigations. Shipping
+# one was decided by a bench (docs/spikes/alloc-bench.md): on 2026-07-26 the
+# mimalloc crate of that day measured 1.5–2.0× faster than musl's malloc,
+# which serializes the concurrent decode workload. Trusted-compute C that
 # never parses hostile bytes — the headline stays "zero C parsing
 # untrusted input". Opt out with --no-default-features.
 default = ["mimalloc"]
