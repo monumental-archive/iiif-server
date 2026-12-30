@@ -7,7 +7,8 @@
 //! that share no code with it: `OpenJPEG` and `JasPer` for classic JPEG 2000,
 //! `OpenJPEG` for HTJ2K, and libvips for every other kind. `JasPer` reads no
 //! HTJ2K, and the decoder of `OpenJPH` is by the author of `OpenJPEG`'s. A
-//! picture the others do not make is a fault here, whatever the file.
+//! picture the others do not make is a fault here, whatever the file. A
+//! master of more than [`MAX_RESIDENT_PIXELS`] is decoded by nobody.
 //!
 //! How far apart two right pictures may be follows from the file, by the table
 //! of kinds below. It is read from the master's own header, and not asked of a
@@ -28,7 +29,7 @@ use std::{
 };
 
 use iiif_core::{
-    codec::{Master, open_master},
+    codec::{MAX_RESIDENT_PIXELS, Master, open_master},
     eval::evaluate,
     grammar::ImageRequest,
     image::{Layout, Raster},
@@ -314,7 +315,6 @@ fn judged(run: Run<'_>, root: &Path, kinds: &[Kind]) -> Result<Findings, String>
             continue;
         };
         master.set_internal_parallelism(true);
-        let ours = decoded(master.as_mut()).map_err(failed)?;
         let bytes = fs::read(&path).map_err(|err| failed(err.to_string()))?;
         let kind = match kind_of(&bytes, kinds) {
             Ok(kind) => kind,
@@ -323,8 +323,17 @@ fn judged(run: Run<'_>, root: &Path, kinds: &[Kind]) -> Result<Findings, String>
                 continue;
             }
         };
-        let Asked { opinions, most } = ask(run, &path, &bytes, kind).map_err(failed)?;
-        let vote = verdict(ours.as_ref(), &opinions, most);
+        let (width, height) = master.dimensions();
+        let area = NonZero::<u64>::from(width).saturating_mul(height.into());
+        let (opinions, vote) = if area.get() > MAX_RESIDENT_PIXELS {
+            let why = format!("its picture is {width}\u{d7}{height}, more than is decoded whole");
+            (Opinions::None(why.clone()), Verdict::Unheard(why))
+        } else {
+            let ours = decoded(master.as_mut()).map_err(failed)?;
+            let Asked { opinions, most } = ask(run, &path, &bytes, kind).map_err(failed)?;
+            let vote = verdict(ours.as_ref(), &opinions, most);
+            (opinions, vote)
+        };
         tally.count(kind.name, &opinions, &vote);
         match vote {
             Verdict::Agreed | Verdict::Unjudged => {}
@@ -1106,7 +1115,7 @@ fn rgb(picture: &Raster) -> Cow<'_, [u8]> {
 
 #[cfg(test)]
 mod tests {
-    use core::cell::Cell;
+    use core::cell::{Cell, RefCell};
 
     use super::*;
     use crate::{failed, line, link, output, platform, printed, repository};
@@ -1782,6 +1791,62 @@ mod tests {
                 ],
                 Vec::new()
             ))
+        );
+    }
+
+    #[test]
+    fn a_master_too_large_to_decode_whole_has_no_opinion() {
+        let root = planted(|fixtures| {
+            let seed = fs::read(repository(
+                "fuzz/corpus/master_open/one_tile_65536x32768.j2c",
+            ))
+            .map_err(|err| err.to_string())?;
+            // The sides of the picture, and those of its one tile.
+            let write = |name: &str, width: u32, height: u32| {
+                let sides = [width.to_be_bytes(), height.to_be_bytes()].concat();
+                let mut master = seed.clone();
+                for place in [8..16, 24..32] {
+                    drop(master.splice(place, sides.iter().copied()));
+                }
+                fs::write(fixtures.join(name), master).map_err(|err| err.to_string())
+            };
+            write("at_the_bound.j2c", 0x4000, 0x4000)?;
+            write("past_the_bound.j2c", 0x4001, 0x4000)
+        })
+        .expect("a repository");
+        let asked = RefCell::new(Vec::new());
+        let run = |command: &mut Command| {
+            if command.get_program() == "git" {
+                return output(command);
+            }
+            asked.borrow_mut().push(line(command));
+            Ok(failed("not a picture"))
+        };
+        assert_eq!(
+            check(&run, root.path()),
+            Ok(Findings::new(
+                vec![
+                    "tests/fixtures/past_the_bound.j2c: no opinion: its picture is 16385\u{d7}16384, \
+                     more than is decoded whole"
+                        .to_owned(),
+                    "0 agreed, 1 findings, 0 without a verdict, 0 refused by their one reference, \
+                     1 without an opinion, 0 not decoded here; 1 JPEG 2000 by 0; 1 JPEG 2000 by 2"
+                        .to_owned(),
+                ],
+                vec![
+                    "tests/fixtures/at_the_bound.j2c: served here, and opj_decompress refuses it: \
+                     not a picture; jasper refuses it: not a picture"
+                        .to_owned()
+                ]
+            ))
+        );
+        let commands = asked.into_inner();
+        assert_eq!(commands.len(), 2, "{commands:?}");
+        assert!(
+            commands
+                .iter()
+                .all(|command| command.contains("at_the_bound.j2c")),
+            "{commands:?}"
         );
     }
 
