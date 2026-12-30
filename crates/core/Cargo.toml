@@ -23,6 +23,8 @@ jpeg-encoder = "0.7"
 gif = "0.14"
 color_quant = "1.1"
 image-webp = "0.2"
+# The list of the kinds of master, which the compiler makes of the enum.
+strum = { version = "0.28.0", default-features = false, features = ["derive"] }
 
 [dev-dependencies]
 divan = "=0.1.21"

@@ -9,9 +9,9 @@
 //! HTJ2K, and the decoder of `OpenJPH` is by the author of `OpenJPEG`'s. A
 //! picture the others do not make is a fault here, whatever the file.
 //!
-//! How far apart two right pictures may be follows from the file, by the table
-//! of kinds below. It is read from the master's own header, and not asked of a
-//! decoder that is judged by the answer.
+//! How far apart two right pictures may be follows from the file, by what
+//! `facts_of` holds of its kind. It is read from the master's own header, and
+//! not asked of a decoder that is judged by the answer.
 
 extern crate alloc;
 
@@ -28,7 +28,7 @@ use std::{
 };
 
 use iiif_core::{
-    codec::{Master, open_master},
+    codec::{Master, MasterKind, jp2::codestream_of, open_master},
     eval::evaluate,
     grammar::ImageRequest,
     image::{Layout, Raster},
@@ -51,21 +51,17 @@ const CONVERTED_INKS: u8 = 6;
 /// Why libvips has no opinion of a master whose colour it takes for sRGB.
 const UNREAD: &str = "it does not read the colour that the file states";
 
-/// A kind of master: how one is known, and what its header says of the
-/// picture.
-struct Kind {
-    /// Its name.
-    name: &'static str,
-    /// Whether a file is one.
-    is: fn(&[u8]) -> bool,
-    /// Whether the coding of one loses nothing.
-    is_lossless: fn(&[u8]) -> bool,
-    /// Whether the samples of one are luma and chroma that a decoder converts
-    /// to RGB. Each rounds that its own way.
-    is_luma_and_chroma: fn(&[u8]) -> bool,
+/// What the vote holds of a master, by its kind and its header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Facts {
+    /// Whether its coding loses nothing.
+    is_lossless: bool,
+    /// Whether its samples are luma and chroma that a decoder converts to RGB.
+    /// Each rounds that its own way.
+    is_luma_and_chroma: bool,
     /// How its deeper samples are served.
     depth: Depth,
-    /// Who else decodes one.
+    /// Who else decodes it.
     references: Decoders,
 }
 
@@ -81,7 +77,8 @@ enum Depth {
     Nearest,
 }
 
-/// The reference decoders of a kind.
+/// The reference decoders of a master.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Decoders {
     /// `opj_decompress` and `jasper`, which share no code.
     OpenJpegAndJasper,
@@ -90,69 +87,11 @@ enum Decoders {
     /// `vips`, which takes for sRGB a colour that it does not read. Of the two
     /// above none is stated that way: the harness hands their profile on.
     Libvips {
-        /// Whether a file states its colour in a way that `vips` 8.19.0 does
-        /// not read.
-        is_unread: fn(&[u8]) -> bool,
+        /// Whether the file states its colour in a way that `vips` 8.19.0
+        /// does not read.
+        is_unread: bool,
     },
 }
-
-/// Every kind of master that this server opens. One with no line here fails
-/// the vote.
-const KINDS: [Kind; 5] = [
-    Kind {
-        name: "JPEG 2000",
-        is: |master| codestream(master).is_some_and(|stream| !is_high_throughput(stream)),
-        is_lossless: is_reversible,
-        is_luma_and_chroma: is_a_jp2_of_luma_and_chroma,
-        depth: Depth::Nearest,
-        references: Decoders::OpenJpegAndJasper,
-    },
-    Kind {
-        name: "HTJ2K",
-        is: |master| codestream(master).is_some_and(is_high_throughput),
-        is_lossless: is_reversible,
-        is_luma_and_chroma: is_a_jp2_of_luma_and_chroma,
-        depth: Depth::Nearest,
-        references: Decoders::OpenJpeg,
-    },
-    Kind {
-        name: "TIFF",
-        // None, LZW, JPEG, deflate by its two numbers, and PackBits.
-        is: |master| {
-            (master.starts_with(b"II") || master.starts_with(b"MM"))
-                && matches!(
-                    tag(master, 259),
-                    None | Some(1 | 5 | 7 | 8 | 0x80B2 | 0x8005)
-                )
-        },
-        is_lossless: |master| tag(master, 259) != Some(7),
-        is_luma_and_chroma: |master| tag(master, 262) == Some(6),
-        depth: Depth::HighByte,
-        references: Decoders::Libvips {
-            is_unread: |_| false,
-        },
-    },
-    Kind {
-        name: "JPEG",
-        is: |master| master.starts_with(b"\xFF\xD8"),
-        is_lossless: is_a_lossless_jpeg,
-        is_luma_and_chroma: is_a_jpeg_of_luma_and_chroma,
-        depth: Depth::Eight,
-        references: Decoders::Libvips {
-            is_unread: is_adobe_rgb_by_exif,
-        },
-    },
-    Kind {
-        name: "PNG",
-        is: |master| master.starts_with(b"\x89PNG"),
-        is_lossless: |_| true,
-        is_luma_and_chroma: |_| false,
-        depth: Depth::HighByte,
-        references: Decoders::Libvips {
-            is_unread: is_a_png_of_unread_colour,
-        },
-    },
-];
 
 /// Why a program gives nothing.
 #[derive(Debug, PartialEq, Eq)]
@@ -222,7 +161,7 @@ enum Verdict {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Tally {
     /// Those served, by their kind and the number of the references' opinions.
-    served: BTreeMap<(&'static str, u8), u32>,
+    served: BTreeMap<(MasterKind, u8), u32>,
     /// Those of [`Verdict::Agreed`].
     agreed: u32,
     /// Those of [`Verdict::Finding`].
@@ -238,8 +177,8 @@ struct Tally {
 }
 
 impl Tally {
-    /// Count a master of the kind `name`, by what the `vote` on it came to.
-    fn count(&mut self, name: &'static str, opinions: &Opinions, vote: &Verdict) {
+    /// Count a master of this `kind`, by what the `vote` on it came to.
+    fn count(&mut self, kind: MasterKind, opinions: &Opinions, vote: &Verdict) {
         let masters = match vote {
             Verdict::Agreed => &mut self.agreed,
             Verdict::Finding(_) => &mut self.findings,
@@ -255,7 +194,7 @@ impl Tally {
                 Opinions::One(_) => 1,
                 Opinions::Two(..) => 2,
             };
-            let served = self.served.entry((name, number)).or_default();
+            let served = self.served.entry((kind, number)).or_default();
             *served = served.saturating_add(1);
         }
     }
@@ -269,8 +208,8 @@ impl fmt::Display for Tally {
              without an opinion, {} not decoded here",
             self.agreed, self.findings, self.undecided, self.alone, self.unheard, self.unjudged
         )?;
-        for ((name, opinions), masters) in &self.served {
-            write!(f, "; {masters} {name} by {opinions}")?;
+        for ((kind, opinions), masters) in &self.served {
+            write!(f, "; {masters} {kind} by {opinions}")?;
         }
         Ok(())
     }
@@ -284,16 +223,6 @@ impl fmt::Display for Tally {
 /// decoder cannot be run.
 #[inline]
 pub fn check(run: Run<'_>, root: &Path) -> Result<Findings, String> {
-    judged(run, root, &KINDS)
-}
-
-/// Vote on every tracked master of the repository at `root`, each of which has
-/// a line in `kinds` or is a fault.
-///
-/// # Errors
-///
-/// As [`check`].
-fn judged(run: Run<'_>, root: &Path, kinds: &[Kind]) -> Result<Findings, String> {
     let home = root
         .canonicalize()
         .map_err(|err| format!("{}: {err}", root.display()))?;
@@ -316,16 +245,17 @@ fn judged(run: Run<'_>, root: &Path, kinds: &[Kind]) -> Result<Findings, String>
         master.set_internal_parallelism(true);
         let ours = decoded(master.as_mut()).map_err(failed)?;
         let bytes = fs::read(&path).map_err(|err| failed(err.to_string()))?;
-        let kind = match kind_of(&bytes, kinds) {
-            Ok(kind) => kind,
+        let kind = master.kind();
+        let facts = match facts_of(kind, &bytes) {
+            Ok(facts) => facts,
             Err(what) => {
                 faults.push(failed(what));
                 continue;
             }
         };
-        let Asked { opinions, most } = ask(run, &path, &bytes, kind).map_err(failed)?;
+        let Asked { opinions, most } = ask(run, &path, &bytes, facts).map_err(failed)?;
         let vote = verdict(ours.as_ref(), &opinions, most);
-        tally.count(kind.name, &opinions, &vote);
+        tally.count(kind, &opinions, &vote);
         match vote {
             Verdict::Agreed | Verdict::Unjudged => {}
             Verdict::Finding(what) => faults.push(failed(what)),
@@ -385,38 +315,63 @@ fn tracked(run: Run<'_>, root: &Path) -> Result<BTreeSet<PathBuf>, String> {
         .collect()
 }
 
-/// The line of `kinds` for the file `master`.
+/// What the vote holds of `master`, a file of this `kind`.
 ///
 /// # Errors
 ///
-/// It has none.
-fn kind_of<'kinds>(master: &[u8], kinds: &'kinds [Kind]) -> Result<&'kinds Kind, String> {
-    kinds.iter().find(|kind| (kind.is)(master)).ok_or_else(|| {
-        let start = master.get(..12).unwrap_or(master);
-        format!(
-            "no line in the vote's table of kinds is for a file, or its compression, that starts \
-             \"{}\"",
-            start.escape_ascii()
-        )
+/// It is a TIFF in a compression that nothing is held of.
+fn facts_of(kind: MasterKind, master: &[u8]) -> Result<Facts, String> {
+    let of_jpeg_2000 = |references| Facts {
+        is_lossless: is_reversible(master),
+        is_luma_and_chroma: is_a_jp2_of_luma_and_chroma(master),
+        depth: Depth::Nearest,
+        references,
+    };
+    Ok(match kind {
+        MasterKind::Jp2 | MasterKind::Jpeg2000Codestream => {
+            of_jpeg_2000(Decoders::OpenJpegAndJasper)
+        }
+        MasterKind::Jph | MasterKind::Htj2kCodestream => of_jpeg_2000(Decoders::OpenJpeg),
+        MasterKind::Tiff => Facts {
+            is_lossless: match tag(master, 259) {
+                // None, LZW, deflate by its two numbers, and PackBits.
+                None | Some(1 | 5 | 8 | 0x80B2 | 0x8005) => true,
+                // JPEG.
+                Some(7) => false,
+                Some(other) => {
+                    return Err(format!(
+                        "the vote holds nothing of a TIFF of compression {other}"
+                    ));
+                }
+            },
+            is_luma_and_chroma: tag(master, 262) == Some(6),
+            depth: Depth::HighByte,
+            references: Decoders::Libvips { is_unread: false },
+        },
+        MasterKind::Jpeg => Facts {
+            is_lossless: is_a_lossless_jpeg(master),
+            is_luma_and_chroma: is_a_jpeg_of_luma_and_chroma(master),
+            depth: Depth::Eight,
+            references: Decoders::Libvips {
+                is_unread: is_adobe_rgb_by_exif(master),
+            },
+        },
+        MasterKind::Png => Facts {
+            is_lossless: true,
+            is_luma_and_chroma: false,
+            depth: Depth::HighByte,
+            references: Decoders::Libvips {
+                is_unread: is_a_png_of_unread_colour(master),
+            },
+        },
     })
 }
 
-impl Kind {
-    /// The furthest a sample of `master` may be from another decoder's, where
-    /// no profile converts its colour.
-    fn most(&self, master: &[u8]) -> u8 {
-        u8::from(!(self.is_lossless)(master) || (self.is_luma_and_chroma)(master))
-    }
-}
-
-/// The JPEG 2000 codestream in `master`: a file of it alone, or one in a JP2.
-fn codestream(master: &[u8]) -> Option<&[u8]> {
-    let start = b"\xFF\x4F\xFF\x51";
-    if master.starts_with(start) || master.get(4..8) == Some(b"jP  ") {
-        let at = master.windows(4).position(|window| window == start)?;
-        master.get(at..)
-    } else {
-        None
+impl Facts {
+    /// The furthest a sample may be from another decoder's, where no profile
+    /// converts the colour.
+    fn most(self) -> u8 {
+        u8::from(!self.is_lossless || self.is_luma_and_chroma)
     }
 }
 
@@ -428,15 +383,10 @@ fn main_segment(stream: &[u8], wanted: u8) -> Option<&[u8]> {
         .find_map(|(marker, body)| (marker == wanted).then_some(body))
 }
 
-/// Whether a codestream is HTJ2K: its header has a capabilities segment.
-fn is_high_throughput(stream: &[u8]) -> bool {
-    main_segment(stream, 0x50).is_some()
-}
-
 /// Whether the coding style of a JPEG 2000 `master` names the reversible
 /// transformation.
 fn is_reversible(master: &[u8]) -> bool {
-    codestream(master)
+    codestream_of(master)
         .and_then(|stream| main_segment(stream, 0x52)?.get(9))
         .is_some_and(|transformation| *transformation == 1)
 }
@@ -449,7 +399,7 @@ fn is_a_jp2_of_luma_and_chroma(master: &[u8]) -> bool {
     let is_sycc = colour_box(master).is_some_and(|content| {
         content.first() == Some(&1) && content.get(3..7) == Some(&[0, 0, 0, 18])
     });
-    let is_subsampled = codestream(master)
+    let is_subsampled = codestream_of(master)
         .and_then(|stream| main_segment(stream, 0x51)?.get(36..))
         .is_some_and(|components| {
             let mut samplings = components
@@ -624,25 +574,25 @@ fn profile(master: &[u8]) -> Option<&[u8]> {
     colour_box(master)?.strip_prefix(b"\x02")?.get(2..)
 }
 
-/// Ask the references of a `master` of this `kind`, the file at `path`, for
-/// its picture.
+/// Ask the references of a `master`, the file at `path` of which these `facts`
+/// are held, for its picture.
 ///
 /// # Errors
 ///
 /// One cannot be asked.
-fn ask(run: Run<'_>, path: &Path, master: &[u8], kind: &Kind) -> Result<Asked, String> {
+fn ask(run: Run<'_>, path: &Path, master: &[u8], facts: Facts) -> Result<Asked, String> {
     let scratch = TempDir::new().map_err(|err| format!("a scratch directory: {err}"))?;
-    let mut most = kind.most(master);
-    if let Decoders::Libvips { is_unread } = kind.references {
+    let mut most = facts.most();
+    if let Decoders::Libvips { is_unread } = facts.references {
         let mut strictly = path.as_os_str().to_owned();
         strictly.push("[fail_on=warning]");
         let mut vips = Vips::new(run, scratch.path(), strictly.into());
         let read = vips.then("copy", &[]);
         let picture = || {
-            if is_unread(master) {
+            if is_unread {
                 return Err(Stop::Failed(UNREAD.to_owned()));
             }
-            vips.as_served(kind.depth, &mut most)
+            vips.as_served(facts.depth, &mut most)
         };
         let opinions = reply("vips", read, picture)?.alone();
         return Ok(Asked { opinions, most });
@@ -656,7 +606,7 @@ fn ask(run: Run<'_>, path: &Path, master: &[u8], kind: &Kind) -> Result<Asked, S
     if stated.is_some() {
         most = CONVERTED;
     }
-    let shown = |written: &Path| whole(run, written, stated, kind.depth);
+    let shown = |written: &Path| whole(run, written, stated, facts.depth);
 
     let written = scratch.path().join("openjpeg.pnm");
     let read = tried(
@@ -668,7 +618,7 @@ fn ask(run: Run<'_>, path: &Path, master: &[u8], kind: &Kind) -> Result<Asked, S
             .arg(&written),
     );
     let openjpeg = reply("opj_decompress", read.map(drop), || shown(&written))?;
-    if matches!(kind.references, Decoders::OpenJpeg) {
+    if facts.references == Decoders::OpenJpeg {
         let opinions = openjpeg.alone();
         return Ok(Asked { opinions, most });
     }
@@ -1278,113 +1228,79 @@ mod tests {
         );
     }
 
-    /// What the table says of `master`: its kind, whether its coding is
-    /// lossless, whether it is luma and chroma, and the rule for its depth.
-    ///
-    /// # Errors
-    ///
-    /// As [`kind_of`].
-    fn facts(master: &[u8]) -> Result<(&'static str, bool, bool, Depth), String> {
-        kind_of(master, &KINDS).map(|kind| {
-            (
-                kind.name,
-                (kind.is_lossless)(master),
-                (kind.is_luma_and_chroma)(master),
-                kind.depth,
-            )
-        })
+    /// What the vote holds of the fixture `name`, after its kind.
+    fn facts(name: &str) -> (MasterKind, Facts) {
+        let path = repository("tests/fixtures").join(name);
+        let file = File::open(&path).expect("committed");
+        let kind = open_master(file).expect("it is a master").kind();
+        let master = fs::read(path).expect("committed");
+        (kind, facts_of(kind, &master).expect("it is held"))
     }
 
     #[test]
-    fn the_table_reads_three_facts_from_a_master_of_each_kind() {
-        for (name, kind, is_lossless, is_luma_and_chroma, depth) in [
-            ("jp2_gray.jp2", "JPEG 2000", true, false, Depth::Nearest),
-            ("jp2_lossy.jp2", "JPEG 2000", false, false, Depth::Nearest),
+    fn a_master_is_of_one_kind_and_its_header_says_how_it_is_coded() {
+        for (name, kind, is_lossless, is_luma_and_chroma) in [
+            ("jp2_gray.jp2", MasterKind::Jp2, true, false),
+            ("jp2_lossy.jp2", MasterKind::Jp2, false, false),
+            ("jp2_subsampled.jp2", MasterKind::Jp2, false, true),
+            ("jp2_subsampled_corner_2_2.jp2", MasterKind::Jp2, true, true),
+            ("jp2_half_sampled.jp2", MasterKind::Jp2, true, false),
+            ("layout_lzw.tif", MasterKind::Tiff, true, false),
+            ("layout_bigtiff_be.tif", MasterKind::Tiff, true, false),
+            ("layout_bigtiff_le.tif", MasterKind::Tiff, true, false),
+            ("jpeg_tiff_ycbcr420.tif", MasterKind::Tiff, false, true),
+            ("rgb_plain.jpg", MasterKind::Jpeg, false, true),
+            ("rgb_progressive.jpg", MasterKind::Jpeg, false, true),
+            ("lossless_rgb.jpg", MasterKind::Jpeg, true, false),
+            ("cut_lossless_gray.jpg", MasterKind::Jpeg, true, false),
+            ("rgb_plain.png", MasterKind::Png, true, false),
             (
-                "jp2_subsampled.jp2",
-                "JPEG 2000",
-                false,
-                true,
-                Depth::Nearest,
-            ),
-            (
-                "jp2_subsampled_corner_2_2.jp2",
-                "JPEG 2000",
-                true,
-                true,
-                Depth::Nearest,
-            ),
-            (
-                "jp2_half_sampled.jp2",
-                "JPEG 2000",
+                "j2k_lossless.j2c",
+                MasterKind::Jpeg2000Codestream,
                 true,
                 false,
-                Depth::Nearest,
-            ),
-            ("layout_lzw.tif", "TIFF", true, false, Depth::HighByte),
-            (
-                "layout_bigtiff_be.tif",
-                "TIFF",
-                true,
-                false,
-                Depth::HighByte,
             ),
             (
-                "layout_bigtiff_le.tif",
-                "TIFF",
+                "htj2k_lossless.jhc",
+                MasterKind::Htj2kCodestream,
                 true,
                 false,
-                Depth::HighByte,
             ),
-            (
-                "jpeg_tiff_ycbcr420.tif",
-                "TIFF",
-                false,
-                true,
-                Depth::HighByte,
-            ),
-            ("rgb_plain.jpg", "JPEG", false, true, Depth::Eight),
-            ("rgb_progressive.jpg", "JPEG", false, true, Depth::Eight),
-            ("lossless_rgb.jpg", "JPEG", true, false, Depth::Eight),
-            ("cut_lossless_gray.jpg", "JPEG", true, false, Depth::Eight),
-            ("rgb_plain.png", "PNG", true, false, Depth::HighByte),
+            ("htj2k_lossless.jph", MasterKind::Jph, true, false),
         ] {
-            let master = fs::read(repository("tests/fixtures").join(name)).expect("committed");
+            let (found, held) = facts(name);
             assert_eq!(
-                facts(&master),
-                Ok((kind, is_lossless, is_luma_and_chroma, depth)),
+                (found, held.is_lossless, held.is_luma_and_chroma),
+                (kind, is_lossless, is_luma_and_chroma),
                 "{name}"
             );
         }
-        // HTJ2K: the size of an image of one component, its capabilities, and
-        // a coding style of the reversible transformation.
-        let size = [&b"\xFF\x51\0\x29"[..], &[0; 36], b"\x07\x01\x01"].concat();
-        let high = [
-            b"\xFF\x4F",
-            &*size,
-            b"\xFF\x50\0\x08\0\x02\0\0\0\0",
-            b"\xFF\x52\0\x0C\0\0\0\x01\0\0\x04\x04\x40\x01",
-        ]
-        .concat();
-        assert_eq!(facts(&high), Ok(("HTJ2K", true, false, Depth::Nearest)));
     }
 
     #[test]
-    fn a_kind_with_no_line_is_an_error_that_shows_how_it_starts() {
-        // A TIFF whose compression is WebP's.
-        let webp = b"MM\0\x2A\0\0\0\x08\0\x01\x01\x03\0\x03\0\0\0\x01\xC3\x51\0\0";
-        for (master, start) in [
-            (&b"GIF89a"[..], "GIF89a"),
-            (webp, "MM\\x00*\\x00\\x00\\x00\\x08\\x00\\x01\\x01\\x03"),
+    fn the_depth_of_a_master_follows_from_its_kind() {
+        for (name, depth) in [
+            ("jp2_gray.jp2", Depth::Nearest),
+            ("layout_lzw.tif", Depth::HighByte),
+            ("rgb_plain.jpg", Depth::Eight),
+            ("rgb_plain.png", Depth::HighByte),
+            ("j2k_lossless.j2c", Depth::Nearest),
+            ("htj2k_lossless.jhc", Depth::Nearest),
+            ("htj2k_lossless.jph", Depth::Nearest),
         ] {
-            assert_eq!(
-                facts(master),
-                Err(format!(
-                    "no line in the vote's table of kinds is for a file, or its compression, that \
-                     starts \"{start}\""
-                ))
-            );
+            let (_, held) = facts(name);
+            assert_eq!(held.depth, depth, "{name}");
         }
+    }
+
+    #[test]
+    fn a_tiff_in_a_compression_nothing_is_held_of_is_an_error_that_names_it() {
+        // WebP's.
+        let webp = b"MM\0\x2A\0\0\0\x08\0\x01\x01\x03\0\x03\0\0\0\x01\xC3\x51\0\0";
+        assert_eq!(
+            facts_of(MasterKind::Tiff, webp),
+            Err("the vote holds nothing of a TIFF of compression 50001".to_owned())
+        );
     }
 
     #[test]
@@ -1396,9 +1312,8 @@ mod tests {
             ("rgb_plain.jpg", 1),
             ("lossless_rgb.jpg", 0),
         ] {
-            let master = fs::read(repository("tests/fixtures").join(name)).expect("committed");
-            let kind = kind_of(&master, &KINDS).expect("it has a line");
-            assert_eq!(kind.most(&master), most, "{name}");
+            let (_, held) = facts(name);
+            assert_eq!(held.most(), most, "{name}");
         }
     }
 
@@ -1408,7 +1323,7 @@ mod tests {
             [
                 b"\0\0\0\x0CjP  \r\n\x87\n\0\0\0\x0Fcolr",
                 colour,
-                b"\xFF\x4F\xFF\x51\0\x2F",
+                b"\0\0\0\0jp2c\xFF\x4F\xFF\x51\0\x2F",
                 &[0; 36],
                 samplings,
             ]
@@ -1579,10 +1494,10 @@ mod tests {
             .expect("the JPEG has the profile");
         fs::write(at("wide.jp2"), with_profile(&read("plain.jp2"), icc)).expect("it is written");
 
-        let one = |path: &Path| {
+        let one = |path: &Path, kind| {
             let master = fs::read(path).expect("it is made");
-            let kind = kind_of(&master, &KINDS).expect("it has a line");
-            let asked = ask(&output, path, &master, kind).expect("the references are asked");
+            let held = facts_of(kind, &master).expect("it is held");
+            let asked = ask(&output, path, &master, held).expect("the references are asked");
             let first = match asked.opinions {
                 Opinions::One(first) | Opinions::Two(first, _) => Some(first),
                 Opinions::None(_) => None,
@@ -1591,8 +1506,8 @@ mod tests {
             (asked.most, first.answer.expect("it reads the file"))
         };
         // libvips converts the PNG by the profile it holds.
-        let (most_of_png, right) = one(&at("wide.png"));
-        let (most, picture) = one(&at("wide.jp2"));
+        let (most_of_png, right) = one(&at("wide.png"), MasterKind::Png);
+        let (most, picture) = one(&at("wide.jp2"), MasterKind::Jp2);
         assert_eq!((most_of_png, most), (2, 2));
         assert_eq!(
             difference(("PNG", &right), ("JP2", &picture), 2),
@@ -1600,7 +1515,7 @@ mod tests {
             "{depth}"
         );
         // Without the conversion the two are far apart.
-        let (exact, stored) = one(&at("plain.jp2"));
+        let (exact, stored) = one(&at("plain.jp2"), MasterKind::Jp2);
         assert_eq!(exact, 0);
         assert!(difference(("PNG", &right), ("stored", &stored), 2).is_some());
     }
@@ -1700,7 +1615,7 @@ mod tests {
                      picture"
                         .to_owned(),
                     "0 agreed, 1 findings, 0 without a verdict, 1 refused by their one reference, \
-                     0 without an opinion, 0 not decoded here; 1 JPEG 2000 by 2; 1 PNG by 1"
+                     0 without an opinion, 0 not decoded here; 1 JP2 by 2; 1 PNG by 1"
                         .to_owned(),
                 ],
                 vec![
@@ -1786,16 +1701,35 @@ mod tests {
     }
 
     #[test]
-    fn a_master_of_a_kind_with_no_line_fails_the_vote_by_name() {
-        let root =
-            planted(|fixtures| copied(&["layout_gray_twin.png"], fixtures)).expect("a repository");
+    fn a_master_that_nothing_is_held_of_fails_the_vote_by_name() {
+        let root = planted(|fixtures| {
+            let mut master = fs::read(repository("tests/fixtures/layout_gray16.tif"))
+                .map_err(|err| err.to_string())?;
+            // Its compression as a number of 32 bits, of which the vote reads
+            // the first 16: they are 0, which is no compression's number.
+            let entries = b"\x01\x03\0\x03\0\0\0\x01";
+            let at = master
+                .windows(entries.len())
+                .position(|window| window == entries)
+                .ok_or("no compression")?;
+            let (_, entry) = master.split_at_mut(at);
+            let [_, _, _, width, _, _, _, _, stated @ ..] = entry else {
+                return Err("no entry".to_owned());
+            };
+            *width = 4;
+            stated
+                .first_chunk_mut::<4>()
+                .ok_or("no value")?
+                .rotate_right(2);
+            fs::write(fixtures.join("long.tif"), master).map_err(|err| err.to_string())
+        })
+        .expect("a repository");
         assert_eq!(
-            judged(&output, root.path(), &[]),
+            check(&output, root.path()),
             Ok(Findings::new(
                 vec![Tally::default().to_string()],
                 vec![
-                    "tests/fixtures/layout_gray_twin.png: no line in the vote's table of kinds is \
-                     for a file, or its compression, that starts \"\\x89PNG\\r\\n\\x1a\\n\\x00\\x00\\x00\\r\""
+                    "tests/fixtures/long.tif: the vote holds nothing of a TIFF of compression 0"
                         .to_owned()
                 ]
             ))
@@ -1809,6 +1743,9 @@ mod tests {
                 &[
                     "PROVENANCE.md",
                     "cut_rgb.png",
+                    "htj2k_lossless.jhc",
+                    "htj2k_lossless.jph",
+                    "j2k_lossless.j2c",
                     "jp2_gray.jp2",
                     "jp2_rgb16.jp2",
                     "jp2_subsampled.jp2",
@@ -1818,15 +1755,6 @@ mod tests {
                     "lossless_rgb.jpg",
                 ],
                 fixtures,
-            )?;
-            let small = repository("tests/fixtures/jp2_openjpeg_palette.ppm");
-            run_well(
-                Command::new("ojph_compress")
-                    .arg("-i")
-                    .arg(&small)
-                    .arg("-o")
-                    .arg(fixtures.join("high.j2c"))
-                    .args(["-reversible", "true"]),
             )?;
             link("jp2_gray.jp2", &fixtures.join("twice.jp2")).map_err(|err| err.to_string())
         })
@@ -1847,9 +1775,10 @@ mod tests {
                 vec![
                     "tests/fixtures/layout_planar.tif: one opinion: vips refuses it: planes apart"
                         .to_owned(),
-                    "7 agreed, 0 findings, 0 without a verdict, 1 refused by their one reference, \
-                     0 without an opinion, 1 not decoded here; 1 HTJ2K by 1; 1 JPEG by 1; 1 JPEG \
-                     2000 by 1; 2 JPEG 2000 by 2; 1 PNG by 1; 2 TIFF by 1"
+                    "9 agreed, 0 findings, 0 without a verdict, 1 refused by their one reference, \
+                     0 without an opinion, 1 not decoded here; 2 TIFF by 1; 1 JP2 by 1; 2 JP2 by \
+                     2; 1 JPH by 1; 1 JPEG 2000 codestream by 2; 1 HTJ2K codestream by 1; 1 JPEG \
+                     by 1; 1 PNG by 1"
                         .to_owned(),
                 ],
                 Vec::new()

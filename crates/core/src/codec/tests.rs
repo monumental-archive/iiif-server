@@ -763,12 +763,20 @@ fn a_file_shorter_than_any_signature_is_unrecognized() {
                 .map_err(|err| err.to_string()),
             Err(
                 "unsupported master: unrecognized master format (supported: \
-                pyramidal TIFF, JP2/HTJ2K, JPEG, PNG) \u{2014} make it 8-bit gray or sRGB \
+                TIFF, JP2, JPH, JPEG 2000 codestream, HTJ2K codestream, JPEG, PNG) \u{2014} make it 8-bit gray or sRGB \
                 first, then convert with: vips tiffsave \"in[fail_on=warning]\" out.tif --tile --pyramid \
                 --compression deflate"
                     .to_owned()
             )
         );
+    }
+}
+
+#[test]
+fn the_refusal_of_an_unrecognized_file_names_every_kind() {
+    let refusal = opened(b"not an image".to_vec()).expect_err("it is no master");
+    for kind in MasterKind::VARIANTS {
+        assert!(refusal.contains(&kind.to_string()), "{kind}: {refusal}");
     }
 }
 

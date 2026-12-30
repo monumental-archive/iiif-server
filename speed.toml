@@ -49,6 +49,22 @@ name = "JP2 info.json"
 get = "/iiif/3/jp2_lossless.jp2/info.json"
 
 [[case]]
+name = "JPH tile, native"
+get = "/iiif/3/htj2k_lossless.jph/256,256,256,256/max/0/default.jpg"
+
+[[case]]
+name = "JPH region, reduced"
+get = "/iiif/3/htj2k_lossless.jph/0,0,768,768/384,/0/default.jpg"
+
+[[case]]
+name = "JPH full to 512"
+get = "/iiif/3/htj2k_lossless.jph/full/512,/0/default.jpg"
+
+[[case]]
+name = "JPH info.json"
+get = "/iiif/3/htj2k_lossless.jph/info.json"
+
+[[case]]
 name = "J2K codestream tile, native"
 get = "/iiif/3/j2k_lossless.j2c/256,256,256,256/max/0/default.jpg"
 

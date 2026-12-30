@@ -4,8 +4,8 @@
 //! Large tiled pyramidal JP2s, decoded by `j2k` and compared with
 //! `OpenJPEG` golden decodes of the same files, the pyramid structure
 //! `info.json` is built from, and the other kinds of JP2 in the design
-//! spec's matrix and the bare codestreams, as the server answers with them.
-//! Then the JP2s the server writes, decoded by both.
+//! spec's matrix, a JPH file and the bare codestreams, as the server answers
+//! with them. Then the JP2s the server writes, decoded by both.
 //!
 //! `tests/fixtures/PROVENANCE.md` records how the masters and goldens
 //! were made.
@@ -230,8 +230,12 @@ fn a_master_of_33_quality_layers_is_served_as_openjpeg_decodes_it() {
 }
 
 #[test]
-fn a_bare_codestream_is_served_as_openjpeg_decodes_it() {
-    for name in ["j2k_lossless.j2c", "htj2k_lossless.jhc"] {
+fn a_codestream_and_a_jph_are_served_as_openjpeg_decodes_them() {
+    for name in [
+        "j2k_lossless.j2c",
+        "htj2k_lossless.jhc",
+        "htj2k_lossless.jph",
+    ] {
         let bytes = fs::read(fixture_path(name)).expect("the master is readable");
         let (header, theirs) = decoded_by_openjpeg(&bytes).expect("it decodes in OpenJPEG");
         assert_eq!(header, ["P6", "1024", "768", "255"], "{name}");
@@ -370,7 +374,7 @@ fn decoded_here(encoded: &[u8]) -> Result<([u32; 2], Vec<u8>), Box<dyn Error>> {
     Ok(([width, height], samples))
 }
 
-/// The JP2 or bare codestream `encoded` as `opj_decompress` reads it: the
+/// The JP2, JPH or codestream `encoded` as `opj_decompress` reads it: the
 /// header of the PPM or PGM it writes, and the samples.
 ///
 /// # Errors

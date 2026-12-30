@@ -23,7 +23,7 @@ use core::{error::Error, num::NonZero};
 use std::io;
 
 use iiif_core::{
-    codec::{Master, open_master},
+    codec::{Master, MasterKind, open_master},
     eval::{EvalError, evaluate},
     grammar::{ImageRequest, Region, Rotation, Size, SizeKind},
     info::Limits,
@@ -44,7 +44,7 @@ use crate::{
 
 /// A master of each kind that keeps every sample, and a pyramid one pixel
 /// high.
-const LOSSLESS: [&str; 17] = [
+const LOSSLESS: [&str; 18] = [
     "rgb_pyramid.tif",
     "layout_lzw.tif",
     "layout_packbits.tif",
@@ -62,6 +62,7 @@ const LOSSLESS: [&str; 17] = [
     "jp2_rgb16.jp2",
     "j2k_lossless.j2c",
     "htj2k_lossless.jhc",
+    "htj2k_lossless.jph",
 ];
 
 /// A master of each kind that keeps an approximation.
@@ -146,6 +147,26 @@ fn sound_masters(
 fn any_sound_master() -> Result<impl Strategy<Value = Sound>, Box<dyn Error>> {
     let [committed, built] = sound_masters(&[&LOSSLESS[..], &LOSSY].concat(), false)?;
     Ok(prop_oneof![select(committed), select(built)])
+}
+
+#[test]
+fn every_kind_of_master_is_among_the_committed() {
+    let kinds: Vec<_> = LOSSLESS
+        .iter()
+        .chain(&LOSSY)
+        .map(|&name| {
+            Sound::Fixture(name)
+                .opened()
+                .expect("a sound master opens")
+                .kind()
+        })
+        .collect();
+    let missing: Vec<_> = MasterKind::VARIANTS
+        .iter()
+        .filter(|kind| !kinds.contains(kind))
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(missing, Vec::<String>::new());
 }
 
 /// A region asked at its own size is the same pixels cut from the whole.

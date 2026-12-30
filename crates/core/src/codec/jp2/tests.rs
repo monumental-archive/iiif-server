@@ -409,7 +409,7 @@ fn debug_shows_everything_but_the_bytes() {
         assert_eq!(
             format!("{master:?}"),
             format!(
-                "Jp2Master {{ ladder: {:?}, output: (Rgb8, Rgb8), full_size_only: None, \
+                "Jp2Master {{ kind: Jp2, ladder: {:?}, output: (Rgb8, Rgb8), full_size_only: None, \
                 is_classic_lossless: true, is_kept_by_htj2k: true, \
                 sides: ({:?}, {:?}), tile: (512, 512), \
                 parallelism: {parallelism}, .. }}",

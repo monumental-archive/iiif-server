@@ -845,7 +845,8 @@ fn every_refusal_names_the_conversion() {
     let mut refused = vec![
         (
             b"not an image at all".to_vec(),
-            "unrecognized master format (supported: pyramidal TIFF, JP2/HTJ2K, JPEG, PNG)"
+            "unrecognized master format (supported: TIFF, JP2, JPH, JPEG 2000 codestream, HTJ2K \
+             codestream, JPEG, PNG)"
                 .to_owned(),
             MADE_PLAIN,
             ANY,

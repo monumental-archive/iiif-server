@@ -12,8 +12,8 @@ use core::num::NonZeroU32;
 use std::io;
 
 use super::{
-    Advice, CodecError, Commands, Ladder, Master, Preparation, Remedy, guard_resident_pixels,
-    outside_the_matrix, sides,
+    Advice, CodecError, Commands, Ladder, Master, MasterKind, Preparation, Remedy,
+    guard_resident_pixels, outside_the_matrix, sides,
 };
 use zune_jpeg::{
     ImageInfo, JpegDecoder,
@@ -374,6 +374,14 @@ fn jpeg_refusal(err: &DecodeErrors, step: &str) -> CodecError {
 }
 
 impl Master for SimpleMaster {
+    #[inline]
+    fn kind(&self) -> MasterKind {
+        match self.encoded {
+            Encoded::Jpeg(_) => MasterKind::Jpeg,
+            Encoded::Png(_) => MasterKind::Png,
+        }
+    }
+
     /// No-op: these decoders run no internal thread pool.
     #[inline]
     fn set_internal_parallelism(&mut self, _allow: bool) {}

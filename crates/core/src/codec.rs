@@ -24,6 +24,7 @@ use core::{
 use std::io::{self, Read, Seek, SeekFrom};
 
 use num_traits::cast::ToPrimitive as _;
+use strum::VariantArray;
 use tiff::{
     ColorType, TiffFormatError,
     decoder::ChunkType,
@@ -94,10 +95,54 @@ fn sides(width: u32, height: u32) -> Result<(NonZeroU32, NonZeroU32), CodecError
         })
 }
 
+/// A kind of master that this server opens, by the name its standard has.
+///
+/// It is told from the file's bytes, never from the file's name. A kind is
+/// added here and nowhere else: whatever is asked of every kind walks
+/// [`MasterKind::VARIANTS`], or is a `match` that does not compile without it.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, strum::Display, strum::VariantArray,
+)]
+#[strum(serialize_all = "UPPERCASE")]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "A `match` on it in another crate of this workspace has no \
+              wildcard arm, so that a kind added here does not compile \
+              there without an arm of its own. `#[non_exhaustive]` would \
+              demand the wildcard. No crate here is published."
+)]
+pub enum MasterKind {
+    /// A TIFF, a `BigTIFF` among them.
+    Tiff,
+    /// A JPEG 2000 codestream of the classic block coding, in boxes.
+    Jp2,
+    /// An HTJ2K codestream, in boxes.
+    Jph,
+    /// A JPEG 2000 codestream of the classic block coding, and nothing around
+    /// it.
+    #[strum(to_string = "JPEG 2000 codestream")]
+    Jpeg2000Codestream,
+    /// An HTJ2K codestream, and nothing around it.
+    #[strum(to_string = "HTJ2K codestream")]
+    Htj2kCodestream,
+    /// A JPEG.
+    Jpeg,
+    /// A PNG.
+    Png,
+}
+
+impl MasterKind {
+    /// Every kind there is.
+    pub const VARIANTS: &[Self] = <Self as VariantArray>::VARIANTS;
+}
+
 /// A master image opened for serving: enough metadata for info.json and
 /// the ability to decode any clipped full-resolution crop at (at least)
 /// the detail an output scale needs.
 pub trait Master: Send {
+    /// What kind of file it is.
+    fn kind(&self) -> MasterKind;
+
     /// Full-resolution dimensions.
     fn dimensions(&self) -> (NonZeroU32, NonZeroU32);
 
@@ -184,8 +229,15 @@ where
             reader,
         )?)?));
     }
+    let supported: Vec<_> = MasterKind::VARIANTS
+        .iter()
+        .map(ToString::to_string)
+        .collect();
     Err(outside_the_matrix(
-        "unrecognized master format (supported: pyramidal TIFF, JP2/HTJ2K, JPEG, PNG)",
+        format_args!(
+            "unrecognized master format (supported: {})",
+            supported.join(", ")
+        ),
         "in",
     ))
 }
@@ -1681,6 +1733,11 @@ fn interleaved([reds, greens, blues]: [Vec<u8>; 3]) -> Vec<u8> {
 }
 
 impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
+    #[inline]
+    fn kind(&self) -> MasterKind {
+        MasterKind::Tiff
+    }
+
     #[inline]
     fn advisories(&self) -> Vec<Advice> {
         if !self.ladder.is_large_with_one_level() {

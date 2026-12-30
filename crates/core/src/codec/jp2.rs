@@ -17,8 +17,8 @@ use j2k::{
 };
 
 use super::{
-    Advice, CodecError, Commands, Ladder, LevelInfo, Master, Remedy, Scale, outside_the_matrix,
-    sides,
+    Advice, CodecError, Commands, Ladder, LevelInfo, Master, MasterKind, Remedy, Scale,
+    outside_the_matrix, sides,
 };
 use crate::{
     eval::CropRect,
@@ -122,6 +122,8 @@ pub struct Jp2Master {
     /// The whole compressed codestream. The `Debug` impl below skips it
     /// deliberately — it is megabytes.
     bytes: Vec<u8>,
+    /// Which of the four kinds of JPEG 2000 file it is.
+    kind: MasterKind,
     /// The resolution levels requests are served from, each numbered by how
     /// many times it halves the full image: the codestream's, as far as the
     /// decoder reads them right.
@@ -148,6 +150,7 @@ impl fmt::Debug for Jp2Master {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Jp2Master")
+            .field("kind", &self.kind)
             .field("ladder", &self.ladder)
             .field("output", &self.output)
             .field("full_size_only", &self.full_size_only)
@@ -253,8 +256,10 @@ impl Jp2Master {
             factors.take_while(|&factor| full_size_only.is_none() && is_read_right(factor));
         let ladder = Ladder::on_grid((left, top), size, levels);
         let (tile_width, tile_height) = grid.tile_size;
+        let kind = kind_of(&bytes);
         Ok(Self {
             bytes,
+            kind,
             ladder,
             output,
             full_size_only,
@@ -268,6 +273,26 @@ impl Jp2Master {
             parallelism: CpuDecodeParallelism::Serial,
         })
     }
+}
+
+/// The kind of a JPEG 2000 `file` that the decoder has opened: with boxes
+/// around its codestream or none, and in one block coding or the other.
+fn kind_of(file: &[u8]) -> MasterKind {
+    let is_bare = file.starts_with(&START);
+    match (is_bare, codestream_of(file).is_some_and(is_high_throughput)) {
+        (false, false) => MasterKind::Jp2,
+        (false, true) => MasterKind::Jph,
+        (true, false) => MasterKind::Jpeg2000Codestream,
+        (true, true) => MasterKind::Htj2kCodestream,
+    }
+}
+
+/// Whether a `codestream` says that it is HTJ2K, by bit 14 of `Rsiz`. That is
+/// the first field of the size segment, which directly follows the start
+/// (ITU-T T.800, A.5.1, and T.814, Annex A).
+fn is_high_throughput(codestream: &[u8]) -> bool {
+    // The start, the segment's marker and its length are two bytes each.
+    codestream.get(6).is_some_and(|high| high & 0x40 != 0)
 }
 
 /// How many channels a palette and a component mapping make of the codestream's
@@ -337,7 +362,9 @@ fn missing_tiles(file: &[u8], declared: u32) -> Option<u32> {
 
 /// The codestream in `file`: all of it, or the contents of its first `jp2c`
 /// box (ISO/IEC 15444-1, I.4 and I.5.4). `None` where there is none.
-fn codestream_of(file: &[u8]) -> Option<&[u8]> {
+#[must_use]
+#[inline]
+pub fn codestream_of(file: &[u8]) -> Option<&[u8]> {
     if file.starts_with(&START) {
         return Some(file);
     }
@@ -462,6 +489,11 @@ fn sides_of(grid: &J2kReferenceGrid) -> (Side, Side) {
 }
 
 impl Master for Jp2Master {
+    #[inline]
+    fn kind(&self) -> MasterKind {
+        self.kind
+    }
+
     #[inline]
     fn dimensions(&self) -> (NonZeroU32, NonZeroU32) {
         self.ladder.size
