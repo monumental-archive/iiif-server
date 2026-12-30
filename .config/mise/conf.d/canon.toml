@@ -43,6 +43,13 @@ disable_backends = ["asdf", "ubi"]
 # checks. Unset, mise's own installer of those binaries becomes the
 # default from 2027.7.0.
 cargo.binstall = false
+# A download that is refused or fails is tried nine times more (#3594). mise
+# waits up to 4 s before each of the first three and up to 15 s before each
+# later one, half of it at least, so one file is waited for from 48 s to
+# 95 s. Unset it is tried three times more, the last about 4 s after the
+# first, and github.com refused connections for longer than that. No more
+# than nine: a job on a five-minute limit has to end in mise's own words.
+http_retries = 9
 # lockfile_platforms is deliberately NOT set. The lock currently covers
 # seven platforms including linux-*-musl and macos-x64, and repos in this
 # org build musl statics and Intel macOS binaries. Narrowing the list is a
