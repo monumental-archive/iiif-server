@@ -1,0 +1,3 @@
+GET /iiif/2/rgb_pyramid.tif/full/00,2/0/default.jpg
+ifnone3pA
+host: localhost

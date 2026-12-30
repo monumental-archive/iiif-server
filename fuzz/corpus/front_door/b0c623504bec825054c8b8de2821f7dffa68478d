@@ -1,0 +1,3 @@
+GET /iiif/2/rgb_pyramid.jp2/info.json
+accept: */*;q=0, applicatio/iiyf/3/gypr_bramid.=0n/*, applicatio;oj/nnsq=0.5
+host: localhost

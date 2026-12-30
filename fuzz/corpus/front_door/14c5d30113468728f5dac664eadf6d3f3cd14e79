@@ -1,0 +1,4 @@
+GET /iiif/3/rgb_pyramid.tif/info.json
+host: 127.0.0.
+x-forwarded-host: accept:exaps
+x-forwarded-host: accept:example.org
