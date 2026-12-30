@@ -452,7 +452,9 @@ the image's.
   - A reference has no opinion of a master that it reads and its tool gives no
     right picture of: JasPer writes no subsampled JP2, and libvips reads a PNG's
     colour from an ICC profile alone. The other then judges alone, or the audit
-    says that there is no opinion.
+    says that there is no opinion. It says so too of a master of more than
+    268,435,456 pixels, which is decoded by nobody: that is the most this server
+    holds whole.
 - **Official IIIF validators** (v3 + v2) run in the gate on every pull request,
   against the built server, and every week against the published image of the
   current release (`mise run audit:iiif-validate`). Those public runs are the
