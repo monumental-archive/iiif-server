@@ -22,8 +22,14 @@ use iiif_core::{
 };
 use libfuzzer_sys::fuzz_target;
 
-/// The most pixels a master may have. The harness's own limit, so that one
-/// input stays quick.
+/// The most pixels a master without tiles may have. Such a master is decoded
+/// whole, so its cost is its size by design, and the server's own ceiling for
+/// it is sixteen times this one. The harness's own limit, so that one input
+/// stays quick.
+///
+/// A master with tiles has no such limit. Its cost is meant to follow what is
+/// asked of it, which [`MAX_SIDE`] bounds, so a small file that declares a huge
+/// picture and is slow to serve is a fault to find.
 const MAX_PIXELS: u64 = 16_000_000;
 
 /// The longest side of an output. The harness's own limit, so that every
@@ -39,10 +45,9 @@ fuzz_target!(|data: &[u8]| {
     };
     let (width, height) = master.dimensions();
     let area = NonZero::<u64>::from(width).saturating_mul(height.into());
-    if area.get() > MAX_PIXELS {
+    if master.describe().tiles.is_empty() && area.get() > MAX_PIXELS {
         return;
     }
-    drop(master.describe());
 
     // A corner is 0 to 255 parts of a side in 256, and a length 1 to 256.
     let parts = |byte: u8| u32::from(byte).saturating_add(1);
