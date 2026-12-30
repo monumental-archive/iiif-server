@@ -1,0 +1,3 @@
+GET /iiif/3/rgb_pyramid.jp2/info.json
+host: 63363
+x-forwardedle.org
