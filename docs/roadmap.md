@@ -73,19 +73,12 @@ configured so that reaching 1.0.0 by accident is impossible.
 
 What is refused in advance, each by name, is the first list of
 [What is fixed, and what is not](../MAINTENANCE.md#what-is-fixed-and-what-is-not),
-so that a refusal is a citation rather than an argument. Two more things
-are refused:
-
-- **Masters that only a C library can decode.** No C parses a master, which
-  is why AVIF and HEIC masters are not served.
-- **crates.io publication.** Refused permanently and independently of
-  naming — the library crates here divide one binary and have no other
-  consumer, so there is no API to promise anything about.
+so that a refusal is a citation rather than an argument.
 
 Correctness fixes with a failing test, security fixes, documentation
-accuracy, and more golden, property or fuzz coverage are wanted regardless
-of anything on this list. Anything else that the fixed list does not refuse
-starts as an issue. See the organisation's contributing guide
+accuracy, and more golden, property or fuzz coverage are always wanted.
+Anything else that the list does not refuse starts as an issue. See the
+organisation's contributing guide
 ([monumental-archive/.github](https://github.com/monumental-archive/.github)).
 
 ## How this document changes

@@ -24,6 +24,10 @@ product's scope, made by the owner in an issue of its own.
   application's job, done once at ingest.
 - **No scripting, no cache of derivatives, no TLS served by the
   process.**
+- **No master that only a C library can decode.** No C parses untrusted
+  input, which is why AVIF and HEIC masters are not served.
+- **Nothing published to crates.io.** The reason is in
+  [docs/release-engineering.md](docs/release-engineering.md#why-not-cratesio).
 - **No switch that turns a part of the IIIF surface on or off.**
 
 The reasons for four of them, written down now so future refusals are
@@ -53,8 +57,9 @@ Each of these is decided on its merits, in an issue:
 - which masters are served: a kind of file a decoder in Rust reads right;
 - what a dependency already shipped offers: a faster path, a safer
   setting, a capability;
-- options for whoever runs the server that change no answer to an IIIF
-  request: logging, binding, limits;
+- options for whoever runs the server that turn no part of the IIIF
+  surface on or off: logging, binding, limits, caching, the quality of an
+  output;
 - speed, memory, documents and tests.
 
 ## What is NOT claimed
