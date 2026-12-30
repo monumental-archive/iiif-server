@@ -100,10 +100,13 @@ release.
 
 ## Secure design principles
 
-**Economy of mechanism.** The feature surface is frozen by design. The
-attack surface cannot grow through feature creep, because features are
-pre-refused in writing rather than declined case by case. There are no
-feature toggles, no plugin mechanism, no embedded scripting and no
+**Economy of mechanism.** The IIIF scope is fixed, and the refusals are
+written down by name in
+[MAINTENANCE.md](../MAINTENANCE.md#what-is-fixed-and-what-is-not)
+rather than made case by case, so the APIs a request can reach do not
+grow. The kinds of master may: each is decided in an issue, and only a
+decoder in Rust reads one. There is no switch for a part of the
+IIIF surface, no plugin mechanism, no embedded scripting and no
 configuration language — the things that most often turn a parser bug into
 a compromise are absent by construction rather than by discipline.
 

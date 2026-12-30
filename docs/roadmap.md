@@ -1,11 +1,9 @@
 # Roadmap
 
-What this project intends to do, and not do, over the next year. New
-features of the Image API are not on the list: that surface is finished by
-design, and the reasoning for that is in
-[MAINTENANCE.md](../MAINTENANCE.md) and the pre-refusals in
-[design-spec.md](design-spec.md). The kinds of master the server reads are
-on it.
+What this project intends to do, and not do, over the next year. More of
+IIIF is not on the list: that scope is fixed, as `MAINTENANCE.md` says under
+[What is fixed, and what is not](../MAINTENANCE.md#what-is-fixed-and-what-is-not).
+The kinds of master the server reads are on it.
 
 This document exists so that "will you add X?" has an answer that does not
 depend on catching the maintainer in a particular mood.
@@ -67,52 +65,35 @@ says where it stands. None has a date.
 
 ## 1.0
 
-Not a routine increment: it is the scope-freeze commitment in
+Not a routine increment: it is the commitment to the fixed scope in
 MAINTENANCE.md, made deliberately and once. The release tooling is
 configured so that reaching 1.0.0 by accident is impossible.
 
 ## Will not do
 
-These are refused in advance, permanently, so that a refusal is a citation
-rather than an argument. Each has a reason recorded in
-[design-spec.md](design-spec.md) or [MAINTENANCE.md](../MAINTENANCE.md):
+What is refused in advance, each by name, is the first list of
+[What is fixed, and what is not](../MAINTENANCE.md#what-is-fixed-and-what-is-not),
+so that a refusal is a citation rather than an argument. Two more things
+are refused:
 
-- **AVIF and JPEG-XL output.** Spec-legal via `extraFormats`, and exactly
-  how scope-frozen projects die. Modern-format transcoding is the CDN
-  layer's business.
-- **Authentication or access control in the engine.** That is the reverse
-  proxy's job; the forward-auth recipe is in
-  [deployment.md](deployment.md). A seam exists if reality overrules, but
-  the default answer is no.
-- **Presentation API, manifest generation, viewers.** This is the Image
-  API box only — the pixel layer. Manifests come from the application that
-  owns the objects; viewers are embedded JavaScript consuming both.
-- **Per-image metadata in `info.json`**, including `rights` and
-  attribution. It requires per-image configuration, which breaks both
-  zero-config operation and the property that every image's `info.json` is
-  generated the same way.
-- **Video or PDF sources, embedded scripting, derivative caches,
-  in-process TLS, lossy WebP, Image API v1, and feature toggles of any
-  kind.** Lossy WebP would require C libwebp, which the security property
-  forbids outright.
 - **Masters that only a C library can decode.** No C parses a master, which
   is why AVIF and HEIC masters are not served.
 - **crates.io publication.** Refused permanently and independently of
   naming — the library crates here divide one binary and have no other
   consumer, so there is no API to promise anything about.
 
-Contributions in the welcome categories — correctness fixes with a failing
-test, security fixes, documentation accuracy, additional golden, property
-or fuzz coverage — are wanted regardless of anything on this list. See
-the organisation's contributing guide
+Correctness fixes with a failing test, security fixes, documentation
+accuracy, and more golden, property or fuzz coverage are wanted regardless
+of anything on this list. Anything else that the fixed list does not refuse
+starts as an issue. See the organisation's contributing guide
 ([monumental-archive/.github](https://github.com/monumental-archive/.github)).
 
 ## How this document changes
 
-The "will not do" list is stable by construction: changing it means
-changing the design spec, which is a deliberate act with its reasoning
-written down. The "will do" list tracks the issue tracker and is expected
-to move. If the two ever disagree, the design spec wins.
+What is refused changes in `MAINTENANCE.md`, by a decision the owner makes
+in an issue of its own. The "will do" list tracks the issue tracker and is
+expected to move. If this document and `MAINTENANCE.md` ever disagree,
+`MAINTENANCE.md` wins.
 
 [#45]: https://github.com/monumental-archive/iiif-server/issues/45
 [#48]: https://github.com/monumental-archive/iiif-server/issues/48

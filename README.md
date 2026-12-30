@@ -24,7 +24,7 @@ A complete, correct, boring implementation of the [IIIF Image
 API](https://iiif.io/api/image/3.0/) — **3.0 and 2.1, level 2 plus the
 entire optional feature table** — as one static binary. Pure Rust
 including JPEG 2000/HTJ2K decode; **zero C parses untrusted input
-anywhere in the product**; stateless; scope-frozen at 1.0.
+anywhere in the product**; stateless; its IIIF scope fixed.
 
 ```bash
 docker run --rm -p 6363:6363 -v ./masters:/imageroot:ro \
@@ -56,9 +56,9 @@ Recipes, including a hardened compose file,
 are in [docs/deployment.md](docs/deployment.md).
 
 That is the whole configuration story: one root or several named ones,
-numeric limits, pool sizing. No properties file, no feature toggles —
-capability is baked in and info.json is generated from what the binary
-actually does, identical for every image.
+numeric limits, pool sizing. No properties file, and no switch for a part
+of the IIIF surface — capability is baked in and info.json is generated
+from what the binary actually does, identical for every image.
 
 ## What ships
 
@@ -87,15 +87,19 @@ fail, by name:
 them. The gate is green only when exactly those four fail, so one that
 starts to pass is red until its entry is deleted.
 
-## Why it stays finished
+## Why it stays complete
 
-The spec surface is frozen (3.0 unchanged since 2020, 2.1 since 2016;
-codecs are frozen file formats), so *complete* is reachable — and after
-1.0 the feature set never grows. What remains forever is an eight-crate
-tracked dependency class, all pure Rust, handled as routine bumps. The
-full doctrine, response window, and **pre-refusals** (AVIF/JXL, auth,
-Presentation API, per-image metadata — declined in advance, with
-rationale) live in [MAINTENANCE.md](MAINTENANCE.md).
+The specification does not move (3.0 unchanged since 2020, 2.1 since 2016;
+codecs are frozen file formats), so *complete* is reachable. The IIIF
+scope is fixed: the Image API 3.0 and 2.1, the output formats the
+specification names, and a short list of things refused by name.
+Everything else, such as which masters are served, is decided on its
+merits. `MAINTENANCE.md` holds both lists, under
+[What is fixed, and what is not](MAINTENANCE.md#what-is-fixed-and-what-is-not).
+
+The work that never ends is an eight-crate tracked dependency class, all
+pure Rust, handled as routine bumps. The response window for advisories is
+in [MAINTENANCE.md](MAINTENANCE.md) too.
 
 Correctness is enforced three ways: the **official IIIF validators**
 run against the built server on every pull request, both API versions

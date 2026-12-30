@@ -1,17 +1,65 @@
 # Maintenance policy
 
-This server is **feature-complete by design and frozen**: from 1.0
-onward it receives security and correctness fixes only, forever. This is
-the respected "finished software" posture (TeX, qmail, the Go-1
-compatibility promise, SQLite's 2050 pledge) — legitimate here because
-the upstream spec is itself frozen: IIIF Image API 3.0 has been
-unchanged since 2020, 2.1 since 2016, and image codecs are frozen file
-formats. "Finished" is a reachable state, and this project has reached
-for it deliberately.
+## What is fixed, and what is not
+
+What is fixed is the scope of IIIF this server implements, and a short
+list of things refused in advance. The scope can be fixed because the
+specification is: IIIF Image API 3.0 has been unchanged since 2020, 2.1
+since 2016. This section is the only place the list is kept; every other
+document links here.
+
+### Fixed
+
+Each of these is refused by name. Changing one is a decision about the
+product's scope, made by the owner in an issue of its own.
+
+- **The APIs:** the IIIF Image API 3.0 and 2.1, and no other: not Image
+  API 1, not the Presentation API, no manifests, no viewer.
+- **The output formats:** the table the specification enumerates, and no
+  AVIF or JPEG XL output.
+- **No access control in the server.**
+- **Nothing said or configured for one image alone:** no `rights` or
+  attribution in `info.json`, no per-image settings.
+- **No video or PDF as a source.** Extracting pages is the ingesting
+  application's job, done once at ingest.
+- **No scripting, no cache of derivatives, no TLS served by the
+  process.**
+- **No switch that turns a part of the IIIF surface on or off.**
+
+The reasons for four of them, written down now so future refusals are
+quotes, not debates:
+
+- **AVIF / JPEG-XL output: refused in advance.** Spec-legal via
+  `extraFormats`, and exactly how scope-frozen projects die. We ship the
+  spec's enumerated table; modern-format transcoding is the CDN layer's
+  business.
+- **Auth in the engine: refused.** Access control is the reverse proxy's
+  job (`auth_request` / forward-auth pattern; recipe in
+  [docs/deployment.md](docs/deployment.md)). The seam exists if reality
+  overrules.
+- **Presentation API, manifests, viewers: refused.** This engine is the
+  Image API box only — the pixel layer. Manifests come from the
+  application that owns the objects; viewers are embedded JavaScript
+  consuming both.
+- **`rights`/attribution in info.json: refused.** Per-image metadata
+  requires per-image config, violating both zero-config and
+  identical-info.json-for-every-image. Rights statements belong to the
+  Presentation manifest owned by the application.
+
+### Not fixed
+
+Each of these is decided on its merits, in an issue:
+
+- which masters are served: a kind of file a decoder in Rust reads right;
+- what a dependency already shipped offers: a faster path, a safer
+  setting, a capability;
+- options for whoever runs the server that change no answer to an IIIF
+  request: logging, binding, limits;
+- speed, memory, documents and tests.
 
 ## What is NOT claimed
 
-Not a literal code-freeze. A network server parsing untrusted bytes
+Not that the code stands still. A network server parsing untrusted bytes
 always needs security response and dependency bumps. The honest residual
 is the **tracked dependency class** — `hyper`, `tokio`, `rustls`,
 `object_store`, `tiff`, `zune-jpeg`, `png`, `j2k` — all pure Rust, which
@@ -52,9 +100,9 @@ Tag policy: version tags are immutable; `0.1` and `0` float forward to the
 newest release in their range; `latest` tracks the newest release. Pin a
 digest for deployments and a version tag for everything else.
 
-**1.0 is not a routine increment.** It is the scope-freeze commitment
-above, set deliberately and once. Pre-1.0 a breaking change bumps the
-minor version, and the release tooling is configured so that reaching
+**1.0 is not a routine increment.** It is the commitment to the scope
+fixed above, made deliberately and once. Pre-1.0 a breaking change bumps
+the minor version, and the release tooling is configured so that reaching
 1.0.0 by accident is impossible.
 
 ## Response window
@@ -62,7 +110,7 @@ minor version, and the release tooling is configured so that reaching
 Security advisories against the tracked class are triaged within **7
 days** and released as signed patch releases. The visible heartbeat —
 merged Renovate PRs, signed patch releases, green scheduled CI — is what
-tells adoption committees the stillness is intentional.
+tells adoption committees the project is looked after.
 
 ## Licensing
 
@@ -73,31 +121,6 @@ The three questions an adoption committee asks — does running it oblige us
 to publish anything, does it reach our viewer, can we get other terms — are
 answered at [docs/licensing.md](docs/licensing.md). The short answers are
 no, no, and yes.
-
-## Pre-refusals
-
-Written down now so future refusals are quotes, not debates:
-
-- **AVIF / JPEG-XL output: refused in advance.** Spec-legal via
-  `extraFormats`, and exactly how scope-frozen projects die. We ship the
-  spec's enumerated table; modern-format transcoding is the CDN layer's
-  business.
-- **Auth in the engine: refused.** Access control is the reverse proxy's
-  job (`auth_request` / forward-auth pattern; recipe in
-  [docs/deployment.md](docs/deployment.md)). The seam exists if reality
-  overrules.
-- **Presentation API, manifests, viewers: refused.** This engine is the
-  Image API box only — the pixel layer. Manifests come from the
-  application that owns the objects; viewers are embedded JavaScript
-  consuming both.
-- **`rights`/attribution in info.json: refused.** Per-image metadata
-  requires per-image config, violating both zero-config and
-  identical-info.json-for-every-image. Rights statements belong to the
-  Presentation manifest owned by the application.
-
-Also permanent non-goals: video/PDF *sources*, embedded scripting,
-derivative caches, in-process TLS, lossy webp (requires C libwebp),
-Image API v1, feature toggles of any kind.
 
 ## The security property
 

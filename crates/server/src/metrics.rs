@@ -1,15 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Hand-rolled Prometheus text exposition — the fixed, frozen metric set from
-//! the design spec: request counts, latency histogram, worker-queue depth, 503
-//! count, plus build info.
+//! Hand-rolled Prometheus text exposition — the metric set the design spec
+//! lists: request counts, latency histogram, worker-queue depth, 503 count,
+//! plus build info.
 //!
-//! Zero dependencies, zero knobs, permanent surface. `iiif_build_info` joined
-//! that set when versioned artifacts started shipping: once a release can be
-//! pulled by tag, "which build is actually running?" has to be answerable from
-//! monitoring rather than by shelling into a container that has no shell. It
-//! is metadata about the binary, not a feature — the frozen scope is intact.
+//! Zero dependencies, zero knobs. `iiif_build_info` joined that set when
+//! versioned artifacts started shipping: once a release can be pulled by tag,
+//! "which build is actually running?" has to be answerable from monitoring
+//! rather than by shelling into a container that has no shell.
 
 use core::{
     fmt::{self, Write as _},
