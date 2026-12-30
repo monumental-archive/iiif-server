@@ -206,7 +206,7 @@ by deployment.
   original plan is deleted; it existed to contain unsafe, and there is none left
   to contain. **Licensed AGPL-3.0-only** (decided 2026-07-26); contributions are
   signed off under the DCO. Every dependency is permissively licensed, verified
-  by `cargo-deny` against the list in `deny.toml`.
+  by `cargo-deny` against the organisation's list.
 
 ### Dependency doctrine — the two classes
 
