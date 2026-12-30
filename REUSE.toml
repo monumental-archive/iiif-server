@@ -44,10 +44,14 @@ precedence = "override"
 SPDX-FileCopyrightText = "IIIF Contributors"
 SPDX-License-Identifier = "Apache-2.0"
 
-# A file of j2k's fuzz corpus: another project's work under its own
-# licence (tests/fixtures/PROVENANCE.md).
+# A file of j2k's fuzz corpus, and a copy of it with eight bytes changed:
+# another project's work under its own licence
+# (tests/fixtures/PROVENANCE.md).
 [[annotations]]
-path = "fuzz/corpus/master_open/empty_tiles_1024_thumbnail.j2c"
+path = [
+  "fuzz/corpus/master_open/empty_tiles_1024_thumbnail.j2c",
+  "fuzz/corpus/master_open/one_tile_65536x32768.j2c",
+]
 precedence = "override"
 SPDX-FileCopyrightText = "Copyright (c) 2026 frames-sg contributors"
 SPDX-License-Identifier = "MIT OR Apache-2.0"

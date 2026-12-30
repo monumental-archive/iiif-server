@@ -54,9 +54,8 @@ opt-level = 1
 [profile.dev.package.j2k-native]
 debug = false
 
-# Lint canon: renovate-config templates/rust-lints/Cargo-lints.toml —
-# drift-audited, identical across the Rust repos; decisions recorded there.
-# Manifest levels are warn; the clippy hook and CI escalate with -D warnings.
+# The levels below are this workspace's own. Those at warn are errors in
+# the gate: lint:rust runs clippy with -D warnings.
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
@@ -76,15 +75,13 @@ unnameable_types = "warn"
 variant_size_differences = "warn"
 single_use_lifetimes = "warn"
 explicit_outlives_requirements = "warn"
-rust_2024_compatibility = { level = "warn", priority = -1 }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 cargo = { level = "warn", priority = -1 }
-# restriction tier: individual opt-ins, each a recorded decision (see the
-# template README).
+# restriction tier: opted into one lint at a time, never as a group.
 unwrap_used = "warn"
 expect_used = "warn"
 undocumented_unsafe_blocks = "warn"

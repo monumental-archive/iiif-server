@@ -520,6 +520,19 @@ Read by `crates/server/tests/http_semantics.rs`.
   the source repository says. The copyright line is the one in its
   `LICENSE-MIT`, of which [MIT.txt](../../LICENSES/MIT.txt) is a copy.
 
+## `fuzz/corpus/master_open/one_tile_65536x32768.j2c`
+
+A JPEG 2000 codestream of 130 bytes that declares 65536×32768 pixels in
+one empty tile. No tile is missing, so it opens, and the fuzz target
+`master_open` decodes it. It is another project's work, changed.
+
+- **Source:** `empty_tiles_1024_thumbnail.j2c`, of the section above, with
+  bytes 24 to 31, the sides of a tile, set to bytes 8 to 15, the sides of
+  the picture. SHA-256
+  `20d13c17540cd9f96bd2afc1d64d5e666c4201a900ccbaecacad9620bdd51686`.
+
+- **Licence:** that file's, MIT or Apache-2.0.
+
 ## `rgb_rotated_*.png`
 
 Expected outputs of the rotation sampler. Read by
