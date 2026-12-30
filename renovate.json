@@ -1,4 +1,4 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>monumental-archive/.github#v6.0.1"]
+  "extends": ["github>monumental-archive/.github#v7.0.0"]
 }
