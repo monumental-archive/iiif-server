@@ -15,7 +15,8 @@ pub mod serving;
 use core::error::Error;
 use std::io::{self, Read as _};
 
-use gif::{ColorOutput, DecodeOptions, Frame};
+use color_quant::NeuQuant;
+use gif::{ColorOutput, DecodeOptions};
 use iiif_core::{
     encode::{EncodeError, encode},
     grammar::Format,
@@ -154,23 +155,22 @@ fn error(ours: &[u8], theirs: &[u8]) -> u64 {
         .sum()
 }
 
-/// The samples of the GIF that the `gif` crate makes of `raster` by itself,
-/// learning its palette from every pixel.
-///
-/// # Errors
-///
-/// The raster is too large for a GIF.
-fn learned_from_every_pixel(raster: &Raster) -> Result<Vec<u8>, Box<dyn Error>> {
-    let (width, height) = (raster.width().try_into()?, raster.height().try_into()?);
-    let frame = Frame::from_rgb(width, height, raster.data());
-    let (palette, _) = frame.palette.as_deref().ok_or("no palette")?.as_chunks();
-    Ok(Gif {
-        size: (width, height),
-        palette: palette.to_vec(),
-        indices: frame.buffer.to_vec(),
+/// The samples of `raster` in the 256 colours that the quantizer learns from
+/// every pixel of it.
+fn learned_from_every_pixel(raster: &Raster) -> Vec<u8> {
+    let (pixels, _) = raster.data().as_chunks();
+    let mut mapped: Vec<_> = pixels
+        .iter()
+        .map(|&[red, green, blue]| [red, green, blue, u8::MAX])
+        .collect();
+    let network = NeuQuant::new(1, 256, mapped.as_flattened());
+    for pixel in &mut mapped {
+        network.map_pixel(pixel);
     }
-    .samples()
-    .ok_or("an index is past the palette")?)
+    mapped
+        .into_iter()
+        .flat_map(|[red, green, blue, _]| [red, green, blue])
+        .collect()
 }
 
 #[test]
@@ -249,11 +249,36 @@ fn a_gif_of_as_many_colours_as_a_palette_holds_is_exact() {
 }
 
 #[test]
+fn a_gif_of_one_colour_more_than_a_palette_holds_learns_its_palette() {
+    let colours: Vec<u8> = (0..=u8::MAX)
+        .flat_map(|step| [step, step.wrapping_mul(7), step.wrapping_mul(31)])
+        .chain([0, 0, 1])
+        .collect();
+    let picture = Raster::new(257, 1, Layout::Rgb8, colours).expect("the raster is whole");
+    let expected = learned_from_every_pixel(&picture);
+    let encoded = encode(&Picture::Opaque(picture), Format::Gif).expect("the raster encodes");
+    let gif = decode_gif(&encoded).expect("the answer is a GIF");
+    assert!(gif.palette.len() <= 256, "{} entries", gif.palette.len());
+    assert_eq!(gif.samples(), Some(expected));
+}
+
+#[test]
+fn a_gif_lists_its_colours_in_the_order_the_picture_first_shows_them() {
+    let [red, blue, green] = [[255, 0, 0], [0, 0, 255], [0, 255, 0]];
+    let pixels = [red, blue, red, green, blue, red].concat();
+    let raster = Raster::new(3, 2, Layout::Rgb8, pixels).expect("the raster is whole");
+    let encoded = encode(&Picture::Opaque(raster), Format::Gif).expect("the raster encodes");
+    let gif = decode_gif(&encoded).expect("the answer is a GIF");
+    assert_eq!(gif.palette.get(..3), Some([red, blue, green].as_slice()));
+    assert_eq!(gif.indices, [0, 1, 0, 2, 1, 0]);
+}
+
+#[test]
 fn a_gif_no_larger_than_the_sample_learns_from_every_pixel() {
     // The sample is 512 by 512.
     for region in ["0,0,300,300", "0,0,512,512"] {
         let picture = raster(MASTER, &format!("{region}/max")).expect("the region is served");
-        let expected = learned_from_every_pixel(&picture).expect("the raster quantizes");
+        let expected = learned_from_every_pixel(&picture);
         let samples = through_gif(picture).expect("the raster round-trips");
         assert!(samples == expected, "{region}: another palette was learned");
     }
@@ -265,7 +290,7 @@ fn a_gif_of_a_larger_picture_is_closer_to_it_than_one_learned_from_every_pixel()
     // one learned from every pixel: the order of the sample matters.
     let picture =
         raster("iiif_validator_reference.tif", "full/^2000,").expect("the picture is served");
-    let whole = learned_from_every_pixel(&picture).expect("the raster quantizes");
+    let whole = learned_from_every_pixel(&picture);
     let encoded =
         encode(&Picture::Opaque(picture.clone()), Format::Gif).expect("the raster encodes");
     let gif = decode_gif(&encoded).expect("the answer is a GIF");
