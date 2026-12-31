@@ -3,7 +3,7 @@
 
 //! The codec seam across source formats: the same deterministic pattern
 //! served from pyramidal TIFF, lossless JP2, plain JPEG, plain PNG, GIF, WebP,
-//! BMP and PNM — all through `open_master` and the shared pipeline.
+//! BMP, PNM and JPEG XL — all through `open_master` and the shared pipeline.
 
 #[path = "support/golden.rs"]
 pub mod golden;
@@ -282,6 +282,7 @@ fn each_supported_layout_serves_the_pixels_of_its_8_bit_twin() {
         ("rgb_plain.webp", "rgb_plain.png", "full"),
         ("rgb_plain.bmp", "rgb_plain.png", "full"),
         ("rgb_plain.ppm", "rgb_plain.png", "full"),
+        ("rgb_plain.jxl", "rgb_plain.png", "full"),
         ("layout_strips.tif", "rgb_plain.png", "full"),
         ("layout_fax.tif", "layout_bits_twin.png", "full"),
         ("layout_bits_white.tif", "layout_bits_twin.png", "full"),
@@ -853,7 +854,7 @@ fn every_refusal_names_the_conversion() {
         (
             b"not an image at all".to_vec(),
             "unrecognized master format (supported: TIFF, JP2, JPH, JPEG 2000 codestream, HTJ2K \
-             codestream, JPEG, PNG, GIF, WebP, BMP, PNM)"
+             codestream, JPEG, PNG, GIF, WebP, BMP, PNM, JPEG XL)"
                 .to_owned(),
             MADE_PLAIN,
             ANY,

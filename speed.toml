@@ -207,6 +207,22 @@ get = "/iiif/3/rgb_plain.ppm/full/512,/0/default.jpg"
 name = "PNM info.json"
 get = "/iiif/3/rgb_plain.ppm/info.json"
 
+[[case]]
+name = "JPEG XL tile, native"
+get = "/iiif/3/rgb_plain.jxl/128,64,256,256/max/0/default.jpg"
+
+[[case]]
+name = "JPEG XL region, reduced"
+get = "/iiif/3/rgb_plain.jxl/0,0,384,384/192,/0/default.jpg"
+
+[[case]]
+name = "JPEG XL full to 512"
+get = "/iiif/3/rgb_plain.jxl/full/512,/0/default.jpg"
+
+[[case]]
+name = "JPEG XL info.json"
+get = "/iiif/3/rgb_plain.jxl/info.json"
+
 # One photograph, a tile and the whole in each output format.
 
 [[case]]

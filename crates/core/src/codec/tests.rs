@@ -4,7 +4,13 @@
 //! The ladder every codec states its levels in, and what the codecs do
 //! with a master no fixture is.
 
-use std::{fs, io::Cursor, process::Command, sync::mpsc};
+use std::{
+    fs,
+    io::Cursor,
+    process::Command,
+    sync::{Barrier, mpsc},
+    thread,
+};
 
 use rstest::rstest;
 use tempfile::TempDir;
@@ -978,14 +984,19 @@ fn an_empty_chunk_is_corrupt() {
 fn a_file_shorter_than_any_signature_is_unrecognized() {
     for bytes in [b"".as_slice(), b"\0\0\0\x0CjP  \r\n\x87"] {
         assert_eq!(
-            open_master(Cursor::new(bytes), DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
-                .map(|master| master.dimensions())
-                .map_err(|err| err.to_string()),
+            open_master(
+                Cursor::new(bytes),
+                DEFAULT_MAX_DECODE_PIXELS,
+                &Engine::default()
+            )
+            .map(|master| master.dimensions())
+            .map_err(|err| err.to_string()),
             Err(
                 "unsupported master: unrecognized master format (supported: \
                 TIFF, JP2, JPH, JPEG 2000 codestream, HTJ2K codestream, JPEG, PNG, GIF, WebP, \
-                BMP, PNM) \u{2014} make it 8-bit gray or sRGB first, then convert with: vips tiffsave \"in[fail_on=warning]\" out.tif --tile --pyramid \
-                --compression deflate"
+                BMP, PNM, JPEG XL) \u{2014} make it 8-bit gray or sRGB first, then convert with: \
+                vips tiffsave \"in[fail_on=warning]\" out.tif --tile --pyramid --compression \
+                deflate"
                     .to_owned()
             )
         );
@@ -4633,4 +4644,364 @@ fn a_colour_divided_by_its_alpha_is_rounded_to_the_nearest() {
     assert_eq!(covering, Samples::Eight(vec![200, 0]));
     let (kept, _) = parted(Samples::Eight(stored.to_vec()), 3, false);
     assert_eq!(kept, Samples::Eight(vec![100, 99, 250, 0, 7, 9]));
+}
+
+/// The command that saves a JPEG XL. It has one thread, so that each run of a
+/// test makes its file the same way.
+pub(super) const JXLSAVE: &str = "vips jxlsave --vips-concurrency=1";
+
+/// The image of `strip` as libvips saves it in JPEG XL, with these `options`.
+fn as_jpeg_xl(strip: &Strip, options: &str) -> Vec<u8> {
+    let command = format!("{JXLSAVE} in.tif out.jxl {options}");
+    run(("in.tif", &strip.file()), &[command], "out.jxl").expect("libvips saves the image")
+}
+
+#[rstest]
+fn a_lossless_jpeg_xl_is_served_as_its_picture(
+    #[values(BlackIsZero, RGB)] color: PhotometricInterpretation,
+    #[values(8, 16)] bits: u16,
+) {
+    let file = as_jpeg_xl(&Strip::varied(color, bits, &[]), "--lossless");
+    let picture = laid_over_white(color, &[]);
+    assert_same("the master", &served(file), &picture);
+}
+
+#[test]
+fn a_jpeg_xl_with_alpha_is_laid_over_white() {
+    let file = as_jpeg_xl(&Strip::varied(RGB, 8, &[ALPHA]), "--lossless");
+    let picture = laid_over_white(RGB, &[ALPHA]);
+    assert_same("the master", &served(file), &picture);
+}
+
+#[test]
+fn a_region_of_a_jpeg_xl_is_cut_from_the_whole() {
+    let file = as_jpeg_xl(&Strip::varied(RGB, 8, &[]), "--lossless");
+    let mut master = open_master(
+        Cursor::new(file),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("the master is served");
+    let all = whole(master.as_mut());
+    let region = CropRect {
+        x: 5,
+        y: 3,
+        width: nonzero(7),
+        height: nonzero(9),
+    };
+    let mut cut = all.zeroed_like(7, 9).expect("the region is small");
+    let rect = CopyRect {
+        src_x: 5,
+        src_y: 3,
+        width: 7,
+        height: 9,
+    };
+    cut.blit(&all, rect, 0, 0).expect("the region is inside");
+    let decoded = master
+        .decode_crop(region, (region.width, region.height))
+        .expect("the region decodes");
+    assert_same("the region", &decoded, &cut);
+}
+
+#[test]
+fn a_jpeg_xl_cut_in_half_is_refused_when_it_is_opened() {
+    let mut file = as_jpeg_xl(&Strip::varied(RGB, 8, &[]), "--lossless");
+    file.truncate(file.len() / 2);
+    assert_eq!(
+        refused(&file).to_string(),
+        "corrupt master: JPEG XL: the file ends before its picture does"
+    );
+}
+
+/// A lossy JPEG XL of 2048 by 2048 pixels.
+fn large_lossy_jpeg_xl() -> Vec<u8> {
+    let commands = [
+        "vips resize in.png large.v 4".to_owned(),
+        "vips extract_area large.v square.v 0 0 2048 1536".to_owned(),
+        "vips embed square.v whole.v 0 0 2048 2048 --extend mirror".to_owned(),
+        format!("{JXLSAVE} whole.v out.jxl --effort 3"),
+    ];
+    let picture = include_bytes!("../../../../tests/fixtures/rgb_plain.png");
+    run(("in.png", picture), &commands, "out.jxl").expect("libvips saves the image")
+}
+
+/// The first 512 by 512 pixels.
+const CORNER: CropRect = CropRect {
+    x: 0,
+    y: 0,
+    width: NonZeroU32::new(512).expect("it is not zero"),
+    height: NonZeroU32::new(512).expect("it is not zero"),
+};
+
+#[test]
+fn a_jpeg_xl_decode_is_held_to_the_ceiling() {
+    let file = large_lossy_jpeg_xl();
+    // 48 MiB: the corner takes 24, and the whole 97.
+    let ceiling = NonZeroU64::from(nonzero(16 << 20_i32));
+    let mut master =
+        jxl::JxlMaster::new(file.clone(), ceiling, &Engine::default()).expect("the master opens");
+    let all = CropRect {
+        x: 0,
+        y: 0,
+        width: nonzero(2048),
+        height: nonzero(2048),
+    };
+    let err = master
+        .decode_crop(all, (all.width, all.height))
+        .expect_err("the whole takes too much");
+    assert_eq!(
+        err.to_string(),
+        "limit exceeded: decoding this JPEG XL takes more memory than the whole-decode ceiling of \
+        16777216 pixels stands for; masters this large must be pyramidal \u{2014} make a pyramid \
+        from its source"
+    );
+    let size = (CORNER.width, CORNER.height);
+    let corner = master.decode_crop(CORNER, size).expect("the corner fits");
+
+    let mut by_default = open_master(
+        Cursor::new(file),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("the master opens");
+    let same = by_default.decode_crop(CORNER, size).expect("it is served");
+    assert_same("the corner", &corner, &same);
+    assert_eq!(whole(by_default.as_mut()).width(), 2048);
+}
+
+#[rstest]
+#[case(BlackIsZero, 8, &[])]
+#[case(RGB, 8, &[])]
+#[case(RGB, 16, &[])]
+#[case(RGB, 8, &[ALPHA])]
+#[case(RGB, 16, &[ALPHA])]
+fn the_command_for_a_jpeg_xl_keeps_its_pixels(
+    #[case] color: PhotometricInterpretation,
+    #[case] bits: u16,
+    #[case] extra: &[u16],
+) {
+    let small = as_jpeg_xl(&Strip::varied(color, bits, extra), "--lossless");
+    let enlarge = [
+        "vips replicate in.jxl large.v 8 8".to_owned(),
+        format!("{JXLSAVE} large.v out.jxl --lossless --effort 1"),
+    ];
+    let file = run(("in.jxl", &small), &enlarge, "out.jxl").expect("libvips saves the image");
+    let mut master = open_master(
+        Cursor::new(file.clone()),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("the master is served");
+    let advice = advice_of(master.as_ref());
+    let pixels = whole(master.as_mut());
+    remedied("the master", &file, &advice.remedy, &Held::Whole(&pixels));
+    let on_windows = advice.remedy.told(true);
+    assert!(on_windows.ends_with(NEEDS_THE_ALL_BUILD), "{on_windows}");
+}
+
+#[test]
+fn two_decodes_of_one_jpeg_xl_do_not_share_a_limit() {
+    let file = large_lossy_jpeg_xl();
+    // 120 MiB: the whole takes 97.
+    let ceiling = NonZeroU64::from(nonzero(40 << 20_i32));
+    let together = Barrier::new(2);
+    thread::scope(|threads| {
+        for _ in 0_i32..2_i32 {
+            threads.spawn(|| {
+                let mut master = jxl::JxlMaster::new(file.clone(), ceiling, &Engine::default())
+                    .expect("the master opens");
+                together.wait();
+                assert_eq!(whole(&mut master).width(), 2048);
+            });
+        }
+    });
+}
+
+#[test]
+fn a_jpeg_xl_decode_counts_its_extra_channel() {
+    let picture = include_bytes!("../../../../tests/fixtures/rgb_plain.png");
+    let saved = |steps: &[&str]| {
+        let commands: Vec<_> = steps.iter().map(ToString::to_string).collect();
+        run(("in.png", picture), &commands, "out.jxl").expect("libvips saves the image")
+    };
+    let plain = saved(&[&format!("{JXLSAVE} in.png out.jxl --lossless")]);
+    let with_alpha = saved(&[
+        "vips bandjoin_const in.png alpha.v 100",
+        &format!("{JXLSAVE} alpha.v out.jxl --lossless"),
+    ]);
+    // 14 bytes for each of its 512 by 384 pixels: the colours take 12, and
+    // alpha 4 beside them.
+    let ceiling = NonZeroU64::from(nonzero(917_504));
+    let all = CropRect {
+        x: 0,
+        y: 0,
+        width: nonzero(512),
+        height: nonzero(384),
+    };
+    let under_it = |file: &[u8]| {
+        jxl::JxlMaster::new(file.to_vec(), ceiling, &Engine::default())
+            .expect("the master opens")
+            .decode_crop(all, (all.width, all.height))
+    };
+    let colours = under_it(&plain).expect("the colours fit");
+    assert_same("the colours", &colours, &served(plain));
+    let err = under_it(&with_alpha).expect_err("alpha is too much");
+    assert!(err.to_string().starts_with("limit exceeded: "), "{err}");
+    assert_eq!(served(with_alpha).width(), 512);
+}
+
+#[rstest]
+fn a_lossy_jpeg_xl_is_as_libvips_decodes_it(
+    #[values(BlackIsZero, RGB)] color: PhotometricInterpretation,
+) {
+    let file = as_jpeg_xl(&Strip::varied(color, 8, &[]), "");
+    let right = decoded_by_vips(SIZE, "in.jxl", &file);
+    assert_near("a lossy JPEG XL", &served(file), &right, 1);
+}
+
+/// The decoder has 3.88 for each sample of this one: the nearest is 4, and the
+/// high byte of it at 16 bits is 3.
+#[test]
+fn a_lossy_jpeg_xl_of_8_bits_is_rounded_and_not_cut() {
+    let commands = [
+        "vips black black.v 64 64 --bands 3".to_owned(),
+        "vips linear black.v four.v 1 4".to_owned(),
+        "vips cast four.v flat.v uchar".to_owned(),
+        "vips copy flat.v picture.v --interpretation srgb".to_owned(),
+        format!("{JXLSAVE} picture.v out.jxl"),
+    ];
+    let file = run(("in.png", KNOWN), &commands, "out.jxl").expect("libvips saves the image");
+    assert_same(
+        "the master",
+        &served(file),
+        &raster((64, 64), vec![4; 64 * 64 * 3]),
+    );
+}
+
+/// [`KNOWN`] in Display P3 at `depth`, as libvips saves it in JPEG XL with these
+/// `options`.
+pub(super) fn p3_in_jpeg_xl(depth: u8, options: &str) -> Vec<u8> {
+    let labelled = exported("made.tif", IN_TILES, "p3", depth);
+    let command = format!("{JXLSAVE} made.tif out.jxl {options}");
+    run(("made.tif", &labelled), &[command], "out.jxl").expect("libvips saves the image")
+}
+
+/// At 16 bits the picture it was made from is what is right. Samples of 8 bits
+/// in Display P3 do not hold it, and libvips is the reference.
+#[rstest]
+fn a_lossless_jpeg_xl_is_served_in_the_colours_its_profile_states(#[values(8, 16)] depth: u8) {
+    let file = p3_in_jpeg_xl(depth, "--lossless");
+    let (right, most) = if depth == 16 {
+        (served(KNOWN.to_vec()), 2)
+    } else {
+        converted_by_vips(("in.jxl", &file), Model::Rgb, false)
+    };
+    assert_near("a JPEG XL", &served(file.clone()), &right, most);
+    assert_eq!(said_of(&file), (Some("sP3C".to_owned()), Vec::new()));
+}
+
+/// The two decoders are a step apart in Display P3, which at the edge of sRGB is
+/// several of its red, so the mean is what is held.
+#[test]
+fn a_lossy_jpeg_xl_in_other_colours_is_served_as_srgb() {
+    let file = p3_in_jpeg_xl(8, "");
+    let (right, _) = converted_by_vips(("in.jxl", &file), Model::Rgb, false);
+    let made = served(file);
+    let apart = made.data().iter().zip(right.data());
+    let sum: u64 = apart
+        .map(|(one, other)| u64::from(one.abs_diff(*other)))
+        .sum();
+    let samples = u64::try_from(right.data().len()).expect("it is small");
+    assert_eq!(made.data().len(), right.data().len());
+    assert!(sum < samples, "{sum} over {samples} samples");
+}
+
+/// A lossless JPEG XL of 16 bits whose colours are multiplied by their alpha:
+/// one that libvips saves, which says they are not, with that bit changed.
+pub(super) fn of_multiplied_colours() -> Vec<u8> {
+    let mut file = as_jpeg_xl(&Strip::varied(RGB, 16, &[ALPHA]), "--lossless");
+    let start = file.windows(2).position(|pair| pair == b"\xFF\x0A");
+    let flag = file
+        .get_mut(start.expect("it has a codestream")..)
+        .and_then(|stream| stream.get_mut(6))
+        .expect("it has a header");
+    *flag ^= 0x80;
+    file
+}
+
+#[test]
+fn a_jpeg_xl_of_multiplied_colours_is_laid_over_white() {
+    let seen = places(SIZE).flat_map(|place| {
+        let bytes: Vec<_> = pixel(RGB, &[ALPHA], place).into_iter().map(high).collect();
+        let (alpha, colours) = bytes.split_last().expect("it has samples");
+        let bare = u8::MAX.wrapping_sub(*alpha);
+        colours
+            .iter()
+            .map(|colour| colour.saturating_add(bare))
+            .collect::<Vec<_>>()
+    });
+    let picture = raster(SIZE, seen.collect());
+    assert_same("the master", &served(of_multiplied_colours()), &picture);
+}
+
+/// A lossless JPEG XL of two frames, [`KNOWN`] and its negative, which says that
+/// it is stored turned so: one that libvips saves, which says it is not, with
+/// the three bits that hold the number less one changed.
+fn animated_and_turned(orientation: u8) -> Vec<u8> {
+    let commands = [
+        "vips invert in.png next.v".to_owned(),
+        "vips join in.png next.v both.v vertical".to_owned(),
+        format!("{JXLSAVE} both.v out.jxl --lossless --page-height 384"),
+    ];
+    let mut file = run(("in.png", KNOWN), &commands, "out.jxl").expect("libvips saves the image");
+    let start = file.windows(2).position(|pair| pair == b"\xFF\x0A");
+    let field = file
+        .get_mut(start.expect("it has a codestream")..)
+        .and_then(|stream| stream.get_mut(4))
+        .expect("it has a header");
+    *field |= orientation.wrapping_sub(1) << 1_i32;
+    file
+}
+
+#[test]
+fn an_animated_jpeg_xl_is_its_first_frame() {
+    let file = animated_and_turned(1);
+    assert_same("the master", &served(file), &served(KNOWN.to_vec()));
+}
+
+#[rstest]
+fn a_jpeg_xl_stored_turned_is_served_as_viewed(#[values(2, 3, 4, 5, 6, 7, 8)] orientation: u8) {
+    let file = animated_and_turned(orientation);
+    let size = if orientation < 5 {
+        (512, 384)
+    } else {
+        (384, 512)
+    };
+    let viewed = decoded_by_vips(size, "in.jxl", &file);
+    assert_same("the master", &served(file.clone()), &viewed);
+
+    let mut master = open_master(
+        Cursor::new(file),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("the master is served");
+    let region = CropRect {
+        x: 40,
+        y: 20,
+        width: nonzero(30),
+        height: nonzero(50),
+    };
+    let mut cut = viewed.zeroed_like(30, 50).expect("the region is small");
+    let rect = CopyRect {
+        src_x: 40,
+        src_y: 20,
+        width: 30,
+        height: 50,
+    };
+    cut.blit(&viewed, rect, 0, 0).expect("the region is inside");
+    let decoded = master
+        .decode_crop(region, (region.width, region.height))
+        .expect("the region decodes");
+    assert_same("a region", &decoded, &cut);
 }

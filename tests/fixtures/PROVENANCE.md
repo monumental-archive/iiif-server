@@ -213,6 +213,26 @@ tile of each, whose colours the server converts.
 
   [REUSE.toml](../../REUSE.toml) says so of each.
 
+## `rgb_plain.jxl` and `fuzz/corpus/master_open/lossy_rgb.jxl`
+
+A lossless JPEG XL, and a lossy one. The fuzz target `master_open` reads both,
+and `crates/core/tests/pixel_props.rs` and `speed.toml` the first.
+
+- **Source:** `rgb_plain.png`.
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`), on macOS arm64, on 2026-12-31. A
+  second run wrote the same bytes.
+
+- **Commands:**
+
+  ```bash
+  vips jxlsave rgb_plain.png rgb_plain.jxl --lossless
+  vips crop rgb_plain.png $tmp/small.v 200 100 128 96
+  vips jxlsave $tmp/small.v ../../fuzz/corpus/master_open/lossy_rgb.jxl
+  ```
+
+- **Licence:** this repository's own, as their source is.
+
 ## `thin_gdal_pyramid.tif` and `thin_gdal_pyramid_levels.png`
 
 A picture one pixel high with the overviews GDAL gives it, 3000×1, 1500×1 and

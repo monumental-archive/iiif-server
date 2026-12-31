@@ -68,7 +68,8 @@ Not that the code stands still. A network server parsing untrusted bytes
 always needs security response and dependency bumps. The honest residual
 is the **tracked dependency class** — `hyper`, `tokio`, `rustls`,
 `object_store`, `tiff`, `zune-jpeg`, `png`, `j2k`, `moxcms`,
-`kamadak-exif`, `gif`, `image-webp`, `zune-bmp`, `zune-ppm` — all pure Rust,
+`kamadak-exif`, `gif`, `image-webp`, `zune-bmp`, `zune-ppm`,
+`jxl-oxide` — all pure Rust,
 which demotes decoder advisories from RCE-class to mostly DoS-class. They are
 handled as Renovate bumps with occasional 0.x API absorption: a handful of
 interventions a year, mostly auto-merged. That — not "zero maintenance" —

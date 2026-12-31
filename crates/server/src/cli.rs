@@ -79,8 +79,9 @@ kept in memory for the next request: 268435456 bytes of them, or as many as
 
 A cache may keep an answer for 3600 seconds, or for --cache-max-age. A server
 that is stopped waits up to 8 seconds, or --drain-timeout, for the requests it
-has. A master of any kind but TIFF and JPEG 2000 is decoded whole, and one of
-more than 268435456 pixels, or --max-decode-pixels, is refused.
+has. A master of any kind but TIFF, JPEG 2000 and JPEG XL is decoded whole, and
+one of more than 268435456 pixels, or --max-decode-pixels, is refused. So is a
+request that would take more memory of a JPEG XL than such a master does.
 
 The log is lines of text, or with --log-format json one JSON object a line.
 
@@ -221,7 +222,8 @@ pub struct Config {
     /// How long a stop waits for the requests in flight. A client can hold a
     /// connection open for ever, so there is always a limit.
     pub drain_timeout: Duration,
-    /// The most pixels of a master that is decoded whole.
+    /// The most pixels of a master that is decoded whole, whose memory is also
+    /// the most that a decode of a JPEG XL takes.
     pub max_decode_pixels: NonZero<u64>,
     /// The form of the log on the standard output.
     pub log_format: LogFormat,
@@ -984,23 +986,26 @@ fn vet(
     engine: &Engine,
 ) -> Result<Box<dyn Master>, Box<dyn Error>> {
     let mut master = place.open(ceiling, engine)?;
-    let is_decoded_whole = match master.kind() {
+    let region = match master.kind() {
+        // Any request decodes such a master whole: the smallest, one pixel,
+        // finds what every other would.
         MasterKind::Jpeg
         | MasterKind::Png
         | MasterKind::Gif
         | MasterKind::Webp
         | MasterKind::Bmp
-        | MasterKind::Pnm => true,
+        | MasterKind::Pnm => Some("0,0,1,1"),
+        // A request decodes its own region, and the whole may take more than a
+        // decode may hold.
+        MasterKind::JpegXl => Some("full"),
         MasterKind::Tiff
         | MasterKind::Jp2
         | MasterKind::Jph
         | MasterKind::Jpeg2000Codestream
-        | MasterKind::Htj2kCodestream => false,
+        | MasterKind::Htj2kCodestream => None,
     };
-    // Any request decodes such a master whole: the smallest, one pixel, finds
-    // what every other would.
-    if is_decoded_whole {
-        let request = ImageRequest::parse("0,0,1,1/max/0/default.png")?;
+    if let Some(asked) = region {
+        let request = ImageRequest::parse(&format!("{asked}/max/0/default.png"))?;
         let limits = Limits::new(
             NonZero::<u32>::MIN,
             NonZero::<u32>::MIN,
@@ -1137,6 +1142,7 @@ mod tests {
     use std::{
         io::Read as _,
         net::{self, TcpListener},
+        process,
     };
 
     use iiif_core::codec::Advice;
@@ -1467,6 +1473,47 @@ mod tests {
                 format!("{}\nchecked 1 file(s), 1 rejected\n", rejected(&path, why)),
                 String::new()
             )
+        );
+    }
+
+    /// A small request of it would be served, and one for the whole would not.
+    #[test]
+    fn check_rejects_a_jpeg_xl_whose_whole_picture_passes_the_ceiling() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("large.jxl");
+        // One thread, as every JPEG XL of a test is saved.
+        let vips = |operation: &str, input: &Path, output: &Path, option: &str| {
+            let ran = process::Command::new("vips")
+                .args([operation, "--vips-concurrency=1"])
+                .args([input, output])
+                .arg(option)
+                .status()
+                .expect("vips runs");
+            assert!(ran.success(), "{operation}: {ran}");
+        };
+        let large = root.path().join("large.v");
+        vips(
+            "resize",
+            &repository("tests/fixtures/rgb_plain.png"),
+            &large,
+            "4",
+        );
+        vips("jxlsave", &large, &path, "--effort=3");
+        let master = path.to_str().expect("a UTF-8 path");
+        let under = |ceiling| ran(&["check", master, "--max-decode-pixels", ceiling]).1;
+        assert_eq!(
+            under("16777216"),
+            format!(
+                "{master}: REJECTED — limit exceeded: decoding this JPEG XL takes more memory \
+                 than the whole-decode ceiling of 16777216 pixels stands for; masters this large \
+                 must be pyramidal \u{2014} make a pyramid from its source\n\
+                 checked 1 file(s), 1 rejected\n"
+            )
+        );
+        let accepted = under("268435456");
+        assert!(
+            accepted.ends_with("checked 1 file(s), 0 rejected\n"),
+            "{accepted}"
         );
     }
 
@@ -2406,6 +2453,7 @@ mod tests {
             ("rgb_plain.webp", 512_u32, 384_u32),
             ("rgb_plain.bmp", 512_u32, 384_u32),
             ("rgb_plain.ppm", 512_u32, 384_u32),
+            ("rgb_plain.jxl", 512_u32, 384_u32),
             ("layout_strips.tif", 512_u32, 384_u32),
         ] {
             let path = repository("tests/fixtures").join(name);
@@ -2447,7 +2495,8 @@ mod tests {
         }
     }
 
-    /// The first half of each opens but that of a WebP, which states its length.
+    /// The first half of each opens but that of a WebP, which states its length,
+    /// and that of a JPEG XL, whose decoder finds that it is cut.
     #[test]
     fn check_rejects_half_a_master_that_is_decoded_whole() {
         let root = TempDir::new().expect("a scratch directory");
@@ -2459,6 +2508,10 @@ mod tests {
             ),
             ("rgb_plain.bmp", "BMP decode: "),
             ("rgb_plain.ppm", "PNM decode: "),
+            (
+                "rgb_plain.jxl",
+                "JPEG XL: the file ends before its picture does",
+            ),
         ] {
             let whole = fs::read(repository("tests/fixtures").join(name)).expect("it is read");
             let (half, _) = whole.split_at(whole.len() / 2);

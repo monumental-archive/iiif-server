@@ -9,10 +9,12 @@
 //! property). Decoders are synchronous; the async source seam bridges at
 //! the call boundary (see `iiif-sources`).
 //!
-//! Formats: TIFF, in tiles or in strips (this file), JP2/HTJ2K ([`jp2`]), and
-//! those decoded whole, plain JPEG, PNG, GIF, WebP, BMP and PNM ([`simple`]).
+//! Formats: TIFF, in tiles or in strips (this file), JP2/HTJ2K ([`jp2`]), JPEG
+//! XL ([`jxl`]), and those decoded whole, plain JPEG, PNG, GIF, WebP, BMP and
+//! PNM ([`simple`]).
 
 pub mod jp2;
+pub mod jxl;
 pub mod simple;
 
 extern crate alloc;
@@ -150,6 +152,9 @@ pub enum MasterKind {
     Bmp,
     /// A binary PGM or PPM.
     Pnm,
+    /// A JPEG XL, a bare codestream or in boxes.
+    #[strum(to_string = "JPEG XL")]
+    JpegXl,
 }
 
 impl MasterKind {
@@ -420,7 +425,8 @@ fn advice_on_orientation(stated: &StatedOrientation) -> Option<Advice> {
 /// supported kind is read no further than its first bytes.
 ///
 /// `ceiling` is the most pixels a master may have that is decoded whole, one of
-/// [`simple`]. Any other is decoded by region, and has none.
+/// [`simple`]. A decode of a JPEG XL holds no more memory than such a master
+/// takes. Any other is decoded by region, and has none.
 ///
 /// `engine` makes what converts the master's samples to sRGB, where the file
 /// says what its colours are.
@@ -465,6 +471,14 @@ where
         let master = open(read_whole(reader)?, ceiling, engine)?;
         let stated = master.stated_orientation().clone();
         return Ok(as_viewed(Box::new(master), &stated));
+    }
+    // A bare codestream, then the box that a file in boxes starts with.
+    if magic.starts_with(b"\xFF\x0A") || magic.starts_with(b"\0\0\0\x0CJXL \r\n\x87\n") {
+        return Ok(Box::new(jxl::JxlMaster::new(
+            read_whole(reader)?,
+            ceiling,
+            engine,
+        )?));
     }
     let supported: Vec<_> = MasterKind::VARIANTS
         .iter()
@@ -662,7 +676,9 @@ impl Commands {
         let last =
             format!("vips tiffsave {prepared} {output} --tile --pyramid --compression deflate");
         Self {
-            windows: if [jp2::INPUT, simple::BMP_INPUT, simple::PNM_INPUT].contains(&input) {
+            windows: if [jp2::INPUT, jxl::INPUT, simple::BMP_INPUT, simple::PNM_INPUT]
+                .contains(&input)
+            {
                 WindowsBuild::All
             } else {
                 WindowsBuild::Any
@@ -1590,29 +1606,47 @@ impl<R: Read + Seek> TiffPyramid<R> {
                 interleaved(planes)?
             }
         };
-        let (width, height) = (part.width, part.height);
-        let Some(alpha) = tiling.alpha else {
-            let pixels = colour.to_srgb(samples)?;
-            return Ok(Raster::new(width, height, layout, pixels)?);
-        };
-        // A conversion is of the colours themselves, and not of what their
-        // alpha leaves of them.
-        let is_converted = colour.is_needed() || colour.model() == Model::Cmyk;
-        let is_divided = alpha == Alpha::Associated && is_converted;
-        let (stored, covering) = parted(samples, colour.model().samples().into(), is_divided);
-        let colours = colour.to_srgb(stored)?;
-        let pixels = colours
-            .chunks(layout.channels())
-            .zip(covering.at_8_bits())
-            .flat_map(|(one, over)| one.iter().copied().chain([over]))
-            .collect();
-        let picture = AlphaRaster::new(width, height, layout, pixels)?;
-        Ok(if alpha == Alpha::Associated && !is_divided {
-            picture.flatten_multiplied_over_white()
-        } else {
-            picture.flatten_over_white()
-        })
+        let size = (part.width, part.height);
+        as_served(samples, tiling.alpha, colour, layout, size)
     }
+}
+
+/// The picture, `width` by `height` pixels of `layout`, that `samples` are as
+/// they are served: in sRGB, by what their `colour` is said to be, and over
+/// white where there is `alpha` after each.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] when the colours are not converted;
+/// [`CodecError::Raster`] when the samples are not so many pixels.
+fn as_served(
+    samples: Samples,
+    alpha: Option<Alpha>,
+    colour: &Conversion,
+    layout: Layout,
+    (width, height): (u32, u32),
+) -> Result<Raster, CodecError> {
+    let Some(kind) = alpha else {
+        let pixels = colour.to_srgb(samples)?;
+        return Ok(Raster::new(width, height, layout, pixels)?);
+    };
+    // A conversion is of the colours themselves, and not of what their
+    // alpha leaves of them.
+    let is_converted = colour.is_needed() || colour.model() == Model::Cmyk;
+    let is_divided = kind == Alpha::Associated && is_converted;
+    let (stored, covering) = parted(samples, colour.model().samples().into(), is_divided);
+    let colours = colour.to_srgb(stored)?;
+    let pixels = colours
+        .chunks(layout.channels())
+        .zip(covering.at_8_bits())
+        .flat_map(|(one, over)| one.iter().copied().chain([over]))
+        .collect();
+    let picture = AlphaRaster::new(width, height, layout, pixels)?;
+    Ok(if kind == Alpha::Associated && !is_divided {
+        picture.flatten_multiplied_over_white()
+    } else {
+        picture.flatten_over_white()
+    })
 }
 
 /// How many samples of a pixel are served: its colour, of this `model`, and its

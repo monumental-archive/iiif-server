@@ -23,6 +23,12 @@ moxcms = { version = "=0.8.1", default-features = false, features = [
   "options",
 ] }
 exif = { package = "kamadak-exif", version = "=0.6.1" }
+# Without its `moxcms` feature, which would turn on the SIMD paths of the one
+# engine there is.
+jxl-oxide = { version = "0.12.6", default-features = false }
+# The type of the error where a decode of JPEG XL would pass its limit, which
+# `jxl-oxide` takes from this crate and does not export.
+jxl-grid = "0.6.2"
 gif = { version = "0.14", default-features = false, features = [
   "std",
   "raii_no_panic",
