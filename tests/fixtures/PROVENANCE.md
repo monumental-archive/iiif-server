@@ -173,13 +173,33 @@ One pattern in each source format.
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
+## `rgb_plain.jxl` and `fuzz/corpus/master_open/lossy_rgb.jxl`
+
+A lossless JPEG XL, and a lossy one. The fuzz target `master_open` reads both,
+and `crates/core/tests/pixel_props.rs` and `speed.toml` the first.
+
+- **Source:** `rgb_plain.png`.
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`), on macOS arm64, on 2026-12-31. A
+  second run wrote the same bytes.
+
+- **Commands:**
+
+  ```bash
+  vips jxlsave rgb_plain.png rgb_plain.jxl --lossless
+  vips crop rgb_plain.png $tmp/small.v 200 100 128 96
+  vips jxlsave $tmp/small.v ../../fuzz/corpus/master_open/lossy_rgb.jxl
+  ```
+
+- **Licence:** this repository's own, as their source is.
+
 ## `two_pages.tif`
 
 A TIFF of two pages, each a pyramid with two reduced levels: 384×256 in
-RGB, and 256×320 in gray. Its pages are images 0 and 3 of its
-six. libvips writes a file of several pages with their levels apart from
-the chain of images, so each page is written by itself and libtiff joins
-the two.
+RGB, and 256×320 in gray. Its pages are images 0 and 3 of its six.
+libvips writes a file of several pages with their levels apart from the
+chain of images, so each page is written by itself and libtiff joins the
+two.
 
 - **Source:** `rgb_plain.png`, above.
 

@@ -272,10 +272,17 @@ audit.
   whether it has that page.
 - **Threat model, explicit:** source masters are operator-curated (semi-trusted;
   a malicious master is an availability problem, not RCE, because every decoder
-  is memory-safe Rust) · request URLs are hostile (fuzzed grammar + identifier
+  is Rust held to the bar below) · request URLs are hostile (fuzzed grammar + identifier
   resolution, and whole requests at the front door) · resource exhaustion is the
   primary live threat (limits + backpressure above). This is why
   zero-C-parsing-untrusted-input is a security property, not an aesthetic.
+- **The bar for a decoder:** no C parses a master. A decoder in Rust may hold
+  `unsafe` code where its crate is maintained and its format has a seed in the
+  nightly fuzz run, which runs every decoder under AddressSanitizer. Counted on
+  2026-12-26: `zune-jpeg`, which reads every JPEG master, has about 224 uses of
+  it. The crates of `jxl-oxide` have about 370 (`jxl-render` 114, `jxl-grid`
+  107, `jxl-color` 93, `jxl-modular` 52), most of them arithmetic written for
+  one kind of processor, and `brotli-decompressor` beneath them has 42.
 - **Identifier resolution is a named security component:** exactly one
   percent-decode pass (spec rules: encoded slashes and `/ ? # [ ] @ %`), no
   re-decode, canonical-path traversal rejection. Directly fuzzed. On Windows a

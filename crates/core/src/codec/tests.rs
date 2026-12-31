@@ -4,7 +4,13 @@
 //! The ladder every codec states its levels in, and what the codecs do
 //! with a master no fixture is.
 
-use std::{fs, io::Cursor, process::Command, sync::mpsc};
+use std::{
+    fs,
+    io::Cursor,
+    process::Command,
+    sync::{Barrier, mpsc},
+    thread,
+};
 
 use rstest::rstest;
 use tempfile::TempDir;
@@ -2432,17 +2438,10 @@ fn each_page_of_a_tiff_is_a_master_with_its_own_levels() {
         ("page 2", paged(&file, 2).expect("page 2 opens"), 2, 200),
     ] {
         let (width, height) = master.dimensions();
-        let halved = [width, height].map(|side| nonzero(side.get() / 2));
+        let halved = (width.get() / 2, height.get() / 2);
         let sizes: Vec<_> = master.describe().sizes;
         let listed: Vec<_> = sizes.iter().map(|size| (size.width, size.height)).collect();
-        assert_eq!(
-            listed,
-            [
-                (halved[0].get(), halved[1].get()),
-                (width.get(), height.get())
-            ],
-            "{what}"
-        );
+        assert_eq!(listed, [halved, (width.get(), height.get())], "{what}");
         let pixels = read_by_vips(&file, ifd);
         // The level between is read, so the page's own image is gone back to.
         for _ in 0..2_u8 {
@@ -2454,12 +2453,9 @@ fn each_page_of_a_tiff_is_a_master_with_its_own_levels() {
                 height,
             };
             let level = master
-                .decode_crop(all, (halved[0], halved[1]))
+                .decode_crop(all, (nonzero(halved.0), nonzero(halved.1)))
                 .expect("the level decodes");
-            assert_eq!(
-                (level.width(), level.height()),
-                (halved[0].get(), halved[1].get())
-            );
+            assert_eq!((level.width(), level.height()), halved, "{what}");
             assert!(level.data().iter().all(|sample| *sample == half), "{what}");
         }
     }
@@ -2624,21 +2620,16 @@ fn a_page_is_opened_and_read_without_the_tiles_of_the_one_before() {
 
 #[test]
 fn a_chain_that_leads_back_is_corrupt_and_its_first_page_is_served() {
-    let mut file = file_of(&[
+    let ended = file_of(&[
         TiledImage::gray((16, 16), |_, _| 10),
         TiledImage::gray((32, 32), |_, _| 20),
     ]);
-    let number = |bytes: &[u8]| u32::from_ne_bytes(*bytes.first_chunk().expect("four bytes"));
-    let start = |at: u32| usize::try_from(at).expect("an offset in the file");
-    let first = number(&file[4..]);
-    // A directory is a count, entries of 12 bytes, and the next one's place.
-    let end_of = |file: &[u8], at: usize| {
-        let entries = u16::from_ne_bytes(*file[at..].first_chunk().expect("a count"));
-        at + 2 + 12 * usize::from(entries)
-    };
-    let second = start(number(&file[end_of(&file, start(first))..]));
-    let last = end_of(&file, second);
-    file[last..last + 4].copy_from_slice(&first.to_ne_bytes());
+    // The place of the first directory is after the four bytes the file starts
+    // with. The last one is the end of it, and ends in the place of the next.
+    let (_, after) = ended.split_first_chunk::<4>().expect("a signature");
+    let first = after.first_chunk::<4>().expect("a place");
+    let rest = ended.strip_suffix(&[0; 4]).expect("no directory is next");
+    let file = [rest, first].concat();
 
     let (width, _) = opened(file.clone()).expect("the first page is served");
     assert_eq!(width, nonzero(16));
@@ -2839,4 +2830,186 @@ fn a_length_there_is_no_memory_for_is_an_error() {
                 .to_owned()
         )
     );
+}
+
+/// The image of `strip` as libvips saves it in JPEG XL, with these `options`.
+fn as_jpeg_xl(strip: &Strip, options: &str) -> Vec<u8> {
+    let command = format!("vips jxlsave in.tif out.jxl {options}");
+    run(("in.tif", &strip.file()), &[command], "out.jxl").expect("libvips saves the image")
+}
+
+#[rstest]
+fn a_lossless_jpeg_xl_is_served_as_its_picture(
+    #[values(BlackIsZero, RGB)] color: PhotometricInterpretation,
+    #[values(8, 16)] bits: u16,
+) {
+    let file = as_jpeg_xl(&Strip::varied(color, bits, &[]), "--lossless");
+    let picture = laid_over_white(color, bits, &[]);
+    assert_same("the master", &served(file), &picture);
+}
+
+#[test]
+fn a_jpeg_xl_with_alpha_is_laid_over_white() {
+    let file = as_jpeg_xl(&Strip::varied(RGB, 8, &[ALPHA]), "--lossless");
+    let picture = laid_over_white(RGB, 8, &[ALPHA]);
+    assert_same("the master", &served(file), &picture);
+}
+
+#[test]
+fn a_region_of_a_jpeg_xl_is_cut_from_the_whole() {
+    let file = as_jpeg_xl(&Strip::varied(RGB, 8, &[]), "--lossless");
+    let mut master = open_master(Cursor::new(file)).expect("the master is served");
+    let all = whole(master.as_mut());
+    let region = CropRect {
+        x: 5,
+        y: 3,
+        width: nonzero(7),
+        height: nonzero(9),
+    };
+    let mut cut = all.zeroed_like(7, 9).expect("the region is small");
+    let rect = CopyRect {
+        src_x: 5,
+        src_y: 3,
+        width: 7,
+        height: 9,
+    };
+    cut.blit(&all, rect, 0, 0).expect("the region is inside");
+    let decoded = master
+        .decode_crop(region, (region.width, region.height))
+        .expect("the region decodes");
+    assert_same("the region", &decoded, &cut);
+}
+
+#[test]
+fn a_jpeg_xl_cut_in_half_is_refused_when_it_is_opened() {
+    let mut file = as_jpeg_xl(&Strip::varied(RGB, 8, &[]), "--lossless");
+    file.truncate(file.len() / 2);
+    assert_eq!(
+        refused(&file).to_string(),
+        "corrupt master: JPEG XL: the file ends before its picture does"
+    );
+}
+
+/// A lossy JPEG XL of 2048 by 2048 pixels.
+fn large_lossy_jpeg_xl() -> Vec<u8> {
+    let commands = [
+        "vips resize in.png large.v 4".to_owned(),
+        "vips extract_area large.v square.v 0 0 2048 1536".to_owned(),
+        "vips embed square.v whole.v 0 0 2048 2048 --extend mirror".to_owned(),
+        "vips jxlsave whole.v out.jxl --effort 3".to_owned(),
+    ];
+    let picture = include_bytes!("../../../../tests/fixtures/rgb_plain.png");
+    run(("in.png", picture), &commands, "out.jxl").expect("libvips saves the image")
+}
+
+/// The first 512 by 512 pixels.
+const CORNER: CropRect = CropRect {
+    x: 0,
+    y: 0,
+    width: NonZeroU32::new(512).expect("it is not zero"),
+    height: NonZeroU32::new(512).expect("it is not zero"),
+};
+
+#[test]
+fn a_jpeg_xl_decode_is_held_to_the_ceiling() {
+    let file = large_lossy_jpeg_xl();
+    // 48 MiB: the corner takes 24, and the whole 97.
+    let ceiling = 16 << 20_i32;
+    let mut master = jxl::JxlMaster::new(file.clone(), ceiling).expect("the master opens");
+    let all = CropRect {
+        x: 0,
+        y: 0,
+        width: nonzero(2048),
+        height: nonzero(2048),
+    };
+    let err = master
+        .decode_crop(all, (all.width, all.height))
+        .expect_err("the whole takes too much");
+    assert_eq!(
+        err.to_string(),
+        "limit exceeded: decoding this JPEG XL takes more memory than the whole-decode ceiling of \
+        16777216 pixels stands for; masters this large must be pyramidal \u{2014} make a pyramid \
+        from its source"
+    );
+    let size = (CORNER.width, CORNER.height);
+    let corner = master.decode_crop(CORNER, size).expect("the corner fits");
+
+    let mut by_default = open_master(Cursor::new(file)).expect("the master opens");
+    let same = by_default.decode_crop(CORNER, size).expect("it is served");
+    assert_same("the corner", &corner, &same);
+    assert_eq!(whole(by_default.as_mut()).width(), 2048);
+}
+
+#[rstest]
+#[case(BlackIsZero, 8, &[])]
+#[case(RGB, 8, &[])]
+#[case(RGB, 16, &[])]
+#[case(RGB, 8, &[ALPHA])]
+#[case(RGB, 16, &[ALPHA])]
+fn the_command_for_a_jpeg_xl_keeps_its_pixels(
+    #[case] color: PhotometricInterpretation,
+    #[case] bits: u16,
+    #[case] extra: &[u16],
+) {
+    let small = as_jpeg_xl(&Strip::varied(color, bits, extra), "--lossless");
+    let enlarge = [
+        "vips replicate in.jxl large.v 8 8".to_owned(),
+        "vips jxlsave large.v out.jxl --lossless --effort 1".to_owned(),
+    ];
+    let file = run(("in.jxl", &small), &enlarge, "out.jxl").expect("libvips saves the image");
+    let mut master = open_master(Cursor::new(file.clone())).expect("the master is served");
+    let advice = advice_of(master.as_ref());
+    let pixels = whole(master.as_mut());
+    remedied("the master", &file, &advice.remedy, &Held::Whole(&pixels));
+}
+
+#[test]
+fn two_decodes_of_one_jpeg_xl_do_not_share_a_limit() {
+    let file = large_lossy_jpeg_xl();
+    // 120 MiB: the whole takes 97.
+    let ceiling = 40 << 20_i32;
+    let together = Barrier::new(2);
+    thread::scope(|threads| {
+        for _ in 0_i32..2_i32 {
+            threads.spawn(|| {
+                let mut master =
+                    jxl::JxlMaster::new(file.clone(), ceiling).expect("the master opens");
+                together.wait();
+                assert_eq!(whole(&mut master).width(), 2048);
+            });
+        }
+    });
+}
+
+#[test]
+fn a_jpeg_xl_decode_counts_its_extra_channel() {
+    let picture = include_bytes!("../../../../tests/fixtures/rgb_plain.png");
+    let saved = |steps: &[&str]| {
+        let commands: Vec<_> = steps.iter().map(ToString::to_string).collect();
+        run(("in.png", picture), &commands, "out.jxl").expect("libvips saves the image")
+    };
+    let plain = saved(&["vips jxlsave in.png out.jxl --lossless"]);
+    let with_alpha = saved(&[
+        "vips bandjoin_const in.png alpha.v 100",
+        "vips jxlsave alpha.v out.jxl --lossless",
+    ]);
+    // 14 bytes for each of its 512 by 384 pixels: the colours take 12, and
+    // alpha 4 beside them.
+    let ceiling = 917_504;
+    let all = CropRect {
+        x: 0,
+        y: 0,
+        width: nonzero(512),
+        height: nonzero(384),
+    };
+    let under_it = |file: &[u8]| {
+        jxl::JxlMaster::new(file.to_vec(), ceiling)
+            .expect("the master opens")
+            .decode_crop(all, (all.width, all.height))
+    };
+    let colours = under_it(&plain).expect("the colours fit");
+    assert_same("the colours", &colours, &served(plain));
+    let err = under_it(&with_alpha).expect_err("alpha is too much");
+    assert!(err.to_string().starts_with("limit exceeded: "), "{err}");
+    assert_eq!(served(with_alpha).width(), 512);
 }

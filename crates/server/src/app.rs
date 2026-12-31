@@ -636,19 +636,16 @@ impl SourceRoot {
     /// [`SourceError::NotFound`] when the identifier resolves to nothing,
     /// and [`SourceError::Io`] for anything the backend could not read.
     async fn resolve(&self, id: &Identifier) -> Result<Resolved, SourceError> {
-        let as_written = self.find(id).await;
-        if let Err(SourceError::NotFound) = as_written
-            && let Some((file, page)) = id.split_page()
-        {
-            return Ok(Resolved {
+        match (self.find(id).await, id.split_page()) {
+            (Err(SourceError::NotFound), Some((file, page))) => Ok(Resolved {
                 stored: self.find(&file).await?,
                 page: Some(page),
-            });
+            }),
+            (as_written, _) => Ok(Resolved {
+                stored: as_written?,
+                page: None,
+            }),
         }
-        Ok(Resolved {
-            stored: as_written?,
-            page: None,
-        })
     }
 
     /// The file or the object whose name is the whole of `id`.

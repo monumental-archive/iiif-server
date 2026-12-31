@@ -38,13 +38,13 @@ const MAX_PIXELS: u64 = 16_000_000;
 const MAX_SIDE: NonZero<u32> = NonZero::<u32>::MIN.saturating_add(255);
 
 fuzz_target!(|data: &[u8]| {
-    let Some(&[page, x, y, across, down, wide, high, resizing, output]) = data.last_chunk() else {
+    let Some(&[place, x, y, across, down, wide, high, resizing, output]) = data.last_chunk() else {
         return;
     };
     let mut file = io::Cursor::new(data.to_vec());
     let opened = match count_pages(&mut file) {
         Ok(count) if count > NonZero::<u32>::MIN => {
-            let page = NonZero::<u32>::MIN.saturating_add(u32::from(page) % count);
+            let page = NonZero::<u32>::MIN.saturating_add(u32::from(place) % count);
             open_page(file, page)
         }
         _ => open_master(file),

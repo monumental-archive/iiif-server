@@ -437,6 +437,14 @@ fn facts_of(kind: MasterKind, master: &[u8], page: Page) -> Result<Facts, String
                 is_unread: is_a_png_of_unread_colour(master),
             },
         },
+        MasterKind::JpegXl => Facts {
+            // Its header says, and nothing here reads one. A lossless file is
+            // held to its pixels by the tests of the codec.
+            is_lossless: false,
+            is_luma_and_chroma: false,
+            depth: Depth::HighByte,
+            references: Decoders::Libvips { is_unread: false },
+        },
     })
 }
 
@@ -1360,19 +1368,19 @@ mod tests {
             directory,
         };
         let two = read("two_pages.tif");
-        let pages = pages_of(&two);
+        let pages = <[Page; 2]>::try_from(pages_of(&two)).expect("two pages");
         assert_eq!(pages, [page(1, 0, 0xC66), page(2, 3, 0x1D86)]);
-        assert_eq!(pages[1].to_string(), "/2");
+        assert_eq!(pages.map(|each| each.to_string()), ["/1", "/2"]);
         // Each by its own tags: RGB, and black at zero.
         assert_eq!(
-            [pages[0], pages[1]].map(|each| tag(&two, each.directory, 262)),
+            pages.map(|each| tag(&two, each.directory, 262)),
             [Some(2), Some(1)]
         );
-        for (name, directory) in [("rgb_pyramid.tif", 0), ("layout_bigtiff_be.tif", 0)] {
+        for name in ["rgb_pyramid.tif", "layout_bigtiff_be.tif"] {
             let master = read(name);
             let [whole] = <[Page; 1]>::try_from(pages_of(&master)).expect("one page");
             assert_eq!((whole.number, whole.image), (None, 0), "{name}");
-            assert!(whole.directory > directory, "{name}");
+            assert!(whole.directory > 0, "{name}");
             assert_eq!(whole.to_string(), "");
         }
         assert_eq!(pages_of(&read("rgb_plain.png")).len(), 1);
@@ -1440,6 +1448,7 @@ mod tests {
                 false,
             ),
             ("htj2k_lossless.jph", MasterKind::Jph, true, false),
+            ("rgb_plain.jxl", MasterKind::JpegXl, false, false),
         ] {
             let (found, held) = facts(name);
             assert_eq!(
@@ -1460,6 +1469,7 @@ mod tests {
             ("j2k_lossless.j2c", Depth::Nearest),
             ("htj2k_lossless.jhc", Depth::Nearest),
             ("htj2k_lossless.jph", Depth::Nearest),
+            ("rgb_plain.jxl", Depth::HighByte),
         ] {
             let (_, held) = facts(name);
             assert_eq!(held.depth, depth, "{name}");

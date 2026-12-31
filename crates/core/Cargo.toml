@@ -16,6 +16,12 @@ png = "0.18"
 # 0.15.1 floor: the first release that opens a JP2 of more than 32
 # quality layers, which 0.15.0 calls malformed (issue #487).
 j2k = "0.15.1"
+jxl-oxide = { version = "0.12.6", default-features = false, features = [
+  "moxcms",
+] }
+# The type of the error where a decode of JPEG XL would pass its limit, which
+# `jxl-oxide` takes from this crate and does not export.
+jxl-grid = "0.6.2"
 # Pin-forever class (pure compute, no hostile bytes)
 num-traits = "0.2"
 fast_image_resize = "6"

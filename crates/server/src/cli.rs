@@ -2141,26 +2141,26 @@ mod tests {
         let path = root.path().join("scan.tif");
         let mut bytes =
             fs::read(repository("tests/fixtures/two_pages.tif")).expect("the fixture is read");
-        // The directory of the second page, where its compression is made one
-        // that nothing is known of: tag 259, one number of 16 bits.
+        // Tag 259, one number of 16 bits: how an image is compressed. The
+        // second page's own is the fourth, and is made one that is unknown.
         let entry = [3, 1, 3, 0, 1, 0, 0, 0];
-        let at = (0x1D86..bytes.len())
-            .find(|start| bytes[*start..].starts_with(&entry))
+        let (at, _) = bytes
+            .windows(entry.len())
+            .enumerate()
+            .filter(|(_, window)| *window == entry)
+            .nth(3)
             .expect("the page says how it is compressed");
-        bytes[at + 8] = 0xFF;
+        let compression = bytes.iter_mut().skip(at).nth(entry.len());
+        *compression.expect("a number follows") = 0xFF;
         fs::write(&path, bytes).expect("the copy is written");
         let (end, out, err) = checked(&[&path]);
         assert_eq!(end, ControlFlow::Break(ExitCode::FAILURE));
         assert_eq!(err, "");
-        let lines: Vec<_> = out.lines().collect();
         let [first, _] = two_pages(&path);
-        assert_eq!(lines.len(), 3, "{out}");
-        assert_eq!(lines[0], first);
-        assert!(
-            lines[1].starts_with(&format!("{}/2: REJECTED — ", path.display())),
-            "{out}"
-        );
-        assert_eq!(lines[2], "checked 1 file(s), 1 rejected");
+        let start = format!("{first}\n{}/2: REJECTED — ", path.display());
+        let why = out.strip_prefix(&start).expect("the second is rejected");
+        assert_eq!(why.lines().count(), 2, "{out}");
+        assert!(why.ends_with("\nchecked 1 file(s), 1 rejected\n"), "{out}");
     }
 
     #[test]
