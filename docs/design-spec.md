@@ -639,26 +639,26 @@ more does not open, and a request that does is refused, with the remedy that
     the 1 that this server is. The vote says how that is read from a file of
     each kind, and does not compile with one left out. A TIFF in a compression
     it does not hold fails the audit.
-  - The reference software of JPEG has a measure of its own, and libvips is held
-    to it by that too. It gives the components as they are decoded. Of gray, or
-    of components that are RGB, every sample is within 1, what ITU-T T.83 allows
-    a decoder. Of luma and chroma at full size, converted by the equations of
-    JFIF, every sample is within 3, to which they carry that 1. Where the chroma
-    is subsampled, each decoder enlarges it its own way, so the luma alone is
-    held, within 1, at every pixel that has no sample of 0 or 255: one that was
-    clamped no longer holds its luma.
+  - The reference software of JPEG judges the components of a master as they are
+    decoded, before a colour is converted, chroma is enlarged or the picture is
+    turned. So one measure holds for every JPEG, whatever its colours are: each
+    component stored at full size is within 1 at every sample, what ITU-T T.83
+    allows a decoder, and equal where the coding is lossless. One that is
+    subsampled is not held to it: how it is enlarged is each decoder's choice.
+    libvips judges the picture that is served, as above. The two answer
+    different questions, and are not held to each other.
   - The audit fails on a picture the references do not make, and on a master
-    that both references of classic JPEG 2000, or of JPEG, refuse and this
-    server serves. Where those two differ from each other there is no verdict,
-    and it says so.
+    that both references of classic JPEG 2000 refuse and this server serves.
+    Where those two differ from each other there is no verdict, and it says so.
+    That is a rule of JPEG 2000 alone: a JPEG fails the audit where either of
+    its references finds a fault, or where both refuse it, and one that a
+    reference does not read is judged by the other.
   - A reference has no opinion of a master that it reads and its tool gives no
-    right picture of: JasPer writes no subsampled JP2, libvips reads a PNG's
-    colour from an ICC profile alone, and the components of a JPEG in inks, or
-    of one whose stated colours are converted, are not the colours served. The
-    other then judges alone, or the audit says that there is no opinion. It says
-    so too of a master of more than 268,435,456 pixels, which is decoded by
-    nobody: that is the most this server holds whole, unless it is told
-    otherwise.
+    right picture of: JasPer writes no subsampled JP2, and libvips reads a PNG's
+    colour from an ICC profile alone. The other then judges alone, or the audit
+    says that there is no opinion. It says so too of a master of more than
+    268,435,456 pixels, which is decoded by nobody: that is the most this server
+    holds whole, unless it is told otherwise.
 - **Official IIIF validators** (v3 + v2) run in the gate on every pull request,
   against the built server, and every week against the published image of the
   current release (`mise run audit:iiif-validate`). Those public runs are the

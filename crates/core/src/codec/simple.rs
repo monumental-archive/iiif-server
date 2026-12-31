@@ -1071,12 +1071,7 @@ fn decode_jpeg(bytes: &[u8], model: Model) -> Result<Vec<u8>, DecodeErrors> {
         Model::Rgb | Model::RgbAlpha => ColorSpace::RGB,
         Model::Cmyk => ColorSpace::CMYK,
     };
-    let in_colour = options().jpeg_set_out_colorspace(colour);
-    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), in_colour);
-    decoder.decode_headers()?;
-    let strict = decoder.options().set_strict_mode(true);
-    decoder.set_options(strict);
-    let mut samples = decoder.decode()?;
+    let mut samples = decode_jpeg_in(bytes, |_| colour)?;
     if model == Model::Cmyk {
         // Adobe stores the light that each ink leaves, and the decoder gives
         // that as it is.
@@ -1085,6 +1080,41 @@ fn decode_jpeg(bytes: &[u8], model: Model) -> Result<Vec<u8>, DecodeErrors> {
         }
     }
     Ok(samples)
+}
+
+/// Every sample of a JPEG in the colour space that `chosen` makes of the file's
+/// own.
+///
+/// # Errors
+///
+/// As [`decode_jpeg`].
+fn decode_jpeg_in(
+    bytes: &[u8],
+    chosen: impl FnOnce(ColorSpace) -> ColorSpace,
+) -> Result<Vec<u8>, DecodeErrors> {
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options());
+    decoder.decode_headers()?;
+    let strict = decoder.options().set_strict_mode(true);
+    let in_colour = decoder
+        .input_colorspace()
+        .map_or(strict, |own| strict.jpeg_set_out_colorspace(chosen(own)));
+    decoder.set_options(in_colour);
+    decoder.decode()
+}
+
+/// The components of a `jpeg` as they are stored: a sample of each for every
+/// pixel, row after row, before any conversion of colours and not turned. One
+/// that is subsampled is enlarged.
+///
+/// It is what the decoder is judged by, and no part of serving a master.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] or [`CodecError::Unsupported`] when it does not
+/// decode.
+#[inline]
+pub fn stored_components(jpeg: &[u8]) -> Result<Vec<u8>, CodecError> {
+    decode_jpeg_in(jpeg, |own| own).map_err(|err| undecoded_jpeg(&err, Coding::of(jpeg)))
 }
 
 /// Why the image data of a JPEG in this `coding` does not decode.

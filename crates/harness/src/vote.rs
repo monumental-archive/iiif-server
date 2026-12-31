@@ -5,17 +5,20 @@
 //!
 //! Every tracked master, and each page of one of several, is decoded whole by
 //! `iiif-core`, and by decoders that share no code with it: `OpenJPEG` and
-//! `JasPer` for classic JPEG 2000, `OpenJPEG` for HTJ2K, libvips and the
-//! reference software of ISO/IEC 10918 for JPEG, and libvips for every other
-//! kind. `JasPer` reads no HTJ2K, the decoder of `OpenJPH` is by the author of
-//! `OpenJPEG`'s, and libvips reads no lossless JPEG in arithmetic coding. A
+//! `JasPer` for classic JPEG 2000, `OpenJPEG` for HTJ2K, and libvips for every
+//! other kind. `JasPer` reads no
+//! HTJ2K, and the decoder of `OpenJPH` is by the author of `OpenJPEG`'s. A
 //! picture the others do not make is a fault here, whatever the file. A
 //! master of more than [`DEFAULT_MAX_DECODE_PIXELS`] is decoded by nobody.
 //!
 //! How far apart two right pictures may be follows from the file, by what
-//! `facts_of` holds of its kind, and from the reference, by its `Measure`. It is
-//! read from the master's own header, and not asked of a decoder that is judged
-//! by the answer.
+//! `facts_of` holds of its kind. It is read from the master's own header, and
+//! not asked of a decoder that is judged by the answer.
+//!
+//! A JPEG is asked about twice. libvips judges the picture that is served, and
+//! the reference software of ISO/IEC 10918 the components that are decoded,
+//! before anything converts, enlarges or turns them. Either one may find a
+//! fault, and one that does not read the file leaves it to the other.
 
 extern crate alloc;
 
@@ -34,7 +37,7 @@ use std::{
 use iiif_core::{
     codec::{
         CodecError, DEFAULT_MAX_DECODE_PIXELS, Master, MasterKind, jp2::codestream_of, open_master,
-        open_page,
+        open_page, simple::stored_components,
     },
     colour::Engine,
     eval::evaluate,
@@ -64,27 +67,13 @@ const CONVERTED_INKS: u8 = 6;
 /// whose white it takes for the most that its samples hold.
 const UNREAD: &str = "it does not read the colour that the file states";
 
-/// The furthest a sample may be from the reference software's of a JPEG, where
-/// its components are the picture's own colours: what ITU-T T.83 allows a
-/// decoder in a component.
-const JPEG_COMPONENT: u8 = 1;
-
-/// The same where they are luma and chroma at full size: the equations of JFIF
-/// carry [`JPEG_COMPONENT`] in each to 2.4 in red, 2.1 in green and 2.8 in blue.
-const JPEG_CONVERTED: u8 = 3;
-
-/// Why the reference software has no opinion of a JPEG whose components do not
-/// lead to the colours that are served.
-const UNMEASURED: &str = "nothing is held of how far its components may be from the picture";
-
 /// The statements that write the components of the JPEG that the first argument
-/// names, as the reference software decodes them, to a PNM file that the second
+/// names, as the reference software decodes them, to a file that the second
 /// names. They print why where it does not decode, and fail where it is not
 /// asked.
 ///
 /// They are here for the reason that the validator's are in
-/// [`crate::validator`]. The package's own transform of colours is not used: it
-/// converts samples that it has not clamped.
+/// [`crate::validator`].
 const COMPONENTS: &str = "\
 import sys
 import libjpeg
@@ -92,11 +81,12 @@ try:
     samples = libjpeg.decode(sys.argv[1], colour_transform=0)
 except RuntimeError as refusal:
     sys.exit(print(refusal))
-height, width, *several = samples.shape
-with open(sys.argv[2], 'wb') as written:
-    written.write(b'P%d\\n%d %d\\n255\\n' % (6 if several else 5, width, height))
-    written.write(samples.tobytes())
+samples.tofile(sys.argv[2])
 ";
+
+/// The start of an Adobe segment of version 0, which the reference software
+/// refuses. The `jpeg-encoder` crate writes one.
+const UNVERSIONED: &[u8; 11] = b"\xFF\xEE\0\x0EAdobe\0\0";
 
 /// What the vote holds of a master, by its kind and its header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,51 +128,12 @@ enum Decoders {
         /// does not read.
         is_unread: bool,
     },
-    /// `vips`, and the reference software of ISO/IEC 10918.
-    LibvipsAndLibjpeg {
-        /// As that of [`Self::Libvips`].
-        is_unread: bool,
-    },
-    /// The reference software of ISO/IEC 10918.
-    Libjpeg,
-}
-
-/// How far a right picture may be from a reference's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Measure {
-    /// Every sample is at most this far from the reference's.
-    Samples(u8),
-    /// The reference gives luma alone, and at every pixel that has no sample of 0
-    /// or 255 the luma of the picture is at most [`JPEG_COMPONENT`] from it. A
-    /// pixel that was clamped no longer holds its luma.
-    Luma,
-}
-
-/// What the components of a JPEG are, as far as it decides how a picture is held
-/// to them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum JpegColour {
-    /// Gray, or RGB.
-    Plain,
-    /// Luma, and chroma at full size.
-    LumaAndChroma,
-    /// Luma, and chroma of fewer samples, which each decoder enlarges its own
-    /// way.
-    LumaAndSubsampledChroma,
-}
-
-/// The picture of a reference, and how another is held to it.
-#[derive(Debug, PartialEq, Eq)]
-struct Shown {
-    /// The picture, or its luma where that is the measure.
-    raster: Raster,
-    /// The furthest a right one may be from it.
-    measure: Measure,
 }
 
 /// Why a program gives nothing.
 #[derive(Debug, PartialEq, Eq)]
-enum Stop {
+#[non_exhaustive]
+pub enum Stop {
     /// It fails, in these words.
     Failed(String),
     /// It could not be asked.
@@ -195,7 +146,7 @@ struct Opinion {
     /// The program.
     by: &'static str,
     /// Its picture, or its words of refusal.
-    answer: Result<Shown, String>,
+    answer: Result<Raster, String>,
 }
 
 /// What becomes of asking one reference decoder.
@@ -214,9 +165,17 @@ enum Opinions {
     None(String),
     /// One has.
     One(Opinion),
-    /// Two that share no code have. They are held to each other by the measure of
-    /// the second.
+    /// Two that share no code have.
     Two(Opinion, Opinion),
+}
+
+/// What the references say of a master, and how near a right picture is.
+#[derive(Debug)]
+struct Asked {
+    /// Their opinions.
+    opinions: Opinions,
+    /// The furthest one sample may be from another decoder's.
+    most: u8,
 }
 
 /// What the vote on a master comes to.
@@ -256,8 +215,9 @@ struct Tally {
 }
 
 impl Tally {
-    /// Count a master of this `kind`, by what the `vote` on it came to.
-    fn count(&mut self, kind: MasterKind, opinions: &Opinions, vote: &Verdict) {
+    /// Count a master of this `kind`, of which there is this `number` of opinions,
+    /// by what the `vote` on it came to.
+    fn count(&mut self, kind: MasterKind, number: u8, vote: &Verdict) {
         let masters = match vote {
             Verdict::Agreed => &mut self.agreed,
             Verdict::Finding(_) => &mut self.findings,
@@ -268,11 +228,6 @@ impl Tally {
         };
         *masters = masters.saturating_add(1);
         if *vote != Verdict::Unjudged {
-            let number = match opinions {
-                Opinions::None(_) => 0,
-                Opinions::One(_) => 1,
-                Opinions::Two(..) => 2,
-            };
             let served = self.served.entry((kind, number)).or_default();
             *served = served.saturating_add(1);
         }
@@ -392,17 +347,22 @@ pub fn check(run: Run<'_>, root: &Path) -> Result<Findings, String> {
             };
             let (width, height) = master.dimensions();
             let area = NonZero::<u64>::from(width).saturating_mul(height.into());
-            let (opinions, vote) = if area > DEFAULT_MAX_DECODE_PIXELS {
+            let (number, vote) = if area > DEFAULT_MAX_DECODE_PIXELS {
                 let why =
                     format!("its picture is {width}\u{d7}{height}, more than is decoded whole");
-                (Opinions::None(why.clone()), Verdict::Unheard(why))
+                (0, Verdict::Unheard(why))
             } else {
                 let ours = decoded(master.as_mut()).map_err(failed)?;
-                let opinions = ask(run, &path, &bytes, page, facts).map_err(failed)?;
-                let vote = verdict(ours.as_ref(), &opinions);
-                (opinions, vote)
+                let Asked { opinions, most } =
+                    ask(run, &path, &bytes, page, facts).map_err(failed)?;
+                let vote = verdict(ours.as_ref(), &opinions, most);
+                if kind == MasterKind::Jpeg && vote != Verdict::Unjudged {
+                    beside_the_components(components_apart(run, &bytes), vote).map_err(failed)?
+                } else {
+                    (opinions.number(), vote)
+                }
             };
-            tally.count(kind, &opinions, &vote);
+            tally.count(kind, number, &vote);
             match vote {
                 Verdict::Agreed | Verdict::Unjudged => {}
                 Verdict::Finding(what) => faults.push(failed(what)),
@@ -503,12 +463,8 @@ fn facts_of(kind: MasterKind, master: &[u8], page: Page) -> Result<Facts, String
             is_lossless: is_a_lossless_jpeg(master),
             is_luma_and_chroma: is_a_jpeg_of_luma_and_chroma(master),
             depth: Depth::Eight,
-            references: if matches!(frame(master), Some((0xCB, _))) {
-                Decoders::Libjpeg
-            } else {
-                Decoders::LibvipsAndLibjpeg {
-                    is_unread: is_adobe_rgb_by_exif(master),
-                }
+            references: Decoders::Libvips {
+                is_unread: is_adobe_rgb_by_exif(master),
             },
         },
         MasterKind::Png => Facts {
@@ -615,60 +571,96 @@ fn is_a_jp2_of_luma_and_chroma(master: &[u8]) -> bool {
     is_sycc || is_subsampled
 }
 
-/// The marker of a JPEG's frame header, and its components: of each its name, its
-/// sampling both ways and its quantization table (ITU-T T.81, B.2.2).
-fn frame(master: &[u8]) -> Option<(u8, &[[u8; 3]])> {
-    let (marker, body) = segments(master).find(|(marker, _)| {
+/// What the frame header of a JPEG says (ITU-T T.81, B.2.2).
+struct JpegFrame<'file> {
+    /// Its marker.
+    marker: u8,
+    /// How many pixels a row has.
+    width: u16,
+    /// Of each component its name, its sampling both ways and its quantization
+    /// table.
+    components: &'file [[u8; 3]],
+}
+
+/// The frame header of a JPEG.
+fn frame(master: &[u8]) -> Option<JpegFrame<'_>> {
+    let (marker, body) = jpeg_segments(master).find(|(marker, _)| {
         matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC)
     })?;
-    Some((marker, body.get(6..)?.as_chunks().0))
+    let ([_, _, _, left, right, _], listed) = body.split_first_chunk()?;
+    Some(JpegFrame {
+        marker,
+        width: u16::from_be_bytes([*left, *right]),
+        components: listed.as_chunks().0,
+    })
+}
+
+impl JpegFrame<'_> {
+    /// Whether it is of one of the lossless processes (ITU-T T.81, Table B.1).
+    const fn is_lossless(&self) -> bool {
+        matches!(self.marker, 0xC3 | 0xC7 | 0xCB | 0xCF)
+    }
+
+    /// Of each component whether it is stored at full size, a sample of it for
+    /// every pixel (ITU-T T.81, A.1.1).
+    fn at_full_size(&self) -> Vec<bool> {
+        let sampling = |[_, both, _]: &[u8; 3]| (both >> 4_u32, both & 0x0F);
+        let most = self
+            .components
+            .iter()
+            .map(sampling)
+            .reduce(|(across, down), (other, another)| (across.max(other), down.max(another)));
+        self.components
+            .iter()
+            .map(|component| Some(sampling(component)) == most)
+            .collect()
+    }
+
+    /// How the components `ours` differ from `theirs`, those of the reference
+    /// software: at the first sample of one stored at full size that is further
+    /// from theirs than the 1 that ITU-T T.83 allows a decoder, or that differs in
+    /// a lossless frame. How one that is subsampled is enlarged is each decoder's
+    /// choice.
+    fn difference(&self, ours: &[u8], theirs: &[u8]) -> Option<String> {
+        if ours.len() != theirs.len() {
+            return Some(format!(
+                "{} samples here, {} libjpeg",
+                ours.len(),
+                theirs.len()
+            ));
+        }
+        let most = u8::from(!self.is_lossless());
+        let held = self.at_full_size();
+        let count = held.len().max(1);
+        let places = (0_u32..).flat_map(|y| (0..self.width).map(move |x| (x, y)));
+        let mut pixels = places.zip(ours.chunks(count).zip(theirs.chunks(count)));
+        pixels.find_map(|((x, y), (pixel, against))| {
+            let samples = (1_u8..).zip(&held).zip(pixel.iter().zip(against));
+            samples
+                .filter(|((_, is_held), _)| **is_held)
+                .find(|(_, (sample, wanted))| sample.abs_diff(**wanted) > most)
+                .map(|((component, _), (sample, wanted))| {
+                    format!("component {component} at {x},{y} is {sample} here, {wanted} libjpeg")
+                })
+        })
+    }
 }
 
 /// Whether a JPEG is of one of the lossless processes (ITU-T T.81, Table B.1).
 fn is_a_lossless_jpeg(master: &[u8]) -> bool {
-    matches!(frame(master), Some((0xC3 | 0xC7 | 0xCB | 0xCF, _)))
+    frame(master).is_some_and(|header| header.is_lossless())
 }
 
 /// Whether a JPEG is luma and chroma, by its Adobe segment or its JFIF one. By
-/// libjpeg-turbo's rule one with neither is, unless it is lossless or its
-/// components are named R, G and B.
+/// libjpeg-turbo's rule one with neither is, unless it is lossless.
 fn is_a_jpeg_of_luma_and_chroma(master: &[u8]) -> bool {
-    let components = frame(master).map_or(&[][..], |(_, listed)| listed);
-    let has_colour = components.len() > 1;
-    let is_named_rgb = components.iter().map(|[name, ..]| name).eq(b"RGB");
-    let marked = segments(master).find_map(|(marker, body)| match marker {
+    let has_colour = frame(master).is_some_and(|header| header.components.len() > 1);
+    let marked = jpeg_segments(master).find_map(|(marker, body)| match marker {
         0xEE => Some(*body.strip_prefix(b"Adobe")?.get(6)? != 0),
         0xE0 => body.starts_with(b"JFIF\0").then_some(true),
         _ => None,
     });
-    has_colour && marked.unwrap_or_else(|| !is_a_lossless_jpeg(master) && !is_named_rgb)
-}
-
-/// What the components of a JPEG are, or `None` where they do not lead to the
-/// colours that are served: they are inks, a profile or its EXIF block says what
-/// they are, or one is sampled in a way that nothing is held of.
-fn colour_of_a_jpeg(master: &[u8]) -> Option<JpegColour> {
-    let (_, components) = frame(master)?;
-    let is_converted = has_profile(master) || is_adobe_rgb_by_exif(master);
-    let samplings: Vec<_> = components.iter().map(|[_, both, _]| *both).collect();
-    let is_at_full_size =
-        |chroma: &[u8]| samplings.first().is_some_and(|luma| chroma == [*luma; 2]);
-    match samplings.as_slice() {
-        _ if is_converted => None,
-        [_] => Some(JpegColour::Plain),
-        [_, chroma @ ..] if chroma.len() == 2 => {
-            match (
-                is_a_jpeg_of_luma_and_chroma(master),
-                is_at_full_size(chroma),
-            ) {
-                (true, true) => Some(JpegColour::LumaAndChroma),
-                (true, false) => Some(JpegColour::LumaAndSubsampledChroma),
-                (false, true) => Some(JpegColour::Plain),
-                (false, false) => None,
-            }
-        }
-        _ => None,
-    }
+    has_colour && marked.unwrap_or_else(|| !is_a_lossless_jpeg(master))
 }
 
 /// Whether what a PNG says of its colour is something that libvips does not
@@ -718,8 +710,7 @@ fn chunks(png: &[u8]) -> impl Iterator<Item = &[u8; 4]> {
 }
 
 /// The marker segments that follow the two bytes `stream` starts with, each a
-/// marker's second byte and what follows its length. JPEG and JPEG 2000 write
-/// them the same.
+/// marker's second byte and what follows its length.
 fn segments(stream: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
     let mut rest = stream.get(2..).unwrap_or(&[]);
     iter::from_fn(move || {
@@ -731,6 +722,23 @@ fn segments(stream: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
         rest = next;
         Some((marker, body))
     })
+}
+
+/// The marker segments of a JPEG before its first scan. Bytes between two are
+/// read past, as decoders do.
+fn jpeg_segments(jpeg: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+    let mut rest = jpeg.get(2..).unwrap_or(&[]);
+    iter::from_fn(move || {
+        let start = rest
+            .array_windows()
+            .position(|pair| matches!(pair, [0xFF, 0x01..=0xFE]))?;
+        let (&[_, marker, high, low], after) = rest.get(start..)?.split_first_chunk()?;
+        let length = usize::from(u16::from_be_bytes([high, low])).checked_sub(2)?;
+        let (body, next) = after.split_at_checked(length)?;
+        rest = next;
+        Some((marker, body))
+    })
+    .take_while(|(marker, _)| *marker != 0xDA)
 }
 
 /// The value of the tag `wanted`, one of 16 bits, of the image whose
@@ -769,34 +777,17 @@ fn is_a_tiff_of_lossless_webp(file: &[u8]) -> bool {
 /// directory leads to that of EXIF, and that one to the interoperability one.
 fn is_adobe_rgb_by_exif(master: &[u8]) -> bool {
     let index = || {
-        let block = exif(master)?;
+        let block = jpeg_segments(master).find_map(|(marker, body)| {
+            (marker == 0xE1).then(|| body.strip_prefix(b"Exif\0\0"))?
+        })?;
         let tiff = Tiff(block);
         let exif = tiff.number(tiff.field(tiff.first()?, 0x8769)?, 4)?;
         let interoperability = tiff.number(tiff.field(exif, 0xA005)?, 4)?;
         block.get(tiff.field(interoperability, 1)?..)
     };
-    !has_profile(master) && index().is_some_and(|value| value.starts_with(b"R03"))
-}
-
-/// Whether a JPEG has a colour profile.
-fn has_profile(master: &[u8]) -> bool {
-    segments(master).any(|(marker, body)| marker == 0xE2 && body.starts_with(b"ICC_PROFILE\0"))
-}
-
-/// The way up that a JPEG says by EXIF it is stored, from 1 to 8 (TIFF 6.0,
-/// `Orientation`), or 1 where it says nothing.
-fn orientation_of_a_jpeg(master: &[u8]) -> usize {
-    let stated = || {
-        let tiff = Tiff(exif(master)?);
-        tiff.number(tiff.field(tiff.first()?, 0x112)?, 2)
-    };
-    stated().unwrap_or(1)
-}
-
-/// The EXIF block of a JPEG, which is a TIFF.
-fn exif(master: &[u8]) -> Option<&[u8]> {
-    segments(master)
-        .find_map(|(marker, body)| (marker == 0xE1).then(|| body.strip_prefix(b"Exif\0\0"))?)
+    let has_profile = jpeg_segments(master)
+        .any(|(marker, body)| marker == 0xE2 && body.starts_with(b"ICC_PROFILE\0"));
+    !has_profile && index().is_some_and(|value| value.starts_with(b"R03"))
 }
 
 /// The bytes of a TIFF.
@@ -942,182 +933,39 @@ fn ask(
     master: &[u8],
     page: Page,
     facts: Facts,
-) -> Result<Opinions, String> {
+) -> Result<Asked, String> {
     let scratch = TempDir::new().map_err(|err| format!("a scratch directory: {err}"))?;
-    let libvips = |is_unread| ask_libvips(run, (path, page), scratch.path(), facts, is_unread);
-    let libjpeg = || ask_libjpeg(run, path, master, scratch.path());
-    match facts.references {
-        Decoders::Libvips { is_unread } => Ok(libvips(is_unread)?.alone()),
-        Decoders::LibvipsAndLibjpeg { is_unread } => Ok(libvips(is_unread)?.beside(libjpeg()?)),
-        Decoders::Libjpeg => Ok(libjpeg()?.alone()),
-        Decoders::OpenJpegAndJasper | Decoders::OpenJpeg => {
-            ask_of_jpeg_2000(run, path, master, scratch.path(), facts)
-        }
+    let mut most = facts.most();
+    if let Decoders::Libvips { is_unread } = facts.references {
+        let mut strictly = path.as_os_str().to_owned();
+        // `vips` counts every image of a TIFF as a page, the reduced ones too.
+        strictly.push(match page.number {
+            Some(_) => format!("[fail_on=warning,page={}]", page.image),
+            None => "[fail_on=warning]".to_owned(),
+        });
+        let mut vips = Vips::new(run, scratch.path(), strictly.into());
+        let read = vips.then("copy", &[]);
+        let picture = || {
+            if is_unread {
+                return Err(Stop::Failed(UNREAD.to_owned()));
+            }
+            vips.as_served(facts.depth, &mut most)
+        };
+        let opinions = reply("vips", read, picture)?.alone();
+        return Ok(Asked { opinions, most });
     }
-}
-
-/// Ask `vips` for the picture of a page of the file at a path, whose steps go to
-/// the directory `scratch`. It has no opinion of a colour that `is_unread`.
-///
-/// # Errors
-///
-/// It cannot be asked.
-fn ask_libvips(
-    run: Run<'_>,
-    (path, page): (&Path, Page),
-    scratch: &Path,
-    facts: Facts,
-    is_unread: bool,
-) -> Result<Reply, String> {
-    let mut strictly = path.as_os_str().to_owned();
-    // `vips` counts every image of a TIFF as a page, the reduced ones too.
-    strictly.push(match page.number {
-        Some(_) => format!("[fail_on=warning,page={}]", page.image),
-        None => "[fail_on=warning]".to_owned(),
-    });
-    let mut vips = Vips::new(run, scratch, strictly.into());
-    let read = vips.then("copy", &[]);
-    reply("vips", read, || {
-        if is_unread {
-            return Err(Stop::Failed(UNREAD.to_owned()));
-        }
-        let mut most = facts.most();
-        let raster = vips.as_served(facts.depth, &mut most)?;
-        Ok(Shown {
-            raster,
-            measure: Measure::Samples(most),
-        })
-    })
-}
-
-/// Ask the reference software of ISO/IEC 10918 for the components of a JPEG
-/// `master`, the file at `path`, by way of files in the directory `scratch`.
-///
-/// # Errors
-///
-/// It cannot be asked.
-fn ask_libjpeg(run: Run<'_>, path: &Path, master: &[u8], scratch: &Path) -> Result<Reply, String> {
-    let written = scratch.join("components.pnm");
-    let said = bytes(
-        run,
-        Command::new("uv")
-            .args(["run", "--locked", "--project"])
-            .arg(repository("tools/jpeg-reference"))
-            .args(["python", "-c", COMPONENTS])
-            .arg(path)
-            .arg(&written),
-    )?;
-    let words = String::from_utf8_lossy(&said).trim().to_owned();
-    let read = if words.is_empty() {
-        Ok(())
-    } else {
-        Err(Stop::Failed(words))
-    };
-    reply("libjpeg", read, || {
-        let colour = colour_of_a_jpeg(master).ok_or_else(|| Stop::Failed(UNMEASURED.to_owned()))?;
-        let steps = scratch.join("components");
-        fs::create_dir_all(&steps)
-            .map_err(|err| Stop::Broken(format!("{}: {err}", steps.display())))?;
-        let mut vips = Vips::new(run, &steps, written);
-        vips.turn(orientation_of_a_jpeg(master))?;
-        shown_by(colour, vips.raster()?).map_err(Stop::Broken)
-    })
-}
-
-/// What a picture is held to, where these are the `components` of a JPEG of this
-/// `colour`.
-///
-/// # Errors
-///
-/// They are not as many as its colour has.
-fn shown_by(colour: JpegColour, components: Raster) -> Result<Shown, String> {
-    let (width, height) = (components.width(), components.height());
-    let of_each = |layout, samples: Vec<u8>| {
-        Raster::new(width, height, layout, samples).map_err(|err| format!("its components: {err}"))
-    };
-    let (pixels, _) = components.data().as_chunks::<3>();
-    Ok(match colour {
-        JpegColour::Plain => Shown {
-            raster: components,
-            measure: Measure::Samples(JPEG_COMPONENT),
-        },
-        JpegColour::LumaAndChroma => Shown {
-            raster: of_each(
-                Layout::Rgb8,
-                pixels.iter().copied().flat_map(rgb_of_jfif).collect(),
-            )?,
-            measure: Measure::Samples(JPEG_CONVERTED),
-        },
-        JpegColour::LumaAndSubsampledChroma => Shown {
-            raster: of_each(
-                Layout::Gray8,
-                pixels.iter().map(|[luma, ..]| *luma).collect(),
-            )?,
-            measure: Measure::Luma,
-        },
-    })
-}
-
-/// Red, green and blue of luma and chroma, by the equations of JFIF (ITU-T
-/// T.871, clause 7).
-fn rgb_of_jfif([luma, blueness, redness]: [u8; 3]) -> [u8; 3] {
-    let own = (1_000_000_i32, i32::from(luma));
-    let from_middle = |chroma: u8| i32::from(chroma).saturating_sub(128);
-    let (blue, red) = (from_middle(blueness), from_middle(redness));
-    [
-        in_millionths(&[own, (1_402_000, red)]),
-        in_millionths(&[own, (-344_136, blue), (-714_136, red)]),
-        in_millionths(&[own, (1_772_000, blue)]),
-    ]
-}
-
-/// The luma of red, green and blue, by the same.
-fn luma_of([red, green, blue]: [u8; 3]) -> u8 {
-    in_millionths(&[
-        (299_000, red.into()),
-        (587_000, green.into()),
-        (114_000, blue.into()),
-    ])
-}
-
-/// The sum of samples, each times its weight in millionths, rounded to the
-/// nearest and clamped to what a sample holds.
-fn in_millionths(terms: &[(i32, i32)]) -> u8 {
-    let sum = terms.iter().fold(500_000_i32, |sum, (weight, sample)| {
-        sum.saturating_add(weight.saturating_mul(*sample))
-    });
-    u8::try_from(sum.div_euclid(1_000_000).max(0)).unwrap_or(u8::MAX)
-}
-
-/// Ask the references of a JPEG 2000 `master`, the file at `path`, for its
-/// picture, by way of files in the directory `scratch`.
-///
-/// # Errors
-///
-/// One cannot be asked.
-fn ask_of_jpeg_2000(
-    run: Run<'_>,
-    path: &Path,
-    master: &[u8],
-    scratch: &Path,
-    facts: Facts,
-) -> Result<Opinions, String> {
     // Neither decoder converts colours, or says that there is a profile.
-    let icc = scratch.join("profile.icc");
+    let icc = scratch.path().join("profile.icc");
     let stated = profile(master)
         .map(|bytes| fs::write(&icc, bytes).map(|()| icc.as_path()))
         .transpose()
         .map_err(|err| format!("{}: {err}", icc.display()))?;
-    let measure = Measure::Samples(if stated.is_some() {
-        furthest_converted(is_a_deep_jp2(master))
-    } else {
-        facts.most()
-    });
-    let shown = |written: &Path| {
-        whole(run, written, stated, facts.depth).map(|raster| Shown { raster, measure })
-    };
+    if stated.is_some() {
+        most = furthest_converted(is_a_deep_jp2(master));
+    }
+    let shown = |written: &Path| whole(run, written, stated, facts.depth);
 
-    let written = scratch.join("openjpeg.pnm");
+    let written = scratch.path().join("openjpeg.pnm");
     let read = tried(
         run,
         Command::new("opj_decompress")
@@ -1128,12 +976,13 @@ fn ask_of_jpeg_2000(
     );
     let openjpeg = reply("opj_decompress", read.map(drop), || shown(&written))?;
     if facts.references == Decoders::OpenJpeg {
-        return Ok(openjpeg.alone());
+        let opinions = openjpeg.alone();
+        return Ok(Asked { opinions, most });
     }
     // `imginfo` is JasPer's own: it reads the whole picture, and writes none.
     let whole_read = tried(run, Command::new("imginfo").arg("-f").arg(path));
     let jasper = reply("jasper", whole_read.map(drop), || {
-        let picture = scratch.join("jasper.pnm");
+        let picture = scratch.path().join("jasper.pnm");
         tried(
             run,
             Command::new("jasper")
@@ -1144,7 +993,108 @@ fn ask_of_jpeg_2000(
         )?;
         shown(&picture)
     })?;
-    Ok(openjpeg.beside(jasper))
+    let opinions = openjpeg.beside(jasper);
+    Ok(Asked { opinions, most })
+}
+
+/// How the components that this server decodes of a JPEG `master` differ from
+/// those of the reference software of ISO/IEC 10918, or `None` where they do not.
+///
+/// Each that is stored at full size is within 1 of it at every sample, and equal
+/// where the coding loses nothing.
+///
+/// # Errors
+///
+/// [`Stop::Failed`] with its words where the reference software refuses the
+/// master, and [`Stop::Broken`] where it cannot be asked, or this server does not
+/// decode the master.
+#[inline]
+pub fn components_apart(run: Run<'_>, master: &[u8]) -> Result<Option<String>, Stop> {
+    let broken = |what: &dyn fmt::Display| Stop::Broken(what.to_string());
+    let header = frame(master).ok_or_else(|| broken(&"no frame header is found"))?;
+    let ours = stored_components(master).map_err(|err| broken(&err))?;
+    let scratch = TempDir::new().map_err(|err| broken(&err))?;
+    let (read, written) = (
+        scratch.path().join("master.jpg"),
+        scratch.path().join("components"),
+    );
+    fs::write(&read, versioned(master)).map_err(|err| broken(&err))?;
+    let said = bytes(
+        run,
+        Command::new("uv")
+            .args(["run", "--locked", "--project"])
+            .arg(repository("tools/jpeg-reference"))
+            .args(["python", "-c", COMPONENTS])
+            .args([&read, &written]),
+    )
+    .map_err(Stop::Broken)?;
+    let words = String::from_utf8_lossy(&said).trim().to_owned();
+    if !words.is_empty() {
+        return Err(Stop::Failed(words));
+    }
+    let theirs = fs::read(&written).map_err(|err| broken(&err))?;
+    Ok(header.difference(&ours, &theirs))
+}
+
+/// A copy of a JPEG with 100 as the version in each Adobe segment that says 0.
+/// Coded samples hold no marker of one.
+fn versioned(master: &[u8]) -> Vec<u8> {
+    let mut copy = master.to_vec();
+    let mut from = 0;
+    while let Some(found) = copy
+        .get(from..)
+        .and_then(|rest| rest.array_windows().position(|run| run == UNVERSIONED))
+    {
+        from = from.saturating_add(found).saturating_add(UNVERSIONED.len());
+        if let Some(version) = copy.get_mut(..from).and_then(<[u8]>::last_mut) {
+            *version = 100;
+        }
+    }
+    copy
+}
+
+/// The number of the references that judged a JPEG and what the vote on it comes
+/// to, by how the components differ that are `stored` in it, and by the vote on
+/// the picture `served`. One that does not read it leaves it to the other.
+///
+/// # Errors
+///
+/// The reference of the components could not be asked.
+fn beside_the_components(
+    stored: Result<Option<String>, Stop>,
+    served: Verdict,
+) -> Result<(u8, Verdict), String> {
+    let of_components = match stored {
+        Ok(None) => Verdict::Agreed,
+        Ok(Some(apart)) => Verdict::Finding(apart),
+        Err(Stop::Failed(words)) => Verdict::Alone(format!("libjpeg refuses it: {words}")),
+        Err(Stop::Broken(words)) => return Err(words),
+    };
+    let judged = |vote: &Verdict| u8::from(matches!(vote, Verdict::Agreed | Verdict::Finding(_)));
+    let number = judged(&of_components).saturating_add(judged(&served));
+    let vote = match (of_components, served) {
+        (Verdict::Finding(one), Verdict::Finding(other)) => {
+            Verdict::Finding(format!("{one}; {other}"))
+        }
+        (Verdict::Alone(one), Verdict::Alone(other)) => {
+            Verdict::Finding(format!("served here, and {one}; {other}"))
+        }
+        (Verdict::Finding(what), _) | (_, Verdict::Finding(what)) => Verdict::Finding(what),
+        (Verdict::Agreed, _) | (_, Verdict::Agreed) => Verdict::Agreed,
+        (refused, _) => refused,
+    };
+    Ok((number, vote))
+}
+
+impl Opinions {
+    /// How many there are.
+    const fn number(&self) -> u8 {
+        match self {
+            Self::None(_) => 0,
+            Self::One(_) => 1,
+            Self::Two(..) => 2,
+        }
+    }
 }
 
 impl Reply {
@@ -1178,7 +1128,7 @@ impl Reply {
 fn reply(
     by: &'static str,
     read: Result<(), Stop>,
-    picture: impl FnOnce() -> Result<Shown, Stop>,
+    picture: impl FnOnce() -> Result<Raster, Stop>,
 ) -> Result<Reply, String> {
     let refused = |words| {
         Reply::Opinion(Opinion {
@@ -1350,28 +1300,6 @@ impl<'run> Vips<'run> {
             self.over_white()?;
         }
         self.raster()
-    }
-
-    /// Turn the picture as it is viewed, from the way up that `orientation` says
-    /// it is stored (TIFF 6.0, `Orientation`).
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::then`].
-    fn turn(&mut self, orientation: usize) -> Result<(), Stop> {
-        let steps: &[_] = match orientation {
-            2 => &[("flip", "horizontal")],
-            3 => &[("rot", "d180")],
-            4 => &[("flip", "vertical")],
-            5 => &[("rot", "d90"), ("flip", "horizontal")],
-            6 => &[("rot", "d90")],
-            7 => &[("rot", "d90"), ("flip", "vertical")],
-            8 => &[("rot", "d270")],
-            _ => &[],
-        };
-        steps
-            .iter()
-            .try_for_each(|(operation, how)| self.then(operation, &[how]))
     }
 
     /// Lay the picture over white by its last band, its alpha.
@@ -1569,8 +1497,8 @@ impl<'run> Vips<'run> {
 }
 
 /// What the vote on a master comes to, where this server makes `ours` of it,
-/// or nothing.
-fn verdict(ours: Option<&Raster>, opinions: &Opinions) -> Verdict {
+/// or nothing, and a sample may be `most` from another decoder's.
+fn verdict(ours: Option<&Raster>, opinions: &Opinions, most: u8) -> Verdict {
     let Some(here) = ours else {
         return Verdict::Unjudged;
     };
@@ -1578,9 +1506,8 @@ fn verdict(ours: Option<&Raster>, opinions: &Opinions) -> Verdict {
         Opinions::None(why) => Verdict::Unheard(why.clone()),
         Opinions::One(Opinion { by, answer }) => match answer {
             Err(words) => Verdict::Alone(format!("{by} refuses it: {words}")),
-            Ok(theirs) => {
-                difference(("here", here), (by, theirs)).map_or(Verdict::Agreed, Verdict::Finding)
-            }
+            Ok(theirs) => difference(("here", here), (by, theirs), most)
+                .map_or(Verdict::Agreed, Verdict::Finding),
         },
         Opinions::Two(one, other) => match (&one.answer, &other.answer) {
             (Err(first), Err(second)) => Verdict::Finding(format!(
@@ -1594,23 +1521,27 @@ fn verdict(ours: Option<&Raster>, opinions: &Opinions) -> Verdict {
                 Verdict::Undecided(format!("{} alone refuses it: {words}", other.by))
             }
             (Ok(first), Ok(second)) => {
-                if let Some(apart) = difference((one.by, &first.raster), (other.by, second)) {
+                if let Some(apart) = difference((one.by, first), (other.by, second), most) {
                     return Verdict::Undecided(apart);
                 }
-                difference(("here", here), (one.by, first))
-                    .or_else(|| difference(("here", here), (other.by, second)))
+                difference(("here", here), (one.by, first), most)
+                    .or_else(|| difference(("here", here), (other.by, second), most))
                     .map_or(Verdict::Agreed, Verdict::Finding)
             }
         },
     }
 }
 
-/// How a picture differs from a reference's, each with who makes it: in size, or
-/// at the first pixel that is further from it than its measure allows. Gray is
-/// compared as the RGB it stands for.
-fn difference((by, picture): (&str, &Raster), (by_other, other): (&str, &Shown)) -> Option<String> {
+/// How two pictures differ, each with who makes it: in size, or at the first
+/// pixel with a sample more than `most` apart. Gray is compared as the RGB it
+/// stands for.
+fn difference(
+    (by, picture): (&str, &Raster),
+    (by_other, other): (&str, &Raster),
+    most: u8,
+) -> Option<String> {
     let size = (picture.width(), picture.height());
-    let other_size = (other.raster.width(), other.raster.height());
+    let other_size = (other.width(), other.height());
     if size != other_size {
         return Some(format!(
             "{}×{} pixels {by}, {}×{} {by_other}",
@@ -1618,30 +1549,20 @@ fn difference((by, picture): (&str, &Raster), (by_other, other): (&str, &Shown))
         ));
     }
     let places = (0..size.1).flat_map(|y| (0..size.0).map(move |x| (x, y)));
-    let (samples, others) = (rgb(picture), rgb(&other.raster));
+    let (samples, others) = (rgb(picture), rgb(other));
     let pixels = samples
         .as_chunks::<3>()
         .0
         .iter()
         .zip(others.as_chunks::<3>().0);
-    places.zip(pixels).find_map(|((x, y), (pixel, against))| {
-        let is_apart = |most: u8| {
-            pixel
-                .iter()
-                .zip(against)
-                .any(|(sample, wanted)| sample.abs_diff(*wanted) > most)
-        };
-        match other.measure {
-            Measure::Samples(most) => is_apart(most)
-                .then(|| format!("the pixel at {x},{y} is {pixel:?} {by}, {against:?} {by_other}")),
-            Measure::Luma => {
-                let (luma, [wanted, ..]) = (luma_of(*pixel), *against);
-                let is_clamped = pixel.iter().any(|sample| matches!(sample, 0 | 255));
-                (!is_clamped && luma.abs_diff(wanted) > JPEG_COMPONENT)
-                    .then(|| format!("the luma at {x},{y} is {luma} {by}, {wanted} {by_other}"))
-            }
-        }
-    })
+    let ((x, y), (pixel, other_pixel)) = places.zip(pixels).find(|(_, (one, two))| {
+        one.iter()
+            .zip(*two)
+            .any(|(sample, against)| sample.abs_diff(*against) > most)
+    })?;
+    Some(format!(
+        "the pixel at {x},{y} is {pixel:?} {by}, {other_pixel:?} {by_other}"
+    ))
 }
 
 /// The samples of `picture` as RGB.
@@ -1664,21 +1585,11 @@ mod tests {
         Raster::new(2, 1, Layout::Gray8, samples.to_vec()).expect("two samples are two pixels")
     }
 
-    /// `raster` as a reference's picture, from which a sample may be `most`.
-    const fn within(most: u8, raster: Raster) -> Shown {
-        Shown {
-            raster,
-            measure: Measure::Samples(most),
-        }
-    }
-
-    /// The answer of the program `by`, from which a sample may be 1.
+    /// The answer of the program `by`.
     fn by(by: &'static str, answer: Result<[u8; 2], &str>) -> Opinion {
         Opinion {
             by,
-            answer: answer
-                .map(|samples| within(1, gray(samples)))
-                .map_err(str::to_owned),
+            answer: answer.map(gray).map_err(str::to_owned),
         }
     }
 
@@ -1686,12 +1597,12 @@ mod tests {
     /// answers of two references.
     fn of_two(ours: [u8; 2], one: Result<[u8; 2], &str>, two: Result<[u8; 2], &str>) -> Verdict {
         let references = Opinions::Two(by("one", one), by("two", two));
-        verdict(Some(&gray(ours)), &references)
+        verdict(Some(&gray(ours)), &references, 1)
     }
 
     /// The vote where this server makes `ours`, and one reference `answer`.
     fn of_one(ours: [u8; 2], answer: Result<[u8; 2], &str>) -> Verdict {
-        verdict(Some(&gray(ours)), &Opinions::One(by("one", answer)))
+        verdict(Some(&gray(ours)), &Opinions::One(by("one", answer)), 1)
     }
 
     #[test]
@@ -1726,7 +1637,11 @@ mod tests {
     #[test]
     fn a_master_of_which_no_reference_has_an_opinion_is_said_with_the_reason() {
         assert_eq!(
-            verdict(Some(&gray([5, 9])), &Opinions::None("no tool".to_owned()),),
+            verdict(
+                Some(&gray([5, 9])),
+                &Opinions::None("no tool".to_owned()),
+                1
+            ),
             Verdict::Unheard("no tool".to_owned())
         );
     }
@@ -1742,7 +1657,7 @@ mod tests {
             speaks().beside(silent("no tool")),
             silent("no tool").beside(speaks()),
         ] {
-            assert_eq!(verdict(Some(&gray([5, 9])), &opinions), finding);
+            assert_eq!(verdict(Some(&gray([5, 9])), &opinions, 1), finding);
         }
         for (opinions, why) in [
             (silent("no tool").alone(), "no tool"),
@@ -1752,7 +1667,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                verdict(Some(&gray([5, 9])), &opinions),
+                verdict(Some(&gray([5, 9])), &opinions, 1),
                 Verdict::Unheard(why.to_owned())
             );
         }
@@ -1802,7 +1717,7 @@ mod tests {
             Opinions::One(by("one", Ok([5, 9]))),
             Opinions::Two(by("one", Err("bad")), by("two", Err("bad"))),
         ] {
-            assert_eq!(verdict(None, &references), Verdict::Unjudged);
+            assert_eq!(verdict(None, &references, 1), Verdict::Unjudged);
         }
     }
 
@@ -1811,23 +1726,22 @@ mod tests {
         let colour = |samples: [u8; 6]| {
             Raster::new(2, 1, Layout::Rgb8, samples.to_vec()).expect("two pixels")
         };
-        let of = |picture: &Raster, other: Raster| {
-            difference(("here", picture), ("there", &within(0, other)))
-        };
-        assert_eq!(of(&gray([5, 9]), colour([5, 5, 5, 9, 9, 9])), None);
+        let of =
+            |picture: &Raster, other: &Raster| difference(("here", picture), ("there", other), 0);
+        assert_eq!(of(&gray([5, 9]), &colour([5, 5, 5, 9, 9, 9])), None);
         assert_eq!(
-            of(&gray([5, 9]), colour([5, 5, 5, 9, 9, 8])),
+            of(&gray([5, 9]), &colour([5, 5, 5, 9, 9, 8])),
             Some("the pixel at 1,0 is [9, 9, 9] here, [9, 9, 8] there".to_owned())
         );
         let turned = Raster::new(1, 2, Layout::Gray8, vec![5, 9]).expect("two pixels");
         assert_eq!(
-            of(&gray([5, 9]), turned.clone()),
+            of(&gray([5, 9]), &turned),
             Some("2×1 pixels here, 1×2 there".to_owned())
         );
         assert_eq!(
             of(
                 &turned,
-                Raster::new(1, 2, Layout::Gray8, vec![5, 8]).expect("two pixels")
+                &Raster::new(1, 2, Layout::Gray8, vec![5, 8]).expect("two pixels")
             ),
             Some("the pixel at 0,1 is [9, 9, 9] here, [8, 8, 8] there".to_owned())
         );
@@ -2186,309 +2100,326 @@ mod tests {
     }
 
     #[test]
-    fn a_jpeg_is_luma_and_chroma_by_its_marker_its_process_or_its_names() {
+    fn a_jpeg_is_luma_and_chroma_by_its_marker_or_by_its_process() {
         let adobe =
             |transform: u8| [&b"\xFF\xEE\0\x0EAdobe\0\x64\0\0\0\0"[..], &[transform]].concat();
         let jfif = b"\xFF\xE0\0\x07JFIF\0".to_vec();
         // Such a segment without the name says nothing.
         let other = b"\xFF\xE0\0\x07JFXX\0".to_vec();
-        for (marker, process, names, expected) in [
-            (adobe(1), 0xC0, &b"\x01\x02\x03"[..], true),
-            (adobe(0), 0xC0, b"\x01\x02\x03", false),
-            (adobe(2), 0xC0, b"\x01\x02\x03\x04", true),
-            (jfif.clone(), 0xC3, b"\x01\x02\x03", true),
-            (jfif.clone(), 0xC0, b"\x01", false),
-            (jfif, 0xC0, b"RGB", true),
-            (other, 0xC3, b"\x01\x02\x03", false),
-            (Vec::new(), 0xC0, b"\x01\x02\x03", true),
-            (Vec::new(), 0xC0, b"RGB", false),
-            (Vec::new(), 0xC3, b"\x01\x02\x03", false),
+        for (marker, process, components, expected) in [
+            (adobe(1), 0xC0, 3, true),
+            (adobe(0), 0xC0, 3, false),
+            (adobe(2), 0xC0, 4, true),
+            (jfif.clone(), 0xC3, 3, true),
+            (jfif, 0xC0, 1, false),
+            (other, 0xC3, 3, false),
+            (Vec::new(), 0xC0, 3, true),
+            (Vec::new(), 0xC3, 3, false),
         ] {
-            let sampled: Vec<_> = names.iter().map(|name| (*name, 0x11)).collect();
+            let sampled = vec![0x11; components];
             let jpeg = jpeg_of(&marker, process, &sampled);
             assert_eq!(
                 is_a_jpeg_of_luma_and_chroma(&jpeg),
                 expected,
-                "{marker:?} {process:#X} {names:?}"
+                "{marker:?} {process:#X} {components}"
             );
         }
     }
 
-    /// The headers of a JPEG of one pixel, with the segment `marker` before its
-    /// frame, of components of these names and samplings.
-    fn jpeg_of(marker: &[u8], process: u8, components: &[(u8, u8)]) -> Vec<u8> {
-        let count = u8::try_from(components.len()).expect("they are few");
+    /// The headers of a JPEG of two pixels in a row, with the bytes `before` its
+    /// frame, whose components have these samplings.
+    fn jpeg_of(before: &[u8], process: u8, samplings: &[u8]) -> Vec<u8> {
+        let count = u8::try_from(samplings.len()).expect("they are few");
         let length = count.saturating_mul(3).saturating_add(8);
-        let listed = components
-            .iter()
-            .flat_map(|(name, sampling)| [*name, *sampling, 0]);
-        let frame = [0xFF, process, 0, length, 8, 0, 1, 0, 1, count];
+        let listed: Vec<_> = (1..)
+            .zip(samplings)
+            .flat_map(|(name, sampling)| [name, *sampling, 0])
+            .collect();
+        let frame = [0xFF, process, 0, length, 8, 0, 1, 0, 2, count];
         // A Huffman table's marker lies among those of the frames.
-        [
-            b"\xFF\xD8",
-            marker,
-            b"\xFF\xC4\0\x02",
-            &frame,
-            &*listed.collect::<Vec<_>>(),
-        ]
-        .concat()
+        [b"\xFF\xD8", before, b"\xFF\xC4\0\x02", &frame, &listed].concat()
     }
 
     #[test]
-    fn the_components_of_a_jpeg_are_held_by_its_colour_and_their_sampling() {
-        let rgb = b"\xFF\xEE\0\x0EAdobe\0\x64\0\0\0\0\0";
-        let profile = b"\xFF\xE2\0\x0EICC_PROFILE\0";
-        let three = |samplings: [u8; 3]| [1, 2, 3].into_iter().zip(samplings).collect::<Vec<_>>();
-        let four: Vec<_> = (1..=4).map(|name| (name, 0x11)).collect();
-        let subsampled = JpegColour::LumaAndSubsampledChroma;
-        for (marker, components, expected) in [
-            (&b""[..], vec![(1, 0x22)], Some(JpegColour::Plain)),
-            (b"", three([0x11; 3]), Some(JpegColour::LumaAndChroma)),
-            (b"", three([0x22; 3]), Some(JpegColour::LumaAndChroma)),
-            (b"", three([0x22, 0x11, 0x11]), Some(subsampled)),
-            (b"", three([0x21, 0x21, 0x11]), Some(subsampled)),
-            (rgb, three([0x11; 3]), Some(JpegColour::Plain)),
-            (rgb, three([0x22, 0x11, 0x11]), None),
-            (b"", four, None),
-            (profile, vec![(1, 0x11)], None),
-            (R03, three([0x11; 3]), None),
+    fn a_component_is_at_full_size_where_none_is_sampled_more() {
+        for (samplings, at_full_size) in [
+            (&[0x22][..], &[true][..]),
+            (&[0x11, 0x11, 0x11], &[true, true, true]),
+            (&[0x22, 0x22, 0x22], &[true, true, true]),
+            (&[0x22, 0x11, 0x11], &[true, false, false]),
+            (&[0x21, 0x21, 0x11], &[true, true, false]),
+            (&[0x22, 0x21, 0x12], &[true, false, false]),
+            (&[0x21, 0x12, 0x22, 0x11], &[false, false, true, false]),
         ] {
+            let jpeg = jpeg_of(b"", 0xC0, samplings);
+            let header = frame(&jpeg).expect("it has one");
+            assert_eq!(header.at_full_size(), at_full_size, "{samplings:X?}");
+        }
+    }
+
+    #[test]
+    fn components_are_held_at_full_size_alone_and_exactly_without_loss() {
+        let of = |process, samplings: &[u8], ours: &[u8], theirs: &[u8]| {
+            let jpeg = jpeg_of(b"", process, samplings);
+            frame(&jpeg).expect("it has one").difference(ours, theirs)
+        };
+        let said = |words: &str| Some(words.to_owned());
+        assert_eq!(of(0xC0, &[0x11], &[5, 9], &[4, 10]), None);
+        assert_eq!(
+            of(0xC0, &[0x11], &[5, 9], &[4, 11]),
+            said("component 1 at 1,0 is 9 here, 11 libjpeg")
+        );
+        for process in [0xC3, 0xC7, 0xCB, 0xCF] {
+            assert_eq!(of(process, &[0x11], &[5, 9], &[5, 9]), None);
             assert_eq!(
-                colour_of_a_jpeg(&jpeg_of(marker, 0xC0, &components)),
-                expected,
-                "{marker:?} {components:?}"
+                of(process, &[0x11], &[5, 9], &[4, 9]),
+                said("component 1 at 0,0 is 5 here, 4 libjpeg")
             );
         }
+        let halved = [0x21, 0x11, 0x21];
+        let ours = [1, 2, 3, 4, 5, 6];
+        assert_eq!(of(0xC2, &halved, &ours, &[1, 99, 3, 4, 99, 6]), None);
+        assert_eq!(
+            of(0xC2, &halved, &ours, &[1, 99, 3, 4, 99, 8]),
+            said("component 3 at 1,0 is 6 here, 8 libjpeg")
+        );
+        // The third pixel begins the second row.
+        assert_eq!(
+            of(0xC0, &[0x11], &[5, 9, 7], &[5, 9, 3]),
+            said("component 1 at 0,1 is 7 here, 3 libjpeg")
+        );
+        assert_eq!(
+            of(0xC0, &[0x11], &[5, 9], &[5]),
+            said("2 samples here, 1 libjpeg")
+        );
     }
 
     #[test]
-    fn a_jpeg_is_judged_by_the_reference_software_and_by_libvips_where_it_reads_it() {
-        let both = Decoders::LibvipsAndLibjpeg { is_unread: false };
-        for (name, references) in [
-            ("rgb_plain.jpg", both),
-            ("rgb_arithmetic.jpg", both),
-            ("lossless_rgb.jpg", both),
-            ("gray_lossless_arithmetic.jpg", Decoders::Libjpeg),
-            ("rgb_lossless_arithmetic.jpg", Decoders::Libjpeg),
+    fn the_headers_of_a_jpeg_are_read_past_stray_bytes_and_up_to_its_scan() {
+        let found = |before: &[u8]| frame(&jpeg_of(before, 0xC1, &[0x11])).map(|own| own.marker);
+        for before in [
+            &b""[..],
+            b"\0\0\0",
+            b"\xFF",
+            b"\xFF\xFF",
+            b"\xFF\0",
+            b"\xFF\xFE\0\x04\xFF\xC0",
         ] {
-            assert_eq!(facts(name).1.references, references, "{name}");
+            assert_eq!(found(before), Some(0xC1), "{before:?}");
         }
+        assert_eq!(found(b"\xFF\xDA\0\x02"), None);
     }
 
     #[test]
-    fn luma_and_chroma_are_converted_by_the_equations_of_jfif() {
-        for (components, colours) in [
-            ([97, 128, 128], [97, 97, 97]),
-            // 97 + 1.402 × 20, 97 - 0.714 × 20 + 0.344 × 40, 97 - 1.772 × 40.
-            ([97, 88, 148], [125, 96, 26]),
-            ([97, 168, 108], [69, 98, 168]),
-            // Past either end they are clamped.
-            ([250, 200, 128], [250, 225, 255]),
-            ([5, 128, 100], [0, 25, 5]),
+    fn either_reference_of_a_jpeg_may_find_a_fault_and_one_that_reads_it_is_enough() {
+        let said = str::to_owned;
+        let finding = |words| Verdict::Finding(said(words));
+        let refused = || Err(Stop::Failed(said("too odd")));
+        let alone = || Verdict::Alone(said("vips refuses it: no"));
+        let silent = || Verdict::Unheard(said("no colour"));
+        for (stored, served, expected) in [
+            (Ok(None), Verdict::Agreed, (2, Verdict::Agreed)),
+            (Ok(None), alone(), (1, Verdict::Agreed)),
+            (Ok(None), silent(), (1, Verdict::Agreed)),
+            (Ok(None), finding("b"), (2, finding("b"))),
+            (Ok(Some(said("a"))), Verdict::Agreed, (2, finding("a"))),
+            (Ok(Some(said("a"))), alone(), (1, finding("a"))),
+            (Ok(Some(said("a"))), finding("b"), (2, finding("a; b"))),
+            (refused(), Verdict::Agreed, (1, Verdict::Agreed)),
+            (refused(), finding("b"), (1, finding("b"))),
+            (
+                refused(),
+                alone(),
+                (
+                    0,
+                    finding("served here, and libjpeg refuses it: too odd; vips refuses it: no"),
+                ),
+            ),
+            (
+                refused(),
+                silent(),
+                (0, Verdict::Alone(said("libjpeg refuses it: too odd"))),
+            ),
         ] {
-            assert_eq!(rgb_of_jfif(components), colours, "{components:?}");
-        }
-        for (colours, luma) in [
-            ([125, 96, 26], 97),
-            ([255; 3], 255),
-            ([100, 0, 0], 30),
-            ([0, 100, 0], 59),
-            ([0, 0, 100], 11),
-        ] {
-            assert_eq!(luma_of(colours), luma, "{colours:?}");
-        }
-    }
-
-    #[test]
-    fn a_picture_is_held_to_luma_alone_where_no_sample_is_clamped() {
-        let luma = |samples| Shown {
-            raster: gray(samples),
-            measure: Measure::Luma,
-        };
-        let of = |pixel: [u8; 3], wanted: u8| {
-            let samples = [[50; 3], pixel].concat();
-            let picture = Raster::new(2, 1, Layout::Rgb8, samples).expect("two pixels");
-            difference(("here", &picture), ("there", &luma([50, wanted])))
-        };
-        for wanted in [96, 97, 98] {
-            assert_eq!(of([125, 96, 26], wanted), None, "{wanted}");
-        }
-        for wanted in [95, 99] {
+            let what = format!("{stored:?} {served:?}");
             assert_eq!(
-                of([125, 96, 26], wanted),
-                Some(format!("the luma at 1,0 is 97 here, {wanted} there"))
+                beside_the_components(stored, served),
+                Ok(expected),
+                "{what}"
             );
         }
-        for clamped in [[0, 96, 26], [125, 255, 26], [125, 96, 0]] {
-            assert_eq!(of(clamped, 200), None, "{clamped:?}");
-        }
-        assert!(of([1, 254, 1], 0).is_some(), "nothing is clamped");
+        assert_eq!(
+            beside_the_components(Err(Stop::Broken(said("no uv"))), Verdict::Agreed),
+            Err(said("no uv"))
+        );
     }
 
     #[test]
-    fn components_that_are_not_as_many_as_a_colour_has_are_an_error() {
-        for colour in [
-            JpegColour::LumaAndChroma,
-            JpegColour::LumaAndSubsampledChroma,
-        ] {
-            let words = shown_by(colour, gray([5, 9])).expect_err("there is one component");
-            assert!(words.starts_with("its components: "), "{words}");
-        }
+    fn an_adobe_segment_of_version_0_is_given_one_and_no_other_byte_is_changed() {
+        let none = b"\xFF\xEE\0\x0EAdobe\0\0\0\0\0\0\x02";
+        let one = b"\xFF\xEE\0\x0EAdobe\0\x64\0\0\0\0\x02";
+        let around = |segment: &[u8]| [b"\xFF\xD8", segment, b"..", segment, b"Adobe\0\0"].concat();
+        assert_eq!(versioned(&around(none)), around(one));
+        assert_eq!(versioned(&around(one)), around(one));
+        // The software refuses the first and decodes the second.
+        let master = fs::read(repository("tests/fixtures/lossless_rgb.jpg")).expect("committed");
+        let at = master
+            .array_windows()
+            .position(|run| run == b"Adobe\0\x64")
+            .expect("it has an Adobe segment");
+        let mut unversioned = master;
+        *unversioned
+            .get_mut(at.saturating_add(6))
+            .expect("it is in the segment") = 0;
+        assert_eq!(components_apart(&output, &unversioned), Ok(None));
     }
 
-    /// What the vote on the fixture `name` comes to, by the reference software
-    /// alone and by libvips beside it, where `change` is made to the components
-    /// that the software writes, given this server's picture.
-    fn after_a_change(
-        name: &str,
-        change: impl Fn(&Raster, &mut [u8]) + Copy,
-    ) -> (Verdict, Verdict) {
-        let path = repository("tests/fixtures").join(name);
-        let master = fs::read(&path).expect("committed");
-        let page = first_of(&master);
-        let file = File::open(&path).expect("committed");
-        let mut opened = page.open(file, &Engine::default()).expect("it is served");
-        let ours = decoded(opened.as_mut())
-            .expect("the request is made")
-            .expect("it decodes");
+    #[test]
+    fn a_refusal_of_the_reference_software_is_told_from_a_failure_to_ask_it() {
+        let read =
+            |name: &str| fs::read(repository("tests/fixtures").join(name)).expect("committed");
+        let whole = read("gray_plain.jpg");
+        let refusal = |run: Run<'_>| components_apart(run, &whole).expect_err("it is not judged");
+        assert_eq!(
+            refusal(&|_| Ok(printed("libjpeg error code '-1038'\n"))),
+            Stop::Failed("libjpeg error code '-1038'".to_owned())
+        );
+        assert_eq!(
+            refusal(&|_| Ok(failed("no such package"))),
+            Stop::Broken(crate::failure_of("uv", "no such package"))
+        );
+        // The statements print why, and do not fail.
+        let scratch = TempDir::new().expect("a scratch directory");
+        let empty = scratch.path().join("empty.jpg");
+        fs::write(&empty, b"\xFF\xD8\xFF\xD9").expect("it is written");
+        let said = value_of_the_statements(&empty, &scratch.path().join("components"));
+        assert!(said.starts_with("libjpeg error code"), "{said}");
+    }
+
+    /// What the statements print of the file `read`.
+    fn value_of_the_statements(read: &Path, written: &Path) -> String {
+        crate::value(
+            &output,
+            Command::new("uv")
+                .args(["run", "--locked", "--project"])
+                .arg(repository("tools/jpeg-reference"))
+                .args(["python", "-c", COMPONENTS])
+                .args([read, written]),
+        )
+        .expect("they run to their end")
+    }
+
+    /// JPEG masters of each kind: gray, luma and chroma at full size and
+    /// subsampled, inks, and one whose profile converts its colours.
+    ///
+    /// # Errors
+    ///
+    /// One cannot be made.
+    fn jpegs_of_each_kind(fixtures: &Path) -> Result<(), String> {
+        copied(
+            &["gray_plain.jpg", "rgb_plain.jpg", "rgb_progressive.jpg"],
+            fixtures,
+        )?;
+        let source = repository("tests/fixtures/rgb_plain.png");
+        for (operation, name, options) in [
+            (
+                "icc_export",
+                "inks.jpg[keep=none]",
+                &["--output-profile", "cmyk"][..],
+            ),
+            (
+                "icc_transform",
+                "wide.jpg",
+                &["p3", "--input-profile", "srgb"],
+            ),
+        ] {
+            run_well(
+                Command::new("vips")
+                    .arg(operation)
+                    .arg(&source)
+                    .arg(fixtures.join(name))
+                    .args(options),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The vote on [`jpegs_of_each_kind`], where `change` is made to the
+    /// components that the reference software writes, given this server's, and
+    /// libvips refuses every file unless it `is_beside`.
+    fn after_a_change(is_beside: bool, change: impl Fn(&[u8], &mut [u8])) -> Findings {
+        let root = planted(jpegs_of_each_kind).expect("a repository");
         let run = |command: &mut Command| {
+            if command.get_program() == "vips" && !is_beside {
+                return Ok(failed("not a picture"));
+            }
             let ran = output(command)?;
-            if command.get_program() == "uv" {
-                let written = command.get_args().last().expect("the file it writes");
-                let mut picture = fs::read(written).map_err(|err| err.to_string())?;
-                // Three lines come before the samples.
-                let header: usize = picture
-                    .split_inclusive(|byte| *byte == b'\n')
-                    .take(3)
-                    .map(<[u8]>::len)
-                    .sum();
-                change(&ours, picture.get_mut(header..).ok_or("no samples")?);
-                fs::write(written, picture).map_err(|err| err.to_string())?;
+            let mut files = command
+                .get_args()
+                .skip_while(|word| *word != COMPONENTS)
+                .skip(1);
+            if let (Some(read), Some(written)) = (files.next(), files.next()) {
+                let master = fs::read(read).map_err(|err| err.to_string())?;
+                let ours = stored_components(&master).map_err(|err| err.to_string())?;
+                let mut theirs = fs::read(written).map_err(|err| err.to_string())?;
+                change(&ours, &mut theirs);
+                fs::write(written, theirs).map_err(|err| err.to_string())?;
             }
             Ok(ran)
         };
-        let vote = |references| {
-            let held = facts_of(MasterKind::Jpeg, &master, page).expect("it is held");
-            let facts = Facts { references, ..held };
-            let opinions = ask(&run, &path, &master, page, facts).expect("it is asked");
-            verdict(Some(&ours), &opinions)
-        };
-        (
-            vote(Decoders::Libjpeg),
-            vote(Decoders::LibvipsAndLibjpeg { is_unread: false }),
-        )
+        check(&run, root.path()).expect("every reference is asked")
     }
 
-    /// The number of the first pixel of `picture` that is clamped, or is not.
-    fn first_pixel(picture: &Raster, is_clamped: bool) -> usize {
-        rgb(picture)
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .position(|pixel| pixel.iter().any(|sample| matches!(sample, 0 | 255)) == is_clamped)
-            .expect("the picture has such a pixel")
-    }
-
-    /// Of a gray master, of one with chroma at full size and of one with chroma
-    /// subsampled. A reference that is changed differs from the other one too, so
-    /// beside libvips there is no verdict.
     #[test]
-    fn a_jpeg_whose_reference_is_changed_in_one_sample_is_a_finding() {
-        for (name, components, by_how_much, words) in [
-            ("gray_plain.jpg", 1, 2, "the pixel at "),
-            ("rgb_plain.jpg", 3, 8, "the pixel at "),
-            ("rgb_progressive.jpg", 3, 3, "the luma at "),
-        ] {
-            assert_eq!(
-                after_a_change(name, |_, _| {}),
-                (Verdict::Agreed, Verdict::Agreed),
-                "{name}"
-            );
-            let (alone, beside) = after_a_change(name, |ours, samples| {
-                let at = first_pixel(ours, false).saturating_mul(components);
-                let luma = samples.get_mut(at).expect("it is in the picture");
-                *luma = if *luma < 128 {
-                    luma.saturating_add(by_how_much)
-                } else {
-                    luma.saturating_sub(by_how_much)
-                };
+    fn a_jpeg_whose_reference_is_changed_in_one_sample_by_2_is_a_finding() {
+        for (is_beside, number) in [(true, 2_u8), (false, 1_u8)] {
+            let tally = |agreed: u32| {
+                vec![format!(
+                    "{agreed} agreed, {} findings, 0 without a verdict, 0 refused by their one \
+                     reference, 0 without an opinion, 0 not decoded here; 5 JPEG by {number}",
+                    5_u32.saturating_sub(agreed)
+                )]
+            };
+            let unchanged = after_a_change(is_beside, |_, _| {});
+            assert_eq!(unchanged, Findings::new(tally(5), Vec::new()));
+            // The first component is at full size in each, and its first sample
+            // is the first there is.
+            let samples = RefCell::new(Vec::new());
+            let changed = after_a_change(is_beside, |ours, theirs| {
+                if let (Some(own), Some(sample)) = (ours.first(), theirs.first_mut()) {
+                    *sample = own.checked_add(2).unwrap_or_else(|| own.saturating_sub(2));
+                    samples.borrow_mut().push((*own, *sample));
+                }
             });
-            assert!(
-                matches!(&alone, Verdict::Finding(what) if what.starts_with(words)),
-                "{name}: {alone:?}"
-            );
-            assert!(
-                matches!(&beside, Verdict::Undecided(what) if what.starts_with(words)),
-                "{name}: {beside:?}"
-            );
+            // In the order in which they are asked about.
+            let faults = ["gray_plain", "inks", "rgb_plain", "rgb_progressive", "wide"]
+                .into_iter()
+                .zip(samples.into_inner())
+                .map(|(name, (own, sample))| {
+                    format!(
+                        "tests/fixtures/{name}.jpg: component 1 at 0,0 is {own} here, {sample} \
+                         libjpeg"
+                    )
+                });
+            assert_eq!(changed, Findings::new(tally(0), faults.collect()));
         }
     }
 
     #[test]
-    fn chroma_and_clamped_pixels_of_a_subsampled_jpeg_are_held_to_nothing() {
-        let agreed = (Verdict::Agreed, Verdict::Agreed);
-        let of_chroma = after_a_change("rgb_progressive.jpg", |ours, samples| {
-            let at = first_pixel(ours, false).saturating_mul(3);
-            let [_, chroma @ ..] = samples
-                .get_mut(at..)
-                .and_then(|rest| rest.first_chunk_mut::<3>())
-                .expect("it is in the picture");
-            *chroma = chroma.map(|sample| sample.wrapping_add(128));
-        });
-        assert_eq!(of_chroma, agreed);
-        let of_a_clamped_one = after_a_change("rgb_progressive.jpg", |ours, samples| {
-            let at = first_pixel(ours, true).saturating_mul(3);
-            let luma = samples.get_mut(at).expect("it is in the picture");
-            *luma = luma.wrapping_add(128);
-        });
-        assert_eq!(of_a_clamped_one, agreed);
-    }
-
-    #[test]
-    fn a_jpeg_the_reference_software_does_not_decode_is_refused_by_it() {
-        let scratch = TempDir::new().expect("a scratch directory");
-        let cut = scratch.path().join("cut.jpg");
-        fs::write(&cut, b"\xFF\xD8\xFF\xD9").expect("it is written");
-        let of = |run: Run<'_>| ask_libjpeg(run, &cut, b"", scratch.path());
-        let opinions = of(&output).expect("it is asked").alone();
-        let vote = verdict(Some(&gray([5, 9])), &opinions);
-        assert!(
-            matches!(&vote, Verdict::Alone(why)
-                if why.starts_with("libjpeg refuses it: libjpeg error code")),
-            "{vote:?}"
-        );
-        // Where the statements do not run to their end it was not asked.
-        let not_asked = of(&|_| Ok(failed("no such package"))).expect_err("uv failed");
-        assert_eq!(not_asked, crate::failure_of("uv", "no such package"));
-    }
-
-    #[test]
-    fn a_picture_is_turned_as_each_orientation_says() {
-        let scratch = TempDir::new().expect("a scratch directory");
-        let stored = scratch.path().join("stored.pnm");
-        // 1 2 3
-        // 4 5 6
-        fs::write(&stored, b"P5\n3 2\n255\n\x01\x02\x03\x04\x05\x06").expect("it is written");
-        for (orientation, width, viewed) in [
-            (0, 3, [1, 2, 3, 4, 5, 6]),
-            (1, 3, [1, 2, 3, 4, 5, 6]),
-            (2, 3, [3, 2, 1, 6, 5, 4]),
-            (3, 3, [6, 5, 4, 3, 2, 1]),
-            (4, 3, [4, 5, 6, 1, 2, 3]),
-            (5, 2, [1, 4, 2, 5, 3, 6]),
-            (6, 2, [4, 1, 5, 2, 6, 3]),
-            (7, 2, [6, 3, 5, 2, 4, 1]),
-            (8, 2, [3, 6, 2, 5, 1, 4]),
-        ] {
-            let mut vips = Vips::new(&output, scratch.path(), stored.clone());
-            vips.turn(orientation).expect("libvips turns it");
-            let picture = vips.raster().expect("libvips gives its samples");
-            assert_eq!(
-                (picture.width(), picture.data()),
-                (width, viewed.as_slice()),
-                "{orientation}"
-            );
-        }
+    fn a_change_to_a_subsampled_component_alone_is_no_finding() {
+        let progressive =
+            fs::read(repository("tests/fixtures/rgb_progressive.jpg")).expect("committed");
+        let run = |command: &mut Command| {
+            let ran = output(command)?;
+            let written = command.get_args().last().ok_or("no file")?;
+            let mut theirs = fs::read(written).map_err(|err| err.to_string())?;
+            for [_, chroma @ ..] in theirs.as_chunks_mut::<3>().0 {
+                *chroma = chroma.map(|sample| sample.wrapping_add(128));
+            }
+            fs::write(written, theirs).map_err(|err| err.to_string())?;
+            Ok(ran)
+        };
+        assert_eq!(components_apart(&run, &progressive), Ok(None));
     }
 
     #[test]
@@ -2653,32 +2584,27 @@ mod tests {
             let master = fs::read(path).expect("it is made");
             let page = first_of(&master);
             let held = facts_of(kind, &master, page).expect("it is held");
-            let opinions =
-                ask(&output, path, &master, page, held).expect("the references are asked");
-            let first = match opinions {
+            let asked = ask(&output, path, &master, page, held).expect("the references are asked");
+            let first = match asked.opinions {
                 Opinions::One(first) | Opinions::Two(first, _) => Some(first),
                 Opinions::None(_) => None,
             }
             .expect("a reference has an opinion");
-            let Shown { raster, measure } = first.answer.expect("it reads the file");
-            (measure, raster)
+            (asked.most, first.answer.expect("it reads the file"))
         };
         // libvips converts the PNG by the profile it holds.
         let (most_of_png, right) = one(&at("wide.png"), MasterKind::Png);
         let (most, picture) = one(&at("wide.jp2"), MasterKind::Jp2);
+        assert_eq!((most_of_png, most), (allowed, allowed));
         assert_eq!(
-            (most_of_png, most),
-            (Measure::Samples(allowed), Measure::Samples(allowed))
-        );
-        assert_eq!(
-            difference(("PNG", &right), ("JP2", &within(allowed, picture))),
+            difference(("PNG", &right), ("JP2", &picture), allowed),
             None,
             "{depth}"
         );
         // Without the conversion the two are far apart.
         let (exact, stored) = one(&at("plain.jp2"), MasterKind::Jp2);
-        assert_eq!(exact, Measure::Samples(0));
-        assert!(difference(("PNG", &right), ("stored", &within(allowed, stored))).is_some());
+        assert_eq!(exact, 0);
+        assert!(difference(("PNG", &right), ("stored", &stored), allowed).is_some());
     }
 
     #[test]
@@ -2846,16 +2772,13 @@ mod tests {
         .expect("a repository");
         let why = "no opinion: vips reads it and gives no picture: it does not read the colour \
                    that the file states";
-        let nor = "libjpeg reads it and gives no picture: nothing is held of how far its \
-                   components may be from the picture";
         assert_eq!(
             check(&output, root.path()),
             Ok(Findings::new(
                 vec![
-                    format!("tests/fixtures/adobe.jpg: {why}; {nor}"),
                     format!("tests/fixtures/gamma.png: {why}"),
-                    "1 agreed, 0 findings, 0 without a verdict, 0 refused by their one reference, \
-                     2 without an opinion, 0 not decoded here; 1 JPEG by 0; 1 JPEG by 2; 1 PNG by 0"
+                    "2 agreed, 0 findings, 0 without a verdict, 0 refused by their one reference, \
+                     1 without an opinion, 0 not decoded here; 1 JPEG by 1; 1 JPEG by 2; 1 PNG by 0"
                         .to_owned(),
                 ],
                 Vec::new()
@@ -3066,7 +2989,7 @@ mod tests {
             Ok(Findings::new(
                 vec![
                     "1 agreed, 0 findings, 0 without a verdict, 0 refused by their one reference, \
-                     0 without an opinion, 0 not decoded here; 1 JPEG by 1"
+                     0 without an opinion, 0 not decoded here; 1 JPEG by 2"
                         .to_owned()
                 ],
                 Vec::new()

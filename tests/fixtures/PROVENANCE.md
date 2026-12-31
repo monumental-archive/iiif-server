@@ -863,8 +863,7 @@ one also by `crates/core/src/codec/tests.rs`, `crates/harness/src/vote.rs` and
 A 384×384 lossless JPEG of one component and a 128×96 one of RGB, which an Adobe
 segment says it is, both in arithmetic coding. libjpeg-turbo and libvips read
 neither. Read by `crates/core/tests/codec_masters.rs`, which holds each to its
-source at every sample, by `crates/core/src/codec/simple/tests.rs` and by
-`crates/harness/src/vote.rs`.
+source at every sample, and by `crates/core/src/codec/simple/tests.rs`.
 
 - **Source:** `layout_flat_twin.png` and `jp2_openjpeg_subsampled.ppm`.
 

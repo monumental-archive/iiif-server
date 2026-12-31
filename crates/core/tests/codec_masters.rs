@@ -17,7 +17,11 @@ pub mod serving;
 pub mod tiled_tiff;
 
 use core::{error::Error, num::NonZeroU32};
-use std::io::{self, Read as _};
+use std::{
+    fs,
+    io::{self, Read as _},
+    path::Path,
+};
 
 use iiif_core::{
     codec::{CodecError, DEFAULT_MAX_DECODE_PIXELS, Master, TiffPyramid, open_master, open_page},
@@ -26,6 +30,7 @@ use iiif_core::{
     grammar::ImageRequest,
     image::Layout,
 };
+use iiif_harness::vote::components_apart;
 use tiff::{
     TiffResult,
     encoder::{
@@ -229,6 +234,49 @@ fn a_lossless_arithmetic_jpeg_decodes_to_its_source() {
             "{name} differs from {source}"
         );
     }
+}
+
+/// Every fixture that is a JPEG is asked about. Of those named here none is a
+/// master that is served whole.
+#[test]
+fn the_stored_components_are_what_the_reference_decodes() {
+    let fixtures = iiif_harness::repository("tests/fixtures");
+    let mut unread = Vec::new();
+    let mut judged = 0_u32;
+    let mut names: Vec<_> = fs::read_dir(&fixtures)
+        .expect("the fixtures are there")
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| {
+            Path::new(name)
+                .extension()
+                .is_some_and(|kind| kind == "jpg")
+        })
+        .collect();
+    names.sort_unstable();
+    for name in names {
+        if serve(&name, "full/max/0/default.png").is_err() {
+            unread.push(name);
+            continue;
+        }
+        let jpeg = fs::read(fixtures.join(&name)).expect("the fixture is committed");
+        assert_eq!(
+            components_apart(&iiif_harness::output, &jpeg),
+            Ok(None),
+            "{name}"
+        );
+        judged = judged.saturating_add(1);
+    }
+    assert_eq!(
+        unread,
+        [
+            "cut_lossless_gray.jpg",
+            "gray_12_bit.jpg",
+            "gray_hierarchical.jpg",
+            "layout_lossless_planes.jpg",
+            "lossless_unmarked.jpg",
+        ]
+    );
+    assert!(judged > 0, "there are JPEG masters");
 }
 
 #[test]
