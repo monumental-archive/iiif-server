@@ -4,6 +4,7 @@
 //! The ladder every codec states its levels in, and what the codecs do
 //! with a master no fixture is.
 
+use core::array;
 use std::{
     fs,
     io::Cursor,
@@ -1193,16 +1194,32 @@ impl Strip {
 
     /// The TIFF file.
     fn file(&self) -> Vec<u8> {
+        self.after(&[])
+    }
+
+    /// The TIFF file of an image that these `tags` are all there is of, where
+    /// there are any, and then this one.
+    fn after(&self, tags: &[(u16, &[u16])]) -> Vec<u8> {
         let mut file = Cursor::new(Vec::new());
-        self.write(&mut file).expect("the TIFF encodes");
+        let mut write = || {
+            let mut encoder = TiffEncoder::new(&mut file)?;
+            if !tags.is_empty() {
+                let mut directory = encoder.image_directory()?;
+                for (tag, values) in tags {
+                    directory.write_tag(Tag::from_u16_exhaustive(*tag), *values)?;
+                }
+                directory.finish()?;
+            }
+            self.write(&mut encoder)
+        };
+        write().expect("the TIFF encodes");
         file.into_inner()
     }
 
     /// # Errors
     ///
     /// The encoder refuses a value it is given.
-    fn write(&self, file: &mut Cursor<Vec<u8>>) -> TiffResult<()> {
-        let mut encoder = TiffEncoder::new(file)?;
+    fn write(&self, encoder: &mut TiffEncoder<&mut Cursor<Vec<u8>>>) -> TiffResult<()> {
         let mut directory = encoder.image_directory()?;
         let offset = u32::try_from(directory.write_data(self.data.as_slice())?)?;
         let per_sample = |value| vec![value; self.samples.into()];
@@ -3039,6 +3056,375 @@ fn a_chain_that_leads_back_is_corrupt_and_its_first_page_is_served() {
             ),
             "{number}: {past}"
         );
+    }
+}
+
+/// The tags of an image, by their numbers.
+type Tags = [(u16, &'static [u16])];
+
+/// An image in neither strips nor tiles, as an old-style JPEG may be: tags 513
+/// and 514 are its place and its length.
+const IN_NEITHER: &Tags = &[
+    (256, &[16]),
+    (257, &[16]),
+    (258, &[8]),
+    (259, &[6]),
+    (262, &[1]),
+    (513, &[8]),
+    (514, &[64]),
+];
+
+/// An image whose colour is of a number that no kind of colour has.
+const OF_NO_COLOUR: &Tags = &[
+    (256, &[16]),
+    (257, &[16]),
+    (258, &[8]),
+    (262, &[999]),
+    (273, &[8]),
+    (279, &[256]),
+];
+
+/// An image whose samples are not all as deep.
+const OF_UNEQUAL_DEPTHS: &Tags = &[
+    (256, &[16]),
+    (257, &[16]),
+    (258, &[8, 8, 16]),
+    (262, &[2]),
+    (273, &[8]),
+    (277, &[3]),
+    (279, &[1024]),
+];
+
+#[rstest]
+#[case(
+    IN_NEITHER,
+    "a TIFF whose image is not in strips alone or in tiles alone"
+)]
+#[case(OF_NO_COLOUR, "unknown photometric interpretation")]
+#[case(OF_UNEQUAL_DEPTHS, "inconsistent bits per sample: [8, 8, 16]")]
+fn a_page_is_opened_whatever_the_first_image_is(#[case] first: &Tags, #[case] what: &str) {
+    let size = (16, 32);
+    let samples = places(size).map(|(x, y)| sample_at(x, y, 0)).collect();
+    let sound = Strip {
+        size,
+        data: samples,
+        ..Strip::of(BlackIsZero, 8, &[0], &[])
+    };
+    let file = sound.after(first);
+    assert_eq!(pages(&file), Ok(2));
+    let mut second = paged(&file, 2).expect("the second page opens");
+    assert_same(what, &whole(second.as_mut()), &served(sound.file()));
+    let said = format!("unsupported master: {what} \u{2014} {}", told_in_words());
+    let own = paged(&file, 1).err().expect("the first page is refused");
+    assert_eq!(own.to_string(), said);
+    assert_eq!(opened(file.clone()), Err(said));
+    let past = paged(&file, 3).err().expect("there is no third page");
+    assert!(matches!(past, CodecError::NoSuchPage), "{past}");
+}
+
+#[test]
+fn a_refusal_of_a_later_page_names_its_own_image() {
+    let plain = Strip::varied(BlackIsZero, 8, &[]);
+    let file = plain
+        .compressed(CompressionMethod::ZSTD, Predictor::None)
+        .after(OF_NO_COLOUR);
+    let [first, second] =
+        [1, 2].map(|number| paged(&file, number).err().expect("the page is refused"));
+    assert_eq!(remedy_of(first), told_in_words());
+    let said = "unsupported master: IFD 1 is compressed with ZSTD, which is not read ";
+    assert!(second.to_string().starts_with(said), "{second}");
+    let pixels = served(plain.file());
+    let held = Held::Whole(&pixels);
+    remedied("a second page", &file, &remedy_of(second), &held);
+}
+
+/// Every way a TIFF writes its numbers.
+const NOTATIONS: [Notation; 4] = [
+    Notation {
+        is_little_endian: true,
+        is_bigtiff: false,
+    },
+    Notation {
+        is_little_endian: false,
+        is_bigtiff: false,
+    },
+    Notation {
+        is_little_endian: true,
+        is_bigtiff: true,
+    },
+    Notation {
+        is_little_endian: false,
+        is_bigtiff: true,
+    },
+];
+
+/// The `number` in so many bytes, as a TIFF of this `notation` has it.
+fn number_in(notation: Notation, number: u64, width: usize) -> Vec<u8> {
+    if notation.is_little_endian {
+        number.to_le_bytes().into_iter().take(width).collect()
+    } else {
+        let skipped = 8_usize.saturating_sub(width);
+        number.to_be_bytes().into_iter().skip(skipped).collect()
+    }
+}
+
+/// The header of a TIFF of this `notation`, whose first directory is at `first`.
+fn header(notation: Notation, first: u64) -> Vec<u8> {
+    let number = |value, width| number_in(notation, value, width);
+    let order = if notation.is_little_endian {
+        b"II"
+    } else {
+        b"MM"
+    };
+    if notation.is_bigtiff {
+        let after = [number(43, 2), number(8, 2), number(0, 2), number(first, 8)];
+        [order.to_vec(), after.concat()].concat()
+    } else {
+        [order.to_vec(), number(42, 2), number(first, 4)].concat()
+    }
+}
+
+/// An entry of a directory: its tag, its type, its count, and its value as it is
+/// written.
+type Entry = (u64, u64, u64, Vec<u8>);
+
+/// The entry that says what kind of image one is.
+fn of_kind(notation: Notation, kind: u64) -> Entry {
+    (254, 4, 1, number_in(notation, kind, 4))
+}
+
+/// A directory of these `entries`, and the place of the `next`.
+fn directory(notation: Notation, entries: &[Entry], next: u64) -> Vec<u8> {
+    let (count, place) = if notation.is_bigtiff { (8, 8) } else { (2, 4) };
+    let number = |value, width| number_in(notation, value, width);
+    let length = u64::try_from(entries.len()).expect("they are few");
+    let mut bytes = number(length, count);
+    for (tag, kind, values, value) in entries {
+        bytes.extend([number(*tag, 2), number(*kind, 2), number(*values, place)].concat());
+        bytes.extend(value.iter().copied().chain(iter::repeat(0)).take(place));
+    }
+    bytes.extend(number(next, place));
+    bytes
+}
+
+/// Where a directory is that lies right after the header.
+fn after_the_header(notation: Notation) -> u64 {
+    if notation.is_bigtiff { 16 } else { 8 }
+}
+
+/// A TIFF whose chain has a directory with these `entries` after its first.
+fn with_a_second(notation: Notation, entries: &[Entry]) -> Vec<u8> {
+    let place = after_the_header(notation);
+    let length = directory(notation, &[], 0).len();
+    let second = place.saturating_add(length.try_into().expect("it is short"));
+    [
+        header(notation, place),
+        directory(notation, &[], second),
+        directory(notation, entries, 0),
+    ]
+    .concat()
+}
+
+/// The numbers of the directories that the pages of `file` begin with, and how
+/// many levels each has, of the `most` first pages and the one after them.
+fn found(file: &[u8], most: usize) -> Result<Vec<(usize, usize)>, String> {
+    pages_of(&mut Cursor::new(file), most)
+        .map(|found| found.iter().map(|page| (page.ifd, page.levels)).collect())
+        .map_err(|err| err.to_string())
+}
+
+#[test]
+fn the_pages_of_a_tiff_are_found_by_its_directories() {
+    for notation in NOTATIONS {
+        // The first begins a page whatever it is said to be, bit 1 alone marks
+        // one of several pages, and the last says nothing of itself.
+        let kinds = [Some(1), Some(1), Some(2), Some(3), Some(1), None];
+        let entries = kinds.map(|kind| {
+            let width = (256, 3, 1, number_in(notation, 16, 2));
+            let said = kind.map(|number| of_kind(notation, number));
+            said.into_iter().chain([width]).collect::<Vec<_>>()
+        });
+        // The first lies last in the file.
+        let start = after_the_header(notation);
+        let lengths = entries
+            .each_ref()
+            .map(|held| u64::try_from(directory(notation, held, 0).len()).expect("it is short"));
+        let places: [u64; 6] = array::from_fn(|index| {
+            let after = lengths.iter().skip(index).skip(1);
+            start.saturating_add(after.sum())
+        });
+        let [first, _, second, _, _, third] = places;
+        let chained = |last: u64| {
+            let nexts = places.iter().copied().skip(1).chain([last]);
+            let mut parts: Vec<_> = entries
+                .iter()
+                .zip(nexts)
+                .map(|(held, next)| directory(notation, held, next))
+                .collect();
+            parts.push(header(notation, first));
+            parts.reverse();
+            parts.concat()
+        };
+        let page = |(place, ifd, levels)| Page {
+            notation,
+            place: NonZeroU64::new(place).expect("it is after the header"),
+            ifd,
+            levels,
+        };
+        let sound = chained(0);
+        assert_eq!(
+            pages_of(&mut Cursor::new(&sound), usize::MAX).expect("the chain is sound"),
+            [(first, 0, 1), (second, 2, 2), (third, 5, 0)].map(page),
+            "{notation:?}"
+        );
+        assert_eq!(pages(&sound), Ok(3), "{notation:?}");
+        // The page after those asked for is known to begin, and no more.
+        assert_eq!(found(&sound, 1), Ok(vec![(0, 1), (2, 0)]), "{notation:?}");
+
+        for place in places {
+            let back = chained(place);
+            assert_eq!(
+                pages(&back),
+                Err(
+                    "corrupt master: format error: file contained a cycle in the list of IFDs"
+                        .to_owned()
+                ),
+                "{notation:?}, {place}"
+            );
+            assert_eq!(found(&back, 1), Ok(vec![(0, 1), (2, 0)]), "{notation:?}");
+        }
+    }
+}
+
+#[test]
+fn a_mark_is_read_as_the_number_it_is_stored_as() {
+    let no_number = || Err("format error: tag has invalid type".to_owned());
+    let (page, level) = (Ok(vec![(0, 0), (1, 0)]), Ok(vec![(0, 1)]));
+    for notation in NOTATIONS {
+        let long8 = if notation.is_bigtiff {
+            level.clone()
+        } else {
+            // It is not in the entry, and no kind of image needs one.
+            no_number()
+        };
+        for (what, kind, width, values, expected) in [
+            ("BYTE", 1, 1, 1, level.clone()),
+            ("ASCII", 2, 1, 1, no_number()),
+            ("SHORT", 3, 2, 1, level.clone()),
+            ("two of SHORT", 3, 2, 2, no_number()),
+            ("none of SHORT", 3, 2, 0, no_number()),
+            ("LONG", 4, 4, 1, level.clone()),
+            ("UNDEFINED", 7, 1, 1, level.clone()),
+            ("FLOAT", 11, 4, 1, no_number()),
+            ("IFD", 13, 4, 1, level.clone()),
+            ("LONG8", 16, 8, 1, long8.clone()),
+            ("IFD8", 18, 8, 1, long8),
+            // A reader skips an entry of a type it does not know.
+            ("no type", 99, 4, 1, page.clone()),
+        ] {
+            let entry = (254, kind, values, number_in(notation, 1, width));
+            let file = with_a_second(notation, &[entry]);
+            assert_eq!(found(&file, usize::MAX), expected, "{what}, {notation:?}");
+        }
+        // Tag 255 is another one, and an entry may come after the mark.
+        let other = (255, 4, 1, number_in(notation, 1, 4));
+        for (kind, expected) in [(0, &page), (1, &level)] {
+            let file = with_a_second(notation, &[of_kind(notation, kind), other.clone()]);
+            assert_eq!(found(&file, usize::MAX), *expected, "{kind}, {notation:?}");
+        }
+    }
+}
+
+#[test]
+fn a_tiff_whose_directories_are_not_there_is_corrupt() {
+    for notation in NOTATIONS {
+        let start = after_the_header(notation);
+        let sound = with_a_second(notation, &[]);
+        let short = sound.split_last().expect("it has bytes").1.to_vec();
+        // As many entries as can be said, and nothing after them.
+        let count = if notation.is_bigtiff { 8 } else { 2 };
+        let endless = [header(notation, start), vec![0xFF; count]].concat();
+        for (file, why) in [
+            (
+                header(notation, 0),
+                "format error: image file directory not found",
+            ),
+            (header(notation, start), "failed to fill whole buffer"),
+            (short, "failed to fill whole buffer"),
+            (endless, "failed to fill whole buffer"),
+        ] {
+            let said = format!("corrupt master: {why}");
+            assert_eq!(pages(&file), Err(said.clone()), "{notation:?}");
+            if why.ends_with("not found") {
+                assert_eq!(opened(file), Err(said), "{notation:?}");
+            }
+        }
+        if notation.is_bigtiff {
+            // How long a place is, and then what is always zero.
+            for (at, wrong) in [(4_usize, 4), (6, 1)] {
+                let mut file = sound.clone();
+                file.splice(at..at.saturating_add(2), number_in(notation, wrong, 2));
+                let said = "corrupt master: format error: TIFF signature not found".to_owned();
+                assert_eq!(pages(&file), Err(said), "{notation:?}, {at}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_reader_at_a_page_answers_the_header_alone() {
+    let place = 0x0102_0304_0506_0708;
+    for (notation, field, own) in NOTATIONS
+        .into_iter()
+        .zip([
+            (4, &[8, 7, 6, 5][..]),
+            (4, &[5, 6, 7, 8]),
+            (8, &[8, 7, 6, 5, 4, 3, 2, 1]),
+            (8, &[1, 2, 3, 4, 5, 6, 7, 8]),
+        ])
+        .map(|(notation, (field, own))| (notation, field, own))
+    {
+        let source: Vec<u8> = (100..=140).collect();
+        let mut expected = source.clone();
+        expected.splice(field..own.len().saturating_add(field), own.iter().copied());
+        let page = Page {
+            notation,
+            place: NonZeroU64::new(place).expect("not zero"),
+            ifd: 0,
+            levels: 0,
+        };
+        // It starts at the start, wherever the source is.
+        let mut moved = Cursor::new(source);
+        moved.set_position(20);
+        let mut reader = AtPage::new(moved, page).expect("it is in memory");
+
+        let mut at_once = vec![0; expected.len()];
+        let count = reader.read(&mut at_once).expect("it is in memory");
+        assert_eq!(
+            (count, &at_once),
+            (expected.len(), &expected),
+            "{notation:?}"
+        );
+        // Nothing is left, and nothing is made up.
+        let mut past = [0; 8];
+        assert_eq!(reader.read(&mut past).expect("it is in memory"), 0);
+        assert_eq!(past, [0; 8]);
+
+        for start in 0..expected.len() {
+            let from = u64::try_from(start).expect("it is short");
+            let sought = reader.seek(SeekFrom::Start(from)).expect("it is in memory");
+            assert_eq!(sought, from);
+            let mut pieces = Vec::new();
+            let mut piece = [0];
+            while reader.read(&mut piece).expect("it is in memory") == 1 {
+                pieces.extend(piece);
+            }
+            assert_eq!(
+                Some(pieces.as_slice()),
+                expected.get(start..),
+                "{notation:?}"
+            );
+        }
     }
 }
 

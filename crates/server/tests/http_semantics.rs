@@ -1787,6 +1787,82 @@ async fn an_identifier_of_no_page_is_a_404() {
     }
 }
 
+/// What is changed of a file: bytes it has, and those that are there after. They
+/// are as many.
+type Edit = (&'static [u8], &'static [u8]);
+
+/// The fixture `two_pages.tif` with its first image made one that is not read,
+/// by edits of its first directory: an image in neither strips nor tiles, as an
+/// old-style JPEG may be, one of an unknown colour, and one whose samples are
+/// not all as deep.
+const UNREAD_FIRST: [&[Edit]; 3] = [
+    &[
+        // Compression, 8 made 6.
+        (
+            b"\x03\x01\x03\0\x01\0\0\0\x08\0",
+            b"\x03\x01\x03\0\x01\0\0\0\x06\0",
+        ),
+        // The places of the six tiles and their lengths made tags 513 and 514.
+        (b"\x44\x01\x04\0\x06\0\0\0", b"\x01\x02\x04\0\x01\0\0\0"),
+        (b"\x45\x01\x04\0\x06\0\0\0", b"\x02\x02\x04\0\x01\0\0\0"),
+    ],
+    // The colour, 2 made 999.
+    &[(
+        b"\x06\x01\x03\0\x01\0\0\0\x02\0",
+        b"\x06\x01\x03\0\x01\0\0\0\xE7\x03",
+    )],
+    // The place of the three depths made 0x24BE, the end of the file, where
+    // [`with_an_unread_first`] writes others.
+    &[(
+        b"\x02\x01\x03\0\x03\0\0\0\x48\x0D",
+        b"\x02\x01\x03\0\x03\0\0\0\xBE\x24",
+    )],
+];
+
+/// The fixture `two_pages.tif` after these `edits`, each made where its bytes are
+/// first.
+///
+/// # Errors
+///
+/// The fixture cannot be read, or lacks bytes that are to be changed.
+fn with_an_unread_first(edits: &[Edit]) -> io::Result<Vec<u8>> {
+    let mut file = fs::read(repository("tests/fixtures/two_pages.tif"))?;
+    for (before, after) in edits {
+        let at = file
+            .windows(before.len())
+            .position(|window| window == *before)
+            .ok_or_else(|| io::Error::other("the fixture has other bytes"))?;
+        file.splice(at..at.saturating_add(before.len()), after.iter().copied());
+    }
+    // Where the last edit says that they are.
+    file.resize(0x24BE, 0);
+    file.extend([8, 0, 8, 0, 16, 0]);
+    Ok(file)
+}
+
+#[tokio::test]
+async fn a_first_image_that_is_not_read_keeps_no_other_page_from_being_served() {
+    for edits in UNREAD_FIRST {
+        let (scratch, app) = scratch_app().expect("the scratch root opens");
+        let path = scratch.path().join("scan.tif");
+        let file = with_an_unread_first(edits).expect("the fixture is changed");
+        fs::write(path, file).expect("the file is written");
+        for (identifier, status) in [
+            ("scan.tif", StatusCode::INTERNAL_SERVER_ERROR),
+            ("scan.tif%2F1", StatusCode::INTERNAL_SERVER_ERROR),
+            ("scan.tif%2F2", StatusCode::OK),
+            ("scan.tif%2F3", StatusCode::NOT_FOUND),
+        ] {
+            for rest in ["info.json", "full/max/0/default.png"] {
+                let answer = get(&app, &format!("/iiif/3/{identifier}/{rest}"))
+                    .await
+                    .expect("a valid request");
+                assert_eq!(answer.status(), status, "{identifier}/{rest}, {edits:?}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_page_a_client_holds_is_a_304() {
     let app = app().expect("the fixture root opens");
