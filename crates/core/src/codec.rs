@@ -44,36 +44,44 @@ use crate::{
     info::{ImageDescription, SizeEntry, TileSet},
 };
 
-/// Decompression-bomb ceiling for masters that must be decoded whole (plain
-/// JPEG/PNG): 268 million pixels, i.e.
+/// The most pixels of a master that is decoded whole (a plain JPEG or PNG),
+/// unless an operator says otherwise: 268 million, under a gigabyte of RGB.
 ///
-/// under a gigabyte of RGB. Region-decoded masters (pyramidal TIFF, tiled JP2)
-/// are not bounded by this — they never materialize the full image.
+/// Region-decoded masters (pyramidal TIFF, tiled JP2) are not bounded by it:
+/// they never materialize the full image.
 ///
 /// Found by fuzzing: a 12-byte PNG header claiming 512×16777335 drove a
 /// 25 GB allocation before any pixel arrived.
 #[expect(
     clippy::decimal_literal_representation,
-    reason = "clippy suggests 0x1000_0000. The doc comment two lines up \
-              says \"268 million pixels\" and the fuzzing record says \
+    reason = "clippy suggests 0x1000_0000. The doc comment above \
+              says \"268 million\" and the fuzzing record says \
               512x16777335 — this constant is read against decimal pixel \
               counts, and hex would hide the one property a reader checks \
               it for. Being a round power of two is a coincidence of the \
               ceiling, not its meaning."
 )]
-pub const MAX_RESIDENT_PIXELS: u64 = 268_435_456;
+#[expect(
+    clippy::expect_used,
+    reason = "evaluated at compile time: a zero here does not build."
+)]
+pub const DEFAULT_MAX_DECODE_PIXELS: NonZeroU64 = NonZeroU64::new(268_435_456).expect("not zero");
 
-/// Reject declared dimensions that would exceed [`MAX_RESIDENT_PIXELS`],
-/// before anything is allocated.
+/// Reject declared dimensions of more pixels than `ceiling`, before anything is
+/// allocated.
 ///
 /// # Errors
 ///
 /// [`CodecError::LimitExceeded`] with the `remedy` of the master.
-fn guard_resident_pixels(width: u32, height: u32, remedy: &Remedy) -> Result<(), CodecError> {
-    if pixel_count(width, height) > MAX_RESIDENT_PIXELS {
+fn guard_resident_pixels(
+    (width, height): (u32, u32),
+    ceiling: NonZeroU64,
+    remedy: &Remedy,
+) -> Result<(), CodecError> {
+    if pixel_count(width, height) > ceiling.get() {
         return Err(CodecError::LimitExceeded {
             what: format!(
-                "{width}×{height} exceeds the whole-decode ceiling of {MAX_RESIDENT_PIXELS} \
+                "{width}×{height} exceeds the whole-decode ceiling of {ceiling} \
                 pixels; masters this large must be pyramidal"
             ),
             remedy: remedy.clone(),
@@ -193,13 +201,17 @@ pub trait Master: Send {
 /// `&[u8]`, the design spec's acknowledged model for JP2. A file of no
 /// supported kind is read no further than its first bytes.
 ///
+/// `ceiling` is the most pixels a master may have that is decoded whole, a
+/// plain JPEG or a PNG. Any other is decoded by region, and has none.
+///
 /// # Errors
 ///
 /// [`CodecError::Unsupported`] with an actionable message for anything
 /// outside the supported matrix; [`CodecError::Corrupt`] where the master
-/// cannot be read, or is malformed.
+/// cannot be read, or is malformed; [`CodecError::LimitExceeded`] where it is
+/// past `ceiling`.
 #[inline]
-pub fn open_master<R>(mut reader: R) -> Result<Box<dyn Master>, CodecError>
+pub fn open_master<R>(mut reader: R, ceiling: NonZeroU64) -> Result<Box<dyn Master>, CodecError>
 where
     R: Read + Seek + Send + 'static,
 {
@@ -223,14 +235,16 @@ where
         return Ok(Box::new(jp2::Jp2Master::new(read_whole(reader)?)?));
     }
     if magic.starts_with(b"\xFF\xD8") {
-        return Ok(Box::new(simple::SimpleMaster::from_jpeg(read_whole(
-            reader,
-        )?)?));
+        return Ok(Box::new(simple::SimpleMaster::from_jpeg(
+            read_whole(reader)?,
+            ceiling,
+        )?));
     }
     if magic.starts_with(b"\x89PNG") {
-        return Ok(Box::new(simple::SimpleMaster::from_png(read_whole(
-            reader,
-        )?)?));
+        return Ok(Box::new(simple::SimpleMaster::from_png(
+            read_whole(reader)?,
+            ceiling,
+        )?));
     }
     let supported: Vec<_> = MasterKind::VARIANTS
         .iter()

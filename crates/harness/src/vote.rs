@@ -8,7 +8,7 @@
 //! `OpenJPEG` for HTJ2K, and libvips for every other kind. `JasPer` reads no
 //! HTJ2K, and the decoder of `OpenJPH` is by the author of `OpenJPEG`'s. A
 //! picture the others do not make is a fault here, whatever the file. A
-//! master of more than [`MAX_RESIDENT_PIXELS`] is decoded by nobody.
+//! master of more than [`DEFAULT_MAX_DECODE_PIXELS`] is decoded by nobody.
 //!
 //! How far apart two right pictures may be follows from the file, by what
 //! `facts_of` holds of its kind. It is read from the master's own header, and
@@ -29,7 +29,7 @@ use std::{
 };
 
 use iiif_core::{
-    codec::{MAX_RESIDENT_PIXELS, Master, MasterKind, jp2::codestream_of, open_master},
+    codec::{DEFAULT_MAX_DECODE_PIXELS, Master, MasterKind, jp2::codestream_of, open_master},
     eval::evaluate,
     grammar::ImageRequest,
     image::{Layout, Raster},
@@ -240,7 +240,7 @@ pub fn check(run: Run<'_>, root: &Path) -> Result<Findings, String> {
             .join("/");
         let failed = |what: String| format!("{name}: {what}");
         let file = File::open(&path).map_err(|err| failed(err.to_string()))?;
-        let Ok(mut master) = open_master(file) else {
+        let Ok(mut master) = open_master(file, DEFAULT_MAX_DECODE_PIXELS) else {
             continue;
         };
         master.set_internal_parallelism(true);
@@ -255,7 +255,7 @@ pub fn check(run: Run<'_>, root: &Path) -> Result<Findings, String> {
         };
         let (width, height) = master.dimensions();
         let area = NonZero::<u64>::from(width).saturating_mul(height.into());
-        let (opinions, vote) = if area.get() > MAX_RESIDENT_PIXELS {
+        let (opinions, vote) = if area > DEFAULT_MAX_DECODE_PIXELS {
             let why = format!("its picture is {width}\u{d7}{height}, more than is decoded whole");
             (Opinions::None(why.clone()), Verdict::Unheard(why))
         } else {
@@ -1241,7 +1241,9 @@ mod tests {
     fn facts(name: &str) -> (MasterKind, Facts) {
         let path = repository("tests/fixtures").join(name);
         let file = File::open(&path).expect("committed");
-        let kind = open_master(file).expect("it is a master").kind();
+        let kind = open_master(file, DEFAULT_MAX_DECODE_PIXELS)
+            .expect("it is a master")
+            .kind();
         let master = fs::read(path).expect("committed");
         (kind, facts_of(kind, &master).expect("it is held"))
     }

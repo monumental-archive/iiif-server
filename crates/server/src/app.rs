@@ -13,6 +13,8 @@ use alloc::{collections::BTreeMap, sync::Arc};
 use core::{
     fmt::{self, Display},
     hash::{Hash as _, Hasher as _},
+    num::NonZero,
+    time::Duration,
 };
 use std::{collections::hash_map::DefaultHasher, time::Instant};
 
@@ -54,11 +56,6 @@ use crate::{
 const LD_JSON: &str = "application/ld+json;profile=\"http://iiif.io/api/image/3/context.json\"";
 /// The `Content-Type` a v2.1 info.json is served with.
 const LD_JSON_V2: &str = "application/ld+json;profile=\"http://iiif.io/api/image/2/context.json\"";
-
-/// M5 cache posture: strong validator (`ETag`) plus a modest freshness
-/// window — the CDN/proxy in front owns long-lived caching policy; our
-/// job is correct revalidation semantics.
-const CACHE_CONTROL_VALUE: &str = "public, max-age=3600";
 
 /// The request header every info.json is negotiated on.
 const NEGOTIATED: &str = "Accept";
@@ -139,16 +136,19 @@ fn etag_for(document: &Document<'_>) -> String {
 struct Validators {
     /// The strong tag.
     etag: String,
+    /// How long a cache may keep the document before it asks again.
+    max_age: Duration,
     /// The request headers the document's bytes depend on, if any.
     vary: Option<&'static str>,
 }
 
 impl Validators {
-    /// The validators of one document, whose bytes `vary` with these headers
-    /// of the request.
-    fn of(document: &Document<'_>, vary: Option<&'static str>) -> Self {
+    /// The validators of one document that a cache may keep for `max_age`,
+    /// whose bytes `vary` with these headers of the request.
+    fn of(document: &Document<'_>, max_age: Duration, vary: Option<&'static str>) -> Self {
         Self {
             etag: etag_for(document),
+            max_age,
             vary,
         }
     }
@@ -166,7 +166,10 @@ impl Validators {
         let answer = Response::builder()
             .status(status)
             .header(ETAG, &self.etag)
-            .header(CACHE_CONTROL, CACHE_CONTROL_VALUE);
+            .header(
+                CACHE_CONTROL,
+                format!("public, max-age={}", self.max_age.as_secs()),
+            );
         varying(answer, self.vary)
     }
 
@@ -634,16 +637,17 @@ impl Resolved {
         }
     }
 
-    /// Open the master with the decoder its content asks for. It reads the
-    /// master, so it runs [on a worker](App::on_a_worker).
+    /// Open the master with the decoder its content asks for, under the
+    /// `ceiling` of [`App::max_decode_pixels`]. It reads the master, so it runs
+    /// [on a worker](App::on_a_worker).
     ///
     /// # Errors
     ///
     /// Whatever [`open_master`] refuses.
-    fn open(self) -> Result<Box<dyn Master>, CodecError> {
+    fn open(self, ceiling: NonZero<u64>) -> Result<Box<dyn Master>, CodecError> {
         match self {
-            Self::Local(file) => open_master(file.into_std_file()),
-            Self::Object(master) => open_master(master),
+            Self::Local(file) => open_master(file.into_std_file(), ceiling),
+            Self::Object(master) => open_master(master, ceiling),
         }
     }
 }
@@ -669,6 +673,11 @@ pub struct App {
     pub roots: Roots,
     /// Deployment size limits, published in info.json and enforced.
     pub limits: Limits,
+    /// The most pixels of a master that is decoded whole; one of more is
+    /// refused.
+    pub max_decode_pixels: NonZero<u64>,
+    /// How long a cache may keep an image or an info.json.
+    pub cache_max_age: Duration,
     /// What `id` values start with. When absent, each is read from its
     /// request.
     pub public_base: Option<PublicBase>,
@@ -820,13 +829,18 @@ impl App {
             limits: self.limits,
             base: base.address.as_str(),
         });
-        let validators = Validators::of(&document, Some(base.read_from.unwrap_or(NEGOTIATED)));
+        let validators = Validators::of(
+            &document,
+            self.cache_max_age,
+            Some(base.read_from.unwrap_or(NEGOTIATED)),
+        );
         if validators.named_by(&list_of(req, &IF_NONE_MATCH)) {
             return validators.not_modified();
         }
         let limits = self.limits;
+        let ceiling = self.max_decode_pixels;
         self.on_a_worker(move |_| {
-            let description = match source.open() {
+            let description = match source.open(ceiling) {
                 Ok(master) => master.describe(),
                 Err(err) => return codec_error(&err),
             };
@@ -902,10 +916,12 @@ impl App {
             Err(message) => return error(StatusCode::BAD_REQUEST, &message),
         };
         let limits = self.limits;
+        let ceiling = self.max_decode_pixels;
+        let max_age = self.cache_max_age;
         let source_version = source.source_version();
         let candidates = list_of(req, &IF_NONE_MATCH);
         let answer = move |spare_worker| {
-            let mut master = source.open()?;
+            let mut master = source.open(ceiling)?;
             master.set_internal_parallelism(spare_worker);
             let (full_w, full_h) = master.dimensions();
             let plan = evaluate(&request, full_w, full_h, master.layout(), limits)
@@ -924,7 +940,7 @@ impl App {
                 width: plan.out_w.get(),
                 height: plan.out_h.get(),
             });
-            let validators = Validators::of(&document, None);
+            let validators = Validators::of(&document, max_age, None);
             if validators.named_by(&candidates) {
                 return Ok(validators.not_modified());
             }
