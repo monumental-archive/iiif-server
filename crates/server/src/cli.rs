@@ -36,7 +36,7 @@ use hyper::{
     http::uri::{Authority, Scheme},
 };
 use iiif_core::{
-    codec::{DEFAULT_MAX_DECODE_PIXELS, Master, open_master},
+    codec::{DEFAULT_MAX_DECODE_PIXELS, Master, MasterKind, open_master},
     colour::Engine,
     eval::evaluate,
     grammar::ImageRequest,
@@ -984,9 +984,9 @@ fn vet(
     engine: &Engine,
 ) -> Result<Box<dyn Master>, Box<dyn Error>> {
     let mut master = place.open(ceiling, engine)?;
-    // A master that describes no tiles is a plain JPEG or PNG, which any request
-    // decodes whole: the smallest, one pixel, finds what every other would.
-    if master.describe().tiles.is_empty() {
+    // A plain JPEG or PNG is decoded whole by any request: the smallest, one
+    // pixel, finds what every other would.
+    if matches!(master.kind(), MasterKind::Jpeg | MasterKind::Png) {
         let request = ImageRequest::parse("0,0,1,1/max/0/default.png")?;
         let limits = Limits::new(
             NonZero::<u32>::MIN,
@@ -2389,6 +2389,7 @@ mod tests {
             ("rgb_arithmetic.jpg", 512_u32, 384_u32),
             ("rgb_arithmetic_progressive.jpg", 512_u32, 384_u32),
             ("rgb_plain.png", 512_u32, 384_u32),
+            ("layout_strips.tif", 512_u32, 384_u32),
         ] {
             let path = repository("tests/fixtures").join(name);
             assert_eq!(
@@ -2563,6 +2564,98 @@ mod tests {
                     ),
                     format!("  colour: {colour}"),
                     "checked 1 file(s), 0 rejected".to_owned(),
+                ]
+            );
+        }
+    }
+
+    /// A TIFF of `width` by 2,000 pixels of 8-bit black in one strip, and a last
+    /// tag, one number of 16 bits.
+    fn in_one_strip(width: u16, (tag, value): (u16, u16)) -> Vec<u8> {
+        let pixels = u32::from(width).saturating_mul(2000);
+        // Width, height, bits, colour (0 as black), the strip's place and
+        // length, then the last. The strip follows the directory.
+        let mut entries = vec![
+            (256, width.into()),
+            (257, 2000),
+            (258, 8),
+            (262, 1),
+            (273, 122),
+            (279, pixels),
+        ];
+        entries.push((tag, value.into()));
+        entries.sort_unstable();
+        entries.push((339, 1));
+        let mut file = b"II*\0\x08\0\0\0\x08\0".to_vec();
+        for (name, number) in entries {
+            file.extend(u16::to_le_bytes(name));
+            // One number of 32 bits.
+            file.extend([4, 0, 1, 0, 0, 0]);
+            file.extend(u32::to_le_bytes(number));
+        }
+        file.extend([0; 16]);
+        file.resize(pixels.saturating_add(122).try_into().expect("a file"), 0);
+        file
+    }
+
+    #[test]
+    fn a_large_untiled_tiff_is_accepted_with_advice() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("large.tif");
+        // An orientation of 1: it is stored as it is viewed.
+        fs::write(&path, in_one_strip(2001, (274, 1))).expect("the file is written");
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}: OK — 2001×2000, untiled", path.display()),
+                "  advice: large untiled TIFF: each request decodes every strip it touches, and \
+                 each strip is as wide as the image \u{2014} convert with: vips tiffsave \
+                 \"in.tif[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
+                    .to_owned(),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    /// Nor is a strip decoded: one that is not sound is found by the request that
+    /// needs it, as a tile is.
+    #[test]
+    fn check_reads_no_strip_of_an_untiled_tiff() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("cut.tif");
+        let mut cut = in_one_strip(16, (274, 1));
+        cut.truncate(1000);
+        fs::write(&path, cut).expect("the file is written");
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}: OK — 16×2000, untiled", path.display()),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tiff_the_decoder_reads_wrong_is_rejected() {
+        for (tag, what) in [
+            (266, "states a FillOrder of 2, which is not read"),
+            (
+                317,
+                "states a Predictor of 2 and is compressed with None, which has none",
+            ),
+        ] {
+            let root = TempDir::new().expect("a scratch directory");
+            let path = root.path().join("wrong.tif");
+            fs::write(&path, in_one_strip(16, (tag, 2))).expect("the file is written");
+            let why = format!(
+                "unsupported master: IFD 0 {what} \u{2014} convert with: vips tiffsave \
+                 \"in.tif[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
+            );
+            assert_eq!(
+                printed(&[&path]),
+                [
+                    rejected(&path, why),
+                    "checked 1 file(s), 1 rejected".to_owned(),
                 ]
             );
         }

@@ -24,9 +24,10 @@ use iiif_core::{
 use libfuzzer_sys::fuzz_target;
 
 /// The most pixels a master without tiles may have. Such a master is decoded
-/// whole, so its cost is its size by design, and the server's own ceiling for
-/// it is by default sixteen times this one. The harness's own limit, so that
-/// one input stays quick.
+/// whole, or in strips each of which may be the whole of it, so its cost is its
+/// size by design, and the server's own ceiling for it is by default sixteen
+/// times this one or more. The harness's own limit, so that one input stays
+/// quick.
 ///
 /// A master with tiles has no such limit. Its cost is meant to follow what is
 /// asked of it, which [`MAX_SIDE`] bounds, so a small file that declares a huge

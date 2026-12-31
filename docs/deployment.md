@@ -351,7 +351,7 @@ two take a custom endpoint from their own variables: `GOOGLE_BASE_URL`, and
 ### What is fetched, and what is held in memory
 
 A master is read by range, in blocks of 65,536 bytes, and only where a request
-needs it. A pyramidal TIFF is read at its directories and at the tiles a request
+needs it. A TIFF is read at its directories and at the tiles or strips a request
 covers. A JP2, a JPEG or a PNG is read whole. A master is not downloaded ahead
 of its turn: only a request that has a worker reads one.
 

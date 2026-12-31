@@ -68,13 +68,14 @@ Not that the code stands still. A network server parsing untrusted bytes
 always needs security response and dependency bumps. The honest residual
 is the **tracked dependency class** — `hyper`, `tokio`, `rustls`,
 `object_store`, `tiff`, `zune-jpeg`, `png`, `j2k`, `moxcms`,
-`kamadak-exif` — all pure Rust, which demotes decoder advisories from
+`kamadak-exif`, `image-webp` — all pure Rust, which demotes decoder advisories from
 RCE-class to mostly DoS-class. They are handled as Renovate bumps with
 occasional 0.x API absorption: a handful of interventions a year, mostly
 auto-merged. That — not "zero maintenance" — is the claim.
 
-The last two read a master's bytes as the decoders do: `moxcms` its colour
-profile, and `kamadak-exif` its EXIF block.
+The last three read a master's bytes as the decoders do: `moxcms` its colour
+profile, `kamadak-exif` its EXIF block, and `image-webp` the WebP tiles of a
+TIFF.
 
 One correction to an earlier version of that list, found by generating an
 SBOM from the shipped binary rather than by reading the design spec.
@@ -85,7 +86,7 @@ bundle as a file instead — see
 [docs/release-engineering.md](docs/release-engineering.md).
 
 Everything else (`fast_image_resize`, `jpeg-encoder`, `gif`,
-`color_quant`, `image-webp`, `lru`, the hand-rolled PDF writer, all geometry
+`color_quant`, `lru`, the hand-rolled PDF writer, all geometry
 math) is **pin-forever**: pure compute that never sees hostile bytes and
 is never forced to update. A pin there moves for a release that corrects
 what the crate computes.

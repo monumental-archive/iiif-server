@@ -10,7 +10,7 @@ publish.workspace = true
 serde.workspace = true
 serde_json = { workspace = true }
 # Tracked class (parses semi-trusted master bytes; security watch forever)
-tiff = "0.11"
+tiff = { version = "0.11", features = ["webp"] }
 zune-jpeg = { version = "0.5", features = ["arith"] }
 png = "0.18"
 # 0.15.1 floor: the first release that opens a JP2 of more than 32
@@ -23,6 +23,8 @@ moxcms = { version = "=0.8.1", default-features = false, features = [
   "options",
 ] }
 exif = { package = "kamadak-exif", version = "=0.6.1" }
+# Decodes the WebP tiles of a TIFF, through `tiff`, and encodes WebP.
+image-webp = "0.2"
 # Pin-forever class (pure compute, no hostile bytes)
 num-traits = "0.2"
 fast_image_resize = "6"
@@ -32,7 +34,6 @@ gif = { version = "0.14", default-features = false, features = [
   "raii_no_panic",
 ] }
 color_quant = "2.0"
-image-webp = "0.2"
 # Which colour conversion to forget.
 lru.workspace = true
 # The list of the kinds of master, which the compiler makes of the enum.

@@ -330,6 +330,75 @@ twin are read by `crates/core/tests/codec_masters.rs`, and
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
+## `layout_strips.tif` and the TIFF layouts beside it
+
+TIFF masters that are untiled, of 1-bit samples, with alpha or in WebP tiles:
+`layout_strips.tif`, `layout_fax.tif`, `layout_bits_white.tif` and its twin
+`layout_bits_twin.png`, `layout_*_alpha.tif`, `layout_*_multiplied.tif` and
+`layout_webp.tif`. Read by `crates/core/tests/codec_masters.rs` and
+`crates/core/tests/pixel_props.rs`.
+
+- **Source:** `rgb_plain.png` and `layout_gray_alpha.png`. The alpha of an RGB
+  one runs down the picture where a colour runs across it, so each value of the
+  one meets each of the other.
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`, with libtiff 4.7.2), on macOS
+  arm64, on 2026-12-31. A second run wrote the same bytes.
+
+- **Commands:** `tiffsave` predicts the samples it compresses with LZW or
+  deflate unless it is told not to.
+
+  ```bash
+  tiles="--tile --tile-width 144 --tile-height 144"
+
+  vips tiffsave rgb_plain.png layout_strips.tif --compression deflate
+
+  vips extract_band rgb_plain.png $tmp/red.v 0
+  vips crop $tmp/red.v $tmp/part_red.v 0 0 250 190
+  vips relational_const $tmp/part_red.v $tmp/bits.v more 100
+  vips tiffsave $tmp/bits.v layout_fax.tif $tiles --compression ccittfax4 --bitdepth 1
+  vips tiffsave $tmp/bits.v layout_bits_white.tif \
+    --compression none --bitdepth 1 --miniswhite
+  vips pngsave $tmp/bits.v layout_bits_twin.png --compression 9 --filter all
+
+  vips rot rgb_plain.png $tmp/turned.v d90
+  vips crop $tmp/turned.v $tmp/alpha_rgb.v 0 0 384 384
+  vips extract_band $tmp/alpha_rgb.v $tmp/alpha.v 0
+  vips crop rgb_plain.png $tmp/square_rgb.v 0 0 384 384
+  vips bandjoin "$tmp/square_rgb.v $tmp/alpha.v" $tmp/rgb_alpha.v
+  vips tiffsave $tmp/rgb_alpha.v layout_rgb_alpha.tif $tiles --compression lzw
+  vips tiffsave $tmp/rgb_alpha.v layout_rgb_multiplied.tif \
+    $tiles --compression deflate --premultiply
+  vips tiffsave layout_gray_alpha.png layout_gray_alpha.tif --compression deflate
+
+  vips tiffsave rgb_plain.png layout_webp.tif $tiles --compression webp --lossless
+
+  vips crop $tmp/rgb_alpha.v $tmp/four.v 40 30 160 130
+  vips crop $tmp/turned.v $tmp/five.v 60 50 160 130
+  vips extract_band $tmp/five.v $tmp/last.v 1
+  vips bandjoin "$tmp/four.v $tmp/last.v" $tmp/five_bands.v
+  vips copy $tmp/five_bands.v $tmp/inks.v --interpretation cmyk
+  vips tiffsave $tmp/inks.v layout_cmyk_alpha.tif --compression deflate
+
+  vips crop layout_rgb_alpha.tif $tmp/rgb.v 0 0 256 200
+  vips extract_band $tmp/rgb.v $tmp/colour.v 0
+  vips extract_band $tmp/rgb.v $tmp/covering.v 3
+  vips bandjoin "$tmp/colour.v $tmp/covering.v" $tmp/two.v
+  vips copy $tmp/two.v $tmp/gray.v --interpretation b-w
+  for kind in rgb gray; do
+    vips tiffsave $tmp/$kind.v $tmp/alpha.tif --compression none
+    vips tiffsave $tmp/$kind.v $tmp/multiplied.tif \
+      --compression none --premultiply
+    for alpha in alpha multiplied; do
+      tiffcp -s -r 64 -c jpeg:r:90 $tmp/$alpha.tif \
+        layout_jpeg_${kind}_$alpha.tif
+    done
+  done
+  ```
+
+- **Licence:** this repository's own: the pattern is its own code's
+  output, and the files hold nothing else.
+
 ## `jp2_gray.jp2`, `jp2_rgb16.jp2`, `jp2_subsampled.jp2` and `jp2_palette*`
 
 Small JPEG 2000 masters of the other kinds in the design spec's matrix, and

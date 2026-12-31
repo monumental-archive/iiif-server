@@ -45,7 +45,7 @@ use crate::{
 
 /// A master of each kind that keeps every sample, and a pyramid one pixel
 /// high.
-const LOSSLESS: [&str; 20] = [
+const LOSSLESS: [&str; 28] = [
     "rgb_pyramid.tif",
     "tiff_p3.tif",
     "tiff_cmyk.tif",
@@ -54,6 +54,14 @@ const LOSSLESS: [&str; 20] = [
     "layout_planar.tif",
     "layout_bigtiff_be.tif",
     "layout_gray16.tif",
+    "layout_strips.tif",
+    "layout_fax.tif",
+    "layout_bits_white.tif",
+    "layout_gray_alpha.tif",
+    "layout_rgb_alpha.tif",
+    "layout_rgb_multiplied.tif",
+    "layout_webp.tif",
+    "layout_cmyk_alpha.tif",
     "thin_gdal_pyramid.tif",
     "rgb_plain.png",
     "layout_palette.png",
@@ -69,12 +77,16 @@ const LOSSLESS: [&str; 20] = [
 ];
 
 /// A master of each kind that keeps an approximation.
-const LOSSY: [&str; 6] = [
+const LOSSY: [&str; 10] = [
     "rgb_plain.jpg",
     "rgb_progressive.jpg",
     "rgb_arithmetic.jpg",
     "rgb_arithmetic_progressive.jpg",
     "jpeg_tiff_ycbcr420.tif",
+    "layout_jpeg_gray_alpha.tif",
+    "layout_jpeg_gray_multiplied.tif",
+    "layout_jpeg_rgb_alpha.tif",
+    "layout_jpeg_rgb_multiplied.tif",
     "jp2_subsampled.jp2",
 ];
 

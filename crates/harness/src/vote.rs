@@ -20,7 +20,7 @@ use alloc::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
 };
-use core::{fmt, iter, num::NonZero};
+use core::{fmt, iter, mem, num::NonZero};
 use std::{
     ffi::OsStr,
     fs::{self, File},
@@ -349,10 +349,13 @@ fn facts_of(kind: MasterKind, master: &[u8]) -> Result<Facts, String> {
         MasterKind::Jph | MasterKind::Htj2kCodestream => of_jpeg_2000(Decoders::OpenJpeg),
         MasterKind::Tiff => Facts {
             is_lossless: match tag(master, 259) {
-                // None, LZW, deflate by its two numbers, and PackBits.
-                None | Some(1 | 5 | 8 | 0x80B2 | 0x8005) => true,
+                // None, CCITT Group 4, LZW, deflate by its two numbers, and
+                // PackBits.
+                None | Some(1 | 4 | 5 | 8 | 0x80B2 | 0x8005) => true,
                 // JPEG.
                 Some(7) => false,
+                // WebP.
+                Some(0xC351) => is_a_tiff_of_lossless_webp(master),
                 Some(other) => {
                     return Err(format!(
                         "the vote holds nothing of a TIFF of compression {other}"
@@ -516,6 +519,16 @@ fn segments(stream: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
 fn tag(file: &[u8], wanted: usize) -> Option<usize> {
     let tiff = Tiff(file);
     tiff.number(tiff.field(tiff.first()?, wanted)?, 2)
+}
+
+/// Whether every WebP in the TIFF `file` is lossless: the first chunk of one
+/// names its coding, right after the name of the format.
+fn is_a_tiff_of_lossless_webp(file: &[u8]) -> bool {
+    let mut codings = file
+        .windows(8)
+        .filter_map(|run| run.strip_prefix(b"WEBP"))
+        .peekable();
+    codings.peek().is_some() && codings.all(|coding| coding == b"VP8L")
 }
 
 /// Whether a JPEG says by EXIF that it is Adobe RGB, and has no profile: its
@@ -870,21 +883,33 @@ impl<'run> Vips<'run> {
             return self.of_plain_inks();
         }
         if matches!(self.header()?.number("bands"), 2 | 4) {
-            // Of whole numbers, `flatten` rounds down.
-            self.then("cast", &["double"])?;
-            self.then("flatten", &["--background", "255", "--max-alpha", "255"])?;
-            self.rounded(1.0_f64)?;
+            self.over_white()?;
         }
         self.raster()
     }
 
+    /// Lay the picture over white by its last band, its alpha.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::then`].
+    fn over_white(&mut self) -> Result<(), Stop> {
+        // Of whole numbers, `flatten` rounds down.
+        self.then("cast", &["double"])?;
+        self.then("flatten", &["--background", "255", "--max-alpha", "255"])?;
+        self.rounded(1.0_f64)
+    }
+
     /// The picture of 8-bit inks that no profile describes: of each of cyan,
-    /// magenta and yellow what is left of white, times what black leaves.
+    /// magenta and yellow what is left of white, times what black leaves. A
+    /// fifth band is alpha, by which that is laid over white.
     ///
     /// # Errors
     ///
     /// As [`Self::then`].
     fn of_plain_inks(&mut self) -> Result<Raster, Stop> {
+        let stored = self.file.clone();
+        let has_alpha = self.header()?.number("bands") == 5;
         self.then("invert", &[])?;
         let inverted = self.file.clone();
         self.then("extract_band", &["3"])?;
@@ -893,7 +918,30 @@ impl<'run> Vips<'run> {
         self.then("extract_band", &["0", "--n", "3"])?;
         self.step("multiply", &[&black], &[])?;
         self.rounded(255.0_f64.recip())?;
+        if has_alpha {
+            self.laid_over_white_by(stored)?;
+        }
         self.raster()
+    }
+
+    /// Lay the picture over white by the fifth band of `inks`: what it covers of
+    /// the picture, and what it does not of white. The files are never one
+    /// argument, a list, in which `vips` takes a backslash for an escape.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::then`].
+    fn laid_over_white_by(&mut self, inks: PathBuf) -> Result<(), Stop> {
+        let light = mem::replace(&mut self.file, inks);
+        self.then("extract_band", &["4"])?;
+        let alpha = self.file.to_string_lossy().into_owned();
+        self.then("invert", &[])?;
+        self.then("linear", &["255", "0"])?;
+        let white = self.file.to_string_lossy().into_owned();
+        self.file = light;
+        self.step("multiply", &[&alpha], &[])?;
+        self.step("add", &[&white], &[])?;
+        self.rounded(255.0_f64.recip())
     }
 
     /// Convert the picture, of gray or RGB, to sRGB at its own depth, 16 bits
@@ -1361,12 +1409,31 @@ mod tests {
 
     #[test]
     fn a_tiff_in_a_compression_nothing_is_held_of_is_an_error_that_names_it() {
-        // WebP's.
-        let webp = b"MM\0\x2A\0\0\0\x08\0\x01\x01\x03\0\x03\0\0\0\x01\xC3\x51\0\0";
+        // Zstandard's.
+        let zstd = b"MM\0\x2A\0\0\0\x08\0\x01\x01\x03\0\x03\0\0\0\x01\xC3\x50\0\0";
         assert_eq!(
-            facts_of(MasterKind::Tiff, webp),
-            Err("the vote holds nothing of a TIFF of compression 50001".to_owned())
+            facts_of(MasterKind::Tiff, zstd),
+            Err("the vote holds nothing of a TIFF of compression 50000".to_owned())
         );
+    }
+
+    #[test]
+    fn a_tiff_of_webp_is_lossless_where_each_of_its_tiles_is() {
+        for (codings, is_lossless) in [
+            (&[b"VP8L"][..], true),
+            (&[b"VP8L", b"VP8L"], true),
+            (&[b"VP8 "], false),
+            (&[b"VP8L", b"VP8 "], false),
+            (&[], false),
+        ] {
+            let mut file = b"MM\0\x2A\0\0\0\x08\0\x01\x01\x03\0\x03\0\0\0\x01\xC3\x51\0\0".to_vec();
+            for coding in codings {
+                file.extend(b"RIFF\x08\0\0\0WEBP");
+                file.extend(*coding);
+            }
+            let facts = facts_of(MasterKind::Tiff, &file).expect("it is held");
+            assert_eq!(facts.is_lossless, is_lossless, "{codings:?}");
+        }
     }
 
     #[test]
@@ -1906,6 +1973,41 @@ mod tests {
                 ],
                 Vec::new()
             )
+        );
+    }
+
+    #[test]
+    fn a_tiff_of_every_layout_is_judged() {
+        let root = planted(|fixtures| {
+            copied(
+                &[
+                    "layout_bits_white.tif",
+                    "layout_cmyk_alpha.tif",
+                    "layout_fax.tif",
+                    "layout_gray_alpha.tif",
+                    "layout_jpeg_gray_alpha.tif",
+                    "layout_jpeg_gray_multiplied.tif",
+                    "layout_jpeg_rgb_alpha.tif",
+                    "layout_jpeg_rgb_multiplied.tif",
+                    "layout_rgb_alpha.tif",
+                    "layout_rgb_multiplied.tif",
+                    "layout_strips.tif",
+                    "layout_webp.tif",
+                ],
+                fixtures,
+            )
+        })
+        .expect("a repository");
+        assert_eq!(
+            check(&output, root.path()),
+            Ok(Findings::new(
+                vec![
+                    "12 agreed, 0 findings, 0 without a verdict, 0 refused by their one reference, \
+                     0 without an opinion, 0 not decoded here; 12 TIFF by 1"
+                        .to_owned()
+                ],
+                Vec::new()
+            ))
         );
     }
 
