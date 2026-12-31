@@ -59,7 +59,8 @@ use crate::{REVISION, app::Roots, pool::Pool};
 const USAGE: &str = "usage: iiif-server serve <root> | <name>=<root>... [--bind ADDR] \
 [--max-width N] [--max-height N] [--max-area N] [--workers N] [--queue-depth N] \
 [--public-base URL] [--endpoint URL] [--source-cache BYTES] \
-[--cache-max-age SECONDS] [--drain-timeout SECONDS] [--max-decode-pixels N]
+[--cache-max-age SECONDS] [--drain-timeout SECONDS] [--max-decode-pixels N] \
+[--log-format text|json]
     iiif-server check <root>... [--endpoint URL] [--max-decode-pixels N]
     iiif-server healthcheck [ADDR]
     iiif-server --version | --help
@@ -80,6 +81,8 @@ that is stopped waits up to 8 seconds, or --drain-timeout, for the requests it
 has. A plain JPEG or PNG is decoded whole, and one of more than 268435456
 pixels, or --max-decode-pixels, is refused.
 
+The log is lines of text, or with --log-format json one JSON object a line.
+
 `check` inspects the masters under each <root>, or the one it names, and prints
 serving advice. It opens no connection for a local path. A file whose name
 starts with -- is written with its path: ./--name.
@@ -93,13 +96,13 @@ IIIF_SERVER_BIND, IIIF_SERVER_MAX_WIDTH, IIIF_SERVER_MAX_HEIGHT,
 IIIF_SERVER_MAX_AREA, IIIF_SERVER_WORKERS, IIIF_SERVER_QUEUE_DEPTH,
 IIIF_SERVER_PUBLIC_BASE, IIIF_SERVER_ENDPOINT, IIIF_SERVER_SOURCE_CACHE,
 IIIF_SERVER_CACHE_MAX_AGE, IIIF_SERVER_DRAIN_TIMEOUT,
-IIIF_SERVER_MAX_DECODE_PIXELS. A flag holds over its variable, for `check` too,
-whose flags are --endpoint and --max-decode-pixels. The container image's
-command gives --bind, so IIIF_SERVER_BIND does nothing there unless that
-command is replaced.";
+IIIF_SERVER_MAX_DECODE_PIXELS, IIIF_SERVER_LOG_FORMAT. A flag holds over its
+variable, for `check` too, whose flags are --endpoint and --max-decode-pixels.
+The container image's command gives --bind, so IIIF_SERVER_BIND does nothing
+there unless that command is replaced.";
 
 /// The flags of `serve`. Each has a variable, which [`variable_of`] names.
-const FLAGS: [&str; 12] = [
+const FLAGS: [&str; 13] = [
     "--bind",
     "--max-width",
     "--max-height",
@@ -112,6 +115,7 @@ const FLAGS: [&str; 12] = [
     "--cache-max-age",
     "--drain-timeout",
     "--max-decode-pixels",
+    "--log-format",
 ];
 
 /// The flags of `check`. Each is one of [`FLAGS`], and means the same.
@@ -218,6 +222,36 @@ pub struct Config {
     pub drain_timeout: Duration,
     /// The most pixels of a master that is decoded whole.
     pub max_decode_pixels: NonZero<u64>,
+    /// The form of the log on the standard output.
+    pub log_format: LogFormat,
+}
+
+/// The form of the log on the standard output.
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "this crate's binary builds the log of each form, and one added \
+              here without an arm there must not build. `#[non_exhaustive]` \
+              would make that a wildcard's."
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFormat {
+    /// Lines of text, in colour at a terminal.
+    Text,
+    /// One JSON object a line.
+    Json,
+}
+
+impl FromStr for LogFormat {
+    type Err = &'static str;
+
+    #[inline]
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "text" => Ok(Self::Text),
+            "json" => Ok(Self::Json),
+            _ => Err("neither text nor json"),
+        }
+    }
 }
 
 /// The address clients reach this server at: `http://` or `https://`, a
@@ -569,6 +603,7 @@ fn parse_serve<'args>(
     let mut cache_max_age = DEFAULT_CACHE_MAX_AGE;
     let mut drain_timeout = DEFAULT_DRAIN_TIMEOUT;
     let mut max_decode_pixels = DEFAULT_MAX_DECODE_PIXELS;
+    let mut log_format = LogFormat::Text;
     let settings = FLAGS
         .into_iter()
         .filter_map(|flag| from_variable(flag, &variable))
@@ -588,6 +623,7 @@ fn parse_serve<'args>(
             "--cache-max-age" => cache_max_age = parse_seconds(&name, &value)?,
             "--drain-timeout" => drain_timeout = parse_seconds(&name, &value)?,
             "--max-decode-pixels" => max_decode_pixels = parse_value(&name, &value)?,
+            "--log-format" => log_format = parse_value(&name, &value)?,
             other => return Err(format!("unknown flag {other}\n{USAGE}")),
         }
     }
@@ -623,6 +659,7 @@ fn parse_serve<'args>(
         cache_max_age,
         drain_timeout,
         max_decode_pixels,
+        log_format,
     })
 }
 
@@ -1184,6 +1221,7 @@ mod tests {
             cache_max_age: Duration::from_secs(3600),
             drain_timeout: Duration::from_secs(8),
             max_decode_pixels: DEFAULT_MAX_DECODE_PIXELS,
+            log_format: LogFormat::Text,
         }
     }
 
@@ -1651,6 +1689,13 @@ mod tests {
                     ..defaults("images")
                 },
             ),
+            (
+                ["--log-format", "json"],
+                Config {
+                    log_format: LogFormat::Json,
+                    ..defaults("images")
+                },
+            ),
         ];
         for ([flag, value], expected) in rows {
             assert_eq!(
@@ -1782,9 +1827,11 @@ mod tests {
                 "--max-decode-pixels",
                 "100",
             ),
+            ("IIIF_SERVER_LOG_FORMAT", "--log-format", "json"),
         ] {
             let root = ["serve", "s3://bucket/prefix"];
             let set = parse_with(&root, &[(variable, value)]);
+            assert!(set.is_ok(), "{variable}: {set:?}");
             assert_eq!(
                 set,
                 parse(&[&root[..], &[flag, value]].concat()),
@@ -1811,6 +1858,8 @@ mod tests {
                     "30",
                     "--max-decode-pixels",
                     "100",
+                    "--log-format",
+                    "text",
                 ],
                 &[
                     ("IIIF_SERVER_CACHE_MAX_AGE", "61"),
@@ -1820,6 +1869,7 @@ mod tests {
                     ("IIIF_SERVER_MAX_HEIGHT", "200"),
                     // Judged as the first of a repeated flag is.
                     ("IIIF_SERVER_WORKERS", "0"),
+                    ("IIIF_SERVER_LOG_FORMAT", "json"),
                 ],
             ),
             Ok(Command::Serve(Config {
@@ -1925,6 +1975,7 @@ mod tests {
             ("--cache-max-age", number),
             ("--drain-timeout", number),
             ("--max-decode-pixels", number),
+            ("--log-format", "neither text nor json"),
         ] {
             assert_eq!(
                 parse(&["serve", "images", flag, "x"]),

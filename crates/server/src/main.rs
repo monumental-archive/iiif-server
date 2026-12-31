@@ -23,7 +23,7 @@ use hyper_util::rt::TokioIo;
 use iiif_core::info::Limits;
 use iiif_server::{
     app::{App, SourceRoot},
-    cli::{self, Config},
+    cli::{self, Config, LogFormat},
     metrics::Metrics,
 };
 use iiif_sources::{BlockCache, LocalRoot, ObjectRoot, store_kind};
@@ -74,14 +74,19 @@ fn levels() -> EnvFilter {
     EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
 }
 
-/// Log to the standard output.
-fn log_to_output() {
+/// Log to the standard output, in the form `format`.
+fn log_to_output(format: LogFormat) {
     let log = tracing_subscriber::fmt().with_env_filter(levels());
-    if io::stdout().is_terminal() {
-        // In colour, unless `NO_COLOR` is set.
-        log.init();
-    } else {
-        log.with_ansi(false).init();
+    match format {
+        LogFormat::Json => log.json().init(),
+        LogFormat::Text => {
+            if io::stdout().is_terminal() {
+                // In colour, unless `NO_COLOR` is set.
+                log.init();
+            } else {
+                log.with_ansi(false).init();
+            }
+        }
     }
 }
 
