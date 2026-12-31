@@ -33,6 +33,7 @@ strum = { version = "0.28.0", default-features = false, features = ["derive"] }
 divan = "=0.1.21"
 iiif-harness.workspace = true
 proptest.workspace = true
+rstest.workspace = true
 tempfile.workspace = true
 
 [[bench]]

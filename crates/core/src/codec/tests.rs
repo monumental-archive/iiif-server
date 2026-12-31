@@ -4,12 +4,9 @@
 //! The ladder every codec states its levels in, and what the codecs do
 //! with a master no fixture is.
 
-use core::{
-    num::NonZeroUsize,
-    sync::atomic::{AtomicUsize, Ordering},
-};
-use std::{fs, io::Cursor, process::Command, sync::mpsc, thread};
+use std::{fs, io::Cursor, process::Command, sync::mpsc};
 
+use rstest::rstest;
 use tempfile::TempDir;
 use tiff::{
     TiffResult,
@@ -17,9 +14,16 @@ use tiff::{
         TiffEncoder,
         compression::{CompressionAlgorithm as _, Deflate, Lzw, Packbits},
     },
+    tags::{
+        PhotometricInterpretation::{
+            BlackIsZero, CIELab, CMYK, IccLab, ItuLab, RGB, RGBPalette, WhiteIsZero, YCbCr,
+        },
+        PlanarConfiguration::{Chunky, Planar},
+    },
 };
 
 use super::*;
+use Lossless::{Plain, Predicted};
 
 #[path = "../../tests/support/tiled_tiff.rs"]
 mod tiled_tiff;
@@ -55,25 +59,6 @@ pub(super) fn run(
         }
     }
     fs::read(scratch.path().join(output)).map_err(|err| format!("{output}: {err}"))
-}
-
-/// Check each of `rows`, as many at once as there are processors: a command is
-/// a process that mostly starts and ends.
-pub(super) fn for_each_at_once<T>(rows: &[T], check: impl Fn(&T) + Sync)
-where
-    T: Sync,
-{
-    let next = AtomicUsize::new(0);
-    let workers = thread::available_parallelism().map_or(1, NonZeroUsize::get);
-    thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                while let Some(row) = rows.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    check(row);
-                }
-            });
-        }
-    });
 }
 
 /// The pixels a copy must hold, every one as it is here.
@@ -609,12 +594,12 @@ fn the_whole_decode_ceiling_admits_its_own_size() {
 #[test]
 fn a_command_on_a_tiff_in_zstd_names_the_build_it_needs_on_windows() {
     let stored = |samples, compression| Stored {
-        color: PhotometricInterpretation::RGB,
+        color: RGB,
         samples,
         extra: Vec::new(),
         bits: 8,
         format: SampleFormat::Uint,
-        planes: PlanarConfiguration::Chunky,
+        planes: Chunky,
         compression,
         predictor: Predictor::None,
     };
@@ -863,7 +848,6 @@ fn high(sample: u16) -> u8 {
 
 /// How many samples of a pixel are its colour.
 fn colours_of(color: PhotometricInterpretation) -> u8 {
-    use PhotometricInterpretation::{BlackIsZero, CMYK, WhiteIsZero};
     if matches!(color, BlackIsZero | WhiteIsZero) {
         1
     } else if color == CMYK {
@@ -1058,7 +1042,7 @@ impl Strip {
 
     /// The palette of an image that has one, see [`COLUMNS`].
     fn palette(&self) -> Vec<u16> {
-        if self.color != PhotometricInterpretation::RGBPalette {
+        if self.color != RGBPalette {
             return Vec::new();
         }
         let colours = 2_usize.saturating_pow(self.bits.into());
@@ -1148,7 +1132,7 @@ fn laid_over_white(color: PhotometricInterpretation, bits: u16, extra: &[u16]) -
         samples
             .take(colours_of(color).into())
             .map(|sample| {
-                let shown = if color == PhotometricInterpretation::WhiteIsZero {
+                let shown = if color == WhiteIsZero {
                     most.wrapping_sub(sample)
                 } else {
                     sample
@@ -1171,69 +1155,47 @@ fn laid_over_white(color: PhotometricInterpretation, bits: u16, extra: &[u16]) -
     raster(SIZE, data.collect())
 }
 
-/// Gray and RGB of 8 `bits` or 16, whose samples no step changes but to lay
+/// Gray or RGB of 8 `bits` or 16, whose samples no step changes but to lay
 /// them over white.
-fn gray_and_rgb(bits: u16) -> [Kind; 17] {
-    use PhotometricInterpretation::{BlackIsZero, RGB, WhiteIsZero};
-    let rows: [(_, &[u16]); 17] = [
-        (BlackIsZero, &[]),
-        (BlackIsZero, &[ALPHA]),
-        (BlackIsZero, &[MULTIPLIED]),
-        (BlackIsZero, &[MULTIPLIED, FURTHER]),
-        (BlackIsZero, &[FURTHER]),
-        (BlackIsZero, &[ALPHA, FURTHER]),
-        (WhiteIsZero, &[]),
-        (WhiteIsZero, &[ALPHA]),
-        (WhiteIsZero, &[FURTHER]),
-        (WhiteIsZero, &[ALPHA, FURTHER]),
-        (RGB, &[]),
-        (RGB, &[ALPHA]),
-        (RGB, &[MULTIPLIED]),
-        (RGB, &[FURTHER]),
-        (RGB, &[ALPHA, FURTHER]),
-        (RGB, &[MULTIPLIED, FURTHER]),
-        (RGB, &[FURTHER, FURTHER]),
-    ];
-    rows.map(|(color, extra)| {
-        let seen = laid_over_white(color, bits, extra);
-        (Strip::varied(color, bits, extra), seen)
-    })
+fn gray_or_rgb(color: PhotometricInterpretation, bits: u16, extra: &[u16]) -> Kind {
+    let seen = laid_over_white(color, bits, extra);
+    (Strip::varied(color, bits, extra), seen)
 }
 
-/// Gray and RGB of 16 bits with alpha, of samples that are 1 off, as they are
+/// Gray or RGB of 16 bits with alpha, of samples that are 1 off, as they are
 /// served, where they are laid over white in 32-bit floats.
-fn lost_in_floats() -> [Kind; 2] {
-    use PhotometricInterpretation::{BlackIsZero, RGB};
+fn lost_in_floats(color: PhotometricInterpretation) -> Kind {
     // The last sample of each pixel is its alpha.
-    let grays: [&[u16]; 4] = [
-        &[720, 37_273],
-        &[816, 2851],
-        &[41_881, 41_136],
-        &[56_913, 36_967],
-    ];
-    let colours: [&[u16]; 4] = [
-        &[22_637, 29_787, 36_937, 16_425],
-        &[44_087, 22_637, 29_787, 16_425],
-        &[36_660, 43_879, 51_098, 32_536],
-        &[51_098, 36_660, 43_879, 32_536],
-    ];
-    [(BlackIsZero, grays), (RGB, colours)].map(|(color, pixels)| {
-        let repeated = || places(SIZE).zip(pixels.iter().cycle()).map(|(_, one)| *one);
-        let strip = Strip {
-            data: repeated()
-                .flatten()
-                .flat_map(|sample| sample.to_le_bytes())
-                .collect(),
-            ..Strip::varied(color, 16, &[ALPHA])
-        };
-        let seen = repeated().flat_map(|one| {
-            let (alpha, shown) = one.split_last().expect("there is an alpha");
-            shown
-                .iter()
-                .map(|sample| high(over_white(*sample, *alpha, u16::MAX)))
-        });
-        (strip, raster(SIZE, seen.collect()))
-    })
+    let pixels: [&[u16]; 4] = if color == RGB {
+        [
+            &[22_637, 29_787, 36_937, 16_425],
+            &[44_087, 22_637, 29_787, 16_425],
+            &[36_660, 43_879, 51_098, 32_536],
+            &[51_098, 36_660, 43_879, 32_536],
+        ]
+    } else {
+        [
+            &[720, 37_273],
+            &[816, 2851],
+            &[41_881, 41_136],
+            &[56_913, 36_967],
+        ]
+    };
+    let repeated = || places(SIZE).zip(pixels.iter().cycle()).map(|(_, one)| *one);
+    let strip = Strip {
+        data: repeated()
+            .flatten()
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect(),
+        ..Strip::varied(color, 16, &[ALPHA])
+    };
+    let seen = repeated().flat_map(|one| {
+        let (alpha, shown) = one.split_last().expect("there is an alpha");
+        shown
+            .iter()
+            .map(|sample| high(over_white(*sample, *alpha, u16::MAX)))
+    });
+    (strip, raster(SIZE, seen.collect()))
 }
 
 /// An image of fewer `bits` or of a palette, its bytes those of [`sample_at`],
@@ -1256,29 +1218,16 @@ fn of_few_bits(color: PhotometricInterpretation, bits: u8) -> Kind {
     });
     let step = u8::MAX.checked_div(most).expect("there is a most");
     let gray = |number: u8| number.wrapping_mul(step);
-    let seen = if color == PhotometricInterpretation::RGBPalette {
+    let seen = if color == RGBPalette {
         numbers
             .flat_map(|number| COLUMNS.map(|column| column(number)))
             .collect()
-    } else if color == PhotometricInterpretation::WhiteIsZero {
+    } else if color == WhiteIsZero {
         numbers.map(|number| !gray(number)).collect()
     } else {
         numbers.map(gray).collect()
     };
     (strip, raster(SIZE, seen))
-}
-
-/// Every kind of [`of_few_bits`].
-fn all_of_few_bits() -> Vec<Kind> {
-    use PhotometricInterpretation::{BlackIsZero, RGBPalette, WhiteIsZero};
-    let grays = [BlackIsZero, WhiteIsZero]
-        .into_iter()
-        .flat_map(|color| [1, 2, 4].map(|bits| (color, bits)));
-    let palettes = [1, 2, 4, 8].map(|bits| (RGBPalette, bits));
-    grays
-        .chain(palettes)
-        .map(|(color, bits)| of_few_bits(color, bits))
-        .collect()
 }
 
 /// What libvips 8.19.0 makes of the inks of a [`Strip::varied`] of 16 bits, the
@@ -1294,14 +1243,14 @@ const LAB: &[u8] = include_bytes!("../../../../tests/fixtures/remedy_lab_float_s
 fn inks_at_16_bits(samples: &[u8]) -> Strip {
     Strip {
         data: samples.iter().flat_map(|ink| [*ink; 2]).collect(),
-        ..Strip::varied(PhotometricInterpretation::CMYK, 16, &[])
+        ..Strip::varied(CMYK, 16, &[])
     }
 }
 
 /// A Lab image of 32-bit floats, `lab` giving the lightness, from 0 to 100, and
 /// the other two of a [`pixel`]'s samples, and those `extra` as they are.
 fn in_floats(extra: &[u16], lab: fn([u16; 3]) -> [f32; 3]) -> Strip {
-    let color = PhotometricInterpretation::CIELab;
+    let color = CIELab;
     let data = places(SIZE).flat_map(|place| {
         let samples = pixel(color, extra, place);
         let (first, further) = samples.split_first_chunk().expect("there are three");
@@ -1332,48 +1281,43 @@ fn lab_of_icclab(samples: [u16; 3]) -> [f32; 3] {
     [lightness * 100.0 / 255.0, a - 128.0, b - 128.0]
 }
 
-/// CMYK, with what libvips makes of the same inks at the greatest depth a TIFF
-/// gives them.
-fn of_cmyk() -> [Kind; 6] {
-    use PhotometricInterpretation::CMYK;
-    let inks = served(INKS.to_vec());
-    let inks_of_8_bits = inks_of_8_bits();
-    // Its colours over white, at the alpha of a `Strip::varied`.
-    let (colours, _) = inks_of_8_bits.data().as_chunks::<3>();
-    let samples = places(SIZE).zip(colours).flat_map(|((x, y), colour)| {
-        let alpha = high(alpha_at(x, y)).into();
-        colour.map(|sample| over_white(sample.into(), alpha, 255).to_le_bytes()[0])
-    });
-    let laid = raster(SIZE, samples.collect());
-    [
-        (Strip::varied(CMYK, 16, &[]), inks.clone()),
-        (Strip::varied(CMYK, 16, &[FURTHER]), inks),
-        (Strip::varied(CMYK, 8, &[]), inks_of_8_bits.clone()),
-        (Strip::varied(CMYK, 8, &[FURTHER]), inks_of_8_bits),
-        (Strip::varied(CMYK, 8, &[ALPHA]), laid.clone()),
-        (Strip::varied(CMYK, 8, &[ALPHA, FURTHER]), laid),
-    ]
+/// CMYK of 8 `bits` or 16, with what libvips makes of the same inks at the
+/// greatest depth a TIFF gives them, laid over white where it has alpha.
+fn of_cmyk(bits: u16, extra: &[u16]) -> Kind {
+    let seen = if bits == 16 {
+        served(INKS.to_vec())
+    } else if extra.first() == Some(&ALPHA) {
+        // At the alpha of a `Strip::varied`.
+        let inks = inks_of_8_bits();
+        let (colours, _) = inks.data().as_chunks::<3>();
+        let samples = places(SIZE).zip(colours).flat_map(|((x, y), colour)| {
+            let alpha = high(alpha_at(x, y)).into();
+            colour.map(|sample| over_white(sample.into(), alpha, 255).to_le_bytes()[0])
+        });
+        raster(SIZE, samples.collect())
+    } else {
+        inks_of_8_bits()
+    };
+    (Strip::varied(CMYK, bits, extra), seen)
 }
 
 /// Lab in 32-bit floats, the greatest depth a TIFF gives it, with what libvips
 /// makes of it.
-fn of_lab() -> [Kind; 2] {
-    let lab = served(LAB.to_vec());
-    [
-        (in_floats(&[], lab_of), lab.clone()),
-        (in_floats(&[FURTHER], lab_of), lab),
-    ]
+fn of_lab(extra: &[u16]) -> Kind {
+    (in_floats(extra, lab_of), served(LAB.to_vec()))
 }
 
 /// `ICCLab` of 8 bits, with what libvips makes of the same colours in floats.
-fn of_icclab() -> [Kind; 1] {
+fn of_icclab() -> Kind {
     let seen = converted("the floats of ICCLab", &in_floats(&[], lab_of_icclab));
-    let strip = Strip::varied(PhotometricInterpretation::IccLab, 8, &[]);
-    [(strip, seen)]
+    (Strip::varied(IccLab, 8, &[]), seen)
 }
 
-/// `bytes`, rows of so many bytes each, compressed.
+/// `bytes`, rows of so many bytes each, in a `compression`.
 fn packed(bytes: &[u8], row: usize, compression: CompressionMethod) -> Vec<u8> {
+    if compression == CompressionMethod::None {
+        return bytes.to_vec();
+    }
     if compression == CompressionMethod::ZSTD {
         return packed_by_vips(bytes, row);
     }
@@ -1410,7 +1354,7 @@ fn packed_by_vips(bytes: &[u8], row: usize) -> Vec<u8> {
             rows.try_into().expect("a few rows"),
         ),
         data: bytes.to_vec(),
-        ..Strip::of(PhotometricInterpretation::BlackIsZero, 8, &[0], &[])
+        ..Strip::of(BlackIsZero, 8, &[0], &[])
     };
     let file = saved(
         &gray,
@@ -1426,131 +1370,264 @@ fn packed_by_vips(bytes: &[u8], row: usize) -> Vec<u8> {
     strip.copied().collect()
 }
 
-/// Every lossless compression a kind may be named in, with each predictor
-/// that fits its samples.
-fn lossless(strip: &Strip) -> Vec<(CompressionMethod, Predictor)> {
-    let fitting = match (strip.format, strip.bits) {
-        (SampleFormat::IEEEFP, _) => Some(Predictor::FloatingPoint),
-        (_, 8 | 16) => Some(Predictor::Horizontal),
-        _ => None,
-    };
-    let predicted = [
-        CompressionMethod::LZW,
-        CompressionMethod::Deflate,
-        CompressionMethod::OldDeflate,
-        CompressionMethod::ZSTD,
-    ];
-    let both = predicted.into_iter().flat_map(|compression| {
-        iter::once(Predictor::None)
-            .chain(fitting)
-            .map(move |predictor| (compression, predictor))
-    });
-    both.chain([(CompressionMethod::PackBits, Predictor::None)])
-        .collect()
+/// How an image is stored without loss.
+#[derive(Clone, Copy)]
+enum Lossless {
+    /// Its samples as they are, in this compression.
+    Plain(CompressionMethod),
+    /// Its samples predicted as fits them, and then in this compression.
+    Predicted(CompressionMethod),
 }
 
 /// Check that the commands of the refusal of an image make a copy of its pixels,
-/// whichever lossless compression it is in.
-fn assert_copied(kinds: &[Kind]) {
-    let mut rows = Vec::new();
-    for (strip, pixels) in kinds {
-        rows.push((strip, None, pixels));
-        for how in lossless(strip) {
-            rows.push((strip, Some(how), pixels));
+/// where it is stored so.
+fn assert_copied((plain, pixels): &Kind, how: Lossless) {
+    let strip = match how {
+        Plain(compression) => plain.compressed(compression, Predictor::None),
+        Predicted(compression) => {
+            let fitting = if plain.format == SampleFormat::IEEEFP {
+                Predictor::FloatingPoint
+            } else {
+                Predictor::Horizontal
+            };
+            plain.compressed(compression, fitting)
         }
-    }
-    for_each_at_once(&rows, |(plain, how, pixels)| {
-        let made = how.map(|(compression, predictor)| plain.compressed(compression, predictor));
-        let strip = made.as_ref().unwrap_or(plain);
-        let what = format!(
-            "{:?}, {} samples of {} {:?} bits, {:?}, {:?} with {:?}",
-            strip.color,
-            strip.samples,
-            strip.bits,
-            strip.format,
-            strip.extra,
-            strip.compression,
-            strip.predictor
-        );
-        copy_of(&what, &strip.file(), pixels);
-    });
-}
-
-/// A test for each group of kinds, of [`assert_copied`]: every row starts
-/// processes, and the gate can spread them only by the test.
-macro_rules! commands_copy {
-    ($($name:ident: $kinds:expr,)+) => {
-        $(
-            #[test]
-            fn $name() {
-                assert_copied(&$kinds);
-            }
-        )+
     };
+    let what = format!(
+        "{:?}, {} samples of {} {:?} bits, {:?}, {:?} with {:?}",
+        strip.color,
+        strip.samples,
+        strip.bits,
+        strip.format,
+        strip.extra,
+        strip.compression,
+        strip.predictor
+    );
+    copy_of(&what, &strip.file(), pixels);
 }
 
-commands_copy! {
-    a_refusals_commands_copy_gray_and_rgb_of_8_bits: gray_and_rgb(8),
-    a_refusals_commands_copy_gray_and_rgb_of_16_bits: gray_and_rgb(16),
-    a_refusals_commands_copy_what_floats_would_lose: lost_in_floats(),
-    a_refusals_commands_copy_few_bits_and_palettes: all_of_few_bits(),
-    a_copy_of_cmyk_is_the_deepest_routes: of_cmyk(),
-    a_copy_of_lab_is_the_deepest_routes: of_lab(),
-    a_copy_of_icclab_is_the_deepest_routes: of_icclab(),
+#[rstest]
+#[case(BlackIsZero, &[])]
+#[case(BlackIsZero, &[ALPHA])]
+#[case(BlackIsZero, &[MULTIPLIED])]
+#[case(BlackIsZero, &[MULTIPLIED, FURTHER])]
+#[case(BlackIsZero, &[FURTHER])]
+#[case(BlackIsZero, &[ALPHA, FURTHER])]
+#[case(WhiteIsZero, &[])]
+#[case(WhiteIsZero, &[ALPHA])]
+#[case(WhiteIsZero, &[FURTHER])]
+#[case(WhiteIsZero, &[ALPHA, FURTHER])]
+#[case(RGB, &[])]
+#[case(RGB, &[ALPHA])]
+#[case(RGB, &[MULTIPLIED])]
+#[case(RGB, &[FURTHER])]
+#[case(RGB, &[ALPHA, FURTHER])]
+#[case(RGB, &[MULTIPLIED, FURTHER])]
+#[case(RGB, &[FURTHER, FURTHER])]
+fn a_refusals_commands_copy_gray_and_rgb(
+    #[values(8, 16)] bits: u16,
+    #[case] color: PhotometricInterpretation,
+    #[case] extra: &[u16],
+    #[values(
+        Plain(CompressionMethod::None),
+        Plain(CompressionMethod::LZW),
+        Predicted(CompressionMethod::LZW),
+        Plain(CompressionMethod::Deflate),
+        Predicted(CompressionMethod::Deflate),
+        Plain(CompressionMethod::OldDeflate),
+        Predicted(CompressionMethod::OldDeflate),
+        Plain(CompressionMethod::ZSTD),
+        Predicted(CompressionMethod::ZSTD),
+        Plain(CompressionMethod::PackBits)
+    )]
+    how: Lossless,
+) {
+    assert_copied(&gray_or_rgb(color, bits, extra), how);
 }
 
-/// Masters whose kind is named in a lossy compression or in fax, what each is,
-/// and its pixels.
-fn lossy_or_fax() -> Vec<(String, Vec<u8>, Raster)> {
-    use PhotometricInterpretation::{BlackIsZero, CMYK, RGB};
-    let (bitonal, black_or_white) = of_few_bits(BlackIsZero, 1);
-    let colours = Strip::varied(RGB, 8, &[]);
+#[rstest]
+fn a_refusals_commands_copy_what_floats_would_lose(
+    #[values(BlackIsZero, RGB)] color: PhotometricInterpretation,
+    #[values(
+        Plain(CompressionMethod::None),
+        Plain(CompressionMethod::LZW),
+        Predicted(CompressionMethod::LZW),
+        Plain(CompressionMethod::Deflate),
+        Predicted(CompressionMethod::Deflate),
+        Plain(CompressionMethod::OldDeflate),
+        Predicted(CompressionMethod::OldDeflate),
+        Plain(CompressionMethod::ZSTD),
+        Predicted(CompressionMethod::ZSTD),
+        Plain(CompressionMethod::PackBits)
+    )]
+    how: Lossless,
+) {
+    assert_copied(&lost_in_floats(color), how);
+}
+
+/// No predictor fits samples of fewer than 8 bits.
+#[rstest]
+fn a_refusals_commands_copy_few_bits(
+    #[values(BlackIsZero, WhiteIsZero, RGBPalette)] color: PhotometricInterpretation,
+    #[values(1, 2, 4)] bits: u8,
+    #[values(
+        Plain(CompressionMethod::None),
+        Plain(CompressionMethod::LZW),
+        Plain(CompressionMethod::Deflate),
+        Plain(CompressionMethod::OldDeflate),
+        Plain(CompressionMethod::ZSTD),
+        Plain(CompressionMethod::PackBits)
+    )]
+    how: Lossless,
+) {
+    assert_copied(&of_few_bits(color, bits), how);
+}
+
+#[rstest]
+fn a_refusals_commands_copy_a_palette_of_8_bits(
+    #[values(
+        Plain(CompressionMethod::None),
+        Plain(CompressionMethod::LZW),
+        Predicted(CompressionMethod::LZW),
+        Plain(CompressionMethod::Deflate),
+        Predicted(CompressionMethod::Deflate),
+        Plain(CompressionMethod::OldDeflate),
+        Predicted(CompressionMethod::OldDeflate),
+        Plain(CompressionMethod::ZSTD),
+        Predicted(CompressionMethod::ZSTD),
+        Plain(CompressionMethod::PackBits)
+    )]
+    how: Lossless,
+) {
+    assert_copied(&of_few_bits(RGBPalette, 8), how);
+}
+
+#[rstest]
+#[case(16, &[])]
+#[case(16, &[FURTHER])]
+#[case(8, &[])]
+#[case(8, &[FURTHER])]
+#[case(8, &[ALPHA])]
+#[case(8, &[ALPHA, FURTHER])]
+fn a_copy_of_cmyk_is_the_deepest_routes(
+    #[case] bits: u16,
+    #[case] extra: &[u16],
+    #[values(
+        Plain(CompressionMethod::None),
+        Plain(CompressionMethod::LZW),
+        Predicted(CompressionMethod::LZW),
+        Plain(CompressionMethod::Deflate),
+        Predicted(CompressionMethod::Deflate),
+        Plain(CompressionMethod::OldDeflate),
+        Predicted(CompressionMethod::OldDeflate),
+        Plain(CompressionMethod::ZSTD),
+        Predicted(CompressionMethod::ZSTD),
+        Plain(CompressionMethod::PackBits)
+    )]
+    how: Lossless,
+) {
+    assert_copied(&of_cmyk(bits, extra), how);
+}
+
+#[rstest]
+fn a_copy_of_lab_is_the_deepest_routes(
+    #[values(&[], &[FURTHER])] extra: &[u16],
+    #[values(
+        Plain(CompressionMethod::None),
+        Plain(CompressionMethod::LZW),
+        Predicted(CompressionMethod::LZW),
+        Plain(CompressionMethod::Deflate),
+        Predicted(CompressionMethod::Deflate),
+        Plain(CompressionMethod::OldDeflate),
+        Predicted(CompressionMethod::OldDeflate),
+        Plain(CompressionMethod::ZSTD),
+        Predicted(CompressionMethod::ZSTD),
+        Plain(CompressionMethod::PackBits)
+    )]
+    how: Lossless,
+) {
+    assert_copied(&of_lab(extra), how);
+}
+
+#[rstest]
+fn a_copy_of_icclab_is_the_deepest_routes(
+    #[values(
+        Plain(CompressionMethod::None),
+        Plain(CompressionMethod::LZW),
+        Predicted(CompressionMethod::LZW),
+        Plain(CompressionMethod::Deflate),
+        Predicted(CompressionMethod::Deflate),
+        Plain(CompressionMethod::OldDeflate),
+        Predicted(CompressionMethod::OldDeflate),
+        Plain(CompressionMethod::ZSTD),
+        Predicted(CompressionMethod::ZSTD),
+        Plain(CompressionMethod::PackBits)
+    )]
+    how: Lossless,
+) {
+    assert_copied(&of_icclab(), how);
+}
+
+/// Check that the commands of the refusal of a gray TIFF make a copy of its
+/// pixels, and of their inverse where the same stream says its zero is white.
+fn assert_copied_either_way(what: &str, file: Vec<u8>, pixels: &Raster) {
+    copy_of(what, &file, pixels);
+    let white = retagged(file, Tag::PhotometricInterpretation, &[1, 0], &[0, 0]);
+    let inverse = pixels.data().iter().map(|sample| !sample).collect();
+    copy_of(
+        &format!("{what}, 0 as white"),
+        &white,
+        &raster(SIZE, inverse),
+    );
+}
+
+#[test]
+fn a_refusals_commands_copy_fax() {
+    let (bitonal, pixels) = of_few_bits(BlackIsZero, 1);
     let fax = saved(&bitonal, "ccittfax4 --bitdepth 1");
+    assert_copied_either_way("fax", fax, &pixels);
+}
+
+#[test]
+fn a_refusals_commands_copy_webp() {
+    let colours = Strip::varied(RGB, 8, &[]);
     let web = saved(&colours, "webp --lossless");
-    let mut masters = vec![
-        ("fax".to_owned(), fax, black_or_white),
-        ("WebP".to_owned(), web, raster(SIZE, colours.data.clone())),
-    ];
-    for (strip, how) in [
-        (Strip::varied(BlackIsZero, 8, &[]), "jpeg"),
-        (colours.clone(), "jpeg"),
-        // At a quality of 90 it is of RGB, and below it of luma and chroma.
-        (colours, "jpeg --Q 90"),
-    ] {
-        // One JPEG, which this server reads from a tile and not from a strip.
-        let in_a_strip = saved(&strip, &format!("{how} --tile-height 256"));
-        let in_a_tile = saved(
-            &strip,
-            &format!("{how} --tile --tile-width 256 --tile-height 256"),
-        );
-        let what = format!("{:?}, {how}", strip.color);
-        masters.push((what, in_a_strip, served(in_a_tile)));
-    }
+    copy_of("WebP", &web, &raster(SIZE, colours.data));
+}
+
+/// An image in one JPEG as vips writes it `how` it is told, in a strip, and its
+/// pixels: this server reads the same JPEG from a tile.
+fn in_a_jpeg(color: PhotometricInterpretation, how: &str) -> (Vec<u8>, Raster) {
+    let strip = Strip::varied(color, 8, &[]);
+    let in_a_strip = saved(&strip, &format!("{how} --tile-height 256"));
+    let in_a_tile = saved(
+        &strip,
+        &format!("{how} --tile --tile-width 256 --tile-height 256"),
+    );
+    (in_a_strip, served(in_a_tile))
+}
+
+#[test]
+fn a_refusals_commands_copy_a_gray_jpeg() {
+    let (file, pixels) = in_a_jpeg(BlackIsZero, "jpeg");
+    assert_copied_either_way("a gray JPEG", file, &pixels);
+}
+
+/// At a quality of 90 it is of RGB, and below it of luma and chroma.
+#[rstest]
+fn a_refusals_commands_copy_a_jpeg_of_colours(#[values("jpeg", "jpeg --Q 90")] how: &str) {
+    let (file, pixels) = in_a_jpeg(RGB, how);
+    copy_of(how, &file, &pixels);
+}
+
+#[test]
+fn a_refusals_commands_copy_a_jpeg_of_inks() {
     // The inks a JPEG keeps are not those it was made of.
     let inked = saved(&Strip::varied(CMYK, 8, &[]), "jpeg --tile-height 256");
     let decode = "vips rawsave in.tif inks.raw".to_owned();
     let inks = run(("in.tif", &inked), &[decode], "inks.raw").expect("the inks are decoded");
     let pixels = converted("the inks of a JPEG", &inks_at_16_bits(&inks));
-    masters.push(("CMYK, jpeg".to_owned(), inked, pixels));
-    masters
-}
-
-#[test]
-fn a_kind_is_converted_from_each_lossy_compression_or_fax_it_is_named_in() {
-    for_each_at_once(&lossy_or_fax(), |(what, file, pixels)| {
-        copy_of(what, file, pixels);
-        if pixels.layout() == Layout::Gray8 {
-            // The same stream, its zero said to be white.
-            let tag = Tag::PhotometricInterpretation;
-            let white = retagged(file.clone(), tag, &[1, 0], &[0, 0]);
-            let inverse = pixels.data().iter().map(|sample| !sample).collect();
-            copy_of(
-                &format!("{what}, 0 as white"),
-                &white,
-                &raster(SIZE, inverse),
-            );
-        }
-    });
+    copy_of("CMYK, jpeg", &inked, &pixels);
 }
 
 /// `file` with the numbers of a `tag`, which its entry holds, changed from
@@ -1584,10 +1661,10 @@ fn file_of(images: &[TiledImage]) -> Vec<u8> {
 /// A TIFF of a CMYK image of this `size`, in tiles whose bytes are compressed.
 /// Its inks are those of [`Strip::varied`], which come again every 256 pixels.
 fn cmyk(size: (u16, u16), tile: (u16, u16), planes: PlanarConfiguration) -> Vec<u8> {
-    let inks = Strip::varied(PhotometricInterpretation::CMYK, 8, &[]).data;
+    let inks = Strip::varied(CMYK, 8, &[]).data;
     let lines: Vec<_> = inks.as_chunks::<4>().0.chunks(256).collect();
     // The channels a tile holds: each its own, or all of them.
-    let held: Vec<Vec<usize>> = if planes == PlanarConfiguration::Planar {
+    let held: Vec<Vec<usize>> = if planes == Planar {
         (0..4).map(|channel| vec![channel]).collect()
     } else {
         vec![(0..4).collect()]
@@ -1619,7 +1696,7 @@ fn cmyk(size: (u16, u16), tile: (u16, u16), planes: PlanarConfiguration) -> Vec<
     file_of(&[TiledImage {
         size,
         tile,
-        color: PhotometricInterpretation::CMYK,
+        color: CMYK,
         samples: 4,
         planes,
         compression: CompressionMethod::Deflate,
@@ -1640,7 +1717,7 @@ fn repeated(one: &Raster, size: (u16, u16)) -> Raster {
 
 /// What the inks of a [`cmyk`] are as sRGB, by the deepest route.
 fn inks_of_8_bits() -> Raster {
-    let inks = Strip::varied(PhotometricInterpretation::CMYK, 8, &[]);
+    let inks = Strip::varied(CMYK, 8, &[]);
     converted("CMYK", &inks_at_16_bits(&inks.data))
 }
 
@@ -1658,7 +1735,6 @@ fn assert_told_in_words(file: &[u8], what: &str) {
 /// Files of kinds that are named, but not as these are compressed, and what
 /// each is.
 fn unproven_compressions() -> Vec<(Vec<u8>, String)> {
-    use PhotometricInterpretation::{BlackIsZero, CIELab, RGB, YCbCr};
     let mut files = Vec::new();
     // A file needs no more than the tag, for it is refused by its header.
     let old_jpeg = CompressionMethod::JPEG;
@@ -1765,9 +1841,6 @@ fn unproven_compressions() -> Vec<(Vec<u8>, String)> {
 
 #[test]
 fn a_kind_with_no_proven_conversion_is_told_in_words() {
-    use PhotometricInterpretation::{
-        CIELab, CMYK, IccLab, ItuLab, RGB, RGBPalette, WhiteIsZero, YCbCr,
-    };
     let rows = [
         (ItuLab, 8, &[100, 168, 72][..], &[][..]),
         (IccLab, 16, &[25_700, 43_176, 18_504], &[]),
@@ -1829,57 +1902,59 @@ fn a_kind_with_no_proven_conversion_is_told_in_words() {
     assert_told_in_words(&half_chroma(), "subsampled chroma, no JPEG");
 }
 
-/// An RGB image of [`SIZE`] as it is served, a TIFF of it in one strip, and one
-/// of it in tiles.
-fn plain_rgb() -> (Raster, [Vec<u8>; 2]) {
-    let [reds, greens, blues] = [0, 1, 2]
-        .map(|channel| TiledImage::gray(SIZE, |x, y| sample_at(x.into(), y.into(), channel)));
-    let tiles = reds.tiles.iter().zip(&greens.tiles).zip(&blues.tiles);
-    let in_tiles = TiledImage {
-        color: PhotometricInterpretation::RGB,
-        samples: 3,
-        tiles: tiles
-            .map(|((red, green), blue)| interleaved([red, green, blue].map(Vec::clone)))
-            .collect(),
-        ..TiledImage::gray(SIZE, |_, _| 0)
+/// A gray or an RGB image of [`SIZE`], a TIFF of it in one strip.
+fn plain_in_a_strip(color: PhotometricInterpretation) -> Vec<u8> {
+    Strip::varied(color, 8, &[]).file()
+}
+
+/// The image of [`plain_in_a_strip`], a TIFF of it in tiles.
+fn plain_in_tiles(color: PhotometricInterpretation) -> Vec<u8> {
+    let plane =
+        |channel| TiledImage::gray(SIZE, move |x, y| sample_at(x.into(), y.into(), channel));
+    let image = if color == RGB {
+        let [reds, greens, blues] = [0, 1, 2].map(plane);
+        let tiles = reds.tiles.iter().zip(&greens.tiles).zip(&blues.tiles);
+        TiledImage {
+            color,
+            samples: 3,
+            tiles: tiles
+                .map(|((red, green), blue)| interleaved([red, green, blue].map(Vec::clone)))
+                .collect(),
+            ..TiledImage::gray(SIZE, |_, _| 0)
+        }
+    } else {
+        plane(0)
     };
-    let strip = Strip::varied(PhotometricInterpretation::RGB, 8, &[]);
-    let files = [strip.file(), file_of(&[in_tiles])];
-    (raster(SIZE, strip.data), files)
+    file_of(&[image])
 }
 
-/// The gray twin of [`plain_rgb`].
-fn plain_gray() -> (Raster, [Vec<u8>; 2]) {
-    let strip = Strip::varied(PhotometricInterpretation::BlackIsZero, 8, &[]);
-    let tiled = TiledImage::gray(SIZE, |x, y| sample_at(x.into(), y.into(), 0));
-    let files = [strip.file(), file_of(&[tiled])];
-    (raster(SIZE, strip.data), files)
-}
-
-#[test]
-fn the_command_after_the_words_is_run() {
-    use PlanarConfiguration::{Chunky, Planar};
+#[rstest]
+fn the_command_after_the_words_is_run(
+    #[values(BlackIsZero, RGB)] color: PhotometricInterpretation,
+    #[values(plain_in_a_strip, plain_in_tiles)] stored: fn(PhotometricInterpretation) -> Vec<u8>,
+) {
     let told = told_in_words();
     assert_eq!(told.first, Some(MADE_PLAIN));
-    for (pixels, files) in [plain_gray(), plain_rgb()] {
-        for (file, stored) in files.iter().zip(["in a strip", "in tiles"]) {
-            let what = format!("8-bit {:?} {stored}", pixels.layout());
-            let held = Held::Whole(&pixels);
-            remedied(&what, file, &after_the_words(&told), &held);
-        }
-    }
+    let pixels = raster(SIZE, Strip::varied(color, 8, &[]).data);
+    let commands = after_the_words(&told);
+    remedied("8 bits", &stored(color), &commands, &Held::Whole(&pixels));
+}
 
-    // The layout alone is in the way of these: planes, and tiles too large.
+/// The layout alone is in the way of these: planes, and tiles too large.
+#[rstest]
+#[case::planes((128, 128), Planar)]
+#[case::large_tiles((8192, 8192), Chunky)]
+fn the_command_after_a_layout_is_stored_plainly_is_run(
+    #[case] tile: (u16, u16),
+    #[case] planes: PlanarConfiguration,
+) {
     let size = (100, 90);
+    let remedy = remedy_of(refused(&cmyk(size, tile, planes)));
+    assert_eq!(remedy.first, Some(STORED_PLAINLY));
     let stored_anew = cmyk(size, (256, 256), Chunky);
     let pixels = repeated(&inks_of_8_bits(), size);
-    for (tile, planes) in [((128, 128), Planar), ((8192, 8192), Chunky)] {
-        let remedy = remedy_of(refused(&cmyk(size, tile, planes)));
-        assert_eq!(remedy.first, Some(STORED_PLAINLY), "{planes:?}");
-        let what = format!("CMYK from {planes:?} tiles of {tile:?}");
-        let held = Held::Whole(&pixels);
-        remedied(&what, &stored_anew, &after_the_words(&remedy), &held);
-    }
+    let commands = after_the_words(&remedy);
+    remedied("CMYK", &stored_anew, &commands, &Held::Whole(&pixels));
 }
 
 /// A TIFF whose luma is 100 and whose chroma, 90 and 200, is stored once to
@@ -1887,7 +1962,7 @@ fn the_command_after_the_words_is_run() {
 fn half_chroma() -> Vec<u8> {
     let file = file_of(&[TiledImage {
         tile: (32, 32),
-        color: PhotometricInterpretation::YCbCr,
+        color: YCbCr,
         samples: 3,
         tiles: vec![[100, 100, 100, 100, 90, 200].repeat(256)],
         ..TiledImage::gray((32, 32), |_, _| 0)
@@ -1897,7 +1972,7 @@ fn half_chroma() -> Vec<u8> {
 
 #[test]
 fn a_predictor_of_no_known_number_is_corrupt_and_told_no_command() {
-    let strip = Strip::of(PhotometricInterpretation::RGB, 8, &[200, 100, 50], &[]);
+    let strip = Strip::of(RGB, 8, &[200, 100, 50], &[]);
     let file = retagged(strip.file(), Tag::Predictor, &[1, 0], &[5, 0]);
     let refusal = refused(&file);
     assert_eq!(
@@ -1906,44 +1981,64 @@ fn a_predictor_of_no_known_number_is_corrupt_and_told_no_command() {
     );
 }
 
+#[rstest]
+// A side over twice the image's longer one, rounded up to 256.
+#[case::wide_and_high((100, 90), (256, 256), (272, 272))]
+#[case::wide((90, 100), (256, 16), (272, 16))]
+#[case::wide_and_high_for_a_large_image((700, 500), (1536, 1536), (1552, 1552))]
+#[case::high((500, 700), (16, 1536), (16, 1552))]
+#[case::over_8192((5000, 16), (8192, 16), (8208, 16))]
+#[case::no_side_a_multiple_of_16((100, 90), (32, 32), (24, 24))]
+#[case::width_no_multiple_of_16((100, 90), (32, 32), (24, 32))]
+#[case::height_no_multiple_of_16((100, 90), (32, 32), (32, 24))]
+// 99,999,744 bytes to a tile, and 100,320,256: no CMYK tile of sides that are
+// multiples of 16 has 100,000,000.
+#[case::bytes((2600, 2600), (5008, 4992), (5008, 5008))]
+fn the_words_follow_what_libvips_reads_of_a_tile(
+    #[case] size: (u16, u16),
+    #[case] read: (u16, u16),
+    #[case] unread: (u16, u16),
+) {
+    let file = cmyk(size, read, Chunky);
+    let commands = remedy_of(refused(&file));
+    let held = repeated(&inks_of_8_bits(), size);
+    remedied("CMYK", &file, &commands, &Held::Whole(&held));
+    // Stored anew, it is still CMYK, and takes the same commands.
+    let remedy = remedy_of(refused(&cmyk(size, unread, Chunky)));
+    assert_eq!(remedy.first, Some(STORED_PLAINLY));
+    assert_eq!(after_the_words(&remedy), commands);
+}
+
 #[test]
-fn the_words_follow_what_libvips_reads_of_a_layout() {
-    use PlanarConfiguration::{Chunky, Planar};
-    let inks = inks_of_8_bits();
-    for (size, read, unread) in [
-        // A side over twice the image's longer one, rounded up to 256.
-        ((100, 90), (256, 256), (272, 272)),
-        ((90, 100), (256, 16), (272, 16)),
-        ((700, 500), (1536, 1536), (1552, 1552)),
-        ((500, 700), (16, 1536), (16, 1552)),
-        // A side over 8192.
-        ((5000, 16), (8192, 16), (8208, 16)),
-        // A side that is not a multiple of 16.
-        ((100, 90), (32, 32), (24, 24)),
-        ((100, 90), (32, 32), (24, 32)),
-        ((100, 90), (32, 32), (32, 24)),
-        // 99,999,744 bytes to a tile, and 100,320,256: no CMYK tile of sides
-        // that are multiples of 16 has 100,000,000.
-        ((2600, 2600), (5008, 4992), (5008, 5008)),
-    ] {
-        let file = cmyk(size, read, Chunky);
-        let commands = remedy_of(refused(&file));
-        let what = format!("{size:?} in {read:?}");
-        let held = repeated(&inks, size);
-        remedied(&what, &file, &commands, &Held::Whole(&held));
-        // Stored anew, it is still CMYK, and takes the same commands.
-        let remedy = remedy_of(refused(&cmyk(size, unread, Chunky)));
-        assert_eq!(remedy.first, Some(STORED_PLAINLY), "{size:?} in {unread:?}");
-        assert_eq!(after_the_words(&remedy), commands);
-    }
+fn the_words_follow_what_libvips_reads_of_planes() {
     for (planes, first) in [(Chunky, None), (Planar, Some(STORED_PLAINLY))] {
         let file = cmyk((100, 90), (128, 128), planes);
         assert_eq!(remedy_of(refused(&file)).first, first, "{planes:?}");
     }
 }
 
-#[test]
-fn a_master_libvips_cannot_decode_ends_its_command_in_failure() {
+/// An RGB image in one tile.
+fn one_tile() -> Vec<u8> {
+    file_of(&[TiledImage {
+        color: RGB,
+        samples: 3,
+        tiles: vec![[200, 100, 50].repeat(256)],
+        ..TiledImage::gray((16, 16), |_, _| 0)
+    }])
+}
+
+/// An RGB image in one strip.
+fn one_strip() -> Vec<u8> {
+    Strip::of(RGB, 8, &[200, 100, 50], &[]).file()
+}
+
+#[rstest]
+#[case::a_tile(one_tile, Tag::TileOffsets)]
+#[case::a_strip(one_strip, Tag::StripOffsets)]
+fn a_master_libvips_cannot_decode_ends_its_command_in_failure(
+    #[case] sound: fn() -> Vec<u8>,
+    #[case] tag: Tag,
+) {
     let Commands {
         input,
         in_order,
@@ -1951,44 +2046,43 @@ fn a_master_libvips_cannot_decode_ends_its_command_in_failure() {
         is_past_web_build: _,
     } = Commands::direct(TIFF_INPUT);
     let converted = |file: &[u8]| run((input, file), &in_order, output);
-    let tile = file_of(&[TiledImage {
-        color: PhotometricInterpretation::RGB,
-        samples: 3,
-        tiles: vec![[200, 100, 50].repeat(256)],
-        ..TiledImage::gray((16, 16), |_, _| 0)
-    }]);
-    let strip = Strip::of(PhotometricInterpretation::RGB, 8, &[200, 100, 50], &[]).file();
-    for (sound, tag) in [(tile, Tag::TileOffsets), (strip, Tag::StripOffsets)] {
-        assert!(converted(&sound).is_ok(), "{tag:?}");
-        // The pixels are right after the header of the file, and then said to
-        // be past its end.
-        let cut = retagged(sound, tag, &[8, 0, 0, 0], &[0, 0, 0, 1]);
-        assert!(converted(&cut).is_err(), "{tag:?}");
+    converted(&sound()).expect("the sound file is converted");
+    // The pixels are right after the header of the file, and then said to be
+    // past its end.
+    let cut = retagged(sound(), tag, &[8, 0, 0, 0], &[0, 0, 0, 1]);
+    converted(&cut).expect_err("the cut file is not converted");
+}
+
+/// An image that is not said to be a version of the one before it.
+fn unrelated() -> TiledImage {
+    TiledImage::gray((16, 16), |_, _| 7)
+}
+
+/// An image that is said to be a version of the one before it, 100 by 90, and
+/// is of another colour.
+fn inked() -> TiledImage {
+    TiledImage {
+        color: CMYK,
+        samples: 4,
+        ..TiledImage::reduced((50, 45), 0)
     }
 }
 
-#[test]
-fn a_conversion_compresses_and_keeps_the_pixels() {
+#[rstest]
+fn a_conversion_compresses_and_keeps_the_pixels(
+    #[values(unrelated, inked)] second: fn() -> TiledImage,
+) {
     let sample = |x: u16, y: u16| sample_at(x.into(), y.into(), 0);
     let samples = (0..90).flat_map(|y| (0..100).map(move |x| sample(x, y)));
     let own = raster((100, 90), samples.collect());
-    // An image after it that is no version of it, or is one of another
-    // colour.
-    let inked = TiledImage {
-        color: PhotometricInterpretation::CMYK,
-        samples: 4,
-        ..TiledImage::reduced((50, 45), 0)
-    };
-    for second in [TiledImage::gray((16, 16), |_, _| 7), inked] {
-        let file = file_of(&[TiledImage::gray((100, 90), sample), second]);
-        let copy = copy_of("two images", &file, &own);
-        let compression = Decoder::new(Cursor::new(copy.file))
-            .and_then(|mut decoder| decoder.get_tag_unsigned::<u16>(Tag::Compression));
-        assert_eq!(
-            compression.expect("the copy is a TIFF"),
-            CompressionMethod::Deflate.to_u16()
-        );
-    }
+    let file = file_of(&[TiledImage::gray((100, 90), sample), second()]);
+    let copy = copy_of("two images", &file, &own);
+    let compression = Decoder::new(Cursor::new(copy.file))
+        .and_then(|mut decoder| decoder.get_tag_unsigned::<u16>(Tag::Compression));
+    assert_eq!(
+        compression.expect("the copy is a TIFF"),
+        CompressionMethod::Deflate.to_u16()
+    );
 }
 
 #[test]
@@ -2015,9 +2109,9 @@ fn a_large_tiled_tiff_with_one_level_is_advised() {
     // libvips reads no planes in tiles, so the operator joins them first.
     let plane = TiledImage::gray((2001, 2000), sample);
     let (_, planar) = opened(TiledImage {
-        color: PhotometricInterpretation::RGB,
+        color: RGB,
         samples: 3,
-        planes: PlanarConfiguration::Planar,
+        planes: Planar,
         tiles: [plane.tiles.as_slice(); 3].concat(),
         ..plane
     });
