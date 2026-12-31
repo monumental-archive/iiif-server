@@ -37,6 +37,9 @@ tokio = { workspace = true, features = [
 ] }
 # A limit on how long a write to a client may wait.
 tokio-io-timeout = "1"
+# The lists of the commands, the flags, the versions of the API and the
+# refusals, which the compiler makes of their enums.
+strum.workspace = true
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # Optional allocator: C, but trusted-compute C that never parses hostile

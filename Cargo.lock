@@ -1094,6 +1094,7 @@ dependencies = [
  "object_store",
  "s3s",
  "serde_json",
+ "strum",
  "tempfile",
  "tokio",
  "tokio-io-timeout",

@@ -6,18 +6,76 @@
 //! Capability is baked in, not toggled: the only inputs here are the image
 //! itself (dimensions, pyramid structure) and the deployment's numeric
 //! limits. Everything else — profile, qualities, formats, features — is a
-//! compile-time fact of the binary, identical for every image.
+//! compile-time fact of the binary, identical for every image, which
+//! [`capabilities`] gives.
 
 use core::num::NonZero;
 
 use serde::Serialize;
 
-use crate::image::pixel_count;
+use crate::{
+    grammar::{Format, Quality},
+    image::pixel_count,
+};
 
 /// The v3 `@context` URI.
 pub const CONTEXT: &str = "http://iiif.io/api/image/3/context.json";
 /// The protocol URI, fixed by the spec.
 pub const PROTOCOL: &str = "http://iiif.io/api/image";
+
+/// The compliance level of this server, in both versions of the API.
+pub(crate) const LEVEL: &str = "level2";
+
+/// The URI of the document that says what this server's compliance level is
+/// in a version of the API, `2` or `3`.
+#[must_use = "this only writes the address as text: no `Link` header is set from it here"]
+#[inline]
+pub fn profile_uri(major: &str) -> String {
+    format!("{PROTOCOL}/{major}/{LEVEL}.json")
+}
+
+/// What the info.json of a version of the API says of the server, whatever
+/// the image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Capabilities {
+    /// The compliance level.
+    pub level: &'static str,
+    /// The formats it lists.
+    pub formats: Vec<&'static str>,
+    /// The qualities it lists.
+    pub qualities: Vec<&'static str>,
+    /// The features it lists.
+    pub features: Vec<&'static str>,
+}
+
+/// What a 3.0 info.json says of the server: beside its level, what it has
+/// beyond that.
+#[must_use = "this only gathers what a document lists: none is written"]
+#[inline]
+pub fn capabilities() -> Capabilities {
+    Capabilities {
+        level: LEVEL,
+        formats: Format::VARIANTS
+            .iter()
+            .filter(|format| !matches!(format, Format::Jpg | Format::Png))
+            .map(|format| format.as_str())
+            .collect(),
+        // Level 2 requires `color` and `gray` where they apply to the image,
+        // and leaves `bitonal` optional; the property lists what there is in
+        // addition to `default`, so it names all three.
+        qualities: Quality::VARIANTS
+            .iter()
+            .filter(|quality| **quality != Quality::Default)
+            .map(|quality| quality.as_str())
+            .collect(),
+        features: FEATURES
+            .iter()
+            .filter(|feature| !feature.is_level_2)
+            .map(|feature| feature.name)
+            .collect(),
+    }
+}
 
 /// One entry in `sizes`: a complete scaled version of the full image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -152,7 +210,7 @@ pub struct Info {
     pub type_: &'static str,
     /// Always the Image API protocol URI.
     pub protocol: &'static str,
-    /// Compliance level URI (level 2).
+    /// The compliance level.
     pub profile: &'static str,
     /// Full-resolution width in pixels.
     pub width: u32,
@@ -175,26 +233,14 @@ pub struct Info {
     pub tiles: Vec<TileSet>,
     /// Qualities supported beyond the level-2 requirement.
     #[serde(rename = "extraQualities")]
-    pub extra_qualities: &'static [&'static str],
+    pub extra_qualities: Vec<&'static str>,
     /// Formats supported beyond the level-2 requirement.
     #[serde(rename = "extraFormats")]
-    pub extra_formats: &'static [&'static str],
+    pub extra_formats: Vec<&'static str>,
     /// Feature names supported beyond the level-2 requirement.
     #[serde(rename = "extraFeatures")]
     pub extra_features: Vec<&'static str>,
 }
-
-/// Qualities beyond `default`, all of which this binary always supports.
-///
-/// Level 2 requires `color` and `gray` where they apply to the image, and
-/// leaves `bitonal` optional; the property lists what there is in addition to
-/// `default`, so it names all three.
-pub const EXTRA_QUALITIES: &[&str] = &["color", "gray", "bitonal"];
-
-/// Formats beyond the level-2 requirement (`jpg`, `png`) the binary
-/// encodes — the complete spec table (webp is lossless-only, the one
-/// documented asterisk). Never lies.
-pub const EXTRA_FORMATS: &[&str] = &["gif", "jp2", "pdf", "tif", "webp"];
 
 /// A feature this binary supports, and what the two versions of the Image API
 /// ask of level 2.
@@ -251,15 +297,6 @@ const FEATURES: [Feature; 17] = [
     beyond("sizeUpscaling", "sizeAboveFull"),
 ];
 
-/// The names of the features beyond 3.0's level 2.
-fn features_beyond_level_2() -> Vec<&'static str> {
-    FEATURES
-        .iter()
-        .filter(|feature| !feature.is_level_2)
-        .map(|feature| feature.name)
-        .collect()
-}
-
 /// The names 2.1 has for the features beyond its level 2.
 pub(crate) fn features_beyond_level_2_1() -> Vec<&'static str> {
     FEATURES
@@ -280,12 +317,18 @@ impl Info {
             tiles,
             sizes,
         } = image.within(limits);
+        let Capabilities {
+            level,
+            formats,
+            qualities,
+            features,
+        } = capabilities();
         Self {
             context: CONTEXT,
             id,
             type_: "ImageService3",
             protocol: PROTOCOL,
-            profile: "level2",
+            profile: level,
             width: width.get(),
             height: height.get(),
             max_width: limits.width(),
@@ -293,9 +336,9 @@ impl Info {
             max_area: limits.area(),
             sizes,
             tiles,
-            extra_qualities: EXTRA_QUALITIES,
-            extra_formats: EXTRA_FORMATS,
-            extra_features: features_beyond_level_2(),
+            extra_qualities: qualities,
+            extra_formats: formats,
+            extra_features: features,
         }
     }
 
@@ -453,6 +496,19 @@ mod tests {
         "sizeByW",
         "sizeByWh",
     ];
+
+    #[test]
+    fn the_level_and_what_goes_beyond_it_are_listed() {
+        let published = document(Vec::new(), Vec::new());
+        assert_eq!(
+            ["profile", "extraFormats", "extraQualities"].map(|name| published.get(name)),
+            [
+                Some(&json!("level2")),
+                Some(&json!(["gif", "jp2", "pdf", "tif", "webp"])),
+                Some(&json!(["color", "gray", "bitonal"])),
+            ]
+        );
+    }
 
     #[test]
     fn the_extra_features_are_those_level_2_lacks() {

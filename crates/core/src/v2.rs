@@ -15,8 +15,11 @@ use serde_json::json;
 
 use crate::{
     eval::Plan,
-    grammar::{ImageRequest, ParseError, Size, SizeKind},
-    info::{ImageDescription, Limits, PROTOCOL, features_beyond_level_2_1},
+    grammar::{Format, ImageRequest, ParseError, Quality, Size, SizeKind},
+    info::{
+        Capabilities, ImageDescription, LEVEL, Limits, PROTOCOL, features_beyond_level_2_1,
+        profile_uri,
+    },
 };
 
 /// Parse the v2.1 `{region}/{size}/{rotation}/{quality}.{format}` suffix.
@@ -74,13 +77,25 @@ pub fn canonical_path(plan: &Plan) -> String {
 
 /// The v2 `@context` URI.
 pub const CONTEXT: &str = "http://iiif.io/api/image/2/context.json";
-/// The v2 level-2 profile document URI.
-pub const LEVEL2: &str = "http://iiif.io/api/image/2/level2.json";
 
-/// Output formats, published in the profile — the complete table.
-pub const FORMATS: &[&str] = &["gif", "jp2", "jpg", "pdf", "png", "tif", "webp"];
-/// Qualities, all four, always.
-pub const QUALITIES: &[&str] = &["default", "color", "gray", "bitonal"];
+/// What a 2.1 info.json says of the server: its level, every format and
+/// quality, and the features beyond that level.
+#[must_use = "this only gathers what a document lists: none is written"]
+#[inline]
+pub fn capabilities() -> Capabilities {
+    Capabilities {
+        level: LEVEL,
+        formats: Format::VARIANTS
+            .iter()
+            .map(|format| format.as_str())
+            .collect(),
+        qualities: Quality::VARIANTS
+            .iter()
+            .map(|quality| quality.as_str())
+            .collect(),
+        features: features_beyond_level_2_1(),
+    }
+}
 
 /// Build the v2 Image Information document.
 ///
@@ -92,6 +107,12 @@ pub const QUALITIES: &[&str] = &["default", "color", "gray", "bitonal"];
 #[inline]
 pub fn info_json(id: &str, image: &ImageDescription, limits: Limits) -> String {
     let published = image.within(limits);
+    let Capabilities {
+        level: _,
+        formats,
+        qualities,
+        features,
+    } = capabilities();
     let mut document = serde_json::Map::from_iter([
         ("@context".to_owned(), json!(CONTEXT)),
         ("@id".to_owned(), json!(id)),
@@ -101,11 +122,11 @@ pub fn info_json(id: &str, image: &ImageDescription, limits: Limits) -> String {
         (
             "profile".to_owned(),
             json!([
-                LEVEL2,
+                profile_uri("2"),
                 {
-                    "formats": FORMATS,
-                    "qualities": QUALITIES,
-                    "supports": features_beyond_level_2_1(),
+                    "formats": formats,
+                    "qualities": qualities,
+                    "supports": features,
                     "maxWidth": limits.width(),
                     "maxHeight": limits.height(),
                     "maxArea": limits.area(),
@@ -250,8 +271,18 @@ mod tests {
                 .expect("info.json is JSON");
         assert_eq!(json.get("@context"), Some(&json!(CONTEXT)));
         assert_eq!(json.get("@id"), Some(&json!("https://x/iiif/2/a")));
-        assert_eq!(json.pointer("/profile/0"), Some(&json!(LEVEL2)));
-        assert_eq!(json.pointer("/profile/1/qualities/2"), Some(&json!("gray")));
+        assert_eq!(
+            json.pointer("/profile/0"),
+            Some(&json!("http://iiif.io/api/image/2/level2.json"))
+        );
+        assert_eq!(
+            json.pointer("/profile/1/formats"),
+            Some(&json!(["gif", "jp2", "jpg", "pdf", "png", "tif", "webp"]))
+        );
+        assert_eq!(
+            json.pointer("/profile/1/qualities"),
+            Some(&json!(["default", "color", "gray", "bitonal"]))
+        );
         assert_eq!(
             json.pointer("/profile/1/supports"),
             Some(&json!([

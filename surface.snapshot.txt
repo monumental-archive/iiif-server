@@ -1,0 +1,127 @@
+api 2.1 feature canonicalLinkHeader
+api 2.1 feature mirroring
+api 2.1 feature profileLinkHeader
+api 2.1 feature regionSquare
+api 2.1 feature rotationArbitrary
+api 2.1 feature sizeAboveFull
+api 2.1 format gif
+api 2.1 format jp2
+api 2.1 format jpg
+api 2.1 format pdf
+api 2.1 format png
+api 2.1 format tif
+api 2.1 format webp
+api 2.1 profile level2
+api 2.1 quality bitonal
+api 2.1 quality color
+api 2.1 quality default
+api 2.1 quality gray
+api 3.0 feature canonicalLinkHeader
+api 3.0 feature mirroring
+api 3.0 feature profileLinkHeader
+api 3.0 feature rotationArbitrary
+api 3.0 feature sizeUpscaling
+api 3.0 format gif
+api 3.0 format jp2
+api 3.0 format pdf
+api 3.0 format tif
+api 3.0 format webp
+api 3.0 profile level2
+api 3.0 quality bitonal
+api 3.0 quality color
+api 3.0 quality gray
+command --help
+command --version
+command -V
+command -h
+command check
+command healthcheck
+command serve
+container CMD ["serve", "/imageroot", "--bind", "0.0.0.0:6363"]
+container ENTRYPOINT ["/iiif-server"]
+container EXPOSE 6363
+container USER 65532:65532
+flag check --endpoint variable IIIF_SERVER_ENDPOINT default none
+flag check --max-decode-pixels variable IIIF_SERVER_MAX_DECODE_PIXELS default 268435456
+flag check --store-timeout variable IIIF_SERVER_STORE_TIMEOUT default 30
+flag serve --bind variable IIIF_SERVER_BIND default 127.0.0.1:6363
+flag serve --cache-max-age variable IIIF_SERVER_CACHE_MAX_AGE default 3600
+flag serve --drain-timeout variable IIIF_SERVER_DRAIN_TIMEOUT default 8
+flag serve --endpoint variable IIIF_SERVER_ENDPOINT default none
+flag serve --idle-timeout variable IIIF_SERVER_IDLE_TIMEOUT default 75
+flag serve --jpeg-quality variable IIIF_SERVER_JPEG_QUALITY default 85
+flag serve --log-format variable IIIF_SERVER_LOG_FORMAT default text
+flag serve --max-area variable IIIF_SERVER_MAX_AREA default 33554432
+flag serve --max-decode-pixels variable IIIF_SERVER_MAX_DECODE_PIXELS default 268435456
+flag serve --max-height variable IIIF_SERVER_MAX_HEIGHT default 8192
+flag serve --max-width variable IIIF_SERVER_MAX_WIDTH default 8192
+flag serve --public-base variable IIIF_SERVER_PUBLIC_BASE default none
+flag serve --queue-depth variable IIIF_SERVER_QUEUE_DEPTH default 64
+flag serve --source-cache variable IIIF_SERVER_SOURCE_CACHE default 268435456
+flag serve --store-timeout variable IIIF_SERVER_STORE_TIMEOUT default 30
+flag serve --workers variable IIIF_SERVER_WORKERS default CPU count
+master BMP
+master GIF
+master HTJ2K codestream
+master JP2
+master JPEG
+master JPEG 2000 codestream
+master JPEG XL
+master JPH
+master PNG
+master PNM
+master TIFF
+master WebP
+metric iiif_build_info gauge
+metric iiif_decode_in_flight gauge
+metric iiif_decode_queued gauge
+metric iiif_overload_total counter
+metric iiif_request_duration_seconds histogram
+metric iiif_requests_total counter
+metric iiif_responses_total counter
+refusal address status 400
+refusal failure status 500
+refusal format status 400
+refusal host status 400
+refusal identifier status 404
+refusal master-corrupt status 500
+refusal master-past-ceiling status 403
+refusal master-unsupported status 500
+refusal method status 405
+refusal output-past-format status 400
+refusal overload status 503
+refusal path status 400
+refusal quality status 400
+refusal region status 400
+refusal region-out-of-bounds status 400
+refusal resource status 404
+refusal rotation status 400
+refusal size status 400
+refusal size-below-one-pixel status 400
+refusal size-past-limits status 400
+refusal source status 500
+refusal upscale-without-flag status 400
+route GET /healthz
+route GET /iiif/2/{identifier}
+route GET /iiif/2/{identifier}/info.json
+route GET /iiif/2/{identifier}/{region}/{size}/{rotation}/{quality}.{format}
+route GET /iiif/3/{identifier}
+route GET /iiif/3/{identifier}/info.json
+route GET /iiif/3/{identifier}/{region}/{size}/{rotation}/{quality}.{format}
+route GET /metrics
+route HEAD /healthz
+route HEAD /iiif/2/{identifier}
+route HEAD /iiif/2/{identifier}/info.json
+route HEAD /iiif/2/{identifier}/{region}/{size}/{rotation}/{quality}.{format}
+route HEAD /iiif/3/{identifier}
+route HEAD /iiif/3/{identifier}/info.json
+route HEAD /iiif/3/{identifier}/{region}/{size}/{rotation}/{quality}.{format}
+route HEAD /metrics
+route OPTIONS /healthz
+route OPTIONS /iiif/2/{identifier}
+route OPTIONS /iiif/2/{identifier}/info.json
+route OPTIONS /iiif/2/{identifier}/{region}/{size}/{rotation}/{quality}.{format}
+route OPTIONS /iiif/3/{identifier}
+route OPTIONS /iiif/3/{identifier}/info.json
+route OPTIONS /iiif/3/{identifier}/{region}/{size}/{rotation}/{quality}.{format}
+route OPTIONS /metrics

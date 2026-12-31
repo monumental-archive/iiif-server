@@ -80,6 +80,10 @@ in this repository's toolchain as `MISE_ENV=rust mise x -- cargo …`.
 - `mise run coverage:check` — the committed `.coverage-floor` ratchet
 - `mise run audit:fuzz` — the sanitized fuzz run (cron; needs the dated
   nightly pinned in `mise.rust.toml`)
+- `IIIF_WRITE_SURFACE=1 cargo nextest run -p iiif-server --test surface` —
+  write `surface.snapshot.txt`, the record of what a release promises, from
+  the code; without the variable the test compares the two. A line that is
+  changed or lost is a breaking change
 - `cargo nextest run -p iiif-server --test conformance` — the official
   IIIF validators against the built server, as the gate runs them; they
   need the mise tools (`uv`, `conda:libmagic`)

@@ -45,7 +45,7 @@ color_quant = "2.0"
 # Which colour conversion to forget.
 lru.workspace = true
 # The list of the kinds of master, which the compiler makes of the enum.
-strum = { version = "0.28.0", default-features = false, features = ["derive"] }
+strum.workspace = true
 
 [dev-dependencies]
 divan = "=0.1.21"

@@ -41,14 +41,15 @@ use iiif_core::{
     colour::Engine,
     encode::{EncodeError, JpegQuality},
     eval::{EvalError, evaluate},
-    grammar::{ImageRequest, ParseError},
+    grammar::{Component, ImageRequest, ParseError},
     ident::{Identifier, decode_segment},
-    info::{Info, Limits},
+    info::{self, Capabilities, Info, Limits, profile_uri},
     pipeline::{self, PipelineError},
     source::SourceError,
     v2,
 };
 use iiif_sources::{LocalFile, LocalRoot, ObjectMaster, ObjectRoot};
+use strum::VariantArray;
 use tokio::{sync::Semaphore, task};
 
 use crate::{
@@ -71,8 +72,99 @@ const NEGOTIATED: &str = "Accept";
 const NEGOTIATED_AND_ADDRESSED: &str =
     "Accept, Forwarded, X-Forwarded-Proto, X-Forwarded-Host, Host";
 
-/// The methods this server answers, as a 405 and a preflight name them.
-const ALLOWED_METHODS: &str = "GET, HEAD, OPTIONS";
+/// The methods this server answers, on every path.
+pub const METHODS: [Method; 3] = [Method::GET, Method::HEAD, Method::OPTIONS];
+
+/// [`METHODS`], as a 405 and a preflight name them.
+fn allowed_methods() -> String {
+    METHODS.each_ref().map(Method::as_str).join(", ")
+}
+
+/// A kind of refusal: what a client is told by the status, and, beside the
+/// words of the answer, all that holds from one release to the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display, strum::VariantArray)]
+#[strum(serialize_all = "kebab-case")]
+#[non_exhaustive]
+pub enum Refusal {
+    /// The request breaks the rule on `Host`.
+    Host,
+    /// The request gives no address to build the document's from, or one that
+    /// is none.
+    Address,
+    /// The method is none of [`METHODS`].
+    Method,
+    /// The path is that of no [`Resource`].
+    Resource,
+    /// The identifier names no master, or no page of one.
+    Identifier,
+    /// What follows the identifier has not the four parts of an image request.
+    Path,
+    /// The region is none, or has no pixels.
+    Region,
+    /// The size is none, or has no pixels.
+    Size,
+    /// The rotation is none.
+    Rotation,
+    /// The quality is none that there is.
+    Quality,
+    /// The format is none that there is.
+    Format,
+    /// The region is outside this image.
+    RegionOutOfBounds,
+    /// The size is past that of the region, and no `^` asks for that.
+    UpscaleWithoutFlag,
+    /// The size comes to less than a pixel of this region.
+    SizeBelowOnePixel,
+    /// The size is past the published limits.
+    SizePastLimits,
+    /// The output is larger than its format can hold.
+    OutputPastFormat,
+    /// The master is sound, and would take more than the ceiling on a decode.
+    MasterPastCeiling,
+    /// The master is of a kind, or has a feature, that is not served.
+    MasterUnsupported,
+    /// The master is malformed.
+    MasterCorrupt,
+    /// What holds the master cannot be read.
+    Source,
+    /// The server failed at its own work.
+    Failure,
+    /// As many requests wait as may.
+    Overload,
+}
+
+impl Refusal {
+    /// Every kind there is.
+    pub const VARIANTS: &[Self] = <Self as VariantArray>::VARIANTS;
+
+    /// The status it is answered with.
+    #[must_use = "this only names the status: nothing is answered with it here"]
+    #[inline]
+    pub const fn status(self) -> StatusCode {
+        match self {
+            Self::Host
+            | Self::Address
+            | Self::Path
+            | Self::Region
+            | Self::Size
+            | Self::Rotation
+            | Self::Quality
+            | Self::Format
+            | Self::RegionOutOfBounds
+            | Self::UpscaleWithoutFlag
+            | Self::SizeBelowOnePixel
+            | Self::SizePastLimits
+            | Self::OutputPastFormat => StatusCode::BAD_REQUEST,
+            Self::Method => StatusCode::METHOD_NOT_ALLOWED,
+            Self::Resource | Self::Identifier => StatusCode::NOT_FOUND,
+            Self::MasterPastCeiling => StatusCode::FORBIDDEN,
+            Self::MasterUnsupported | Self::MasterCorrupt | Self::Source | Self::Failure => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+            Self::Overload => StatusCode::SERVICE_UNAVAILABLE,
+        }
+    }
+}
 
 /// One document, by everything its bytes depend on beside the binary.
 ///
@@ -468,21 +560,16 @@ fn varying(answer: Builder, headers: Option<&'static str>) -> Builder {
 fn built(res: HttpResult<Response<Full<Bytes>>>) -> Response<Full<Bytes>> {
     res.unwrap_or_else(|_| {
         let mut fallback = Response::new(Full::new(Bytes::new()));
-        *fallback.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+        *fallback.status_mut() = Refusal::Failure.status();
         fallback
     })
 }
 
-/// The compliance-level profile documents, sent as a Link header on every
-/// image and info.json response (optional feature `profileLinkHeader`).
-const PROFILE_LINK: &str = "<http://iiif.io/api/image/3/level2.json>;rel=\"profile\"";
-/// The `Link: …; rel="profile"` header a v2.1 response carries.
-const PROFILE_LINK_V2: &str = "<http://iiif.io/api/image/2/level2.json>;rel=\"profile\"";
-
 /// Which API family a request addresses. Both mount over the same engine
 /// (design spec: the v2.1 endpoint is a translation layer, M3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Version {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::VariantArray)]
+#[non_exhaustive]
+pub enum Version {
     /// Image API 2.1.
     V2,
     /// Image API 3.0.
@@ -490,20 +577,38 @@ enum Version {
 }
 
 impl Version {
-    /// The path segment this version is routed under.
-    const fn prefix(self) -> &'static str {
+    /// Every version there is.
+    pub const VARIANTS: &[Self] = <Self as VariantArray>::VARIANTS;
+
+    /// The version as the specification numbers it.
+    #[must_use = "this only spells the version, and has no other effect"]
+    #[inline]
+    pub const fn number(self) -> &'static str {
         match self {
-            Self::V2 => "iiif/2",
-            Self::V3 => "iiif/3",
+            Self::V2 => "2.1",
+            Self::V3 => "3.0",
         }
     }
 
-    /// The `rel="profile"` link header for this version.
-    const fn profile_link(self) -> &'static str {
+    /// What this version's info.json says of the server, whatever the image.
+    #[must_use = "this only gathers what a document lists: none is written"]
+    #[inline]
+    pub fn capabilities(self) -> Capabilities {
         match self {
-            Self::V2 => PROFILE_LINK_V2,
-            Self::V3 => PROFILE_LINK,
+            Self::V2 => v2::capabilities(),
+            Self::V3 => info::capabilities(),
         }
+    }
+
+    /// The `Link` to the document of this version's compliance level, which
+    /// every image and info.json is sent with (the optional feature
+    /// `profileLinkHeader`).
+    fn profile_link(self) -> String {
+        let major = match self {
+            Self::V2 => "2",
+            Self::V3 => "3",
+        };
+        format!("<{}>;rel=\"profile\"", profile_uri(major))
     }
 
     /// The type this version's info.json is served as.
@@ -525,6 +630,96 @@ impl Version {
             (Self::V3, MediaType::JsonLd) => LD_JSON,
         }
     }
+}
+
+/// What a pattern of [`Resource::pattern`] has where the identifier stands.
+const IDENTIFIER: &str = "{identifier}";
+
+/// A resource of the server, which its path names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Resource {
+    /// Whether the server answers.
+    Health,
+    /// The metrics.
+    Metrics,
+    /// The base URI of an image, which leads to its info.json.
+    Base(Version),
+    /// An info.json.
+    InfoJson(Version),
+    /// An image.
+    Image(Version),
+}
+
+impl Resource {
+    /// Every resource there is. One that is not here is not routed.
+    pub const ALL: [Self; 8] = [
+        Self::Health,
+        Self::Metrics,
+        Self::Base(Version::V2),
+        Self::InfoJson(Version::V2),
+        Self::Image(Version::V2),
+        Self::Base(Version::V3),
+        Self::InfoJson(Version::V3),
+        Self::Image(Version::V3),
+    ];
+
+    /// The pattern of its path. A segment in braces is any one segment.
+    #[must_use = "this only spells the pattern: no path is matched with it here"]
+    #[inline]
+    pub const fn pattern(self) -> &'static str {
+        match self {
+            Self::Health => "/healthz",
+            Self::Metrics => "/metrics",
+            Self::Base(Version::V2) => "/iiif/2/{identifier}",
+            Self::InfoJson(Version::V2) => "/iiif/2/{identifier}/info.json",
+            Self::Image(Version::V2) => {
+                "/iiif/2/{identifier}/{region}/{size}/{rotation}/{quality}.{format}"
+            }
+            Self::Base(Version::V3) => "/iiif/3/{identifier}",
+            Self::InfoJson(Version::V3) => "/iiif/3/{identifier}/info.json",
+            Self::Image(Version::V3) => {
+                "/iiif/3/{identifier}/{region}/{size}/{rotation}/{quality}.{format}"
+            }
+        }
+    }
+
+    /// What `path` has of this resource, where it is one of its paths: the
+    /// percent-encoded identifier, and what follows the slash after it. Each
+    /// is empty where the pattern has none.
+    ///
+    /// The server's own names, those before the identifier among them, are
+    /// matched as they are sent: a proxy that refuses `/metrics` by the path
+    /// is not passed by another spelling. What follows them is the Image
+    /// API's, and is percent-decoded by whoever reads it.
+    fn read(self, path: &str) -> Option<(&str, &str)> {
+        let Some((prefix, shape)) = self.pattern().split_once(IDENTIFIER) else {
+            return (path == self.pattern()).then_some(("", ""));
+        };
+        let named = path.strip_prefix(prefix)?;
+        match (shape.strip_prefix('/'), named.split_once('/')) {
+            (None, None) if !named.is_empty() => Some((named, "")),
+            (Some(expected), Some((identifier, rest))) if has_shape(rest, expected) => {
+                Some((identifier, rest))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Whether `rest` has the segments of `shape`: as many, and each that is not
+/// in braces the same once it is percent-decoded.
+///
+/// An identifier with a raw slash has a segment more than its resource, and
+/// so names none, as the specification requires of a special character that is
+/// not escaped.
+fn has_shape(rest: &str, shape: &str) -> bool {
+    let given = rest.split('/');
+    let expected = shape.split('/');
+    given.clone().count() == expected.clone().count()
+        && given.zip(expected).all(|(segment, name)| {
+            name.starts_with('{') || decode_segment(segment).as_deref() == Some(name.as_bytes())
+        })
 }
 
 /// Where masters come from: one root, or several that each have a name.
@@ -797,14 +992,14 @@ impl App {
         // A rule on the request and not on any one resource.
         let host = match host_named_by(req) {
             Ok(host) => host,
-            Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+            Err(message) => return error(Refusal::Host, &message),
         };
         let method = req.method();
+        if !METHODS.contains(method) {
+            return method_not_allowed();
+        }
         if method == Method::OPTIONS {
             return preflight();
-        }
-        if !matches!(*method, Method::GET | Method::HEAD) {
-            return method_not_allowed();
         }
         match route {
             Route::Health => built(
@@ -834,7 +1029,7 @@ impl App {
             Route::BaseRedirect(target) => self.redirect(&target, req, host),
             Route::InfoJson(target) => self.info_json(target, req, host).await,
             Route::Image(target, rest) => self.image(target, rest, req, host).await,
-            Route::None => error(StatusCode::NOT_FOUND, "no such resource"),
+            Route::None => error(Refusal::Resource, "no such resource"),
         }
     }
 
@@ -846,13 +1041,13 @@ impl App {
         host: Option<Authority>,
     ) -> Response<Full<Bytes>> {
         let Ok(id) = Identifier::decode(target.identifier) else {
-            return error(StatusCode::NOT_FOUND, "unknown identifier");
+            return error(Refusal::Identifier, "unknown identifier");
         };
         let base = match self.base(req, host) {
             Ok(base) => base,
-            Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+            Err(message) => return error(Refusal::Address, &message),
         };
-        let document = format!("{}/info.json", base.uri_of(target.version, &id));
+        let document = base.uri_of(Resource::InfoJson(target.version), &id);
         let answer = Response::builder()
             .status(StatusCode::SEE_OTHER)
             .header(LOCATION, document);
@@ -873,7 +1068,7 @@ impl App {
         B: Sync,
     {
         let Ok(id) = Identifier::decode(identifier) else {
-            return error(StatusCode::NOT_FOUND, "unknown identifier");
+            return error(Refusal::Identifier, "unknown identifier");
         };
         let source = match self.roots.resolve(&id).await {
             Ok(source) => source,
@@ -882,7 +1077,7 @@ impl App {
         let media_type = version.media_type(&list_of(req, &ACCEPT));
         let base = match self.base(req, host) {
             Ok(base) => base,
-            Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+            Err(message) => return error(Refusal::Address, &message),
         };
         // Validators first: a revalidation hit never opens the master, but for
         // a `*` on a page. A tag was given with the page, and `*` with nothing:
@@ -916,14 +1111,14 @@ impl App {
             if is_held {
                 return validators.not_modified();
             }
-            let document_id = base.uri_of(version, &id);
+            let document_id = base.uri_of(Resource::Base(version), &id);
             let body = match version {
                 Version::V3 => Info::new(document_id, &description, limits).to_json(),
                 Version::V2 => v2::info_json(&document_id, &description, limits),
             };
             validators.ok(
                 version.content_type(media_type),
-                version.profile_link(),
+                &version.profile_link(),
                 Bytes::from(body),
             )
         })
@@ -943,7 +1138,7 @@ impl App {
             return overloaded();
         };
         let Ok(permit) = Arc::clone(&self.decode_permits).acquire_owned().await else {
-            return error(StatusCode::INTERNAL_SERVER_ERROR, "pool closed");
+            return error(Refusal::Failure, "pool closed");
         };
         let spare_worker = worker_is_free(&self.decode_permits);
         task::spawn_blocking(move || {
@@ -951,7 +1146,7 @@ impl App {
             work(spare_worker)
         })
         .await
-        .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "decode task failed"))
+        .unwrap_or_else(|_| error(Refusal::Failure, "decode task failed"))
     }
 
     /// Serve one image request: resolve, decode, transform, encode.
@@ -969,7 +1164,7 @@ impl App {
         B: Sync,
     {
         let Ok(id) = Identifier::decode(identifier) else {
-            return error(StatusCode::NOT_FOUND, "unknown identifier");
+            return error(Refusal::Identifier, "unknown identifier");
         };
         let parsed = match version {
             Version::V3 => ImageRequest::parse(rest),
@@ -985,7 +1180,7 @@ impl App {
         };
         let base = match self.base(req, host) {
             Ok(base) => base,
-            Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+            Err(message) => return error(Refusal::Address, &message),
         };
         let limits = self.limits;
         let jpeg_quality = self.jpeg_quality;
@@ -1024,7 +1219,7 @@ impl App {
             // Optional features `canonicalLinkHeader` + `profileLinkHeader`.
             let link = format!(
                 "<{}/{canonical_path}>;rel=\"canonical\", {}",
-                base.uri_of(version, &id),
+                base.uri_of(Resource::Base(version), &id),
                 version.profile_link()
             );
             Ok::<_, ImageFailure>(validators.ok(
@@ -1070,15 +1265,10 @@ struct Base {
 }
 
 impl Base {
-    /// The URI of the image `id` in this `version`: the `id` of its info.json,
-    /// which is a path further, as its pictures are.
-    fn uri_of(&self, version: Version, id: &Identifier) -> String {
-        format!(
-            "{}/{}/{}",
-            self.address.as_str(),
-            version.prefix(),
-            id.encoded()
-        )
+    /// The URI of this `resource` of the image `id`.
+    fn uri_of(&self, resource: Resource, id: &Identifier) -> String {
+        let path = resource.pattern().replace(IDENTIFIER, &id.encoded());
+        format!("{}{path}", self.address.as_str())
     }
 }
 
@@ -1102,14 +1292,17 @@ impl ImageFailure {
     /// Map the failure onto its spec-mandated status and message.
     fn into_response(self) -> Response<Full<Bytes>> {
         match self {
-            Self::Eval(err) => error(StatusCode::BAD_REQUEST, &err.to_string()),
+            Self::Eval(err) => eval_error(err),
             Self::Codec(err) => codec_error(&err),
             Self::Pipeline(PipelineError::Encode(EncodeError::DimensionsBeyondFormat {
                 format: _,
                 width: _,
                 height: _,
-            })) => error(StatusCode::BAD_REQUEST, "output too large for this format"),
-            Self::Pipeline(err) => error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+            })) => error(
+                Refusal::OutputPastFormat,
+                "output too large for this format",
+            ),
+            Self::Pipeline(err) => error(Refusal::Failure, &err.to_string()),
         }
     }
 }
@@ -1140,37 +1333,27 @@ enum Route<'path> {
 }
 
 impl<'path> Route<'path> {
-    /// Classify a request path. The IIIF grammar IS the router, so
-    /// this is the whole routing table.
-    ///
-    /// The server's own names, the prefix's among them, are matched as they
-    /// are sent: a proxy that refuses `/metrics` by the path is not passed by
-    /// another spelling. What follows the prefix is the Image API's, and is
-    /// percent-decoded by whoever reads it.
+    /// Classify a request path, by the patterns of [`Resource::ALL`], of which
+    /// no path has two.
     fn of(path: &'path str) -> Self {
-        // At most five, so the last holds all that follows the identifier.
-        let segments: Vec<&str> = path.splitn(5, '/').collect();
-        let (version, identifier, rest) = match segments.as_slice() {
-            ["", "healthz"] => return Self::Health,
-            ["", "metrics"] => return Self::Metrics,
-            ["", "iiif", "3", identifier, rest @ ..] => (Version::V3, identifier, rest),
-            ["", "iiif", "2", identifier, rest @ ..] => (Version::V2, identifier, rest),
-            _ => return Self::None,
+        let found = Resource::ALL.into_iter().find_map(|resource| {
+            resource
+                .read(path)
+                .map(|(identifier, rest)| (resource, identifier, rest))
+        });
+        let Some((resource, identifier, rest)) = found else {
+            return Self::None;
         };
-        let target = Target {
+        let target = |version| Target {
             version,
             identifier,
         };
-        // Exact segment shapes only. An identifier containing a raw
-        // (unescaped) slash changes the segment count and falls through
-        // to 404, as the spec requires for unescaped special characters.
-        match rest {
-            [] if !identifier.is_empty() => Self::BaseRedirect(target),
-            [document] if decode_segment(document).as_deref() == Some(b"info.json".as_slice()) => {
-                Self::InfoJson(target)
-            }
-            [request] if request.split('/').count() == 4 => Self::Image(target, request),
-            _ => Self::None,
+        match resource {
+            Resource::Health => Self::Health,
+            Resource::Metrics => Self::Metrics,
+            Resource::Base(version) => Self::BaseRedirect(target(version)),
+            Resource::InfoJson(version) => Self::InfoJson(target(version)),
+            Resource::Image(version) => Self::Image(target(version), rest),
         }
     }
 
@@ -1193,11 +1376,12 @@ impl<'path> Route<'path> {
 
 /// The `OPTIONS` preflight response.
 fn preflight() -> Response<Full<Bytes>> {
+    let methods = allowed_methods();
     built(
         Response::builder()
             .status(StatusCode::NO_CONTENT)
-            .header(ALLOW, ALLOWED_METHODS)
-            .header("access-control-allow-methods", ALLOWED_METHODS)
+            .header(ALLOW, &methods)
+            .header("access-control-allow-methods", &methods)
             .header("access-control-allow-headers", "Accept")
             .header("access-control-max-age", "86400")
             .body(Full::new(Bytes::new())),
@@ -1206,18 +1390,20 @@ fn preflight() -> Response<Full<Bytes>> {
 
 /// The 405 of a method this server does not answer, with `Allow`.
 fn method_not_allowed() -> Response<Full<Bytes>> {
-    let mut response = error(StatusCode::METHOD_NOT_ALLOWED, "only GET and HEAD");
-    response
-        .headers_mut()
-        .insert(ALLOW, HeaderValue::from_static(ALLOWED_METHODS));
-    response
+    let answer = Response::builder().header(ALLOW, allowed_methods());
+    refused(answer, Refusal::Method, "only GET and HEAD")
 }
 
-/// A plain-text error response.
-fn error(status: StatusCode, message: &str) -> Response<Full<Bytes>> {
+/// The answer to a request that is refused, which says why in plain text.
+fn error(refusal: Refusal, message: &str) -> Response<Full<Bytes>> {
+    refused(Response::builder(), refusal, message)
+}
+
+/// [`error`], beside the headers that `answer` has.
+fn refused(answer: Builder, refusal: Refusal, message: &str) -> Response<Full<Bytes>> {
     built(
-        Response::builder()
-            .status(status)
+        answer
+            .status(refusal.status())
             .header(CONTENT_TYPE, "text/plain; charset=utf-8")
             .body(Full::new(Bytes::from(format!("{message}\n")))),
     )
@@ -1225,16 +1411,33 @@ fn error(status: StatusCode, message: &str) -> Response<Full<Bytes>> {
 
 /// The 503 the admission bound returns, with `Retry-After`.
 fn overloaded() -> Response<Full<Bytes>> {
-    let mut response = error(StatusCode::SERVICE_UNAVAILABLE, "decode pool saturated");
-    response
-        .headers_mut()
-        .insert(RETRY_AFTER, HeaderValue::from_static("2"));
-    response
+    let answer = Response::builder().header(RETRY_AFTER, "2");
+    refused(answer, Refusal::Overload, "decode pool saturated")
 }
 
-/// Map a grammar failure onto its 400.
+/// The refusal of a request that does not parse, by the component at fault.
 fn parse_error(err: &ParseError) -> Response<Full<Bytes>> {
-    error(StatusCode::BAD_REQUEST, &err.to_string())
+    let refusal = match err.component {
+        Component::Region => Refusal::Region,
+        Component::Size => Refusal::Size,
+        Component::Rotation => Refusal::Rotation,
+        Component::Quality => Refusal::Quality,
+        Component::Format => Refusal::Format,
+        Component::Structure => Refusal::Path,
+    };
+    error(refusal, &err.to_string())
+}
+
+/// The refusal of a request that parses, and asks this image for what it has
+/// not.
+fn eval_error(err: EvalError) -> Response<Full<Bytes>> {
+    let refusal = match err {
+        EvalError::RegionOutOfBounds => Refusal::RegionOutOfBounds,
+        EvalError::UpscaleWithoutFlag => Refusal::UpscaleWithoutFlag,
+        EvalError::BelowOnePixel => Refusal::SizeBelowOnePixel,
+        EvalError::ExceedsLimits => Refusal::SizePastLimits,
+    };
+    error(refusal, &err.to_string())
 }
 
 /// Map a source failure onto 404 or 500.
@@ -1246,8 +1449,8 @@ fn parse_error(err: &ParseError) -> Response<Full<Bytes>> {
 )]
 fn source_error(err: &SourceError) -> Response<Full<Bytes>> {
     match err {
-        SourceError::NotFound => error(StatusCode::NOT_FOUND, "unknown identifier"),
-        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "source read failed"),
+        SourceError::NotFound => error(Refusal::Identifier, "unknown identifier"),
+        _ => error(Refusal::Source, "source read failed"),
     }
 }
 
@@ -1257,9 +1460,11 @@ fn codec_error(err: &CodecError) -> Response<Full<Bytes>> {
         // An operator-side master problem: the identifier exists but is
         // outside the supported matrix. 500-class (the client did nothing
         // wrong), message actionable.
-        CodecError::Unsupported { what: _, remedy: _ }
-        | CodecError::Corrupt { what: _, remedy: _ } => {
-            error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())
+        CodecError::Unsupported { what: _, remedy: _ } => {
+            error(Refusal::MasterUnsupported, &err.to_string())
+        }
+        CodecError::Corrupt { what: _, remedy: _ } => {
+            error(Refusal::MasterCorrupt, &err.to_string())
         }
         // A deliberate resource-ceiling refusal: the master is fine and
         // the server is healthy, so a 500 would misdirect both operators
@@ -1267,13 +1472,13 @@ fn codec_error(err: &CodecError) -> Response<Full<Bytes>> {
         // operation (also the incumbent's answer for its max_pixels
         // ceiling); the message carries the conversion advice.
         CodecError::LimitExceeded { what: _, remedy: _ } => {
-            error(StatusCode::FORBIDDEN, &err.to_string())
+            error(Refusal::MasterPastCeiling, &err.to_string())
         }
         // The identifier names nothing, which only the open master could say.
         CodecError::NoSuchPage => source_error(&SourceError::NotFound),
         // Raster failures and any future variant are both "the pipeline
         // could not produce an image", which is a 500 either way.
-        CodecError::Raster(_) | _ => error(StatusCode::INTERNAL_SERVER_ERROR, "pipeline failure"),
+        CodecError::Raster(_) | _ => error(Refusal::Failure, "pipeline failure"),
     }
 }
 

@@ -11,7 +11,7 @@
 //! rather than by shelling into a container that has no shell.
 
 use core::{
-    fmt::{self, Write as _},
+    fmt::{self, Display, Write as _},
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
@@ -67,6 +67,31 @@ pub enum Family {
     Other,
 }
 
+/// Write one metric: what it is, and each of its samples, by the suffix and the
+/// labels that follow its name. Its name is given once, for every line.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "the discarded `fmt::Result`s are `writeln!` into a `String`, \
+              which cannot fail — `drop()` is refused there in turn, because \
+              `fmt::Result` is `Copy` and dropping it is a no-op \
+              (`dropping_copy_types`, measured)."
+)]
+fn write_metric<L, V>(
+    out: &mut String,
+    name: &str,
+    kind: &str,
+    help: &str,
+    samples: impl IntoIterator<Item = (L, V)>,
+) where
+    L: Display,
+    V: Display,
+{
+    let _: fmt::Result = writeln!(out, "# HELP {name} {help}\n# TYPE {name} {kind}");
+    for (labels, value) in samples {
+        let _: fmt::Result = writeln!(out, "{name}{labels} {value}");
+    }
+}
+
 impl Metrics {
     /// Record one finished request in its family's counters/histogram.
     #[inline]
@@ -98,95 +123,110 @@ impl Metrics {
         self.latency_sum_micros.fetch_add(micros, Ordering::Relaxed);
     }
 
-    /// Render the Prometheus text format. `in_flight` and `queued` are
-    /// point-in-time gauges the caller derives from its semaphores.
-    #[must_use = "this only reads the counters: none is reset, and the text is not sent"]
-    #[inline]
+    /// The samples of the latency histogram, each by what follows its name.
     #[expect(
         clippy::arithmetic_side_effects,
-        clippy::let_underscore_must_use,
-        reason = "the cumulative counts only ever add counters that \
-                  already fit u64. The discarded `fmt::Result`s are \
-                  `writeln!` into a `String`, which cannot fail — `drop()` \
-                  is refused there in turn, because `fmt::Result` is `Copy` \
-                  and dropping it is a no-op (`dropping_copy_types`, \
-                  measured)."
+        reason = "the cumulative counts only ever add counters that already \
+                  fit u64."
     )]
-    pub fn render(&self, in_flight: usize, queued: usize) -> String {
-        let mut out = String::with_capacity(2048);
-        // Build metadata as the conventional info-gauge: identity lives in the
-        // labels, the value is always 1.
-        let _: fmt::Result = writeln!(
-            out,
-            "# HELP iiif_build_info Build identity of the running binary; the value is always 1.\n\
-            # TYPE iiif_build_info gauge\n\
-            iiif_build_info{{version=\"{}\",revision=\"{}\"}} 1",
-            crate::VERSION,
-            crate::REVISION,
-        );
-        let _: fmt::Result = writeln!(
-            out,
-            "# HELP iiif_requests_total Requests received, by endpoint family.\n\
-            # TYPE iiif_requests_total counter\n\
-            iiif_requests_total{{family=\"info\"}} {}\n\
-            iiif_requests_total{{family=\"image\"}} {}\n\
-            iiif_requests_total{{family=\"other\"}} {}",
-            self.requests_info.load(Ordering::Relaxed),
-            self.requests_image.load(Ordering::Relaxed),
-            self.requests_other.load(Ordering::Relaxed),
-        );
-        let _: fmt::Result = writeln!(
-            out,
-            "# HELP iiif_responses_total Responses sent, by status class.\n\
-            # TYPE iiif_responses_total counter\n\
-            iiif_responses_total{{class=\"2xx\"}} {}\n\
-            iiif_responses_total{{class=\"3xx\"}} {}\n\
-            iiif_responses_total{{class=\"4xx\"}} {}\n\
-            iiif_responses_total{{class=\"5xx\"}} {}",
-            self.responses_2xx.load(Ordering::Relaxed),
-            self.responses_3xx.load(Ordering::Relaxed),
-            self.responses_4xx.load(Ordering::Relaxed),
-            self.responses_5xx.load(Ordering::Relaxed),
-        );
-        let _: fmt::Result = writeln!(
-            out,
-            "# HELP iiif_overload_total Requests shed with 503.\n\
-            # TYPE iiif_overload_total counter\n\
-            iiif_overload_total {}",
-            self.overload_503.load(Ordering::Relaxed),
-        );
-        let _: fmt::Result = writeln!(
-            out,
-            "# HELP iiif_request_duration_seconds Request latency.\n\
-            # TYPE iiif_request_duration_seconds histogram"
-        );
+    fn latency_samples(&self) -> Vec<(String, String)> {
         let mut cumulative = 0_u64;
+        let mut samples = Vec::new();
         for (bound, bucket) in BUCKETS.iter().zip(&self.latency_buckets) {
             cumulative += bucket.load(Ordering::Relaxed);
-            let _: fmt::Result = writeln!(
-                out,
-                "iiif_request_duration_seconds_bucket{{le=\"{bound}\"}} {cumulative}"
-            );
+            samples.push((format!("_bucket{{le=\"{bound}\"}}"), cumulative.to_string()));
         }
         // Every observation is in `+Inf`, so that bucket is the count too.
         cumulative += self.latency_overflow.load(Ordering::Relaxed);
         let sum = Duration::from_micros(self.latency_sum_micros.load(Ordering::Relaxed));
-        let _: fmt::Result = writeln!(
-            out,
-            "iiif_request_duration_seconds_bucket{{le=\"+Inf\"}} {cumulative}\n\
-            iiif_request_duration_seconds_sum {}.{:06}\n\
-            iiif_request_duration_seconds_count {cumulative}",
-            sum.as_secs(),
-            sum.subsec_micros(),
+        samples.extend([
+            ("_bucket{le=\"+Inf\"}".to_owned(), cumulative.to_string()),
+            (
+                "_sum".to_owned(),
+                format!("{}.{:06}", sum.as_secs(), sum.subsec_micros()),
+            ),
+            ("_count".to_owned(), cumulative.to_string()),
+        ]);
+        samples
+    }
+
+    /// Render the Prometheus text format. `in_flight` and `queued` are
+    /// point-in-time gauges the caller derives from its semaphores.
+    #[must_use = "this only reads the counters: none is reset, and the text is not sent"]
+    #[inline]
+    pub fn render(&self, in_flight: usize, queued: usize) -> String {
+        let mut out = String::with_capacity(2048);
+        let read = |(labels, counter): (&'static str, &AtomicU64)| {
+            (labels, counter.load(Ordering::Relaxed))
+        };
+        // Build metadata as the conventional info-gauge: identity lives in the
+        // labels, the value is always 1.
+        write_metric(
+            &mut out,
+            "iiif_build_info",
+            "gauge",
+            "Build identity of the running binary; the value is always 1.",
+            [(
+                format!(
+                    "{{version=\"{}\",revision=\"{}\"}}",
+                    crate::VERSION,
+                    crate::REVISION
+                ),
+                1_u8,
+            )],
         );
-        let _: fmt::Result = writeln!(
-            out,
-            "# HELP iiif_decode_in_flight Decodes currently executing.\n\
-            # TYPE iiif_decode_in_flight gauge\n\
-            iiif_decode_in_flight {in_flight}\n\
-            # HELP iiif_decode_queued Requests admitted and waiting for a worker.\n\
-            # TYPE iiif_decode_queued gauge\n\
-            iiif_decode_queued {queued}"
+        write_metric(
+            &mut out,
+            "iiif_requests_total",
+            "counter",
+            "Requests received, by endpoint family.",
+            [
+                ("{family=\"info\"}", &self.requests_info),
+                ("{family=\"image\"}", &self.requests_image),
+                ("{family=\"other\"}", &self.requests_other),
+            ]
+            .map(read),
+        );
+        write_metric(
+            &mut out,
+            "iiif_responses_total",
+            "counter",
+            "Responses sent, by status class.",
+            [
+                ("{class=\"2xx\"}", &self.responses_2xx),
+                ("{class=\"3xx\"}", &self.responses_3xx),
+                ("{class=\"4xx\"}", &self.responses_4xx),
+                ("{class=\"5xx\"}", &self.responses_5xx),
+            ]
+            .map(read),
+        );
+        write_metric(
+            &mut out,
+            "iiif_overload_total",
+            "counter",
+            "Requests shed with 503.",
+            [("", self.overload_503.load(Ordering::Relaxed))],
+        );
+        write_metric(
+            &mut out,
+            "iiif_request_duration_seconds",
+            "histogram",
+            "Request latency.",
+            self.latency_samples(),
+        );
+        write_metric(
+            &mut out,
+            "iiif_decode_in_flight",
+            "gauge",
+            "Decodes currently executing.",
+            [("", in_flight)],
+        );
+        write_metric(
+            &mut out,
+            "iiif_decode_queued",
+            "gauge",
+            "Requests admitted and waiting for a worker.",
+            [("", queued)],
         );
         out
     }

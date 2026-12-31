@@ -98,11 +98,20 @@ Versions follow semver over a **stated surface**, because "follows semver"
 means nothing until you say what it covers:
 
 - **Covered:** the HTTP surface (IIIF endpoints, response semantics,
-  headers), the CLI flags and their variables, and the container contract
-  (entrypoint, default bind address, exposed port, user).
-- **Not covered:** log format, metric values, and internal Rust APIs —
-  nothing in this workspace is published to a registry, so there is no
-  library API to promise anything about.
+  headers), the commands, the CLI flags and their variables, the names and
+  types of the metrics, the kinds of master served, and the container
+  contract (entrypoint, default bind address, exposed port, user).
+- **Not covered:** the bytes of an image, the info.json of any one master
+  beyond what every one lists, the words of an error or of `check`, log
+  format, metric values, and internal Rust APIs — nothing in this workspace
+  is published to a registry, so there is no library API to promise anything
+  about.
+
+What of this one line can hold is in
+[surface.snapshot.txt](surface.snapshot.txt), which a test writes from the
+code, and from the `Dockerfile` for the container contract. A release that
+loses a line of it is a breaking one, whatever its commits say. The README's
+[Stability](README.md#stability) section says what its lines are.
 
 Tag policy: version tags are immutable; `0.1` and `0` float forward to the
 newest release in their range; `latest` tracks the newest release. Pin a

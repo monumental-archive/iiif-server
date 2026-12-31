@@ -144,9 +144,14 @@ pub struct Plan {
     full_h: NonZero<u32>,
 }
 
-/// Spec-mandated evaluation failures and their HTTP statuses.
+/// Spec-mandated evaluation failures. Every variant maps to a 400.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the server names the refusal of each in a `match` with no \
+              wildcard arm, so that one added here does not compile there \
+              without a refusal of its own. No crate here is published."
+)]
 #[expect(
     clippy::module_name_repetitions,
     reason = "the `<Module>Error` convention, and the alternative is worse here \
@@ -169,9 +174,6 @@ pub enum EvalError {
 }
 
 impl EvalError {
-    /// The HTTP status the spec assigns to every evaluation failure.
-    pub const HTTP_STATUS: u16 = 400;
-
     /// What is wrong, in words.
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
