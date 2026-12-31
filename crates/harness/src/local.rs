@@ -26,14 +26,14 @@ pub struct Server<P = Process> {
 
 impl<P> Server<P> {
     /// Where it answers.
-    #[must_use]
+    #[must_use = "this only reads the address: nothing is asked of the server"]
     #[inline]
     pub const fn address(&self) -> SocketAddr {
         self.address
     }
 
     /// What runs it.
-    #[must_use]
+    #[must_use = "this only lends the process, which goes on running"]
     #[inline]
     pub const fn process(&self) -> &P {
         &self.process
@@ -67,7 +67,7 @@ pub struct Process(Child);
 
 impl Process {
     /// What the system knows it by.
-    #[must_use]
+    #[must_use = "this only reads the number: the process is sent nothing"]
     #[inline]
     pub fn id(&self) -> u32 {
         self.0.id()

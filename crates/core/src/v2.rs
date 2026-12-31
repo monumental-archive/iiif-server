@@ -59,7 +59,7 @@ fn parse_size(input: &str) -> Result<Size, ParseError> {
 /// Region `full` or pixels; size `full` where the result is what `full`
 /// gives, `w,` where that names the same height, or `w,h`; rotation and
 /// quality as literals.
-#[must_use]
+#[must_use = "this only writes the path as text: no `Link` header is set from it here"]
 #[inline]
 pub fn canonical_path(plan: &Plan) -> String {
     let size = if plan.is_max() {
@@ -88,7 +88,7 @@ pub const QUALITIES: &[&str] = &["default", "color", "gray", "bitonal"];
 ///
 /// Panics only if `serde_json` breaks its own contract: the document is
 /// a static shape with string keys throughout.
-#[must_use]
+#[must_use = "this only writes the document as text: nothing is sent"]
 #[inline]
 pub fn info_json(id: &str, image: &ImageDescription, limits: Limits) -> String {
     let published = image.within(limits);

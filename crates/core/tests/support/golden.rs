@@ -9,7 +9,7 @@ use std::{fs, path::PathBuf};
 use num_traits::cast::ToPrimitive as _;
 
 /// The path of a file of `tests/fixtures`.
-#[must_use]
+#[must_use = "this only joins the path: the fixture is not read"]
 pub(crate) fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures")
@@ -52,7 +52,7 @@ fn split_field(data: &[u8]) -> Option<(&str, &[u8])> {
 
 /// The mean and the largest absolute difference between two decodes'
 /// samples; `None` when they are empty.
-#[must_use]
+#[must_use = "only the lengths are asserted here: a difference by itself fails no test"]
 pub(crate) fn difference(ours: &[u8], golden: &[u8]) -> Option<(f64, u8)> {
     assert_eq!(ours.len(), golden.len(), "sample count mismatch");
     let deltas = ours

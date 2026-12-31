@@ -270,7 +270,7 @@ impl Orientation {
 
     /// The number the file gives it, from 2 to 8.
     #[inline]
-    #[must_use]
+    #[must_use = "this only reads the number, and has no other effect"]
     pub const fn value(self) -> u32 {
         self.value
     }
@@ -1308,7 +1308,7 @@ pub enum CodecError {
 impl CodecError {
     /// A malformed master that no command mends, for `what` is wrong with it.
     #[inline]
-    #[must_use]
+    #[must_use = "this only makes the error: the master is refused where it is returned"]
     pub fn corrupt<W>(what: W) -> Self
     where
         W: Into<String>,

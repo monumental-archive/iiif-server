@@ -341,7 +341,7 @@ impl PublicBase {
     }
 
     /// The address as text.
-    #[must_use]
+    #[must_use = "this only lends the text, and has no other effect"]
     #[inline]
     pub fn as_str(&self) -> &str {
         &self.0

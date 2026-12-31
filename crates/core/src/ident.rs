@@ -84,7 +84,7 @@ impl Identifier {
     }
 
     /// The decoded identifier as a root-relative path.
-    #[must_use]
+    #[must_use = "this only lends the path: nothing is opened at it"]
     #[inline]
     pub fn as_path(&self) -> &str {
         &self.0
@@ -92,7 +92,7 @@ impl Identifier {
 
     /// The first segment, and the rest as an identifier of its own; `None`
     /// where there is one segment.
-    #[must_use]
+    #[must_use = "the identifier stays whole: its two parts are in the answer alone"]
     #[inline]
     pub fn split_first(&self) -> Option<(&str, Self)> {
         // Every rule is of a segment or of a character, so the rest holds them.
@@ -104,7 +104,7 @@ impl Identifier {
     /// number that segment is: a page of a file is named by the file and its
     /// number, from 1, in decimal with no sign and no leading zero. `None`
     /// where there is one segment, or the last is no such number.
-    #[must_use]
+    #[must_use = "the identifier stays whole: the file and the page are in the answer alone"]
     #[inline]
     pub fn split_page(&self) -> Option<(Self, NonZeroU32)> {
         // As in `split_first`, what is left holds every rule.
@@ -117,7 +117,7 @@ impl Identifier {
     /// Re-encode for use in URIs we emit (canonical Link headers, info.json
     /// `id`): percent-encode `%`, the spec's to-encode set, and everything
     /// outside printable US-ASCII.
-    #[must_use]
+    #[must_use = "the identifier stays decoded: the encoded text is in the answer alone"]
     #[inline]
     pub fn encoded(&self) -> String {
         fmt::from_fn(|out| {
@@ -140,7 +140,7 @@ impl Identifier {
 /// The one percent-decoder of the identifier and of all that follows it. It is
 /// given a segment and never a path, so a decoded `/` separates nothing, and
 /// what it gives is never decoded again.
-#[must_use]
+#[must_use = "the segment stays as it is: its bytes, or that it has none, are in the answer alone"]
 #[inline]
 pub fn decode_segment(raw: &str) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(raw.len());

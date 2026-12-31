@@ -81,7 +81,7 @@ impl JpegQuality {
 
     /// The quality `number` gives, or `None` where the encoder has no such
     /// quality.
-    #[must_use]
+    #[must_use = "a number the encoder does not have is told by the `None` alone"]
     #[inline]
     pub fn new(number: u8) -> Option<Self> {
         (1..=100).contains(&number).then_some(Self(number))
@@ -89,7 +89,7 @@ impl JpegQuality {
 
     /// This quality where the bytes of an answer in `format` depend on it: a
     /// JPEG, and a PDF, which holds one.
-    #[must_use]
+    #[must_use = "this only says whether the bytes depend on the quality, and sets nothing"]
     #[inline]
     pub const fn applied_to(self, format: Format) -> Option<Self> {
         match format {
