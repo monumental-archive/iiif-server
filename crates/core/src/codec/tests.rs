@@ -927,6 +927,7 @@ fn a_pyramid_debugs_as_its_levels_and_not_its_file() {
         kind: super::ChunkType::Tile,
         chunk: (nonzero(256), nonzero(256)),
         packing: Packing::Pixels,
+        stated: RGB,
         colour: Engine::default().conversion(None, Model::Rgb, Depth::Eight),
         alpha: None,
         row_bytes: 768,
@@ -2348,6 +2349,196 @@ fn a_refused_tile_behind_another_first_tile_is_not_served(
         tiff.decode_region(0, 0, 0, nonzero(width.into()), nonzero(16))
             .map_err(|err| err.to_string()),
         Err(refusal_of_tiles(0, "lossless JPEG in arithmetic coding"))
+    );
+}
+
+/// A 16×16 lossless JPEG whose components are of these `samplings`, 0x22 or
+/// 0x11, and are in one scan, or in one each where they `are_apart`.
+///
+/// Every sample is 4 to 7 more or less than the one it is predicted from, the
+/// one before it in its row, or above it where it is the first. So each is coded
+/// in four bits, the first of them clear: no byte of them is a marker's.
+fn lossless_jpeg(samplings: &[u8], are_apart: bool) -> Vec<u8> {
+    let difference = |number: u8, x: u8, y: u8| {
+        let along = if x == 0 { y } else { x };
+        let size = x.wrapping_mul(3).wrapping_add(y).wrapping_add(number) % 4;
+        if along.is_multiple_of(2) {
+            size | 4
+        } else {
+            3 ^ size
+        }
+    };
+    let segment = |marker: u8, body: &[u8]| {
+        let length = u16::try_from(body.len().saturating_add(2)).expect("it is short");
+        [&[0xFF, marker], length.to_be_bytes().as_slice(), body].concat()
+    };
+    let components: Vec<(u8, u8)> = (0..).zip(samplings.iter().copied()).collect();
+    let count = u8::try_from(components.len()).expect("they are few");
+    let mut frame = vec![8, 0, 16, 0, 16, count];
+    frame.extend(
+        components
+            .iter()
+            .flat_map(|(number, sampling)| [*number, *sampling, 0]),
+    );
+    let mut jpeg = [
+        vec![0xFF, 0xD8],
+        // One code, a clear bit: a difference of three bits follows.
+        segment(
+            0xC4,
+            &[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3],
+        ),
+        segment(0xC3, &frame),
+    ]
+    .concat();
+    let units = if samplings.contains(&0x22) { 8 } else { 16 };
+    let together = if are_apart { 1 } else { components.len() };
+    for scan in components.chunks(together) {
+        let mut header = vec![u8::try_from(scan.len()).expect("they are few")];
+        header.extend(scan.iter().flat_map(|(number, _)| [*number, 0]));
+        header.extend([1, 0, 0]);
+        jpeg.extend(segment(0xDA, &header));
+        let mut coded = Vec::new();
+        for (top, left) in (0..units).flat_map(|top| (0..units).map(move |left| (top, left))) {
+            for (number, sampling) in scan {
+                let side: u8 = if *sampling == 0x22 { 2 } else { 1 };
+                for (down, across) in (0..side).flat_map(|y| (0..side).map(move |x| (y, x))) {
+                    let x = side.wrapping_mul(left).wrapping_add(across);
+                    let y = side.wrapping_mul(top).wrapping_add(down);
+                    coded.push(difference(*number, x, y));
+                }
+            }
+        }
+        let (pairs, _) = coded.as_chunks();
+        jpeg.extend(pairs.iter().map(|[high, low]| (high << 4_i32) | low));
+    }
+    jpeg.extend([0xFF, 0xD9]);
+    jpeg
+}
+
+/// A 16×16 image in one tile, this `jpeg`, whose pixels are of this `color`, and
+/// of alpha where they have more `samples` than it.
+fn of_a_jpeg(color: PhotometricInterpretation, samples: u16, jpeg: Vec<u8>) -> TiledImage {
+    TiledImage {
+        color,
+        samples,
+        extra: (samples > colours_of(color).into()).then_some(ALPHA),
+        compression: CompressionMethod::ModernJPEG,
+        tiles: vec![jpeg],
+        ..TiledImage::gray((16, 16), |_, _| 0)
+    }
+}
+
+/// The TIFF `file`, opened, which reads none of its tiles.
+fn opened_tiff(file: Vec<u8>) -> TiffPyramid<Cursor<Vec<u8>>> {
+    TiffPyramid::open(Cursor::new(file), &Engine::default()).expect("no tile is read")
+}
+
+/// The refusal of the first pixel of a `master`.
+fn refusal_of_a_pixel(master: &mut dyn Master) -> CodecError {
+    let pixel = CropRect {
+        x: 0,
+        y: 0,
+        width: NonZeroU32::MIN,
+        height: NonZeroU32::MIN,
+    };
+    master
+        .decode_crop(pixel, (NonZeroU32::MIN, NonZeroU32::MIN))
+        .expect_err("the tile is refused")
+}
+
+const LUMA_AND_CHROMA: &str = "whose components are luma and chroma";
+const SUBSAMPLED: &str = "whose components are subsampled";
+const APART: &str = "whose components are not in one scan";
+
+/// libvips reads some of them. Those are copied by the command, and the copy has
+/// the pixels that libvips reads.
+#[rstest]
+#[case::ycbcr(YCbCr, &[0x11; 3], false, LUMA_AND_CHROMA, false)]
+#[case::subsampled_ycbcr(YCbCr, &[0x22, 0x11, 0x11], false, LUMA_AND_CHROMA, false)]
+#[case::two(BlackIsZero, &[0x11; 2], false, "of 2 components", false)]
+#[case::four_in_inks(CMYK, &[0x11; 4], false, "of 4 components", true)]
+#[case::subsampled_inks(CMYK, &[0x22, 0x11, 0x11, 0x22], false, "of 4 components", true)]
+#[case::inks_apart(CMYK, &[0x11; 4], true, "of 4 components", true)]
+#[case::four_not_in_inks(RGB, &[0x11; 4], false, "of 4 components", false)]
+#[case::subsampled(RGB, &[0x22, 0x11, 0x11], false, SUBSAMPLED, true)]
+#[case::a_scan_to_each(RGB, &[0x11; 3], true, APART, true)]
+fn a_lossless_tile_outside_the_served_shapes_is_refused_by_name(
+    #[case] color: PhotometricInterpretation,
+    #[case] samplings: &[u8],
+    #[case] are_apart: bool,
+    #[case] shape: &str,
+    #[case] is_read_by_vips: bool,
+) {
+    let samples = u16::try_from(samplings.len()).expect("they are few");
+    let file = file_of(&[of_a_jpeg(
+        color,
+        samples,
+        lossless_jpeg(samplings, are_apart),
+    )]);
+    let refusal = refusal_of_a_pixel(&mut opened_tiff(file.clone()));
+    let said = format!(
+        "unsupported master: IFD 0 has tiles of lossless JPEG {shape}, which is not read \u{2014} "
+    );
+    assert!(refusal.to_string().starts_with(&said), "{refusal}");
+    let remedy = remedy_of(refusal);
+    if is_read_by_vips {
+        let read = Strip {
+            size: (16, 16),
+            data: read_by_vips(&file, &[]),
+            ..Strip::of(color, 8, &vec![0; samples.into()], &[])
+        };
+        remedied(shape, &file, &remedy, &Held::Whole(&served(read.file())));
+    } else {
+        assert_eq!(remedy, Remedy::words("export it again from its source"));
+        let read = [format!("vips rawsave {} samples.raw", strictly(TIFF_INPUT))];
+        run((TIFF_INPUT, &file), &read, "samples.raw").expect_err("libvips does not read it");
+    }
+}
+
+/// The shapes are those of the committed ones, from the encoder of the refused.
+#[rstest]
+#[case::gray(BlackIsZero, 1)]
+#[case::gray_whose_zero_is_white(WhiteIsZero, 1)]
+#[case::rgb(RGB, 3)]
+fn a_lossless_tile_of_a_served_shape_has_libvips_pixels(
+    #[case] color: PhotometricInterpretation,
+    #[case] samples: u16,
+) {
+    let jpeg = lossless_jpeg(&vec![0x11; samples.into()], false);
+    let file = file_of(&[of_a_jpeg(color, samples, jpeg)]);
+    let read = raster((16, 16), read_by_vips(&file, &[]));
+    assert_same("lossless", &served(file), &read);
+}
+
+#[test]
+fn the_command_of_a_refused_tile_is_of_its_page() {
+    let inks = of_a_jpeg(CMYK, 4, lossless_jpeg(&[0x11; 4], false));
+    let file = file_of(&[TiledImage::gray((16, 16), |_, _| 0), inks]);
+    let mut page =
+        open_page(Cursor::new(file), nonzero(2), &Engine::default()).expect("no tile is read");
+    let refusal = refusal_of_a_pixel(page.as_mut());
+    let said = "unsupported master: IFD 1 has tiles of lossless JPEG of 4 components, ";
+    assert!(refusal.to_string().starts_with(said), "{refusal}");
+    assert_eq!(
+        remedy_of(refusal).told(false),
+        "convert with: vips tiffsave \"in.tif[fail_on=warning,page=1]\" out.tif --tile --pyramid \
+        --compression deflate"
+    );
+}
+
+/// The first ends inside its frame header, and the other before its scan.
+#[rstest]
+#[case(40)]
+#[case(43)]
+fn a_lossless_tile_that_ends_before_its_pixels_is_corrupt(#[case] length: usize) {
+    let mut jpeg = lossless_jpeg(&[0x11; 3], false);
+    jpeg.truncate(length);
+    assert!(jpeg.len() == length && !jpeg.contains(&0xDA), "{jpeg:X?}");
+    let file = file_of(&[of_a_jpeg(RGB, 3, jpeg)]);
+    let refusal = refusal_of_a_pixel(&mut opened_tiff(file));
+    assert!(
+        refusal.to_string().starts_with("corrupt master: "),
+        "{refusal}"
     );
 }
 

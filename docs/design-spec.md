@@ -385,9 +385,9 @@ matrix is stated and closed:
 none/deflate/LZW/PackBits/ModernJPEG(tag 7) compression, shared `JPEGTables` (the
 JPEG path delegates to the zune-jpeg we ship anyway — zero added deps), 8-bit and
 16-bit gray, RGB and CMYK, chunky and planar, with alpha or without, chunky 8-bit
-YCbCr incl. subsampled; a tile in JPEG may be sequential or progressive, in
-Huffman or in arithmetic coding, or, of gray or of RGB, lossless in Huffman
-coding; 1-bit gray,
+YCbCr incl. subsampled; a tile or a strip in JPEG may be sequential or
+progressive, in Huffman or in arithmetic coding, or lossless in Huffman coding,
+of one component, or of the three of RGB at full resolution in one scan; 1-bit gray,
 of either zero, in the same but JPEG, and in CCITT Group 4; and chunky 8-bit RGB,
 with alpha or without, in WebP · BigTIFF: supported, as TIFF is ·
 JP2 and HTJ2K via `j2k`, one or three channels, incl. 16-bit, subsampled
@@ -481,8 +481,10 @@ lossless JPEG of three components that are not said to be RGB · a lossless JPEG
 in arithmetic coding · a BMP of 1 or 4 bits to a pixel whose rows end in
 padding, and not in run lengths · a BMP of 8 bits, or in run lengths, without a
 palette · anything else outside the matrix. A tile or a strip of a TIFF that is
-a lossless JPEG in arithmetic coding, a JPEG of more than 8 bits a sample or a
-hierarchical one, or a JPEG or a WebP of other sides than its own (but that the
+a lossless JPEG in arithmetic coding, or in Huffman coding of luma and chroma, of
+two components or four, of subsampled ones or of ones in a scan each, a JPEG of
+more than 8 bits a sample or a hierarchical one, or
+a JPEG or a WebP of other sides than its own (but that the
 last strip may be a JPEG as high as any other, whose rows past the image are
 dropped), is rejected when it is read, as said below. A master's layout, every
 level's, is settled when it is opened: one outside the matrix fails `check` and
@@ -544,6 +546,14 @@ sides a JPEG or a WebP has. So one with tiles that are rejected opens and passes
 `check`, as one with a damaged tile does. Each tile's frame header is read
 before the tile is decoded, and a request that needs a rejected one is an error,
 never a picture. The same holds of strips.
+
+`zune-jpeg` reads a lossless tile of any three components at full resolution in
+one scan, and calls every other but gray corrupt. Of luma and chroma nothing says
+that its colours are right, for libvips does not read it. So a lossless tile is
+served in the shapes held to libvips's pixels, and refused by name in any other.
+Where libvips reads it, as it does CMYK, and RGB subsampled or in a scan to each
+component, the message has the command. Where it does not, as luma and chroma, or
+alpha after a colour, the message says to export the master again from its source.
 
 A JP2 that lacks a whole tile is rejected when it is opened, though its
 codestream ends as it should: the decoder would make the tile gray and not say
