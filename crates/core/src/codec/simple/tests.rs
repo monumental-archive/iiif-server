@@ -1007,8 +1007,8 @@ fn an_indexed_png_without_its_palette_is_refused_when_opened() {
 }
 
 /// A BMP of these `parts`, which follow its first 10 bytes: its signature, its
-/// length and four that are kept free. ImageMagick, by which `vips` reads one,
-/// refuses a file of another length than it states, and did not before its
+/// length and four that are kept free. `ImageMagick`, by which `vips` reads
+/// one, refuses a file of another length than it states, and did not before its
 /// version 7.1.2-36.
 fn stating_its_length(parts: &[&[u8]]) -> Vec<u8> {
     let after = parts.concat();
