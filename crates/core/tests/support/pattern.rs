@@ -6,7 +6,7 @@
 
 /// The source pixel at `x`, `y`: red and green are the coordinates' low
 /// bytes, and blue marks the 256 px block their second bytes name.
-#[must_use]
+#[must_use = "this only computes the pixel: no image is compared with it here"]
 pub(crate) const fn expected_pixel(x: u32, y: u32) -> [u8; 3] {
     let [red, column, ..] = x.to_le_bytes();
     let [green, row, ..] = y.to_le_bytes();
@@ -16,7 +16,7 @@ pub(crate) const fn expected_pixel(x: u32, y: u32) -> [u8; 3] {
 
 /// The pixel at `x`, `y` of an image `width` pixels wide with `N` samples
 /// to a pixel, or `None` outside it.
-#[must_use]
+#[must_use = "this only copies the pixel out: it is compared with nothing here"]
 pub(crate) fn pixel_at<const N: usize>(
     samples: &[u8],
     width: usize,

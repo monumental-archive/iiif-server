@@ -24,7 +24,7 @@ pub struct InParts(Bytes);
 
 impl InParts {
     /// The body that is `whole`.
-    #[must_use]
+    #[must_use = "a body sends nothing until an answer that holds it is served"]
     #[inline]
     pub const fn new(whole: Bytes) -> Self {
         Self(whole)

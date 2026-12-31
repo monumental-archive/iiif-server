@@ -26,7 +26,7 @@ pub enum Layout {
 
 impl Layout {
     /// Samples in one colour (1 or 3).
-    #[must_use]
+    #[must_use = "this only counts the samples, and has no other effect"]
     #[inline]
     pub const fn channels(self) -> usize {
         match self {
@@ -36,7 +36,7 @@ impl Layout {
     }
 
     /// Bytes a run of `pixels` opaque pixels side by side takes.
-    #[must_use]
+    #[must_use = "this only computes a length: no buffer is made or cut to it"]
     #[expect(
         clippy::as_conversions,
         reason = "widening `u32`/`u8` to `usize` for buffer indexing, lossless on \
@@ -270,28 +270,28 @@ impl Raster {
     }
 
     /// Width in pixels.
-    #[must_use]
+    #[must_use = "this only reads the width, and has no other effect"]
     #[inline]
     pub const fn width(&self) -> u32 {
         self.width
     }
 
     /// Height in pixels.
-    #[must_use]
+    #[must_use = "this only reads the height, and has no other effect"]
     #[inline]
     pub const fn height(&self) -> u32 {
         self.height
     }
 
     /// What the samples of one pixel are.
-    #[must_use]
+    #[must_use = "this only reads the layout, and has no other effect"]
     #[inline]
     pub const fn layout(&self) -> Layout {
         self.layout
     }
 
     /// The raw row-major sample buffer.
-    #[must_use]
+    #[must_use = "this only lends the samples, and has no other effect"]
     #[inline]
     pub fn data(&self) -> &[u8] {
         &self.data
@@ -398,7 +398,7 @@ impl Raster {
     }
 
     /// Mirror on the vertical axis (left↔right), in the buffer it came in.
-    #[must_use]
+    #[must_use = "this takes the raster, so dropping the mirrored one loses the picture"]
     #[inline]
     pub fn mirror(mut self) -> Self {
         // A raster without columns has no rows to walk.
@@ -412,7 +412,7 @@ impl Raster {
     }
 
     /// Rotate clockwise by the given number of quarter turns (0–3).
-    #[must_use]
+    #[must_use = "this takes the raster, so dropping the turned one loses the picture"]
     #[inline]
     pub fn rotate_quarters(self, quarters: u8) -> Self {
         match quarters % 4 {
@@ -461,7 +461,7 @@ impl Raster {
     }
 
     /// Convert to grayscale (BT.601 luma), a no-op for gray input.
-    #[must_use]
+    #[must_use = "this takes the raster, so dropping the gray one loses the picture"]
     #[inline]
     pub fn into_gray(self) -> Self {
         match self.layout {
@@ -483,7 +483,7 @@ impl Raster {
 
     /// Convert to bitonal: grayscale, then a 50% threshold to pure
     /// black/white.
-    #[must_use]
+    #[must_use = "this takes the raster, so dropping the bitonal one loses the picture"]
     #[inline]
     pub fn into_bitonal(self) -> Self {
         let mut gray = self.into_gray();
@@ -627,28 +627,28 @@ impl AlphaRaster {
     }
 
     /// Width in pixels.
-    #[must_use]
+    #[must_use = "this only reads the width, and has no other effect"]
     #[inline]
     pub const fn width(&self) -> u32 {
         self.width
     }
 
     /// Height in pixels.
-    #[must_use]
+    #[must_use = "this only reads the height, and has no other effect"]
     #[inline]
     pub const fn height(&self) -> u32 {
         self.height
     }
 
     /// What the samples of one pixel's colour are.
-    #[must_use]
+    #[must_use = "this only reads the layout, and has no other effect"]
     #[inline]
     pub const fn layout(&self) -> Layout {
         self.layout
     }
 
     /// The raw row-major sample buffer.
-    #[must_use]
+    #[must_use = "this only lends the samples, and has no other effect"]
     #[inline]
     pub fn data(&self) -> &[u8] {
         &self.data
@@ -656,7 +656,7 @@ impl AlphaRaster {
 
     /// Convert to grayscale (BT.601 luma), a no-op for gray input. Alpha
     /// is kept as it is.
-    #[must_use]
+    #[must_use = "this takes the raster, so dropping the gray one loses the picture"]
     #[inline]
     pub fn into_gray(self) -> Self {
         match self.layout {
@@ -678,7 +678,7 @@ impl AlphaRaster {
 
     /// Convert to bitonal: grayscale, then a 50% threshold to pure
     /// black/white. Alpha is kept as it is.
-    #[must_use]
+    #[must_use = "this takes the raster, so dropping the bitonal one loses the picture"]
     #[inline]
     pub fn into_bitonal(self) -> Self {
         let mut gray = self.into_gray();
@@ -689,7 +689,7 @@ impl AlphaRaster {
     }
 
     /// This picture composited over a white background.
-    #[must_use]
+    #[must_use = "this raster keeps its alpha: only the one returned is without it"]
     #[inline]
     pub fn flatten_over_white(&self) -> Raster {
         self.flattened(composite_channel)
@@ -698,7 +698,7 @@ impl AlphaRaster {
     /// [`Self::flatten_over_white`] of a picture whose colours are already
     /// multiplied by their alpha. One that is more than its alpha, which no
     /// colour so multiplied is, comes out white.
-    #[must_use]
+    #[must_use = "this raster keeps its alpha: only the one returned is without it"]
     #[inline]
     pub fn flatten_multiplied_over_white(&self) -> Raster {
         self.flattened(|value, alpha| value.saturating_add(u8::MAX.saturating_sub(alpha)))
@@ -737,7 +737,7 @@ impl AlphaRaster {
 impl Picture {
     /// Convert to grayscale (BT.601 luma), a no-op for gray input. Alpha
     /// is kept as it is.
-    #[must_use]
+    #[must_use = "this takes the picture, so dropping the gray one loses it"]
     #[inline]
     pub fn into_gray(self) -> Self {
         match self {
@@ -748,7 +748,7 @@ impl Picture {
 
     /// Convert to bitonal: grayscale, then a 50% threshold to pure
     /// black/white. Alpha is kept as it is.
-    #[must_use]
+    #[must_use = "this takes the picture, so dropping the bitonal one loses it"]
     #[inline]
     pub fn into_bitonal(self) -> Self {
         match self {

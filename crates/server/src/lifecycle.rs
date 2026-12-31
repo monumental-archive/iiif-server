@@ -24,7 +24,7 @@ pub struct Status {
 
 impl Status {
     /// Of a service that listens.
-    #[must_use]
+    #[must_use = "a status tells the manager nothing until it is reported"]
     #[inline]
     pub const fn running() -> Self {
         Self {
@@ -37,7 +37,7 @@ impl Status {
     /// Of a service that was asked to stop, and gives the requests in flight
     /// up to `drain`. The wait is twice that, so the manager is there at its
     /// end.
-    #[must_use]
+    #[must_use = "a status tells the manager nothing until it is reported"]
     #[inline]
     pub fn stopping(drain: Duration) -> Self {
         Self {
@@ -48,7 +48,7 @@ impl Status {
     }
 
     /// Of a service that ended with `code`.
-    #[must_use]
+    #[must_use = "a status tells the manager nothing until it is reported"]
     #[inline]
     pub fn stopped(code: ExitCode) -> Self {
         Self {
