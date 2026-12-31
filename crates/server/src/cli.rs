@@ -284,7 +284,7 @@ where
     let code = match parse_args(args, variable, exists) {
         Ok(Command::Serve(config)) => return Ok(ControlFlow::Continue(config)),
         Ok(Command::Check(targets)) => run_check(&targets, out, err)?,
-        Ok(Command::Healthcheck(addr)) => run_healthcheck(addr, err)?,
+        Ok(Command::Healthcheck(addr)) => run_healthcheck(addr, HEALTHCHECK_TIMEOUT, err)?,
         Ok(Command::Version) => {
             writeln!(out, "{}", version_line(REVISION))?;
             ExitCode::SUCCESS
@@ -593,17 +593,17 @@ fn version_line(revision: &str) -> String {
 }
 
 /// `iiif-server healthcheck [ADDR]`: exit 0 when the server at `addr`
-/// answers `/healthz` with 200 within three seconds. Why it did not is
-/// written to `err`.
+/// answers `/healthz` with 200 within `limit`. Why it did not is written to
+/// `err`.
 ///
 /// # Errors
 ///
 /// `err` refuses the line.
-fn run_healthcheck<E>(addr: SocketAddr, err: &mut E) -> io::Result<ExitCode>
+fn run_healthcheck<E>(addr: SocketAddr, limit: Duration, err: &mut E) -> io::Result<ExitCode>
 where
     E: Write,
 {
-    match await_health(addr) {
+    match await_health(addr, limit) {
         Ok(()) => Ok(ExitCode::SUCCESS),
         Err(message) => {
             writeln!(err, "healthcheck: {message}")?;
@@ -612,13 +612,13 @@ where
     }
 }
 
-/// Run [`probe_health`] to its end, or to [`HEALTHCHECK_TIMEOUT`].
+/// Run [`probe_health`] to its end, or to `limit`.
 ///
 /// # Errors
 ///
 /// As [`probe_health`], or a message that no answer came in time or that
 /// the runtime did not start.
-fn await_health(addr: SocketAddr) -> Result<(), String> {
+fn await_health(addr: SocketAddr, limit: Duration) -> Result<(), String> {
     // A current-thread runtime: one socket, one request, no pool.
     let runtime = runtime::Builder::new_current_thread()
         .enable_all()
@@ -626,10 +626,10 @@ fn await_health(addr: SocketAddr) -> Result<(), String> {
         .map_err(|err| format!("runtime startup failed: {err}"))?;
     // The timer has to be constructed inside the runtime, not handed to
     // block_on ready-made — `Sleep::new` needs the reactor to exist.
-    let probe = async move { timeout(HEALTHCHECK_TIMEOUT, probe_health(addr)).await };
+    let probe = async move { timeout(limit, probe_health(addr)).await };
     runtime
         .block_on(probe)
-        .map_err(|_elapsed| format!("no answer from {addr} within {HEALTHCHECK_TIMEOUT:?}"))?
+        .map_err(|_elapsed| format!("no answer from {addr} within {limit:?}"))?
 }
 
 /// One HTTP/1.1 GET of `/healthz` over a raw socket, no client dependency.
@@ -1940,13 +1940,13 @@ mod tests {
     fn healthcheck_fails_when_no_answer_comes() {
         let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind ephemeral port");
         let addr = silent.local_addr().expect("local addr");
+        let mut err = Vec::new();
+        let code = run_healthcheck(addr, Duration::from_millis(50), &mut err)
+            .expect("the line is written");
+        assert_eq!(code, ExitCode::FAILURE);
         assert_eq!(
-            probed(addr),
-            (
-                ControlFlow::Break(ExitCode::FAILURE),
-                String::new(),
-                format!("healthcheck: no answer from {addr} within 3s\n")
-            )
+            String::from_utf8(err).expect("the line is UTF-8"),
+            format!("healthcheck: no answer from {addr} within 50ms\n")
         );
     }
 

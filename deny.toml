@@ -145,6 +145,10 @@ crate = "rayon-core"
 [[bans.build.allow-build-scripts]]
 crate = "ring"
 
+# Sets a cfg by the rustc version.
+[[bans.build.allow-build-scripts]]
+crate = "rstest_macros"
+
 # Compiles probes to see which features rustc has, and picks the backend
 # of the target.
 [[bans.build.allow-build-scripts]]

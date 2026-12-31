@@ -28,9 +28,14 @@ use iiif_core::{
     info::Limits,
     pipeline::execute,
 };
+use rstest::rstest;
 
 use crate::{
-    awkward::{AwkwardMaster, awkward_shapes, masters_of},
+    awkward::{
+        AwkwardMaster,
+        Colours::{self, Gray, Rgb},
+        Kind, awkward_masters, master_of,
+    },
     pixels::Pixels,
     stated_size::stated_size,
 };
@@ -549,40 +554,126 @@ fn pixels_of(master: &mut dyn Master, path: &str) -> Result<Pixels, Box<dyn Erro
     Pixels::of_png(&body)
 }
 
-#[test]
-fn a_master_of_an_awkward_shape_is_served() {
-    let shapes = ANSWERS.map(|(shape, _)| shape);
-    assert!(awkward_shapes().eq(shapes), "each shape has its answers");
-    for (shape, answers) in ANSWERS {
-        for awkward in masters_of(shape).expect("the masters are built") {
-            let name = &awkward.name;
-            let mut master = opened(&awkward).expect("the master opens");
+/// The width, the height and the samples of a picture.
+type Picture = ((usize, usize), Vec<u8>);
 
-            // Its info.json's promises, then the table's.
-            let promised = listed(master.as_ref()).expect("a tile fits memory");
-            assert!(!promised.is_empty(), "{name} lists its own size");
-            let asked = REQUESTS.map(str::to_owned).into_iter().zip(answers);
-            for (path, expected) in promised.into_iter().chain(asked) {
-                let (answer, _) = answered(master.as_mut(), &path).expect("the master is sound");
-                assert_eq!(answer, expected, "{name}/{path}");
-            }
+/// What a master is asked and answers, each answer beside the right one.
+struct Served {
+    /// The master, for a message.
+    name: String,
+    /// How many requests its info.json lists.
+    listed: usize,
+    /// The answers to those, and to [`REQUESTS`].
+    answers: Vec<(String, Answer, Answer)>,
+    /// Its pixels, whole and in part, where the file keeps every sample.
+    pictures: Vec<(String, Picture, Picture)>,
+}
 
-            // Its pixels are those it was built of, whole and in part.
-            let Some(samples) = &awkward.samples else {
-                continue;
-            };
-            let whole = pixels_of(master.as_mut(), "full/max/0/default.png")
-                .expect("the whole is a picture");
-            assert_eq!(&whole.samples, samples, "{name}");
-            for (corner, size) in regions((whole.width, whole.height)) {
-                let path = format!(
-                    "{},{},{},{}/max/0/default.png",
-                    corner.0, corner.1, size.0, size.1
-                );
-                let part = pixels_of(master.as_mut(), &path).expect("the region is a picture");
-                assert_eq!((part.width, part.height), size, "{name}/{path}");
-                assert_eq!(part.samples, whole.cut(corner, size), "{name}/{path}");
-            }
-        }
+/// The answers of the master of this `shape` and `kind`.
+///
+/// # Errors
+///
+/// The master is not built or does not open, its shape has no answers, or a
+/// request ends in no answer.
+fn served(shape: (u16, u16), kind: Kind) -> Result<Served, Box<dyn Error>> {
+    let awkward = master_of((shape, kind))?;
+    let mut master = opened(&awkward)?;
+    let (_, expected) = ANSWERS
+        .into_iter()
+        .find(|(answered, _)| *answered == shape)
+        .ok_or("the shape has no answers")?;
+
+    // Its info.json's promises, then the table's.
+    let promised = listed(master.as_ref())?;
+    let listed = promised.len();
+    let asked = REQUESTS.map(str::to_owned).into_iter().zip(expected);
+    let mut answers = Vec::new();
+    for (path, right) in promised.into_iter().chain(asked) {
+        let (answer, _) = answered(master.as_mut(), &path)?;
+        answers.push((path, answer, right));
     }
+
+    let mut pictures = Vec::new();
+    if let Some(samples) = awkward.samples {
+        let path = "full/max/0/default.png".to_owned();
+        let whole = pixels_of(master.as_mut(), &path)?;
+        let sides = (whole.width, whole.height);
+        for (corner, size) in regions(sides) {
+            let region = format!(
+                "{},{},{},{}/max/0/default.png",
+                corner.0, corner.1, size.0, size.1
+            );
+            let part = pixels_of(master.as_mut(), &region)?;
+            let shown = ((part.width, part.height), part.samples);
+            pictures.push((region, shown, (size, whole.cut(corner, size))));
+        }
+        let built = ((shape.0.into(), shape.1.into()), samples);
+        pictures.push((path, (sides, whole.samples), built));
+    }
+    Ok(Served {
+        name: awkward.name,
+        listed,
+        answers,
+        pictures,
+    })
+}
+
+/// Check that each answer is the right one.
+fn assert_right(served: &Served) {
+    let name = &served.name;
+    assert_ne!(served.listed, 0, "{name} lists its own size");
+    for (path, answer, right) in &served.answers {
+        assert_eq!(answer, right, "{name}/{path}");
+    }
+    for (path, shown, right) in &served.pictures {
+        assert_eq!(shown, right, "{name}/{path}");
+    }
+}
+
+#[test]
+fn each_awkward_shape_has_its_answers() {
+    let mut shapes: Vec<_> = awkward_masters().map(|(shape, _)| shape).collect();
+    shapes.dedup();
+    assert_eq!(shapes, ANSWERS.map(|(shape, _)| shape));
+}
+
+#[rstest]
+fn a_master_of_an_awkward_shape_is_served(
+    #[values(
+        (1, 1), (1, 2), (1, 3), (1, 7), (1, 3000),
+        (2, 1), (2, 2), (2, 3), (2, 7), (2, 3000),
+        (3, 1), (3, 2), (3, 3), (3, 7), (3, 3000),
+        (7, 1), (7, 2), (7, 3),
+        (3000, 1), (3000, 2), (3000, 3)
+    )]
+    shape: (u16, u16),
+    #[values(Gray, Rgb)] colours: Colours,
+    #[values(Kind::Png, Kind::Jpeg, Kind::TiledTiff, Kind::Jp2)] kind: fn(Colours) -> Kind,
+) {
+    let served = served(shape, kind(colours)).expect("the master is served");
+    assert_right(&served);
+}
+
+/// A shape one pixel wide or high has no half.
+#[rstest]
+fn a_pyramid_of_an_awkward_shape_is_served(
+    #[values(
+        (2, 2), (2, 3), (2, 7), (2, 3000),
+        (3, 2), (3, 3), (3, 7), (3, 3000),
+        (7, 2), (7, 3),
+        (3000, 2), (3000, 3)
+    )]
+    shape: (u16, u16),
+    #[values(Gray, Rgb)] colours: Colours,
+) {
+    let served = served(shape, Kind::PyramidTiff(colours)).expect("the master is served");
+    assert_right(&served);
+}
+
+#[rstest]
+fn a_png_of_a_palette_or_an_alpha_is_served(
+    #[values(Kind::PalettePng, Kind::GrayAndAlphaPng)] kind: Kind,
+) {
+    let served = served((2, 3), kind).expect("the master is served");
+    assert_right(&served);
 }
