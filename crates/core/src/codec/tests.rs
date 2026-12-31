@@ -1710,7 +1710,8 @@ fn a_copy_of_icclab_is_the_deepest_routes(
     assert_copied(&of_icclab(), how);
 }
 
-/// Check that the commands a gray TIFF is told make a copy of its pixels, and of their inverse where the same stream says its zero is white.
+/// Check that the commands a gray TIFF is told make a copy of its pixels, and of
+/// their inverse where the same stream says its zero is white.
 fn assert_copied_either_way(what: &str, file: Vec<u8>, pixels: &Raster) {
     copy_of(what, &file, pixels);
     let white = retagged(file, Tag::PhotometricInterpretation, &[1, 0], &[0, 0]);
@@ -3237,6 +3238,15 @@ fn a_profile_beside_alpha_or_lab_is_told_in_words(#[case] command: &str) {
     assert_eq!(told.first, Some(MADE_PLAIN), "{command}");
 }
 
+/// What lays a picture over white in libvips, rounded to the nearest: of whole
+/// numbers, `flatten` rounds down.
+const OVER_WHITE: [&str; 4] = [
+    "cast IN OUT double",
+    "flatten IN OUT --background 255",
+    "round IN OUT rint",
+    "cast IN OUT uchar",
+];
+
 /// What libvips reads of a TIFF, strictly, once the `steps` have made another of
 /// it: each reads the last one's output, the first the TIFF.
 fn read_by_vips(file: &[u8], steps: &[&str]) -> Vec<u8> {
@@ -3266,8 +3276,8 @@ fn assert_served(what: &str, file: &[u8], samples: &[u8], most: u8) {
     assert_near(what, &picture, &right.expect("as many samples"), most);
 }
 
-/// Check that regions of a TIFF of [`SIZE`] are the same pixels cut from the
-/// whole of it: across the edge of two strips or tiles, off every byte of
+/// Check that regions of a TIFF 256 pixels wide, and more than 137 high, are the
+/// same pixels cut from the whole of it: across the edge of two strips or tiles, off every byte of
 /// 1-bit samples, and at the far corner.
 fn assert_regions(what: &str, file: &[u8]) {
     let mut master = open_master(
@@ -3280,8 +3290,8 @@ fn assert_regions(what: &str, file: &[u8]) {
     for (x, y, width, height) in [
         (0, 0, 1, 1),
         (13, 120, 101, 17),
-        (3, 128, 5, 128),
-        (250, 251, 6, 5),
+        (3, 128, 5, all.height().wrapping_sub(128)),
+        (250, all.height().wrapping_sub(5), 6, 5),
     ] {
         let crop = CropRect {
             x,
@@ -3398,15 +3408,7 @@ fn a_tiffs_alpha_is_laid_over_white(
     };
     let options = format!("{how}{multiplied}");
     let file = saved(&Strip::varied(color, 8, &[ALPHA]), &options);
-    let flattened = read_by_vips(
-        &file,
-        &[
-            "cast IN OUT double",
-            "flatten IN OUT --background 255",
-            "round IN OUT rint",
-            "cast IN OUT uchar",
-        ],
-    );
+    let flattened = read_by_vips(&file, &OVER_WHITE);
     assert_served(&options, &file, &flattened, 0);
     assert_regions(&options, &file);
 }
@@ -3439,12 +3441,7 @@ fn a_tiff_of_lossless_webp_is_served(
     let file = saved(&strip, &how);
     let mut steps = Vec::new();
     if !extra.is_empty() {
-        steps.extend([
-            "cast IN OUT double",
-            "flatten IN OUT --background 255",
-            "round IN OUT rint",
-            "cast IN OUT uchar",
-        ]);
+        steps.extend(OVER_WHITE);
     }
     assert_served(&how, &file, &read_by_vips(&file, &steps), 0);
     assert_regions(&how, &file);
@@ -3563,8 +3560,14 @@ fn bits_with_a_predictor_are_refused_when_opened() {
 
 #[rstest]
 #[case(BlackIsZero, 8, &[], CompressionMethod::Fax4, "read of 1-bit gray alone")]
-#[case(BlackIsZero, 1, &[], CompressionMethod::ModernJPEG, "read of samples of 8 bits without alpha alone")]
-#[case(RGB, 8, &[ALPHA], CompressionMethod::ModernJPEG, "read of samples of 8 bits without alpha alone")]
+#[case(
+    CMYK,
+    8,
+    &[ALPHA],
+    CompressionMethod::ModernJPEG,
+    "read of samples of 8 bits and up to 4 to a pixel alone"
+)]
+#[case(BlackIsZero, 1, &[], CompressionMethod::ModernJPEG, "read of samples of 8 bits and up to 4 to a pixel alone")]
 #[case(BlackIsZero, 8, &[], CompressionMethod::WebP, "read of 8-bit RGB with its samples together alone")]
 #[case(RGB, 16, &[], CompressionMethod::WebP, "read of 8-bit RGB with its samples together alone")]
 #[case(BlackIsZero, 8, &[], CompressionMethod::ZSTD, "not read")]
@@ -3860,13 +3863,12 @@ fn inks_multiplied_by_their_alpha_are_served_as_the_same_ones_that_are_not() {
 /// The profile is of the colours, and not of what they are over white, nor of
 /// the numbers that their alpha leaves of them.
 #[rstest]
-#[case(ALPHA, 8, 2)]
-#[case(ALPHA, 16, 2)]
-#[case(MULTIPLIED, 16, 2)]
+#[case(ALPHA, 8)]
+#[case(ALPHA, 16)]
+#[case(MULTIPLIED, 16)]
 fn colours_are_converted_before_their_alpha_is_laid_over_white(
     #[case] alpha: u16,
     #[case] bits: u16,
-    #[case] most: u8,
 ) {
     let profile = encoded(&ColorProfile::new_display_p3());
     let labelled = |extra: &[u16]| {
@@ -3890,5 +3892,157 @@ fn colours_are_converted_before_their_alpha_is_laid_over_white(
     } else {
         labelled(&[ALPHA])
     };
-    assert_near("Display P3 with alpha", &served(master), &right, most);
+    assert_near("Display P3 with alpha", &served(master), &right, 2);
+}
+
+/// The last of two strips of a TIFF of 200 rows is coded as high as the first,
+/// 128. libtiff warns of the rows past the image, and drops them.
+#[test]
+fn a_last_strip_of_jpeg_coded_as_high_as_any_is_served() {
+    let whole = saved(&Strip::varied(RGB, 8, &[]), "jpeg --Q 95 --tile-height 128");
+    let file = retagged(whole, Tag::ImageLength, &[0, 1], &[200, 0]);
+    let read = ["vips rawsave in.tif samples.raw".to_owned()];
+    let samples = run((TIFF_INPUT, &file), &read, "samples.raw").expect("libvips reads it");
+    assert_eq!(samples.len(), 256 * 200 * 3);
+    assert_served("a high last strip", &file, &samples, 0);
+}
+
+/// A gray TIFF of 16384×16 pixels in one strip, said to be of `rows`, in a
+/// JPEG that ends after its frame header, which gives it so many rows.
+fn of_a_high_strip(samples: u16, rows: u16) -> Vec<u8> {
+    let [high, low] = rows.to_be_bytes();
+    let jpeg = [
+        0xFF, 0xD8, 0xFF, 0xC0, 0, 0x0B, 8, high, low, 0x40, 0, 1, 1, 0x11, 0,
+    ];
+    let strip = Strip {
+        compression: CompressionMethod::ModernJPEG,
+        size: (0x4000, 16),
+        data: jpeg.to_vec(),
+        ..Strip::of(
+            if samples == 3 { RGB } else { BlackIsZero },
+            8,
+            &vec![0; samples.into()],
+            &[],
+        )
+    };
+    with_a_long(&strip.file(), Tag::RowsPerStrip, 0x4000)
+}
+
+/// All its rows are decoded, so they are held to the limit of a chunk: 16384 by
+/// 16384 samples are the limit itself, and three times as many are past it. Of
+/// the rest, a height between the two is no strip's.
+#[rstest]
+#[case::at_the_limit(1, 0x4000, None)]
+#[case::past_it(3, 0x4000, Some(0x4000))]
+#[case::of_the_rows_it_holds(3, 16, None)]
+#[case::between(1, 17, Some(17))]
+fn a_high_last_strip_is_held_to_the_limit_of_a_chunk(
+    #[case] samples: u16,
+    #[case] rows: u16,
+    #[case] refused: Option<u16>,
+) {
+    let file = of_a_high_strip(samples, rows);
+    let mut tiff =
+        TiffPyramid::open(Cursor::new(file), &Engine::default()).expect("no strip is read");
+    let answer = tiff
+        .decode_region(0, 0, 0, NonZeroU32::MIN, NonZeroU32::MIN)
+        .map_err(|err| err.to_string())
+        .expect_err("the JPEG has no pixels");
+    let fault = refused.map(|own| {
+        format!(
+            "unsupported master: IFD 0 has strips of 16384\u{d7}16 pixels and in one of them a \
+            JPEG of 16384\u{d7}{own}, which is not read \u{2014} export it again from its source"
+        )
+    });
+    if let Some(told) = fault {
+        assert_eq!(answer, told);
+    } else {
+        assert!(answer.starts_with("corrupt master: "), "{answer}");
+    }
+}
+
+/// The TIFFs with alpha that libtiff puts in JPEG: 256×200 in strips of 64 rows.
+const GRAY_ALPHA: &[u8] = include_bytes!("../../../../tests/fixtures/layout_jpeg_gray_alpha.tif");
+/// See [`GRAY_ALPHA`].
+const GRAY_MULTIPLIED: &[u8] =
+    include_bytes!("../../../../tests/fixtures/layout_jpeg_gray_multiplied.tif");
+/// See [`GRAY_ALPHA`].
+const RGB_ALPHA: &[u8] = include_bytes!("../../../../tests/fixtures/layout_jpeg_rgb_alpha.tif");
+/// See [`GRAY_ALPHA`].
+const RGB_MULTIPLIED: &[u8] =
+    include_bytes!("../../../../tests/fixtures/layout_jpeg_rgb_multiplied.tif");
+
+/// The first 192 rows of the TIFF in strips `file`, in tiles: each is the JPEG
+/// of a strip with the tables that all of them share.
+fn in_tiles_of_the_same_jpegs(
+    file: &[u8],
+    color: PhotometricInterpretation,
+    alpha: u16,
+) -> Vec<u8> {
+    let mut decoder = Decoder::new(Cursor::new(file)).expect("it is a TIFF");
+    let tables = decoder
+        .get_tag_u8_vec(Tag::JPEGTables)
+        .expect("they share tables");
+    let [starts, lengths] = [Tag::StripOffsets, Tag::StripByteCounts].map(|tag| {
+        let numbers = decoder.get_tag_u64_vec(tag).expect("it is in strips");
+        numbers
+            .into_iter()
+            .map(|number| number.to_usize().expect("the file is small"))
+            .collect::<Vec<_>>()
+    });
+    let tiles = starts
+        .into_iter()
+        .zip(lengths)
+        .take(3)
+        .map(|(start, length)| {
+            let strip = file.iter().skip(start).take(length);
+            // Without the end of the one and the start of the other.
+            let kept = tables.len().saturating_sub(2);
+            tables
+                .iter()
+                .take(kept)
+                .chain(strip.skip(2))
+                .copied()
+                .collect()
+        });
+    file_of(&[TiledImage {
+        size: (256, 192),
+        tile: (256, 64),
+        color,
+        samples: u16::from(colours_of(color)).saturating_add(1),
+        extra: Some(alpha),
+        compression: CompressionMethod::ModernJPEG,
+        tiles: tiles.collect(),
+        ..TiledImage::gray((16, 16), |_, _| 0)
+    }])
+}
+
+/// libvips reads the strips. It refuses the same JPEGs in tiles, so those are
+/// held to the picture it confirms.
+#[rstest]
+#[case::gray(GRAY_ALPHA, BlackIsZero, ALPHA)]
+#[case::gray_multiplied(GRAY_MULTIPLIED, BlackIsZero, MULTIPLIED)]
+#[case::rgb(RGB_ALPHA, RGB, ALPHA)]
+#[case::rgb_multiplied(RGB_MULTIPLIED, RGB, MULTIPLIED)]
+fn alpha_in_a_jpeg_is_laid_over_white(
+    #[case] file: &[u8],
+    #[case] color: PhotometricInterpretation,
+    #[case] alpha: u16,
+) {
+    let flattened = read_by_vips(file, &OVER_WHITE);
+    assert_served("in strips", file, &flattened, 1);
+    let of_strips = served(file.to_vec());
+    let tiled = in_tiles_of_the_same_jpegs(file, color, alpha);
+    let mut right = of_strips.zeroed_like(256, 192).expect("it is small");
+    let rect = CopyRect {
+        src_x: 0,
+        src_y: 0,
+        width: 256,
+        height: 192,
+    };
+    right.blit(&of_strips, rect, 0, 0).expect("it is inside");
+    assert_same("in tiles", &served(tiled.clone()), &right);
+    for (what, stored) in [("strips", file), ("tiles", tiled.as_slice())] {
+        assert_regions(what, stored);
+    }
 }

@@ -1952,6 +1952,10 @@ mod tests {
                     "layout_cmyk_alpha.tif",
                     "layout_fax.tif",
                     "layout_gray_alpha.tif",
+                    "layout_jpeg_gray_alpha.tif",
+                    "layout_jpeg_gray_multiplied.tif",
+                    "layout_jpeg_rgb_alpha.tif",
+                    "layout_jpeg_rgb_multiplied.tif",
                     "layout_rgb_alpha.tif",
                     "layout_rgb_multiplied.tif",
                     "layout_strips.tif",
@@ -1965,8 +1969,8 @@ mod tests {
             check(&output, root.path()),
             Ok(Findings::new(
                 vec![
-                    "8 agreed, 0 findings, 0 without a verdict, 0 refused by their one reference, \
-                     0 without an opinion, 0 not decoded here; 8 TIFF by 1"
+                    "12 agreed, 0 findings, 0 without a verdict, 0 refused by their one reference, \
+                     0 without an opinion, 0 not decoded here; 12 TIFF by 1"
                         .to_owned()
                 ],
                 Vec::new()
