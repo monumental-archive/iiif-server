@@ -1508,13 +1508,27 @@ impl<R: Read + Seek> TiffPyramid<R> {
             return Ok(());
         };
         let coded = read_extent(self.decoder.inner(), *extent).map_err(tiff::TiffError::IoError)?;
-        // A last strip is no higher than the rows it holds, and a tile is whole.
+        let (width, full) = (tiling.chunk.0.get(), tiling.chunk.1.get());
         let (_, rows) = self.decoder.chunk_data_dimensions(index);
-        let sides = match tiling.kind {
-            ChunkType::Tile => (tiling.chunk.0.get(), tiling.chunk.1.get()),
-            ChunkType::Strip => (tiling.chunk.0.get(), rows),
+        // A tile is whole. A strip is as high as the rows it holds.
+        let height = match tiling.kind {
+            ChunkType::Tile => full,
+            ChunkType::Strip => rows,
         };
-        match Frame::of(&coded).and_then(|frame| frame.fault(sides)) {
+        // A last one may be coded as high as any other: libtiff drops the rows
+        // past the image, and the decoder reads none of them. All are decoded,
+        // so they are held to its limit.
+        let whole = full
+            .to_usize()
+            .unwrap_or(usize::MAX)
+            .saturating_mul(tiling.row_bytes);
+        let highest = if whole <= self.limits.decoding_buffer_size {
+            full
+        } else {
+            height
+        };
+        let frame = Frame::of(&coded);
+        match frame.and_then(|own| own.fault((width, height), highest)) {
             Some(fault) => Err(CodecError::Unsupported {
                 what: format!(
                     "IFD {} has {} of {fault}, which is not read",
@@ -1723,10 +1737,15 @@ impl Stored {
                 | CompressionMethod::PackBits
         );
         let (is_read, what) = if compression == CompressionMethod::ModernJPEG {
-            // No other decoder says that the alpha in a JPEG is right.
+            // The decoder reads no frame of more samples to a pixel.
+            let in_a_frame = if self.planes == PlanarConfiguration::Planar {
+                1
+            } else {
+                self.samples
+            };
             (
-                self.bits != 1 && self.alpha().is_none(),
-                "read of samples of 8 bits without alpha alone",
+                self.bits != 1 && in_a_frame <= 4,
+                "read of samples of 8 bits and up to 4 to a pixel alone",
             )
         } else if compression == CompressionMethod::Fax4 {
             (self.bits == 1, "read of 1-bit gray alone")
@@ -2243,9 +2262,10 @@ impl Frame {
     }
 
     /// Why this may not be the frame of a chunk of these `sides`, its width and
-    /// height, or `None` where it may.
-    fn fault(self, sides: (u32, u32)) -> Option<String> {
-        let (name, own) = match self {
+    /// height, or `None` where it may. A JPEG may be as high as the `highest`
+    /// instead.
+    fn fault(self, sides: (u32, u32), highest: u32) -> Option<String> {
+        let (name, own, or_as_high) = match self {
             // The decoder reads one, but neither libjpeg-turbo nor libvips does:
             // nothing says that its pixels are right.
             Self::Jpeg(0xCB, ..) => {
@@ -2257,12 +2277,13 @@ impl Frame {
             Self::Jpeg(_, bits, _) if bits > 8 => {
                 return Some(format!("JPEG of {bits}-bit samples"));
             }
-            Self::Jpeg(_, _, own) => ("JPEG", own),
-            Self::WebP(own) => ("WebP", own),
+            Self::Jpeg(_, _, own) => ("JPEG", own, highest),
+            Self::WebP(own) => ("WebP", own, sides.1),
         };
         // The decoder takes the samples of one for those of a chunk of the
         // right sides, row after row, and the picture comes out sheared.
-        (own != sides).then(|| {
+        let is_right = own == sides || own == (sides.0, or_as_high);
+        (!is_right).then(|| {
             format!(
                 "{}\u{d7}{} pixels and in one of them a {name} of {}\u{d7}{}",
                 sides.0, sides.1, own.0, own.1

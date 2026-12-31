@@ -343,7 +343,7 @@ twin are read by `crates/core/tests/codec_masters.rs`, and
 
 TIFF masters that are untiled, of 1-bit samples, with alpha or in WebP tiles:
 `layout_strips.tif`, `layout_fax.tif`, `layout_bits_white.tif` and its twin
-`layout_bits_twin.png`, `layout_*_alpha.tif`, `layout_rgb_multiplied.tif` and
+`layout_bits_twin.png`, `layout_*_alpha.tif`, `layout_*_multiplied.tif` and
 `layout_webp.tif`. Read by `crates/core/tests/codec_masters.rs` and
 `crates/core/tests/pixel_props.rs`.
 
@@ -388,6 +388,21 @@ TIFF masters that are untiled, of 1-bit samples, with alpha or in WebP tiles:
   vips bandjoin "$tmp/four.v $tmp/last.v" $tmp/five_bands.v
   vips copy $tmp/five_bands.v $tmp/inks.v --interpretation cmyk
   vips tiffsave $tmp/inks.v layout_cmyk_alpha.tif --compression deflate
+
+  vips crop layout_rgb_alpha.tif $tmp/rgb.v 0 0 256 200
+  vips extract_band $tmp/rgb.v $tmp/colour.v 0
+  vips extract_band $tmp/rgb.v $tmp/covering.v 3
+  vips bandjoin "$tmp/colour.v $tmp/covering.v" $tmp/two.v
+  vips copy $tmp/two.v $tmp/gray.v --interpretation b-w
+  for kind in rgb gray; do
+    vips tiffsave $tmp/$kind.v $tmp/alpha.tif --compression none
+    vips tiffsave $tmp/$kind.v $tmp/multiplied.tif \
+      --compression none --premultiply
+    for alpha in alpha multiplied; do
+      tiffcp -s -r 64 -c jpeg:r:90 $tmp/$alpha.tif \
+        layout_jpeg_${kind}_$alpha.tif
+    done
+  done
   ```
 
 - **Licence:** this repository's own: the pattern is its own code's
