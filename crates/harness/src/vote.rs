@@ -919,15 +919,29 @@ impl<'run> Vips<'run> {
         self.step("multiply", &[&black], &[])?;
         self.rounded(255.0_f64.recip())?;
         if has_alpha {
-            let light = mem::replace(&mut self.file, stored);
-            self.then("extract_band", &["4"])?;
-            let alpha = mem::replace(&mut self.file, light);
-            // The two are one argument, a list.
-            self.file = format!("{} {}", self.file.display(), alpha.display()).into();
-            self.then("bandjoin", &[])?;
-            self.over_white()?;
+            self.laid_over_white_by(stored)?;
         }
         self.raster()
+    }
+
+    /// Lay the picture over white by the fifth band of `inks`: what it covers of
+    /// the picture, and what it does not of white. The files are never one
+    /// argument, a list, in which `vips` takes a backslash for an escape.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::then`].
+    fn laid_over_white_by(&mut self, inks: PathBuf) -> Result<(), Stop> {
+        let light = mem::replace(&mut self.file, inks);
+        self.then("extract_band", &["4"])?;
+        let alpha = self.file.to_string_lossy().into_owned();
+        self.then("invert", &[])?;
+        self.then("linear", &["255", "0"])?;
+        let white = self.file.to_string_lossy().into_owned();
+        self.file = light;
+        self.step("multiply", &[&alpha], &[])?;
+        self.step("add", &[&white], &[])?;
+        self.rounded(255.0_f64.recip())
     }
 
     /// Convert the picture, of gray or RGB, to sRGB at its own depth, 16 bits
