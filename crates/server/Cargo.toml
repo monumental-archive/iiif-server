@@ -15,12 +15,16 @@ iiif-core.workspace = true
 iiif-sources.workspace = true
 bytes.workspace = true
 hyper = { workspace = true, features = ["http1", "server"] }
-hyper-util = { workspace = true, features = ["server", "tokio", "http1"] }
+hyper-util = { workspace = true, features = [
+  "http1",
+  "server",
+  "server-graceful",
+  "tokio",
+] }
 http-body-util = "0.1"
 # io-util + time: the `healthcheck` self-probe (raw socket, no HTTP client).
-# sync + signal: graceful shutdown — watch fans the stop out to live
-# connections, mpsc counts them down, signal delivers the SIGTERM that a
-# container's PID 1 would otherwise ignore entirely.
+# sync: the semaphores that bound admission and decoding. signal: the
+# SIGTERM that a container's PID 1 would otherwise ignore entirely.
 tokio = { workspace = true, features = [
   "rt-multi-thread",
   "net",

@@ -19,7 +19,7 @@ use std::{
 };
 
 use hyper::{server::conn::http1, service::service_fn};
-use hyper_util::rt::TokioIo;
+use hyper_util::{rt::TokioIo, server::graceful::GracefulShutdown};
 use iiif_core::info::Limits;
 use iiif_server::{
     app::{App, SourceRoot},
@@ -28,11 +28,7 @@ use iiif_server::{
     metrics::Metrics,
 };
 use iiif_sources::{BlockCache, LocalRoot, ObjectRoot, store_kind};
-use tokio::{
-    net::TcpListener,
-    sync::{Semaphore, mpsc, watch},
-    time::timeout,
-};
+use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
@@ -180,13 +176,7 @@ async fn serve(
     );
     ready();
 
-    // Shutdown plumbing. `shutdown` fans the stop request out to every live
-    // connection; `drain` is a channel nobody sends on — each connection task
-    // holds a sender, so the receiver resolving to None means the last one
-    // finished. Both are tokio primitives already in the tree.
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let (drain_tx, mut drain_rx) = mpsc::channel::<()>(1);
-
+    let connections = GracefulShutdown::new();
     let mut shutdown = pin!(stop);
     loop {
         let (stream, _peer) = tokio::select! {
@@ -203,50 +193,26 @@ async fn serve(
             },
         };
         let app = Arc::clone(&app);
-        let mut connection_shutdown = shutdown_rx.clone();
-        let connection_drain = drain_tx.clone();
+        let service = service_fn(move |req| {
+            let app = Arc::clone(&app);
+            async move { Ok::<_, Infallible>(app.handle(req).await) }
+        });
+        // Watched before its task starts, so a stop misses no connection.
+        let connection = connections
+            .watch(http1::Builder::new().serve_connection(TokioIo::new(stream), service));
         tokio::spawn(async move {
-            let service = service_fn(move |req| {
-                let app = Arc::clone(&app);
-                async move { Ok::<_, Infallible>(app.handle(req).await) }
-            });
-            let connection = http1::Builder::new().serve_connection(TokioIo::new(stream), service);
-            tokio::pin!(connection);
-            tokio::select! {
-                result = connection.as_mut() => {
-                    if let Err(err) = result {
-                        // Client disconnects are routine; log at debug level only.
-                        tracing::debug!("connection ended: {err}");
-                    }
-                },
-                _ = connection_shutdown.changed() => {
-                    // Finish the request in flight, refuse further ones on this
-                    // keep-alive connection, then close.
-                    connection.as_mut().graceful_shutdown();
-                    if let Err(err) = connection.await {
-                        tracing::debug!("connection ended during shutdown: {err}");
-                    }
-                },
+            if let Err(err) = connection.await {
+                // Client disconnects are routine; log at debug level only.
+                tracing::debug!("connection ended: {err}");
             }
-            drop(connection_drain);
         });
     }
 
     // Stop listening first, so nothing new is admitted while we drain.
     drop(listener);
-    // A closed receiver means every worker already stopped, which is the
-    // outcome this send is asking for.
-    #[expect(
-        clippy::let_underscore_must_use,
-        clippy::let_underscore_untyped,
-        reason = "the only error this can return is `SendError`, meaning no \
-                  receiver is left — which is the state the send is trying \
-                  to reach. `drop()` is refused in turn, because the result \
-                  is `Copy` (`dropping_copy_types`)."
-    )]
-    let _ = shutdown_tx.send(true);
-    drop(drain_tx);
-    if timeout(DRAIN_TIMEOUT, drain_rx.recv()).await.is_ok() {
+    // Each connection finishes the request it has, takes no further one, and
+    // closes.
+    if timeout(DRAIN_TIMEOUT, connections.shutdown()).await.is_ok() {
         info!("drained cleanly");
     } else {
         info!("drain timed out after {DRAIN_TIMEOUT:?}; exiting anyway");
