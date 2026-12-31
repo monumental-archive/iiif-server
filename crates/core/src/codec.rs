@@ -1426,6 +1426,8 @@ struct Tiling {
     chunk: (NonZeroU32, NonZeroU32),
     /// How the chunks hold the pixels.
     packing: Packing,
+    /// What the file says the samples of a pixel are.
+    stated: PhotometricInterpretation,
     /// How the samples of a colour become sRGB.
     colour: Conversion,
     /// The alpha after each colour.
@@ -1742,14 +1744,21 @@ impl<R: Read + Seek> TiffPyramid<R> {
             height
         };
         let frame = Frame::of(&coded);
-        match frame.and_then(|own| own.fault((width, height), highest)) {
-            Some(fault) => Err(CodecError::Unsupported {
+        match frame.and_then(|own| own.fault((width, height), highest, tiling.stated)) {
+            Some(Fault {
+                what,
+                is_read_by_vips,
+            }) => Err(CodecError::Unsupported {
                 what: format!(
-                    "IFD {} has {} of {fault}, which is not read",
+                    "IFD {} has {} of {what}, which is not read",
                     self.current_ifd,
                     named(tiling.kind)
                 ),
-                remedy: Remedy::words("export it again from its source"),
+                remedy: if is_read_by_vips {
+                    self.remedy.clone().of_the_image(self.first_ifd)
+                } else {
+                    Remedy::words("export it again from its source")
+                },
             }),
             None => Ok(()),
         }
@@ -2412,6 +2421,7 @@ where
         kind: decoder.get_chunk_type(),
         chunk,
         packing,
+        stated: stored.color,
         colour: engine.conversion(profile.cloned(), model, depth),
         alpha,
         row_bytes: row_bits.div_ceil(8),
@@ -2466,13 +2476,40 @@ where
     Ok(bytes)
 }
 
-/// What the frame header of a chunk says of the picture in it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why a chunk is not decoded.
+struct Fault {
+    /// What it is, for a message.
+    what: String,
+    /// Whether libvips reads such a chunk, and so makes a copy of the master.
+    is_read_by_vips: bool,
+}
+
+impl Fault {
+    /// That of a chunk of a kind no test shows that libvips reads.
+    fn unread(what: impl Into<String>) -> Self {
+        Self {
+            what: what.into(),
+            is_read_by_vips: false,
+        }
+    }
+}
+
+/// What the headers of a chunk say of the picture in it.
 enum Frame {
-    /// A JPEG's: its marker, the bits to a sample, and its width and height.
-    Jpeg(u8, u8, (u32, u32)),
+    /// A JPEG's: the marker of its frame header, the bits to a sample, its width
+    /// and height, and its components.
+    Jpeg(u8, u8, (u32, u32), Components),
     /// A WebP's: its width and height.
     WebP((u32, u32)),
+}
+
+/// The components of a JPEG.
+struct Components {
+    /// How often each is sampled, across in the high four bits and down in the
+    /// low.
+    samplings: Vec<u8>,
+    /// How many of them the first scan has, where there is a scan.
+    scanned: Option<u8>,
 }
 
 impl Frame {
@@ -2484,42 +2521,105 @@ impl Frame {
             return Some(Self::WebP(decoder.dimensions()));
         }
         let (marker, header) = frame_segment(coded)?;
-        let &[bits, top, bottom, left, right] = header.first_chunk()?;
+        let (&[bits, top, bottom, left, right, count], listed) = header.split_first_chunk()?;
         let side = |high, low| u16::from_be_bytes([high, low]).into();
+        let (components, _) = listed.as_chunks();
+        let scan = segment(coded, |found| found == 0xDA);
         Some(Self::Jpeg(
             marker,
             bits,
             (side(left, right), side(top, bottom)),
+            Components {
+                samplings: components
+                    .get(..count.into())?
+                    .iter()
+                    .map(|[_, sampling, _]| *sampling)
+                    .collect(),
+                scanned: scan.and_then(|(_, body)| body.first().copied()),
+            },
         ))
     }
 
     /// Why this may not be the frame of a chunk of these `sides`, its width and
-    /// height, or `None` where it may. A JPEG may be as high as the `highest`
-    /// instead.
-    fn fault(self, sides: (u32, u32), highest: u32) -> Option<String> {
+    /// height, of a TIFF whose samples are `stated` to be these, or `None` where
+    /// it may. A JPEG may be as high as the `highest` instead.
+    fn fault(
+        self,
+        sides: (u32, u32),
+        highest: u32,
+        stated: PhotometricInterpretation,
+    ) -> Option<Fault> {
         let (name, own, or_as_high) = match self {
             // The decoder reads one, but libvips, the judge of a TIFF, does not:
             // nothing says that its pixels are right.
             Self::Jpeg(0xCB, ..) => {
-                return Some("lossless JPEG in arithmetic coding".to_owned());
+                return Some(Fault::unread("lossless JPEG in arithmetic coding"));
             }
             Self::Jpeg(0xC5..=0xC7 | 0xCD..=0xCF | 0xDE, ..) => {
-                return Some("hierarchical JPEG".to_owned());
+                return Some(Fault::unread("hierarchical JPEG"));
             }
-            Self::Jpeg(_, bits, _) if bits > 8 => {
-                return Some(format!("JPEG of {bits}-bit samples"));
+            Self::Jpeg(_, bits, ..) if bits > 8 => {
+                return Some(Fault::unread(format!("JPEG of {bits}-bit samples")));
             }
-            Self::Jpeg(_, _, own) => ("JPEG", own, highest),
+            Self::Jpeg(marker, _, own, components) => {
+                if marker == 0xC3
+                    && let Some(fault) = components.fault_of_lossless(stated)
+                {
+                    return Some(fault);
+                }
+                ("JPEG", own, highest)
+            }
             Self::WebP(own) => ("WebP", own, sides.1),
         };
         // The decoder takes the samples of one for those of a chunk of the
         // right sides, row after row, and the picture comes out sheared.
         let is_right = own == sides || own == (sides.0, or_as_high);
         (!is_right).then(|| {
-            format!(
+            Fault::unread(format!(
                 "{}\u{d7}{} pixels and in one of them a {name} of {}\u{d7}{}",
                 sides.0, sides.1, own.0, own.1
-            )
+            ))
+        })
+    }
+}
+
+impl Components {
+    /// Why a lossless JPEG in Huffman coding with these is not decoded, in a TIFF
+    /// that has `stated` what they are, or `None` where it is of a shape that is
+    /// held to libvips's pixels: one component, or the three of RGB, each at every
+    /// pixel and all in the first scan.
+    ///
+    /// The decoder takes any three for luma and chroma, and calls what it does not
+    /// read corrupt.
+    fn fault_of_lossless(&self, stated: PhotometricInterpretation) -> Option<Fault> {
+        let count = self.samplings.len();
+        let what = match (count, stated) {
+            (1, _) => return None,
+            // The decoder reads one, but libvips does not: nothing says that its
+            // colours are right.
+            (_, PhotometricInterpretation::YCbCr) => {
+                "lossless JPEG whose components are luma and chroma".to_owned()
+            }
+            (3, PhotometricInterpretation::RGB) => {
+                if self.samplings.iter().any(|sampling| *sampling != 0x11) {
+                    "lossless JPEG whose components are subsampled".to_owned()
+                } else if self
+                    .scanned
+                    .is_some_and(|together| usize::from(together) != count)
+                {
+                    "lossless JPEG whose components are not in one scan".to_owned()
+                } else {
+                    return None;
+                }
+            }
+            _ => format!("lossless JPEG of {count} components"),
+        };
+        Some(Fault {
+            what,
+            is_read_by_vips: matches!(
+                (count, stated),
+                (3, PhotometricInterpretation::RGB) | (4, PhotometricInterpretation::CMYK)
+            ),
         })
     }
 }
@@ -2536,13 +2636,20 @@ fn frame_header(jpeg: &[u8]) -> Option<(u8, u8)> {
 /// hierarchical one has a header for all its frames before them (B.3.2), of the
 /// same form, and it is that one.
 fn frame_segment(jpeg: &[u8]) -> Option<(u8, &[u8])> {
+    segment(
+        jpeg,
+        |marker| matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF | 0xDE),
+    )
+}
+
+/// The first marker of a `jpeg` that `is_wanted`, and what follows the length of
+/// its segment, or `None` where it ends before it has one.
+fn segment(jpeg: &[u8], is_wanted: impl Fn(u8) -> bool) -> Option<(u8, &[u8])> {
     let mut rest = jpeg;
     loop {
         let (&[first, marker, high, low], body) = rest.split_first_chunk()?;
         let next = match (first, marker) {
-            (0xFF, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF | 0xDE) => {
-                return Some((marker, body));
-            }
+            (0xFF, found) if is_wanted(found) => return Some((marker, body)),
             // The start marker is alone.
             (0xFF, 0xD8) => 2,
             // A segment's length counts itself, and not its marker.
