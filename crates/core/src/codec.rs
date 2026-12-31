@@ -24,7 +24,7 @@ use core::{
     num::{NonZeroU32, NonZeroU64},
     ops::{Range, RangeInclusive},
 };
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 
 use num_traits::cast::ToPrimitive as _;
 use strum::VariantArray;
@@ -310,6 +310,23 @@ impl Remedy {
         Self::words_then_commands(MADE_PLAIN, Commands::direct(input))
     }
 
+    /// This one, of a JPEG `in_arithmetic_coding` where it is.
+    fn of_a_jpeg(self, in_arithmetic_coding: bool) -> Self {
+        let Self { first, commands } = self;
+        let windows = if in_arithmetic_coding {
+            WindowsBuild::Neither
+        } else {
+            WindowsBuild::Any
+        };
+        Self {
+            first,
+            commands: commands.map(|commands| Commands {
+                windows,
+                ..commands
+            }),
+        }
+    }
+
     /// What a server says of it, on Windows where `is_windows`: the build of
     /// libvips that its install page names there does not run every command.
     fn told(&self, is_windows: bool) -> String {
@@ -319,10 +336,10 @@ impl Remedy {
         };
         let lead = if words.is_empty() { "" } else { ", then " };
         let in_order = commands.in_order.join(" && ");
-        let build = if is_windows && commands.is_past_web_build {
-            NEEDS_THE_ALL_BUILD
-        } else {
-            ""
+        let build = match commands.windows {
+            WindowsBuild::All if is_windows => NEEDS_THE_ALL_BUILD,
+            WindowsBuild::Neither if is_windows => NEEDS_ANOTHER_SYSTEM,
+            WindowsBuild::Any | WindowsBuild::All | WindowsBuild::Neither => "",
         };
         format!("{words}{lead}convert with: {in_order}{build}")
     }
@@ -338,6 +355,23 @@ impl fmt::Display for Remedy {
 /// What follows commands that libvips' `web` build for Windows does not run.
 const NEEDS_THE_ALL_BUILD: &str = " \u{2014} this command needs libvips' `all` build";
 
+/// What follows commands that neither of libvips' builds for Windows runs.
+const NEEDS_ANOTHER_SYSTEM: &str = " \u{2014} libvips' builds for Windows do not read such a file: \
+    run this command on Linux or macOS";
+
+/// Which of libvips' builds for Windows run commands: its `web` build, and its
+/// `all` build, which reads more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowsBuild {
+    /// Either.
+    Any,
+    /// The `all` build: `vips` reads the master, and the `web` build reads
+    /// neither JP2 nor ZSTD in a TIFF.
+    All,
+    /// Neither: they hold no decoder of arithmetic coding.
+    Neither,
+}
+
 /// Commands for a shell in a directory that holds the master, which make its
 /// copy beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -349,9 +383,8 @@ struct Commands {
     in_order: Vec<String>,
     /// The file the last command writes: the copy.
     output: &'static str,
-    /// Whether libvips' `web` build for Windows fails at them: `vips` reads
-    /// the master, and that build reads neither JP2 nor ZSTD in a TIFF.
-    is_past_web_build: bool,
+    /// Which of libvips' builds for Windows run them.
+    windows: WindowsBuild,
 }
 
 impl Commands {
@@ -367,7 +400,7 @@ impl Commands {
             input,
             in_order: steps,
             output,
-            is_past_web_build: false,
+            windows: WindowsBuild::Any,
         }
     }
 
@@ -383,7 +416,11 @@ impl Commands {
         let last =
             format!("vips tiffsave {prepared} {output} --tile --pyramid --compression deflate");
         Self {
-            is_past_web_build: input == jp2::INPUT,
+            windows: if input == jp2::INPUT {
+                WindowsBuild::All
+            } else {
+                WindowsBuild::Any
+            },
             ..Self::new(input, steps, last, output)
         }
     }
@@ -391,7 +428,11 @@ impl Commands {
     /// These commands, on a TIFF in this `compression`.
     fn on_a_tiff_in(self, compression: CompressionMethod) -> Self {
         Self {
-            is_past_web_build: compression == CompressionMethod::ZSTD,
+            windows: if compression == CompressionMethod::ZSTD {
+                WindowsBuild::All
+            } else {
+                WindowsBuild::Any
+            },
             ..self
         }
     }
@@ -1130,6 +1171,34 @@ impl<R: Read + Seek> TiffPyramid<R> {
         Ok(out)
     }
 
+    /// Refuse one chunk of the current level by its frame header, where it is
+    /// one of these `jpegs`.
+    ///
+    /// No tag says what kind of JPEG a tile is, and the TIFF reader compares no
+    /// tile with another. One that ends before it has the header is damaged,
+    /// which the decoder says of it.
+    ///
+    /// # Errors
+    ///
+    /// [`CodecError::Unsupported`] when no tile may have such a frame.
+    /// [`CodecError::Corrupt`] when the file cannot be read.
+    fn refuse_unread_jpeg(&mut self, jpegs: &[(u64, u64)], index: u32) -> Result<(), CodecError> {
+        let Some(extent) = index.to_usize().and_then(|at| jpegs.get(at)) else {
+            return Ok(());
+        };
+        let jpeg = read_extent(self.decoder.inner(), *extent).map_err(tiff::TiffError::IoError)?;
+        match frame_header(&jpeg).and_then(fault_of_a_tiles_frame) {
+            Some(fault) => Err(CodecError::Unsupported {
+                what: format!(
+                    "IFD {} has tiles of {fault}, which is not read",
+                    self.current_ifd
+                ),
+                remedy: Remedy::words("export it again from its source"),
+            }),
+            None => Ok(()),
+        }
+    }
+
     /// The samples of one chunk of the current level, at eight bits: rows as
     /// long as a whole tile's, whether or not the image's right edge cuts it.
     ///
@@ -1138,8 +1207,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
     /// [`CodecError::Unsupported`] when it is a JPEG that no tile may be.
     /// [`CodecError::Corrupt`] if the TIFF reader rejects the chunk.
     fn read_samples(&mut self, tiling: &Tiling, index: u32) -> Result<Vec<u8>, CodecError> {
-        let file = self.decoder.inner();
-        refuse_unread_frame(file, self.current_ifd, &tiling.jpegs, index)?;
+        self.refuse_unread_jpeg(&tiling.jpegs, index)?;
         let mut chunk = DecodingResult::U8(Vec::new());
         // Asked for less than a whole tile's width, tiff 0.11.3 reads row by
         // row and skips the padding between, and then takes some sound LZW
@@ -1564,7 +1632,6 @@ where
     } else {
         Arc::default()
     };
-    refuse_unread_frame(decoder.inner(), ifd, &jpegs, 0)?;
     // A tile of one plane is laid out as gray is.
     let tile_layout = match packing {
         Packing::Planes(_) => Layout::Gray8,
@@ -1600,40 +1667,24 @@ where
     Ok(starts.into_iter().zip(lengths).collect())
 }
 
-/// Refuse a tile of the image of IFD number `ifd` by its frame header, where
-/// it is one of these `jpegs`.
+/// The `length` bytes of `file` from `start`, or those of them it has.
 ///
-/// A tile that ends before it has one is damaged, which the decoder says of it
-/// when it is asked for.
+/// They are asked for at once: a store of objects is then sent one request, and
+/// what the decoder reads of them again is in the cache.
 ///
 /// # Errors
 ///
-/// [`CodecError::Unsupported`] when no tile may have such a frame.
-/// [`CodecError::Corrupt`] when the file cannot be read.
-fn refuse_unread_frame<R>(
-    file: &mut R,
-    ifd: usize,
-    jpegs: &[(u64, u64)],
-    index: u32,
-) -> Result<(), CodecError>
+/// The file cannot be read.
+fn read_extent<R>(file: &mut R, (start, length): (u64, u64)) -> io::Result<Vec<u8>>
 where
     R: Read + Seek,
 {
-    let Some((start, length)) = index.to_usize().and_then(|at| jpegs.get(at)) else {
-        return Ok(());
-    };
-    let frame = file
-        .seek(SeekFrom::Start(*start))
-        .and_then(|_| frame_header(&mut BufReader::new(file.take(*length))));
-    match frame.map(fault_of_a_tiles_frame) {
-        Ok(Some(fault)) => Err(CodecError::Unsupported {
-            what: format!("IFD {ifd} has tiles of {fault}, which is not read"),
-            remedy: Remedy::words("export it again from its source"),
-        }),
-        Ok(None) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => Ok(()),
-        Err(err) => Err(tiff::TiffError::IoError(err).into()),
-    }
+    let held = file.seek(SeekFrom::End(0))?.saturating_sub(start);
+    let size = usize::try_from(length.min(held)).map_err(io::Error::other)?;
+    let mut bytes = vec![0; size];
+    file.seek(SeekFrom::Start(start))?;
+    file.read_exact(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Why a JPEG with this frame header, its marker and the bits to a sample, may
@@ -1649,49 +1700,26 @@ fn fault_of_a_tiles_frame((marker, bits): (u8, u8)) -> Option<String> {
 }
 
 /// The marker of the frame header of a `jpeg`, and the bits to a sample it
-/// gives (ITU-T T.81, B.2.2). A hierarchical one has a header for all its
-/// frames before them (B.3.2), of the same form, and it is that one.
-///
-/// # Errors
-///
-/// The `jpeg` cannot be read, or ends before it has one
-/// ([`io::ErrorKind::UnexpectedEof`]).
-fn frame_header(jpeg: &mut impl BufRead) -> io::Result<(u8, u8)> {
+/// gives (ITU-T T.81, B.2.2), or `None` where it ends before it has one. A
+/// hierarchical one has a header for all its frames before them (B.3.2), of the
+/// same form, and it is that one.
+fn frame_header(jpeg: &[u8]) -> Option<(u8, u8)> {
+    let mut rest = jpeg;
     loop {
-        // The decoder reads past bytes between two segments, and any number of
-        // 0xFF may fill up the space before a marker.
-        jpeg.skip_until(0xFF)?;
-        let mut marker = 0xFF;
-        while marker == 0xFF {
-            marker = byte_of(jpeg)?;
-        }
-        // The start marker is alone, and a zero makes no marker.
-        if matches!(marker, 0x00 | 0xD8) {
-            continue;
-        }
-        let length = u16::from_be_bytes([byte_of(jpeg)?, byte_of(jpeg)?]);
-        if matches!(
-            marker,
-            0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF | 0xDE
-        ) {
-            return Ok((marker, byte_of(jpeg)?));
-        }
-        // The length counts itself.
-        let rest = u64::from(length).saturating_sub(2);
-        io::copy(&mut jpeg.take(rest), &mut io::sink())?;
+        let (&[first, marker, high, low], body) = rest.split_first_chunk()?;
+        let next = match (first, marker) {
+            (0xFF, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF | 0xDE) => {
+                return Some((marker, *body.first()?));
+            }
+            // The start marker is alone.
+            (0xFF, 0xD8) => 2,
+            // A segment's length counts itself, and not its marker.
+            (0xFF, 0x01..=0xFE) => usize::from(u16::from_be_bytes([high, low])).saturating_add(2),
+            // A byte between segments, which the decoder reads past too.
+            _ => 1,
+        };
+        rest = rest.get(next..)?;
     }
-}
-
-/// The next byte of `file`.
-///
-/// # Errors
-///
-/// It cannot be read, or there is none ([`io::ErrorKind::UnexpectedEof`]).
-fn byte_of(file: &mut impl Read) -> io::Result<u8> {
-    let mut byte = [0];
-    file.read_exact(&mut byte)?;
-    let [value] = byte;
-    Ok(value)
 }
 
 /// What the image has that tiff 0.11.3 cannot be relied on to read, though

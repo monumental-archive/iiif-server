@@ -377,11 +377,12 @@ full size is rejected.
 **Rejected, cleanly, with `check`-time advice:** old-style JPEG-in-TIFF (tag 6)
 · a TIFF of several pages, whose images are not one picture's levels · a TIFF
 pyramid with levels of gray and of RGB · an untiled TIFF · a TIFF of 1-bit or
-CMYK samples, or with alpha · a TIFF whose JPEG tiles are lossless in arithmetic
-coding, of more than 8 bits a sample, or hierarchical · a JPEG whose height is
-not in its header but after its image data (DNL) · a lossless JPEG of three
-components that are not said to be RGB · a lossless JPEG in arithmetic coding ·
-anything else outside the matrix.
+CMYK samples, or with alpha · a JPEG whose height is not in its header but after
+its image data (DNL) · a lossless JPEG of three components that are not said to
+be RGB · a lossless JPEG in arithmetic coding · anything else outside the
+matrix. A tile of a TIFF that is a lossless JPEG in arithmetic coding, a JPEG of
+more than 8 bits a sample or a hierarchical one is rejected when it is read, as
+said below.
 A master's layout, every level's, is settled when it is
 opened: one outside the matrix fails `check` and has no info.json. A rejected
 master produces one error message, never a wrong image. The message says what
@@ -401,16 +402,12 @@ decode ends them in failure and not in a black copy. On Windows a message whose
 command has libvips read a JP2, or a TIFF in ZSTD, adds that the command needs
 libvips' `all` build: the `web` build, which its install page names there, reads
 neither.
+Neither build reads a JPEG in arithmetic coding, so there the message for a plain
+one adds that its command is to be run on Linux or macOS.
 `vips` does not read the DNL JPEG either, nor a lossless JPEG in arithmetic
 coding, so the message of each says to export it again from its source.
 `zune-jpeg` reads the second, but neither libjpeg-turbo nor `vips` does, so no
 other decoder can say that its pixels are right.
-
-What the JPEG tiles of a TIFF are is read from their frame headers: the first
-tile's of every level when the file is opened, and each tile's before it is
-decoded. A TIFF with tiles that are not read is told so in the same words, with
-no command. Where only a later tile of a level is such a one, the TIFF opens and
-passes `check`, and a request that needs the tile is an error.
 
 Where a lossless JPEG has no marker for its colour, `zune-jpeg` takes its three
 components for luma and chroma, and libjpeg-turbo takes them for RGB. The decoder
@@ -422,6 +419,11 @@ A plain JPEG or PNG whose image data is cut short opens, because its header is
 whole, and every image request for it is an error, never a picture with the
 missing part filled in. A JPEG that lacks only its end marker is refused with
 it: the decoder does not tell the two apart.
+
+A TIFF opens by its tags, and none says what kind of JPEG a tile is. So one with
+tiles that are rejected opens and passes `check`, as one with a damaged tile
+does. Each tile's frame header is read before the tile is decoded, and a request
+that needs a rejected one is an error, never a picture.
 
 A JP2 that lacks a whole tile is rejected when it is opened, though its
 codestream ends as it should: the decoder would make the tile gray and not say

@@ -447,6 +447,7 @@ fn a_command_makes_a_copy_of_a_jpeg_of_colours(
 
 /// Luma and chroma, the same said to be RGB, and gray.
 #[rstest]
+#[cfg_attr(windows, ignore = "libvips' builds for Windows have no such decoder")]
 fn a_command_makes_a_copy_of_a_jpeg_in_arithmetic_coding(
     #[values(
         ARITHMETIC,
@@ -561,7 +562,8 @@ fn a_jpeg_of_12_bit_samples_is_refused_as_that_in_each_coding(
     #[values(EXTENDED, BY_STEPS, ARITHMETIC_IN_ORDER, ARITHMETIC_BY_STEPS)] coding: u8,
     #[values(b"", b"\xFF", b"\xFF\xFF", b"\0\0\0")] before: &[u8],
 ) {
-    let refusal = outside_the_matrix("a JPEG of 12-bit samples", JPEG_INPUT).to_string();
+    let is_arithmetic = matches!(coding, ARITHMETIC_IN_ORDER | ARITHMETIC_BY_STEPS);
+    let refusal = outside_as_a_jpeg("a JPEG of 12-bit samples", is_arithmetic).to_string();
     assert_eq!(opened(&of_depth(before, coding, 12)), Err(refusal));
 }
 
@@ -640,7 +642,7 @@ fn a_lossless_jpeg_marked_ycbcr_is_refused_and_not_converted() {
         input,
         in_order,
         output,
-        is_past_web_build: _,
+        windows: _,
     } = remedy_of_an_unsaid_colour(&marked)
         .commands
         .expect("the remedy has commands");

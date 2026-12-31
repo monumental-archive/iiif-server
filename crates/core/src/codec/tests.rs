@@ -87,7 +87,7 @@ fn copied(what: &str, master: &[u8], remedy: &Remedy) -> Remedied {
         input,
         in_order,
         output,
-        is_past_web_build: _,
+        windows: _,
     } = remedy.commands.as_ref().expect("the remedy has commands");
     let file = run((input, master), in_order, output)
         .map_err(|err| format!("{what}: {err}"))
@@ -621,6 +621,50 @@ fn a_command_on_a_tiff_in_zstd_names_the_build_it_needs_on_windows() {
             )
         );
     }
+}
+
+/// What a server says of the JPEG `file` once its frame header, whose `marker`
+/// is this, says that it is large: on Windows, and elsewhere.
+fn told_of_a_large_jpeg(file: &[u8], marker: u8) -> [String; 2] {
+    let mut large = file.to_vec();
+    let frame = large.windows(2).position(|pair| *pair == [0xFF, marker]);
+    // The height and the width follow the marker, the length and the depth.
+    large
+        .get_mut(frame.expect("a frame header")..)
+        .and_then(|header| header.get_mut(5..9))
+        .expect("a height and a width")
+        .copy_from_slice(&[0x07, 0xD1, 0x07, 0xD1]);
+    let master = open_master(Cursor::new(large)).expect("its header is read");
+    let Advice { what: _, remedy } = advice_of(master.as_ref());
+    [true, false].map(|is_windows| remedy.told(is_windows))
+}
+
+#[rstest]
+#[case(include_bytes!("../../../../tests/fixtures/rgb_arithmetic.jpg"), 0xC9)]
+#[case(include_bytes!("../../../../tests/fixtures/rgb_arithmetic_progressive.jpg"), 0xCA)]
+#[case(include_bytes!("../../../../tests/fixtures/gray_arithmetic.jpg"), 0xC9)]
+#[case(include_bytes!("../../../../tests/fixtures/gray_arithmetic_progressive.jpg"), 0xCA)]
+fn a_command_for_arithmetic_coding_says_where_it_runs(#[case] file: &[u8], #[case] marker: u8) {
+    let [on_windows, elsewhere] = told_of_a_large_jpeg(file, marker);
+    assert_eq!(
+        elsewhere,
+        "convert with: vips tiffsave \"in.jpg[fail_on=warning]\" out.tif --tile --pyramid \
+        --compression deflate"
+    );
+    assert_eq!(
+        on_windows,
+        format!(
+            "{elsewhere} \u{2014} libvips' builds for Windows do not read such a file: run this \
+            command on Linux or macOS"
+        )
+    );
+}
+
+#[test]
+fn a_command_for_huffman_coding_runs_on_windows() {
+    let file = include_bytes!("../../../../tests/fixtures/gray_plain.jpg");
+    let [on_windows, elsewhere] = told_of_a_large_jpeg(file, 0xC0);
+    assert_eq!(on_windows, elsewhere);
 }
 
 #[test]
@@ -2044,7 +2088,7 @@ fn a_master_libvips_cannot_decode_ends_its_command_in_failure(
         input,
         in_order,
         output,
-        is_past_web_build: _,
+        windows: _,
     } = Commands::direct(TIFF_INPUT);
     let converted = |file: &[u8]| run((input, file), &in_order, output);
     converted(&sound()).expect("the sound file is converted");
@@ -2067,7 +2111,7 @@ fn of_a_frame(marker: u8, bits: u8) -> TiledImage {
     }
 }
 
-/// The refusal of a TIFF whose image `ifd` has tiles of this `fault`.
+/// The refusal of a tile of image `ifd` for this `fault`.
 fn refusal_of_tiles(ifd: usize, fault: &str) -> String {
     format!(
         "unsupported master: IFD {ifd} has tiles of {fault}, which is not read \u{2014} export it \
@@ -2075,54 +2119,55 @@ fn refusal_of_tiles(ifd: usize, fault: &str) -> String {
     )
 }
 
+/// How a request for the first tile of the last of these `images` is answered,
+/// which open as a pyramid.
+///
+/// # Errors
+///
+/// The words the tile is refused with.
+fn first_tile_of_the_last(images: &[TiledImage]) -> Result<Raster, String> {
+    let file = Cursor::new(file_of(images));
+    let mut tiff = TiffPyramid::open(file).expect("no tile is read");
+    let ifd = images.len().saturating_sub(1);
+    tiff.decode_region(ifd, 0, 0, NonZeroU32::MIN, NonZeroU32::MIN)
+        .map_err(|err| err.to_string())
+}
+
 #[test]
-fn a_tiff_of_lossless_arithmetic_tiles_is_refused_when_opened() {
+fn a_tiff_of_lossless_arithmetic_tiles_is_never_served() {
     let refusal = refusal_of_tiles(0, "lossless JPEG in arithmetic coding");
-    assert_eq!(opened(file_of(&[of_a_frame(0xCB, 8)])), Err(refusal));
+    let answer = first_tile_of_the_last(&[of_a_frame(0xCB, 8)]);
+    assert_eq!(answer, Err(refusal));
 }
 
 #[rstest]
-fn a_tiff_of_hierarchical_tiles_is_refused_when_opened(
+fn a_tiff_of_hierarchical_tiles_is_never_served(
     #[values(0xC5, 0xC6, 0xC7, 0xCD, 0xCE, 0xCF, 0xDE)] marker: u8,
 ) {
-    let refusal = refusal_of_tiles(0, "hierarchical JPEG");
-    assert_eq!(opened(file_of(&[of_a_frame(marker, 8)])), Err(refusal));
+    let answer = first_tile_of_the_last(&[of_a_frame(marker, 8)]);
+    assert_eq!(answer, Err(refusal_of_tiles(0, "hierarchical JPEG")));
 }
 
 #[rstest]
 #[case(0xC1, 12)]
 #[case(0xC3, 9)]
 #[case(0xCA, 12)]
-fn a_tiff_of_tiles_of_more_than_8_bits_is_refused_when_opened(
-    #[case] marker: u8,
-    #[case] bits: u8,
-) {
+fn a_tiff_of_tiles_of_more_than_8_bits_is_never_served(#[case] marker: u8, #[case] bits: u8) {
     let refusal = refusal_of_tiles(0, &format!("JPEG of {bits}-bit samples"));
-    assert_eq!(opened(file_of(&[of_a_frame(marker, bits)])), Err(refusal));
-}
-
-/// A tile that is empty is damaged, which only a request for it finds.
-#[test]
-fn a_tiff_of_any_other_jpeg_tiles_opens() {
-    let empty = TiledImage {
-        tiles: vec![Vec::new()],
-        ..of_a_frame(0xC0, 8)
-    };
-    let read = [0xC0, 0xC1, 0xC2, 0xC3, 0xC9, 0xCA].map(|marker| of_a_frame(marker, 8));
-    for image in read.into_iter().chain([empty]) {
-        assert_eq!(opened(file_of(&[image])), Ok((nonzero(16), nonzero(16))));
-    }
+    let answer = first_tile_of_the_last(&[of_a_frame(marker, bits)]);
+    assert_eq!(answer, Err(refusal));
 }
 
 #[test]
-fn the_tiles_of_a_level_are_read_as_the_first_images_are() {
+fn a_refused_tile_of_a_level_is_named_by_its_image() {
     let level = TiledImage {
         kind: Some(1),
         size: (8, 8),
         ..of_a_frame(0xCB, 8)
     };
+    let answer = first_tile_of_the_last(&[of_a_frame(0xC0, 8), level]);
     let refusal = refusal_of_tiles(1, "lossless JPEG in arithmetic coding");
-    assert_eq!(opened(file_of(&[of_a_frame(0xC0, 8), level])), Err(refusal));
+    assert_eq!(answer, Err(refusal));
 }
 
 /// The second tile is the right half of a gray image, or the green of an RGB
@@ -2152,40 +2197,12 @@ fn a_refused_tile_behind_another_first_tile_is_not_served(
             .collect(),
         ..of_a_frame(0xC0, 8)
     }]);
-    let mut tiff = TiffPyramid::open(Cursor::new(file)).expect("the first tile is read");
+    let mut tiff = TiffPyramid::open(Cursor::new(file)).expect("no tile is read");
     assert_eq!(
         tiff.decode_region(0, 0, 0, nonzero(width.into()), nonzero(16))
             .map_err(|err| err.to_string()),
         Err(refusal_of_tiles(0, "lossless JPEG in arithmetic coding"))
     );
-}
-
-/// A file that cannot be read past where its first tile starts.
-struct Unreadable(Cursor<Vec<u8>>, u64);
-
-impl Read for Unreadable {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.0.position() == self.1 {
-            return Err(io::Error::other("the store is gone"));
-        }
-        self.0.read(buf)
-    }
-}
-
-impl Seek for Unreadable {
-    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        self.0.seek(pos)
-    }
-}
-
-#[test]
-fn a_tile_that_cannot_be_read_is_not_taken_for_a_sound_one() {
-    // The tile is right after the header of the file.
-    let file = Unreadable(Cursor::new(file_of(&[of_a_frame(0xCB, 8)])), 8);
-    let refusal = TiffPyramid::open(file)
-        .map(|_| ())
-        .map_err(|err| err.to_string());
-    assert_eq!(refusal, Err("corrupt master: the store is gone".to_owned()));
 }
 
 /// It is advised where the image is large.
@@ -2194,6 +2211,7 @@ fn a_tile_that_cannot_be_read_is_not_taken_for_a_sound_one() {
 #[case::progressive(include_bytes!(
     "../../../../tests/fixtures/jpeg_tiff_arithmetic_progressive.tif"
 ))]
+#[cfg_attr(windows, ignore = "libvips' builds for Windows have no such decoder")]
 fn the_command_of_a_tiff_of_arithmetic_tiles_copies_its_pixels(#[case] file: &[u8]) {
     let mut tiff = TiffPyramid::open(Cursor::new(file)).expect("the master opens");
     let pixels = whole(&mut tiff);
