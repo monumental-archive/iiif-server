@@ -21,7 +21,7 @@ use core::{
     num::{NonZeroU32, NonZeroU64},
     ops::{Range, RangeInclusive},
 };
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 
 use num_traits::cast::ToPrimitive as _;
 use strum::VariantArray;
@@ -1549,6 +1549,9 @@ where
             "is compressed with {compression:?}, which is not read"
         )));
     }
+    if compression == CompressionMethod::ModernJPEG {
+        refuse_unread_frame(decoder, ifd)?;
+    }
     // A tile of one plane is laid out as gray is.
     let tile_layout = match packing {
         Packing::Planes(_) => Layout::Gray8,
@@ -1566,6 +1569,99 @@ where
         return Err(refused(format_args!("{fault}")));
     }
     Ok((layout, tiling))
+}
+
+/// Refuse the image the decoder points at, IFD number `ifd`, whose tiles are
+/// JPEGs, by the frame header of the first of them.
+///
+/// A tile that ends before it has one is damaged, which the decoder says of it
+/// when it is asked for.
+///
+/// # Errors
+///
+/// [`CodecError::Unsupported`] when no tile may have such a frame.
+/// [`CodecError::Corrupt`] when a tag is malformed, or the file cannot be read.
+fn refuse_unread_frame<R>(decoder: &mut Decoder<R>, ifd: usize) -> Result<(), CodecError>
+where
+    R: Read + Seek,
+{
+    let mut first = |tag| -> Result<u64, tiff::TiffError> {
+        let numbers = decoder.get_tag_u64_vec(tag)?;
+        Ok(numbers.first().copied().unwrap_or_default())
+    };
+    let start = first(Tag::TileOffsets)?;
+    let length = first(Tag::TileByteCounts)?;
+    let file = decoder.inner();
+    let frame = file
+        .seek(SeekFrom::Start(start))
+        .and_then(|_| frame_header(&mut BufReader::new(file.take(length))));
+    match frame.map(fault_of_a_tiles_frame) {
+        Ok(Some(fault)) => Err(CodecError::Unsupported {
+            what: format!("IFD {ifd} has tiles of {fault}, which is not read"),
+            remedy: Remedy::words("export it again from its source"),
+        }),
+        Ok(None) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => Ok(()),
+        Err(err) => Err(tiff::TiffError::IoError(err).into()),
+    }
+}
+
+/// Why a JPEG with this frame header, its marker and the bits to a sample, may
+/// not be a tile of a TIFF, or `None` where it may.
+fn fault_of_a_tiles_frame((marker, bits): (u8, u8)) -> Option<String> {
+    match marker {
+        // The decoder reads one, but neither libjpeg-turbo nor libvips does:
+        // nothing says that its pixels are right.
+        0xCB => Some("lossless JPEG in arithmetic coding".to_owned()),
+        0xC5..=0xC7 | 0xCD..=0xCF | 0xDE => Some("hierarchical JPEG".to_owned()),
+        _ => (bits > 8).then(|| format!("JPEG of {bits}-bit samples")),
+    }
+}
+
+/// The marker of the frame header of a `jpeg`, and the bits to a sample it
+/// gives (ITU-T T.81, B.2.2). A hierarchical one has a header for all its
+/// frames before them (B.3.2), of the same form, and it is that one.
+///
+/// # Errors
+///
+/// The `jpeg` cannot be read, or ends before it has one
+/// ([`io::ErrorKind::UnexpectedEof`]).
+fn frame_header(jpeg: &mut impl BufRead) -> io::Result<(u8, u8)> {
+    loop {
+        // The decoder reads past bytes between two segments, and any number of
+        // 0xFF may fill up the space before a marker.
+        jpeg.skip_until(0xFF)?;
+        let mut marker = 0xFF;
+        while marker == 0xFF {
+            marker = byte_of(jpeg)?;
+        }
+        // The start marker is alone, and a zero makes no marker.
+        if matches!(marker, 0x00 | 0xD8) {
+            continue;
+        }
+        let length = u16::from_be_bytes([byte_of(jpeg)?, byte_of(jpeg)?]);
+        if matches!(
+            marker,
+            0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF | 0xDE
+        ) {
+            return Ok((marker, byte_of(jpeg)?));
+        }
+        // The length counts itself.
+        let rest = u64::from(length).saturating_sub(2);
+        io::copy(&mut jpeg.take(rest), &mut io::sink())?;
+    }
+}
+
+/// The next byte of `file`.
+///
+/// # Errors
+///
+/// It cannot be read, or there is none ([`io::ErrorKind::UnexpectedEof`]).
+fn byte_of(file: &mut impl Read) -> io::Result<u8> {
+    let mut byte = [0];
+    file.read_exact(&mut byte)?;
+    let [value] = byte;
+    Ok(value)
 }
 
 /// What the image has that tiff 0.11.3 cannot be relied on to read, though

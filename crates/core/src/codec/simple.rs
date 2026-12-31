@@ -12,7 +12,7 @@ use core::num::NonZeroU32;
 use std::io;
 
 use super::{
-    Advice, CodecError, Commands, Ladder, Master, MasterKind, Preparation, Remedy,
+    Advice, CodecError, Commands, Ladder, Master, MasterKind, Preparation, Remedy, frame_header,
     guard_resident_pixels, outside_the_matrix, sides,
 };
 use zune_jpeg::{
@@ -372,39 +372,17 @@ fn jpeg_of_depth(bits: u8) -> CodecError {
 /// # Errors
 ///
 /// [`CodecError::Unsupported`] when it is lossless, or of 12-bit samples.
-fn refuse_unread_arithmetic(jpeg: &[u8]) -> Result<(), CodecError> {
-    match arithmetic_frame(jpeg) {
+fn refuse_unread_arithmetic(mut jpeg: &[u8]) -> Result<(), CodecError> {
+    match frame_header(&mut jpeg) {
         // The decoder reads one, but neither libjpeg-turbo nor libvips does:
         // nothing says that its pixels are right, and no command converts it.
-        Some((0xCB, _)) => Err(CodecError::Unsupported {
+        Ok((0xCB, _)) => Err(CodecError::Unsupported {
             what: "a lossless JPEG in arithmetic coding".to_owned(),
             remedy: Remedy::words("export it again from its source"),
         }),
         // The decoder calls it malformed, which it is not.
-        Some((_, 12)) => Err(jpeg_of_depth(12)),
+        Ok((0xC9 | 0xCA, 12)) => Err(jpeg_of_depth(12)),
         _ => Ok(()),
-    }
-}
-
-/// The marker of the frame header of a JPEG in arithmetic coding (sequential,
-/// progressive or lossless), and the bits to a sample it gives (ITU-T T.81,
-/// B.2.2). A JPEG in Huffman coding has none.
-fn arithmetic_frame(jpeg: &[u8]) -> Option<(u8, u8)> {
-    let mut rest = jpeg;
-    loop {
-        let (&[first, marker, high, low], body) = rest.split_first_chunk()?;
-        let next = match (first, marker) {
-            (0xFF, 0xC9..=0xCB) => return Some((marker, *body.first()?)),
-            // The first scan: the frame header comes before it.
-            (0xFF, 0xDA) => return None,
-            // The start marker is alone.
-            (0xFF, 0xD8) => 2,
-            // A segment's length counts itself, and not its marker.
-            (0xFF, 0x01..=0xFE) => usize::from(u16::from_be_bytes([high, low])).saturating_add(2),
-            // A byte between segments, which the decoder reads past too.
-            _ => 1,
-        };
-        rest = rest.get(next..)?;
     }
 }
 

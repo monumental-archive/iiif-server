@@ -345,7 +345,8 @@ matrix is stated and closed:
 **Supported:** tiled/pyramidal TIFF — none/deflate/LZW/PackBits/ModernJPEG(tag 7)
 compression, shared `JPEGTables` (the JPEG path delegates to the zune-jpeg we
 ship anyway — zero added deps), 8-bit and 16-bit gray and RGB, chunky and
-planar, chunky 8-bit YCbCr incl. subsampled · BigTIFF: supported, as TIFF is ·
+planar, chunky 8-bit YCbCr incl. subsampled, and JPEG tiles in Huffman or in
+arithmetic coding · BigTIFF: supported, as TIFF is ·
 JP2 and HTJ2K via `j2k`, one or three channels, incl. 16-bit, subsampled
 components and a palette, in a JP2 file, in a JPH file or as a bare codestream of
 either coding, which holds no palette · plain JPEG in Huffman or in arithmetic
@@ -374,10 +375,11 @@ full size is rejected.
 **Rejected, cleanly, with `check`-time advice:** old-style JPEG-in-TIFF (tag 6)
 · a TIFF of several pages, whose images are not one picture's levels · a TIFF
 pyramid with levels of gray and of RGB · an untiled TIFF · a TIFF of 1-bit or
-CMYK samples, or with alpha · a JPEG whose height is not in its header but after
-its image data (DNL) · a lossless JPEG of three components that are not said to
-be RGB · a lossless JPEG in arithmetic coding · anything else outside the
-matrix.
+CMYK samples, or with alpha · a TIFF whose JPEG tiles are lossless in arithmetic
+coding, of more than 8 bits a sample, or hierarchical · a JPEG whose height is
+not in its header but after its image data (DNL) · a lossless JPEG of three
+components that are not said to be RGB · a lossless JPEG in arithmetic coding ·
+anything else outside the matrix.
 A master's layout, every level's, is settled when it is
 opened: one outside the matrix fails `check` and has no info.json. A rejected
 master produces one error message, never a wrong image. The message says what
@@ -401,6 +403,11 @@ neither.
 coding, so the message of each says to export it again from its source.
 `zune-jpeg` reads the second, but neither libjpeg-turbo nor `vips` does, so no
 other decoder can say that its pixels are right.
+
+What the JPEG tiles of a TIFF are is read from the frame header of the first
+tile of every level, when the file is opened. A level with tiles that are not
+read is told in the same words, with no command. The first tile speaks for its
+level: the frame of another is not read before that tile is decoded.
 
 Where a lossless JPEG has no marker for its colour, `zune-jpeg` takes its three
 components for luma and chroma, and libjpeg-turbo takes them for RGB. The decoder

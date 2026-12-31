@@ -2053,6 +2053,122 @@ fn a_master_libvips_cannot_decode_ends_its_command_in_failure(
     converted(&cut).expect_err("the cut file is not converted");
 }
 
+/// A 16×16 gray image in one tile, which is a JPEG that ends after its frame
+/// header, the `marker` and the `bits` to a sample of which are these.
+fn of_a_frame(marker: u8, bits: u8) -> TiledImage {
+    let jpeg = [
+        0xFF, 0xD8, 0xFF, marker, 0, 0x0B, bits, 0, 0x10, 0, 0x10, 1, 1, 0x11, 0,
+    ];
+    TiledImage {
+        compression: CompressionMethod::ModernJPEG,
+        tiles: vec![jpeg.to_vec()],
+        ..TiledImage::gray((16, 16), |_, _| 0)
+    }
+}
+
+/// The refusal of a TIFF whose image `ifd` has tiles of this `fault`.
+fn refusal_of_tiles(ifd: usize, fault: &str) -> String {
+    format!(
+        "unsupported master: IFD {ifd} has tiles of {fault}, which is not read \u{2014} export it \
+        again from its source"
+    )
+}
+
+#[test]
+fn a_tiff_of_lossless_arithmetic_tiles_is_refused_when_opened() {
+    let refusal = refusal_of_tiles(0, "lossless JPEG in arithmetic coding");
+    assert_eq!(opened(file_of(&[of_a_frame(0xCB, 8)])), Err(refusal));
+}
+
+#[rstest]
+fn a_tiff_of_hierarchical_tiles_is_refused_when_opened(
+    #[values(0xC5, 0xC6, 0xC7, 0xCD, 0xCE, 0xCF, 0xDE)] marker: u8,
+) {
+    let refusal = refusal_of_tiles(0, "hierarchical JPEG");
+    assert_eq!(opened(file_of(&[of_a_frame(marker, 8)])), Err(refusal));
+}
+
+#[rstest]
+#[case(0xC1, 12)]
+#[case(0xC3, 9)]
+#[case(0xCA, 12)]
+fn a_tiff_of_tiles_of_more_than_8_bits_is_refused_when_opened(
+    #[case] marker: u8,
+    #[case] bits: u8,
+) {
+    let refusal = refusal_of_tiles(0, &format!("JPEG of {bits}-bit samples"));
+    assert_eq!(opened(file_of(&[of_a_frame(marker, bits)])), Err(refusal));
+}
+
+/// A tile that is empty is damaged, which only a request for it finds.
+#[test]
+fn a_tiff_of_any_other_jpeg_tiles_opens() {
+    let empty = TiledImage {
+        tiles: vec![Vec::new()],
+        ..of_a_frame(0xC0, 8)
+    };
+    let read = [0xC0, 0xC1, 0xC2, 0xC3, 0xC9, 0xCA].map(|marker| of_a_frame(marker, 8));
+    for image in read.into_iter().chain([empty]) {
+        assert_eq!(opened(file_of(&[image])), Ok((nonzero(16), nonzero(16))));
+    }
+}
+
+#[test]
+fn the_tiles_of_a_level_are_read_as_the_first_images_are() {
+    let level = TiledImage {
+        kind: Some(1),
+        size: (8, 8),
+        ..of_a_frame(0xCB, 8)
+    };
+    let refusal = refusal_of_tiles(1, "lossless JPEG in arithmetic coding");
+    assert_eq!(opened(file_of(&[of_a_frame(0xC0, 8), level])), Err(refusal));
+}
+
+/// A file that cannot be read past where its first tile starts.
+struct Unreadable(Cursor<Vec<u8>>, u64);
+
+impl Read for Unreadable {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.0.position() == self.1 {
+            return Err(io::Error::other("the store is gone"));
+        }
+        self.0.read(buf)
+    }
+}
+
+impl Seek for Unreadable {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
+#[test]
+fn a_tile_that_cannot_be_read_is_not_taken_for_a_sound_one() {
+    // The tile is right after the header of the file.
+    let file = Unreadable(Cursor::new(file_of(&[of_a_frame(0xCB, 8)])), 8);
+    let refusal = TiffPyramid::open(file)
+        .map(|_| ())
+        .map_err(|err| err.to_string());
+    assert_eq!(refusal, Err("corrupt master: the store is gone".to_owned()));
+}
+
+/// It is advised where the image is large.
+#[rstest]
+#[case::sequential(include_bytes!("../../../../tests/fixtures/jpeg_tiff_arithmetic.tif"))]
+#[case::progressive(include_bytes!(
+    "../../../../tests/fixtures/jpeg_tiff_arithmetic_progressive.tif"
+))]
+fn the_command_of_a_tiff_of_arithmetic_tiles_copies_its_pixels(#[case] file: &[u8]) {
+    let mut tiff = TiffPyramid::open(Cursor::new(file)).expect("the master opens");
+    let pixels = whole(&mut tiff);
+    remedied(
+        "arithmetic tiles",
+        file,
+        &tiff.remedy,
+        &Held::Whole(&pixels),
+    );
+}
+
 /// An image that is not said to be a version of the one before it.
 fn unrelated() -> TiledImage {
     TiledImage::gray((16, 16), |_, _| 7)

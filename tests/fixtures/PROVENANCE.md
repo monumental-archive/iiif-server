@@ -650,6 +650,66 @@ one also by `crates/core/src/codec/tests.rs` and
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
+## `jpeg_tiff_arithmetic*` and `jpeg_tiff_libvips_arithmetic*`
+
+A TIFF whose one 512×384 tile is a JPEG in arithmetic coding, sequential and
+progressive, and libvips's decode of each. Read by
+`crates/core/tests/jpeg_tiff_vs_libjpeg.rs`, and the TIFFs also by
+`crates/core/src/codec/tests.rs`.
+
+- **Source:** `rgb_arithmetic.jpg` and `rgb_arithmetic_progressive.jpg`, each
+  put into a TIFF as it is by `tile.py`, whose last argument is how many times
+  the chroma is subsampled across and down:
+
+  ```python
+  import struct
+  import sys
+
+  jpeg = open(sys.argv[1], "rb").read()
+  sampling = int(sys.argv[3])
+  W, H, start = 512, 384, 8 + len(jpeg) + len(jpeg) % 2
+  entries = [
+      (256, 3, 1, W),
+      (257, 3, 1, H),
+      (258, 3, 3, start + 2 + 12 * 12 + 4),
+      (259, 3, 1, 7),
+      (262, 3, 1, 6),
+      (277, 3, 1, 3),
+      (284, 3, 1, 1),
+      (322, 3, 1, W),
+      (323, 3, 1, H),
+      (324, 4, 1, 8),
+      (325, 4, 1, len(jpeg)),
+      (530, 3, 2, sampling | sampling << 16),
+  ]
+  with open(sys.argv[2], "wb") as f:
+      f.write(struct.pack("<2sHI", b"II", 42, start))
+      f.write(jpeg.ljust(start - 8, b"\0"))
+      f.write(struct.pack("<H", len(entries)))
+      for entry in entries:
+          f.write(struct.pack("<HHII", *entry))
+      f.write(struct.pack("<I3H", 0, 8, 8, 8))
+  ```
+
+- **Tool:** Python 3.15.3 and libvips 8.19.0 (`conda:libvips`, with
+  libjpeg-turbo 3.2.2 and libtiff 4.7.2), on macOS arm64, on 2026-12-31. A
+  second run of the script wrote the same bytes.
+
+- **Commands,** from this directory. `vips ppmsave` puts the time in a comment
+  of the header, and the samples are the same each time.
+
+  ```bash
+  python3 tile.py rgb_arithmetic.jpg jpeg_tiff_arithmetic.tif 1
+  python3 tile.py rgb_arithmetic_progressive.jpg \
+    jpeg_tiff_arithmetic_progressive.tif 2
+  vips ppmsave jpeg_tiff_arithmetic.tif jpeg_tiff_libvips_arithmetic.ppm
+  vips ppmsave jpeg_tiff_arithmetic_progressive.tif \
+    jpeg_tiff_libvips_arithmetic_progressive.ppm
+  ```
+
+- **Licence:** this repository's own: the pattern is its own code's
+  output, and the files hold nothing else.
+
 ## `gray_arithmetic.jpg` and `gray_arithmetic_progressive.jpg`
 
 `gray_plain.jpg` in arithmetic coding, sequential and progressive: the same
