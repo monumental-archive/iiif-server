@@ -1658,8 +1658,9 @@ const fn layout_of(model: Model) -> Layout {
 /// The colour profile of the image the decoder points at, or `None` where it
 /// has none.
 ///
-/// One longer than the engine reads is not read past that, and one that the
-/// file ends within is cut there: the engine then says what it lacks.
+/// One longer than the engine reads is not read past its limit, which the engine
+/// refuses. Of one that the file ends within there are no bytes, and the engine
+/// says of none that they are no profile.
 ///
 /// # Errors
 ///
