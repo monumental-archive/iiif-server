@@ -25,6 +25,7 @@ use tiff::{
 use super::*;
 use Lossless::{Plain, Predicted};
 use moxcms::ColorProfile;
+use png::chunk::ChunkType;
 
 use crate::colour::tests::encoded;
 
@@ -177,11 +178,20 @@ pub(super) fn assert_near(what: &str, made: &Raster, right: &Raster, most: u8) {
 /// At 8 bits one step is the nearer to exact arithmetic. Inks are converted in
 /// one at either depth: a profile of them is a table, and the engine too takes
 /// them to sRGB by one table made of it.
+///
+/// With it comes the furthest a right picture may be from it: how far libvips is
+/// from exact arithmetic by that route, 1 at 8 bits and 2 at 16, and the 1 that
+/// this server is. Of inks there is no exact picture, and it is 6.
 pub(super) fn converted_by_vips(
     (input, file): (&str, &[u8]),
     model: Model,
     is_deep: bool,
-) -> Raster {
+) -> (Raster, u8) {
+    let most = match (model, is_deep) {
+        (Model::Cmyk, _) => 6,
+        (_, false) => 2,
+        (_, true) => 3,
+    };
     let depth = if is_deep { "16" } else { "8" };
     let channels = if model == Model::Gray { "1" } else { "3" };
     let convert = if model == Model::Cmyk || !is_deep {
@@ -194,10 +204,40 @@ pub(super) fn converted_by_vips(
     };
     let commands = [
         convert,
-        // Nothing in the file then says what its colours are.
-        format!("vips extract_band srgb.v \"srgb.png[keep=none]\" 0 --n {channels}"),
+        // A PNM file cannot say what its colours are. A PNG that libvips writes
+        // has the code points of the master, whatever it is told to leave out.
+        format!("vips extract_band srgb.v srgb.pnm 0 --n {channels}"),
     ];
-    served(run((input, file), &commands, "srgb.png").expect("libvips converts it"))
+    let made = run((input, file), &commands, "srgb.pnm").expect("libvips converts it");
+    (of_a_pnm(&made), most)
+}
+
+/// The picture in a PNM `file` that libvips writes, its samples of 16 bits cut
+/// to their high bytes, which come first. Its header ends with a line of the
+/// sides, and one of the number that is white.
+fn of_a_pnm(file: &[u8]) -> Raster {
+    let (end, white, sample_bytes) = [(&b"\n255\n"[..], 1), (b"\n65535\n", 2)]
+        .into_iter()
+        .find_map(|(white, sample_bytes)| {
+            let end = file.windows(white.len()).position(|line| line == white)?;
+            Some((end, white, sample_bytes))
+        })
+        .expect("a sample is of 8 bits or of 16");
+    let (header, rest) = file.split_at(end);
+    let sides: Vec<u16> = header
+        .rsplit(|byte| *byte == b'\n')
+        .next()
+        .and_then(|line| str::from_utf8(line).ok())
+        .expect("the header has the sides")
+        .split(' ')
+        .map(|side| side.parse().expect("a side is a number"))
+        .collect();
+    let (&size, _) = sides.split_first_chunk::<2>().expect("there are two");
+    let samples = rest.strip_prefix(white).expect("the samples follow");
+    raster(
+        size.into(),
+        samples.iter().step_by(sample_bytes).copied().collect(),
+    )
 }
 
 /// The commands of a `remedy` alone, for a master of which what its words ask
@@ -2758,14 +2798,14 @@ fn a_level_is_converted_as_its_picture_is() {
     let master = exported("made.tif", &format!("{IN_TILES},pyramid"), "p3", 8);
     let page = "vips tiffload made.tif level.png --page 1".to_owned();
     let level = run(("made.tif", &master), &[page], "level.png").expect("libvips reads it");
-    let right = converted_by_vips(("level.png", &level), Model::Rgb, false);
+    let (right, most) = converted_by_vips(("level.png", &level), Model::Rgb, false);
     let mut tiff =
         TiffPyramid::open(Cursor::new(master), &Engine::default()).expect("the master opens");
     let base = tiff.ladder.level(1).expect("it has a level");
     let made = tiff
         .decode_region(1, 0, 0, nonzero(base.width), nonzero(base.height))
         .expect("the level decodes");
-    assert_near("the second level", &made, &right, 2);
+    assert_near("the second level", &made, &right, most);
 }
 
 #[rstest]
@@ -2778,8 +2818,8 @@ fn inks_are_served_as_their_profile_states(
     #[case] depth: u8,
 ) {
     let master = exported(name, options, "cmyk", depth);
-    let right = converted_by_vips((name, &master), Model::Cmyk, depth == 16);
-    assert_near(name, &served(master), &right, 6);
+    let (right, most) = converted_by_vips((name, &master), Model::Cmyk, depth == 16);
+    assert_near(name, &served(master), &right, most);
 }
 
 #[rstest]
@@ -2815,13 +2855,13 @@ fn a_tiff_is_converted_by_the_profile_in_it(
     #[case] model: Model,
 ) {
     let master = labelled(&picture(), &encoded(&profile));
-    let right = converted_by_vips(("in.tif", &master), model, false);
+    let (right, most) = converted_by_vips(("in.tif", &master), model, false);
     assert_ne!(
         served(picture()).data(),
         right.data(),
         "the profile is another's than sRGB"
     );
-    assert_near("a TIFF", &served(master), &right, 2);
+    assert_near("a TIFF", &served(master), &right, most);
 }
 
 #[rstest]
@@ -2964,6 +3004,37 @@ fn a_refusals_commands_keep_the_profile() {
         "Display P3 in strips",
         &in_a_strip,
         &served(exported("made.tif", IN_TILES, "p3", 16)),
+    );
+}
+
+/// libvips hands on the code points of a master it has converted. They are not
+/// those of the reference, which is in sRGB.
+#[test]
+fn a_reference_is_read_as_it_was_written() {
+    let picture = served(KNOWN.to_vec());
+    let labelled = |has_code_points: bool| {
+        let mut info = png::Info::with_size(picture.width(), picture.height());
+        info.color_type = png::ColorType::Rgb;
+        info.icc_profile = Some(encoded(&ColorProfile::new_display_p3()).into());
+        let mut file = Vec::new();
+        png::Encoder::with_info(&mut file, info)
+            .and_then(png::Encoder::write_header)
+            .and_then(|mut writer| {
+                if has_code_points {
+                    // Those of Display P3, of the full range.
+                    writer.write_chunk(ChunkType(*b"cICP"), &[12, 13, 0, 1])?;
+                }
+                writer.write_image_data(picture.data())
+            })
+            .expect("the picture encodes");
+        file
+    };
+    let [by_profile, by_both] =
+        [false, true].map(|has| converted_by_vips(("in.png", &labelled(has)), Model::Rgb, false).0);
+    assert_same("with code points too", &by_both, &by_profile);
+    assert_eq!(
+        said_of(&labelled(true)).0.as_deref(),
+        Some("code points 12 and 13 (cICP)")
     );
 }
 
