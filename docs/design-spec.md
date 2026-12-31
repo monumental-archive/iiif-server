@@ -406,10 +406,11 @@ coding, so the message of each says to export it again from its source.
 `zune-jpeg` reads the second, but neither libjpeg-turbo nor `vips` does, so no
 other decoder can say that its pixels are right.
 
-What the JPEG tiles of a TIFF are is read from the frame header of the first
-tile of every level, when the file is opened. A level with tiles that are not
-read is told in the same words, with no command. The first tile speaks for its
-level: the frame of another is not read before that tile is decoded.
+What the JPEG tiles of a TIFF are is read from their frame headers: the first
+tile's of every level when the file is opened, and each tile's before it is
+decoded. A TIFF with tiles that are not read is told so in the same words, with
+no command. Where only a later tile of a level is such a one, the TIFF opens and
+passes `check`, and a request that needs the tile is an error.
 
 Where a lossless JPEG has no marker for its colour, `zune-jpeg` takes its three
 components for luma and chroma, and libjpeg-turbo takes them for RGB. The decoder

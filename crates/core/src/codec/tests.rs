@@ -686,11 +686,12 @@ fn a_remedy_prints_its_words_its_commands_or_both() {
 fn a_pyramid_debugs_as_its_levels_and_not_its_file() {
     let tiff = TiffPyramid::open(Cursor::new(PYRAMID)).expect("the pyramid opens");
     let ladder = ladder((1024, 768), &[(512, 384), (256, 192)]).expect("each is a level");
-    let tilings = [Tiling {
+    let tilings = [(); 3].map(|()| Tiling {
         tile: (nonzero(256), nonzero(256)),
         packing: Packing::Pixels,
         row_bytes: 768,
-    }; 3];
+        jpegs: Arc::default(),
+    });
     assert_eq!(
         format!("{tiff:?}"),
         format!(
@@ -2122,6 +2123,41 @@ fn the_tiles_of_a_level_are_read_as_the_first_images_are() {
     };
     let refusal = refusal_of_tiles(1, "lossless JPEG in arithmetic coding");
     assert_eq!(opened(file_of(&[of_a_frame(0xC0, 8), level])), Err(refusal));
+}
+
+/// The second tile is the right half of a gray image, or the green of an RGB
+/// one, whose planes have a tile each.
+#[rstest]
+#[case::of_pixels(BlackIsZero, 1, 32, 2)]
+#[case::of_a_plane(RGB, 3, 16, 3)]
+fn a_refused_tile_behind_another_first_tile_is_not_served(
+    #[case] color: PhotometricInterpretation,
+    #[case] samples: u16,
+    #[case] width: u16,
+    #[case] count: usize,
+) {
+    let mut sound = Vec::new();
+    jpeg_encoder::Encoder::new(&mut sound, 90)
+        .encode(&[7; 256], 16, 16, jpeg_encoder::ColorType::Luma)
+        .expect("the samples encode");
+    let [refused] = <[_; 1]>::try_from(of_a_frame(0xCB, 8).tiles).expect("one tile");
+    let file = file_of(&[TiledImage {
+        size: (width, 16),
+        color,
+        samples,
+        planes: Planar,
+        tiles: [sound.clone(), refused, sound]
+            .into_iter()
+            .take(count)
+            .collect(),
+        ..of_a_frame(0xC0, 8)
+    }]);
+    let mut tiff = TiffPyramid::open(Cursor::new(file)).expect("the first tile is read");
+    assert_eq!(
+        tiff.decode_region(0, 0, 0, nonzero(width.into()), nonzero(16))
+            .map_err(|err| err.to_string()),
+        Err(refusal_of_tiles(0, "lossless JPEG in arithmetic coding"))
+    );
 }
 
 /// A file that cannot be read past where its first tile starts.

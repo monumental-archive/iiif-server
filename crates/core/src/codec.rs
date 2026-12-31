@@ -15,6 +15,9 @@
 pub mod jp2;
 pub mod simple;
 
+extern crate alloc;
+
+use alloc::sync::Arc;
 use core::{
     error::Error,
     fmt, iter,
@@ -953,7 +956,7 @@ enum Packing {
 }
 
 /// What it takes to decode one image of a TIFF, settled when it is opened.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Tiling {
     /// A tile's width and height.
     tile: (NonZeroU32, NonZeroU32),
@@ -961,6 +964,10 @@ struct Tiling {
     packing: Packing,
     /// Bytes in one row of a whole tile, as the decoder writes it.
     row_bytes: usize,
+    /// Where each tile is in the file, as [`extents_of`] has it, where they are
+    /// JPEGs: each is asked for its frame before it is decoded. Of tiles
+    /// compressed otherwise it holds none.
+    jpegs: Arc<[(u64, u64)]>,
 }
 
 /// An opened pyramidal/tiled TIFF master.
@@ -1076,7 +1083,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
         let (level, tiling) = self
             .ladder
             .level(level_ifd)
-            .zip(self.tilings.get(level_ifd).copied())
+            .zip(self.tilings.get(level_ifd).cloned())
             .ok_or_else(|| CodecError::corrupt(format!("no level with IFD {level_ifd}")))?;
         let (Some(right), Some(bottom)) = (
             edge_within(x, width, level.width),
@@ -1097,7 +1104,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
                 let index = tile_row
                     .saturating_mul(tiles_across)
                     .saturating_add(tile_col);
-                let tile = self.decode_tile(tiling, index)?;
+                let tile = self.decode_tile(&tiling, index)?;
                 // Intersect this tile's footprint with the request.
                 let tile_left = tile_col.saturating_mul(tile_width.get());
                 let tile_top = tile_row.saturating_mul(tile_height.get());
@@ -1128,8 +1135,11 @@ impl<R: Read + Seek> TiffPyramid<R> {
     ///
     /// # Errors
     ///
+    /// [`CodecError::Unsupported`] when it is a JPEG that no tile may be.
     /// [`CodecError::Corrupt`] if the TIFF reader rejects the chunk.
-    fn read_samples(&mut self, tiling: Tiling, index: u32) -> Result<Vec<u8>, CodecError> {
+    fn read_samples(&mut self, tiling: &Tiling, index: u32) -> Result<Vec<u8>, CodecError> {
+        let file = self.decoder.inner();
+        refuse_unread_frame(file, self.current_ifd, &tiling.jpegs, index)?;
         let mut chunk = DecodingResult::U8(Vec::new());
         // Asked for less than a whole tile's width, tiff 0.11.3 reads row by
         // row and skips the padding between, and then takes some sound LZW
@@ -1144,8 +1154,8 @@ impl<R: Read + Seek> TiffPyramid<R> {
     ///
     /// # Errors
     ///
-    /// [`CodecError::Corrupt`] if the TIFF reader rejects a chunk.
-    fn decode_tile(&mut self, tiling: Tiling, index: u32) -> Result<Raster, CodecError> {
+    /// As [`Self::read_samples`], for each chunk it is made of.
+    fn decode_tile(&mut self, tiling: &Tiling, index: u32) -> Result<Raster, CodecError> {
         let (_, height) = self.decoder.chunk_data_dimensions(index);
         let first = self.read_samples(tiling, index)?;
         let data = match tiling.packing {
@@ -1549,9 +1559,12 @@ where
             "is compressed with {compression:?}, which is not read"
         )));
     }
-    if compression == CompressionMethod::ModernJPEG {
-        refuse_unread_frame(decoder, ifd)?;
-    }
+    let jpegs = if compression == CompressionMethod::ModernJPEG {
+        extents_of(decoder)?
+    } else {
+        Arc::default()
+    };
+    refuse_unread_frame(decoder.inner(), ifd, &jpegs, 0)?;
     // A tile of one plane is laid out as gray is.
     let tile_layout = match packing {
         Packing::Planes(_) => Layout::Gray8,
@@ -1564,15 +1577,31 @@ where
         row_bytes: tile_layout
             .run_len(tile.0.get())
             .saturating_mul(sample_bytes),
+        jpegs,
     };
-    if let Some(fault) = fault_of_the_decoder(decoder, stored, tiling, limits) {
+    if let Some(fault) = fault_of_the_decoder(decoder, stored, &tiling, limits) {
         return Err(refused(format_args!("{fault}")));
     }
     Ok((layout, tiling))
 }
 
-/// Refuse the image the decoder points at, IFD number `ifd`, whose tiles are
-/// JPEGs, by the frame header of the first of them.
+/// Where each tile of the image the decoder points at starts, and its length:
+/// both in bytes, and in the order the file numbers them.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] when a tag is malformed.
+fn extents_of<R>(decoder: &mut Decoder<R>) -> Result<Arc<[(u64, u64)]>, CodecError>
+where
+    R: Read + Seek,
+{
+    let starts = decoder.get_tag_u64_vec(Tag::TileOffsets)?;
+    let lengths = decoder.get_tag_u64_vec(Tag::TileByteCounts)?;
+    Ok(starts.into_iter().zip(lengths).collect())
+}
+
+/// Refuse a tile of the image of IFD number `ifd` by its frame header, where
+/// it is one of these `jpegs`.
 ///
 /// A tile that ends before it has one is damaged, which the decoder says of it
 /// when it is asked for.
@@ -1580,21 +1609,22 @@ where
 /// # Errors
 ///
 /// [`CodecError::Unsupported`] when no tile may have such a frame.
-/// [`CodecError::Corrupt`] when a tag is malformed, or the file cannot be read.
-fn refuse_unread_frame<R>(decoder: &mut Decoder<R>, ifd: usize) -> Result<(), CodecError>
+/// [`CodecError::Corrupt`] when the file cannot be read.
+fn refuse_unread_frame<R>(
+    file: &mut R,
+    ifd: usize,
+    jpegs: &[(u64, u64)],
+    index: u32,
+) -> Result<(), CodecError>
 where
     R: Read + Seek,
 {
-    let mut first = |tag| -> Result<u64, tiff::TiffError> {
-        let numbers = decoder.get_tag_u64_vec(tag)?;
-        Ok(numbers.first().copied().unwrap_or_default())
+    let Some((start, length)) = index.to_usize().and_then(|at| jpegs.get(at)) else {
+        return Ok(());
     };
-    let start = first(Tag::TileOffsets)?;
-    let length = first(Tag::TileByteCounts)?;
-    let file = decoder.inner();
     let frame = file
-        .seek(SeekFrom::Start(start))
-        .and_then(|_| frame_header(&mut BufReader::new(file.take(length))));
+        .seek(SeekFrom::Start(*start))
+        .and_then(|_| frame_header(&mut BufReader::new(file.take(*length))));
     match frame.map(fault_of_a_tiles_frame) {
         Ok(Some(fault)) => Err(CodecError::Unsupported {
             what: format!("IFD {ifd} has tiles of {fault}, which is not read"),
@@ -1672,7 +1702,7 @@ fn byte_of(file: &mut impl Read) -> io::Result<u8> {
 fn fault_of_the_decoder<R>(
     decoder: &Decoder<R>,
     stored: &Stored,
-    tiling: Tiling,
+    tiling: &Tiling,
     limits: &Limits,
 ) -> Option<String>
 where
