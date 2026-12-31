@@ -15,7 +15,7 @@ use core::{
     fmt::{self, Display},
     iter,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
-    num::NonZero,
+    num::{NonZero, NonZeroU32},
     ops::ControlFlow,
     str::FromStr,
     time::Duration,
@@ -25,7 +25,7 @@ use std::{
     env::VarError,
     ffi::OsString,
     fs,
-    io::{self, Write},
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     thread,
@@ -36,13 +36,18 @@ use hyper::{
     http::uri::{Authority, Scheme},
 };
 use iiif_core::{
-    codec::{Master, open_master},
+    codec::{
+        CodecError, DEFAULT_MAX_DECODE_PIXELS, Master, MasterKind, count_pages, open_master,
+        open_page,
+    },
+    colour::Engine,
     encode::JpegQuality,
     eval::evaluate,
     grammar::ImageRequest,
     ident::Identifier,
     info::Limits,
     pipeline::execute,
+    source::SourceError,
 };
 use iiif_sources::{
     BlockCache, ListError, LocalFile, ObjectEntry, ObjectRoot, StoreKind, store_kind,
@@ -59,8 +64,11 @@ use crate::{REVISION, app::Roots, pool::Pool};
 /// The `--help` text, also printed beside a flag error.
 const USAGE: &str = "usage: iiif-server serve <root> | <name>=<root>... [--bind ADDR] \
 [--max-width N] [--max-height N] [--max-area N] [--jpeg-quality N] [--workers N] \
-[--queue-depth N] [--public-base URL] [--endpoint URL] [--source-cache BYTES]
-    iiif-server check <root>... [--endpoint URL]
+[--queue-depth N] [--public-base URL] [--endpoint URL] [--source-cache BYTES] \
+[--cache-max-age SECONDS] [--drain-timeout SECONDS] [--max-decode-pixels N] \
+[--log-format text|json] [--idle-timeout SECONDS] [--store-timeout SECONDS]
+    iiif-server check <root>... [--endpoint URL] [--max-decode-pixels N] \
+[--store-timeout SECONDS]
     iiif-server healthcheck [ADDR]
     iiif-server --version | --help
 
@@ -73,14 +81,32 @@ write ./a=b for the directory.
 
 A master in an object store is read by range, and the parts read last are
 kept in memory for the next request: 268435456 bytes of them, or as many as
---source-cache gives. 0 keeps none.
+--source-cache gives. 0 keeps none. A read fails where the store has not
+answered within 30 seconds, tries included, or within --store-timeout, which is
+1 or more.
+
+A TIFF of several pages is served a page at a time: scan.tif%2F2 is the second
+page of scan.tif, and scan.tif its first.
+
+A cache may keep an answer for 3600 seconds, or for --cache-max-age. A server
+that is stopped waits up to 8 seconds, or --drain-timeout, for the requests it
+has. A master of any kind but TIFF, JPEG 2000 and JPEG XL is decoded whole, and
+one of more than 268435456 pixels, or --max-decode-pixels, is refused. So is a
+request that would take more memory of a JPEG XL than such a master does.
+
+The log is lines of text, or with --log-format json one JSON object a line.
+
+A connection is closed when its client sends no whole request for 75 seconds,
+or takes nothing of an answer for as long. --idle-timeout gives another limit,
+of 1 second or more.
 
 A JPEG, and the one in a PDF, is encoded at quality 85, or at the one that
 --jpeg-quality gives: 1 is the fewest bytes, and 100 the closest picture.
 
 `check` inspects the masters under each <root>, or the one it names, and prints
-serving advice. It opens no connection for a local path. A file whose name
-starts with -- is written with its path: ./--name.
+serving advice, for each page on a line of its own. It opens no connection for
+a local path. A file whose name starts with -- is written with its path:
+./--name.
 
 `healthcheck` probes a running server's /healthz (default 127.0.0.1:6363) and
 exits 0 when it answers 200 \u{2014} it exists so the container image, which
@@ -90,12 +116,15 @@ Each flag of `serve` can be set by an environment variable instead:
 IIIF_SERVER_BIND, IIIF_SERVER_MAX_WIDTH, IIIF_SERVER_MAX_HEIGHT,
 IIIF_SERVER_MAX_AREA, IIIF_SERVER_JPEG_QUALITY, IIIF_SERVER_WORKERS,
 IIIF_SERVER_QUEUE_DEPTH, IIIF_SERVER_PUBLIC_BASE, IIIF_SERVER_ENDPOINT,
-IIIF_SERVER_SOURCE_CACHE. A flag holds over its variable, for `check` too,
-whose one flag is --endpoint. The container image's command gives --bind, so
-IIIF_SERVER_BIND does nothing there unless that command is replaced.";
+IIIF_SERVER_SOURCE_CACHE, IIIF_SERVER_CACHE_MAX_AGE,
+IIIF_SERVER_DRAIN_TIMEOUT, IIIF_SERVER_MAX_DECODE_PIXELS,
+IIIF_SERVER_LOG_FORMAT, IIIF_SERVER_IDLE_TIMEOUT, IIIF_SERVER_STORE_TIMEOUT. A
+flag holds over its variable, for `check` too, whose flags are --endpoint,
+--max-decode-pixels and --store-timeout. The container image's command gives
+--bind, so IIIF_SERVER_BIND does nothing there unless that command is replaced.";
 
 /// The flags of `serve`. Each has a variable, which [`variable_of`] names.
-const FLAGS: [&str; 10] = [
+const FLAGS: [&str; 16] = [
     "--bind",
     "--max-width",
     "--max-height",
@@ -106,7 +135,16 @@ const FLAGS: [&str; 10] = [
     "--public-base",
     "--endpoint",
     "--source-cache",
+    "--cache-max-age",
+    "--drain-timeout",
+    "--max-decode-pixels",
+    "--log-format",
+    "--idle-timeout",
+    "--store-timeout",
 ];
+
+/// The flags of `check`. Each is one of [`FLAGS`], and means the same.
+const CHECK_FLAGS: [&str; 3] = ["--endpoint", "--max-decode-pixels", "--store-timeout"];
 
 /// Where `serve` listens and `healthcheck` asks, unless told otherwise.
 const DEFAULT_ADDRESS: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 6363));
@@ -129,6 +167,26 @@ const DEFAULT_AREA: NonZero<u64> = NonZero::new(32 * 1024 * 1024).expect("not ze
 /// otherwise: 256 MiB.
 const DEFAULT_SOURCE_CACHE: u64 = 256 * 1024 * 1024;
 
+/// How long a cache may keep an answer, unless told otherwise: an hour.
+const DEFAULT_CACHE_MAX_AGE: Duration = Duration::from_secs(3600);
+
+/// How long a stop waits for the requests in flight, unless told otherwise.
+///
+/// Docker kills a container 10 seconds after it asks it to stop, and
+/// Kubernetes after 30, so this expires first and the exit stays the server's
+/// own.
+const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// How long a connection may be idle, unless told otherwise.
+///
+/// A reverse proxy commonly keeps an idle connection to its upstream for 60
+/// seconds, so it closes first, and sends no request down a connection this
+/// server has just closed.
+const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(75);
+
+/// The longest one read from an object store may take, unless told otherwise.
+const DEFAULT_STORE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// How long the self-probe waits for the whole exchange. Deliberately short:
 /// the orchestrator's own healthcheck timeout is the real budget, and a probe
 /// that outlives it is worse than one that fails.
@@ -142,7 +200,7 @@ const STATUS_LINE_LIMIT: u64 = 128;
 enum Command {
     /// `serve <roots> [flags]`: run the server.
     Serve(Config),
-    /// `check <root>... [--endpoint URL]`: inspect masters.
+    /// `check <root>... [flags]`: inspect masters.
     Check(Targets),
     /// `healthcheck [ADDR]`: probe a running server.
     Healthcheck(SocketAddr),
@@ -160,6 +218,10 @@ struct Targets {
     locations: Vec<String>,
     /// As [`Config::endpoint`].
     endpoint: Option<String>,
+    /// As [`Config::max_decode_pixels`].
+    max_decode_pixels: NonZero<u64>,
+    /// As [`Config::store_timeout`].
+    store_timeout: Duration,
 }
 
 /// Deployment knobs, all optional but the roots. Parsed by hand: a handful
@@ -192,6 +254,51 @@ pub struct Config {
     /// The most bytes of masters in object stores held in memory, for every
     /// such root together.
     pub source_cache: u64,
+    /// How long a cache may keep an image or an info.json.
+    pub cache_max_age: Duration,
+    /// How long a stop waits for the requests in flight. A client can take an
+    /// answer as slowly as it likes, so there is always a limit.
+    pub drain_timeout: Duration,
+    /// The most pixels of a master that is decoded whole, whose memory is also
+    /// the most that a decode of a JPEG XL takes.
+    pub max_decode_pixels: NonZero<u64>,
+    /// The form of the log on the standard output.
+    pub log_format: LogFormat,
+    /// How long a client may take to send the whole head of a request, and how
+    /// long it may take nothing of an answer, before its connection is closed.
+    /// While an answer is made no limit runs.
+    pub idle_timeout: Duration,
+    /// The longest one read of a master from an object store may take, with
+    /// every try at it. A listing and a look at an object are bounded alike.
+    pub store_timeout: Duration,
+}
+
+/// The form of the log on the standard output.
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "this crate's binary builds the log of each form, and one added \
+              here without an arm there must not build. `#[non_exhaustive]` \
+              would make that a wildcard's."
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFormat {
+    /// Lines of text, in colour at a terminal.
+    Text,
+    /// One JSON object a line.
+    Json,
+}
+
+impl FromStr for LogFormat {
+    type Err = &'static str;
+
+    #[inline]
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "text" => Ok(Self::Text),
+            "json" => Ok(Self::Json),
+            _ => Err("neither text nor json"),
+        }
+    }
 }
 
 /// The address clients reach this server at: `http://` or `https://`, a
@@ -329,12 +436,7 @@ fn parse_args(
             .parse()
             .map(Command::Healthcheck)
             .map_err(|err| format!("healthcheck: {raw}: {err}")),
-        ["check", locations @ .., "--endpoint", url] if are_locations(locations) => {
-            parse_check(locations, Some(url), variable).map(Command::Check)
-        }
-        ["check", locations @ ..] if are_locations(locations) => {
-            parse_check(locations, None, variable).map(Command::Check)
-        }
+        ["check", rest @ ..] => parse_check(rest, variable).map(Command::Check),
         ["serve", rest @ ..] => {
             parse_serve(rest.iter().copied(), variable, exists).map(Command::Serve)
         }
@@ -342,35 +444,56 @@ fn parse_args(
     }
 }
 
-/// Whether `args` are what `check` inspects: one or more, none of them a flag.
-fn are_locations(args: &[&str]) -> bool {
-    !args.is_empty() && args.iter().all(|arg| !arg.starts_with("--"))
-}
-
-/// Parse what follows `check`: `locations`, and the endpoint that `flag` or
-/// else its variable gives.
+/// Parse what follows `check`: what it inspects, then flags in any order. The
+/// variables that are set are read as flags given before those.
 ///
 /// # Errors
 ///
-/// The variable is not UTF-8, or there is an endpoint and no location is in
-/// S3.
+/// As [`parse_args`].
 fn parse_check(
-    locations: &[&str],
-    flag: Option<&str>,
+    rest: &[&str],
     variable: impl Fn(&str) -> Result<String, VarError>,
 ) -> Result<Targets, String> {
-    let set = from_variable("--endpoint", variable).transpose()?;
-    let given = flag.map(|url| ("--endpoint".to_owned(), url.to_owned()));
-    let endpoint = given.or_else(|| set.map(|setting| (setting.name, setting.value)));
-    if let Some((name, _)) = &endpoint {
+    let first_flag = rest.iter().position(|arg| arg.starts_with("--"));
+    let (locations, flags) = rest.split_at(first_flag.unwrap_or(rest.len()));
+    if locations.is_empty() {
+        return Err(USAGE.to_owned());
+    }
+    let mut endpoint = None;
+    let mut max_decode_pixels = DEFAULT_MAX_DECODE_PIXELS;
+    let mut store_timeout = None;
+    let settings = CHECK_FLAGS
+        .into_iter()
+        .filter_map(|flag| from_variable(flag, &variable))
+        .chain(flags.chunks(2).map(|given| match given {
+            [flag, value] => Ok(Setting::given(flag, value)),
+            _ => Err(USAGE.to_owned()),
+        }));
+    for setting in settings {
+        let Setting { flag, name, value } = setting?;
+        match flag {
+            "--endpoint" => endpoint = Some((value, name)),
+            "--max-decode-pixels" => max_decode_pixels = parse_value(&name, &value)?,
+            "--store-timeout" => {
+                store_timeout = Some((parse_seconds_from_one(&name, &value)?, name));
+            }
+            _ => return Err(USAGE.to_owned()),
+        }
+    }
+    if let Some((_, name)) = &endpoint {
         needs_s3(name, locations, &locations.join(" "))?;
+    }
+    if let Some((_, name)) = &store_timeout {
+        needs_a_store(name, locations, &locations.join(" "))?;
     }
     Ok(Targets {
         locations: locations
             .iter()
             .map(|&location| location.to_owned())
             .collect(),
-        endpoint: endpoint.map(|(_, url)| url),
+        endpoint: endpoint.map(|(url, _)| url),
+        max_decode_pixels,
+        store_timeout: store_timeout.map_or(DEFAULT_STORE_TIMEOUT, |(limit, _)| limit),
     })
 }
 
@@ -402,7 +525,21 @@ fn needs_s3(name: &str, locations: &[&str], given: &str) -> Result<(), String> {
     }
 }
 
-/// One setting of `serve`, as a variable or the command line gives it.
+/// Refuse the setting that `name` gave where none of `locations` is in an
+/// object store. `given` is how the command line has them.
+///
+/// # Errors
+///
+/// That refusal, or as [`some_is_in`].
+fn needs_a_store(name: &str, locations: &[&str], given: &str) -> Result<(), String> {
+    if some_is_in(locations, |_| true)? {
+        Ok(())
+    } else {
+        Err(format!("{name} is for an object-store root, not {given}"))
+    }
+}
+
+/// One setting, as a variable or the command line gives it.
 struct Setting<'args> {
     /// The flag it is a value of.
     flag: &'args str,
@@ -410,6 +547,17 @@ struct Setting<'args> {
     name: String,
     /// The value, not yet judged.
     value: String,
+}
+
+impl<'args> Setting<'args> {
+    /// What the command line sets `flag` to.
+    fn given(flag: &'args str, value: &str) -> Self {
+        Self {
+            flag,
+            name: flag.to_owned(),
+            value: value.to_owned(),
+        }
+    }
 }
 
 /// The environment variable that sets what `flag` sets.
@@ -446,11 +594,7 @@ fn from_flag<'args>(
     let flag = rest.next()?;
     Some(
         rest.next()
-            .map(|value| Setting {
-                flag,
-                name: flag.to_owned(),
-                value: value.to_owned(),
-            })
+            .map(|value| Setting::given(flag, value))
             .ok_or_else(|| format!("{flag} needs a value")),
     )
 }
@@ -526,6 +670,12 @@ fn parse_serve<'args>(
     let mut public_base = None;
     let mut endpoint = None;
     let mut source_cache = None;
+    let mut cache_max_age = DEFAULT_CACHE_MAX_AGE;
+    let mut drain_timeout = DEFAULT_DRAIN_TIMEOUT;
+    let mut max_decode_pixels = DEFAULT_MAX_DECODE_PIXELS;
+    let mut log_format = LogFormat::Text;
+    let mut idle_timeout = DEFAULT_IDLE_TIMEOUT;
+    let mut store_timeout = None;
     let settings = FLAGS
         .into_iter()
         .filter_map(|flag| from_variable(flag, &variable))
@@ -543,6 +693,14 @@ fn parse_serve<'args>(
             "--public-base" => public_base = Some(PublicBase::new(&name, &value)?),
             "--endpoint" => endpoint = Some((value, name)),
             "--source-cache" => source_cache = Some((parse_value(&name, &value)?, name)),
+            "--cache-max-age" => cache_max_age = parse_seconds(&name, &value)?,
+            "--drain-timeout" => drain_timeout = parse_seconds(&name, &value)?,
+            "--max-decode-pixels" => max_decode_pixels = parse_value(&name, &value)?,
+            "--log-format" => log_format = parse_value(&name, &value)?,
+            "--idle-timeout" => idle_timeout = parse_seconds_from_one(&name, &value)?,
+            "--store-timeout" => {
+                store_timeout = Some((parse_seconds_from_one(&name, &value)?, name));
+            }
             other => return Err(format!("unknown flag {other}\n{USAGE}")),
         }
     }
@@ -553,12 +711,11 @@ fn parse_serve<'args>(
     if let Some((_, endpoint_name)) = &endpoint {
         needs_s3(endpoint_name, &locations, &roots.to_string())?;
     }
-    if let Some((_, cache_name)) = &source_cache
-        && !some_is_in(&locations, |_| true)?
-    {
-        return Err(format!(
-            "{cache_name} is for an object-store root, not {roots}"
-        ));
+    if let Some((_, cache_name)) = &source_cache {
+        needs_a_store(cache_name, &locations, &roots.to_string())?;
+    }
+    if let Some((_, timeout_name)) = &store_timeout {
+        needs_a_store(timeout_name, &locations, &roots.to_string())?;
     }
     // The last of a repeated setting holds, so the pool waits for them all.
     let (count, workers_name) = workers;
@@ -576,6 +733,12 @@ fn parse_serve<'args>(
         public_base,
         endpoint: endpoint.map(|(url, _)| url),
         source_cache: source_cache.map_or(DEFAULT_SOURCE_CACHE, |(bytes, _)| bytes),
+        cache_max_age,
+        drain_timeout,
+        max_decode_pixels,
+        log_format,
+        idle_timeout,
+        store_timeout: store_timeout.map_or(DEFAULT_STORE_TIMEOUT, |(limit, _)| limit),
     })
 }
 
@@ -590,6 +753,28 @@ where
     T: FromStr<Err: Display>,
 {
     value.parse().map_err(|err| format!("{name}: {err}"))
+}
+
+/// Parse the whole number of seconds `name` gives.
+///
+/// # Errors
+///
+/// As [`parse_value`].
+fn parse_seconds(name: &str, value: &str) -> Result<Duration, String> {
+    parse_value(name, value).map(Duration::from_secs)
+}
+
+/// Parse the whole number of seconds `name` gives, which is 1 or more.
+///
+/// It has 32 bits, about 136 years, so that a deadline this far from now is a
+/// time the clock can hold: adding a longer one to it panics.
+///
+/// # Errors
+///
+/// As [`parse_value`].
+fn parse_seconds_from_one(name: &str, value: &str) -> Result<Duration, String> {
+    parse_value::<NonZero<u32>>(name, value)
+        .map(|seconds| Duration::from_secs(NonZero::<u64>::from(seconds).get()))
 }
 
 /// `iiif-server --version`: the version, plus the build revision when the
@@ -702,7 +887,7 @@ where
             return Ok(ExitCode::FAILURE);
         }
     };
-    let tally = inspect(places, out, err)?;
+    let tally = inspect(places, targets.max_decode_pixels, out, err)?;
     Ok(if tally.failures == 0 {
         ExitCode::SUCCESS
     } else {
@@ -726,7 +911,12 @@ fn places(targets: &Targets, runtime: &mut Option<Runtime>) -> Result<Vec<Place>
             if store_kind(location)?.is_none() {
                 return Ok(Place::Disk(PathBuf::from(location)));
             }
-            let root = ObjectRoot::new(location, targets.endpoint.as_deref(), Arc::clone(&cache))?;
+            let root = ObjectRoot::new(
+                location,
+                targets.endpoint.as_deref(),
+                targets.store_timeout,
+                Arc::clone(&cache),
+            )?;
             let started = match runtime {
                 Some(started) => started,
                 // The walk is on this thread, and a store's requests on
@@ -769,6 +959,11 @@ enum Place {
     /// An object or a folder of a store.
     Store(ObjectEntry, Arc<Store>),
 }
+
+/// What a decoder reads a master from.
+trait Stored: Read + Seek + Send {}
+
+impl<R> Stored for R where R: Read + Seek + Send {}
 
 /// The path, or the address, that a line of `check` starts with.
 impl Display for Place {
@@ -834,18 +1029,15 @@ impl Place {
         }
     }
 
-    /// Open the master here as the server does.
+    /// The file or the object here, found as the server finds it.
     ///
     /// # Errors
     ///
-    /// It cannot be opened as a regular file or found as an object, or is not
-    /// a servable master.
-    fn open(&self) -> Result<Box<dyn Master>, Box<dyn Error>> {
+    /// It cannot be opened as a regular file or found as an object.
+    fn reader(&self) -> Result<Box<dyn Stored>, SourceError> {
         Ok(match self {
-            Self::Disk(path) => open_master(LocalFile::open(path)?.into_std_file())?,
-            Self::Store(entry, store) => {
-                open_master(store.runtime.block_on(store.root.open(entry))?)?
-            }
+            Self::Disk(path) => Box::new(LocalFile::open(path)?.into_std_file()),
+            Self::Store(entry, store) => Box::new(store.runtime.block_on(store.root.open(entry))?),
         })
     }
 }
@@ -855,7 +1047,8 @@ impl Place {
 struct Tally {
     /// Paths tried as masters.
     checked: u32,
-    /// Paths that are not servable masters, and unreadable directories.
+    /// Paths that are not servable masters, or have a page that is none, and
+    /// unreadable directories.
     failures: u32,
 }
 
@@ -869,18 +1062,33 @@ impl Display for Tally {
     }
 }
 
-/// Open the master at `place`, and decode it where any request would decode it
-/// whole.
+/// Decode an `opened` master where any request would decode it whole.
 ///
 /// # Errors
 ///
-/// As [`Place::open`], or the image data does not decode.
-fn vet(place: &Place) -> Result<Box<dyn Master>, Box<dyn Error>> {
-    let mut master = place.open()?;
-    // A master that describes no tiles is a plain JPEG or PNG, which any request
-    // decodes whole: the smallest, one pixel, finds what every other would.
-    if master.describe().tiles.is_empty() {
-        let request = ImageRequest::parse("0,0,1,1/max/0/default.png")?;
+/// It is not a servable master, or its image data does not decode.
+fn vet(opened: Result<Box<dyn Master>, CodecError>) -> Result<Box<dyn Master>, Box<dyn Error>> {
+    let mut master = opened?;
+    let region = match master.kind() {
+        // Any request decodes such a master whole: the smallest, one pixel,
+        // finds what every other would.
+        MasterKind::Jpeg
+        | MasterKind::Png
+        | MasterKind::Gif
+        | MasterKind::Webp
+        | MasterKind::Bmp
+        | MasterKind::Pnm => Some("0,0,1,1"),
+        // A request decodes its own region, and the whole may take more than a
+        // decode may hold.
+        MasterKind::JpegXl => Some("full"),
+        MasterKind::Tiff
+        | MasterKind::Jp2
+        | MasterKind::Jph
+        | MasterKind::Jpeg2000Codestream
+        | MasterKind::Htj2kCodestream => None,
+    };
+    if let Some(asked) = region {
+        let request = ImageRequest::parse(&format!("{asked}/max/0/default.png"))?;
         let limits = Limits::new(
             NonZero::<u32>::MIN,
             NonZero::<u32>::MIN,
@@ -891,6 +1099,87 @@ fn vet(place: &Place) -> Result<Box<dyn Master>, Box<dyn Error>> {
         execute(master.as_mut(), &plan, JpegQuality::DEFAULT)?;
     }
     Ok(master)
+}
+
+/// The file or the object at `place`, and how many pages it has.
+///
+/// # Errors
+///
+/// As [`Place::reader`], or its pages cannot be told apart.
+fn counted(place: &Place) -> Result<(Box<dyn Stored>, NonZeroU32), Box<dyn Error>> {
+    let mut reader = place.reader()?;
+    let count = count_pages(&mut reader)?;
+    Ok((reader, count))
+}
+
+/// Write a verdict on each of the `count` pages of the file at `place`, its
+/// colours converted by `engine`, under the name it is asked for by. Gives whether every one is served.
+///
+/// # Errors
+///
+/// `out` refuses a line.
+fn judge_pages<O>(
+    place: &Place,
+    count: NonZeroU32,
+    engine: &Engine,
+    out: &mut O,
+) -> io::Result<bool>
+where
+    O: Write,
+{
+    let mut is_served = true;
+    for page in NonZeroU32::MIN..=count {
+        let vetted = place
+            .reader()
+            .map_err(Into::into)
+            .and_then(|reader| vet(open_page(reader, page, engine)));
+        is_served &= write_verdict(format_args!("{place}/{page}"), vetted, out)?;
+    }
+    Ok(is_served)
+}
+
+/// Write what was found of the master `name` to `out`, and the advice it
+/// carries. Gives whether it is served.
+///
+/// # Errors
+///
+/// `out` refuses a line.
+fn write_verdict<O>(
+    name: impl Display,
+    vetted: Result<Box<dyn Master>, Box<dyn Error>>,
+    out: &mut O,
+) -> io::Result<bool>
+where
+    O: Write,
+{
+    let master = match vetted {
+        Ok(master) => master,
+        Err(cause) => {
+            writeln!(out, "{name}: REJECTED — {}", in_one_line(cause))?;
+            return Ok(false);
+        }
+    };
+    let (width, height) = master.dimensions();
+    let structure = master.describe().tiles.first().map_or_else(
+        || "untiled".to_owned(),
+        |base| {
+            format!(
+                "{}px tiles, scale factors {:?}",
+                base.width, base.scale_factors
+            )
+        },
+    );
+    writeln!(out, "{name}: OK — {width}×{height}, {structure}")?;
+    if let Some(stated) = master.orientation() {
+        writeln!(out, "  orientation: {}, stored turned", stated.value())?;
+    }
+    if let Some(followed) = master.colour() {
+        writeln!(out, "  colour: {followed}")?;
+    }
+    for advisory in master.advisories() {
+        writeln!(out, "  advice: {advisory}")?;
+    }
+    Ok(true)
 }
 
 /// What to say of a directory that `cause` kept from being listed.
@@ -926,8 +1215,9 @@ fn in_name_order(entries: impl Iterator<Item = io::Result<PathBuf>>) -> io::Resu
 }
 
 /// Inspect each of `places`, or every file under it, writing a verdict for
-/// each file to `out`, and then the tally. A directory that cannot be read is
-/// written to `err`.
+/// each file, opened under `ceiling`, to `out`, or for each page of a file of
+/// several, and then the tally. A directory that cannot be read is written to
+/// `err`.
 ///
 /// One walk takes the places in the order given, on the disk or in a store.
 /// It is depth first and in name order below each, and follows links, so what
@@ -941,11 +1231,17 @@ fn in_name_order(entries: impl Iterator<Item = io::Result<PathBuf>>) -> io::Resu
     clippy::arithmetic_side_effects,
     reason = "counters over a directory listing."
 )]
-fn inspect<O, E>(places: Vec<Place>, out: &mut O, err: &mut E) -> io::Result<Tally>
+fn inspect<O, E>(
+    places: Vec<Place>,
+    ceiling: NonZero<u64>,
+    out: &mut O,
+    err: &mut E,
+) -> io::Result<Tally>
 where
     O: Write,
     E: Write,
 {
+    let engine = Engine::default();
     let mut tally = Tally::default();
     let mut taken = HashSet::new();
     // The last one is the next one walked.
@@ -970,27 +1266,15 @@ where
             }
         }
         tally.checked += 1;
-        match identity.map_err(Into::into).and_then(|_| vet(&place)) {
-            Ok(master) => {
-                let (width, height) = master.dimensions();
-                let structure = master.describe().tiles.first().map_or_else(
-                    || "untiled".to_owned(),
-                    |base| {
-                        format!(
-                            "{}px tiles, scale factors {:?}",
-                            base.width, base.scale_factors
-                        )
-                    },
-                );
-                writeln!(out, "{place}: OK — {width}×{height}, {structure}")?;
-                for advisory in master.advisories() {
-                    writeln!(out, "  advice: {advisory}")?;
-                }
+        let is_served = match identity.map_err(Into::into).and_then(|_| counted(&place)) {
+            Ok((reader, NonZeroU32::MIN)) => {
+                write_verdict(&place, vet(open_master(reader, ceiling, &engine)), out)?
             }
-            Err(cause) => {
-                writeln!(out, "{place}: REJECTED — {}", in_one_line(cause))?;
-                tally.failures += 1;
-            }
+            Ok((_, count)) => judge_pages(&place, count, &engine, out)?,
+            Err(cause) => write_verdict(&place, Err(cause), out)?,
+        };
+        if !is_served {
+            tally.failures += 1;
         }
     }
     writeln!(out, "{tally}")?;
@@ -1000,8 +1284,8 @@ where
 #[cfg(test)]
 mod tests {
     use std::{
-        io::Read as _,
         net::{self, TcpListener},
+        process,
     };
 
     use iiif_core::codec::Advice;
@@ -1022,9 +1306,19 @@ mod tests {
     ///
     /// # Errors
     ///
-    /// As [`Place::open`].
+    /// As [`Place::reader`], or it is not a servable master.
     fn open(path: &Path) -> Result<Box<dyn Master>, Box<dyn Error>> {
-        Place::Disk(path.to_path_buf()).open()
+        open_under(path, DEFAULT_MAX_DECODE_PIXELS)
+    }
+
+    /// [`open`], under this `ceiling`.
+    ///
+    /// # Errors
+    ///
+    /// As [`open`].
+    fn open_under(path: &Path, ceiling: NonZero<u64>) -> Result<Box<dyn Master>, Box<dyn Error>> {
+        let reader = Place::Disk(path.to_path_buf()).reader()?;
+        Ok(open_master(reader, ceiling, &Engine::default())?)
     }
 
     /// The arguments of a literal command line.
@@ -1117,6 +1411,22 @@ mod tests {
             public_base: None,
             endpoint: None,
             source_cache: 0x1000_0000,
+            cache_max_age: Duration::from_secs(3600),
+            drain_timeout: Duration::from_secs(8),
+            max_decode_pixels: DEFAULT_MAX_DECODE_PIXELS,
+            log_format: LogFormat::Text,
+            idle_timeout: Duration::from_secs(75),
+            store_timeout: Duration::from_secs(30),
+        }
+    }
+
+    /// What `check locations` means when no flag is given.
+    fn targets(locations: &[&str]) -> Targets {
+        Targets {
+            locations: owned(locations),
+            endpoint: None,
+            max_decode_pixels: DEFAULT_MAX_DECODE_PIXELS,
+            store_timeout: Duration::from_secs(30),
         }
     }
 
@@ -1217,10 +1527,7 @@ mod tests {
         for paths in [&["images"][..], &["b", "a", "b"], &["./--name", "-"]] {
             assert_eq!(
                 parse(&[&["check"], paths].concat()),
-                Ok(Command::Check(Targets {
-                    locations: owned(paths),
-                    endpoint: None,
-                })),
+                Ok(Command::Check(targets(paths))),
                 "{paths:?}"
             );
         }
@@ -1232,8 +1539,8 @@ mod tests {
         let root = "s3://bucket/prefix";
         let with = |endpoint: &str| {
             Ok(Command::Check(Targets {
-                locations: owned(&["images", root]),
                 endpoint: Some(endpoint.to_owned()),
+                ..targets(&["images", root])
             }))
         };
         let variable = [("IIIF_SERVER_ENDPOINT", "http://127.0.0.1:1")];
@@ -1248,6 +1555,156 @@ mod tests {
         assert_eq!(
             parse_with(&["check", "images", root, "--endpoint", URL], &variable),
             with(URL)
+        );
+    }
+
+    #[test]
+    fn check_takes_a_ceiling_on_the_pixels_of_a_master() {
+        let variable = [("IIIF_SERVER_MAX_DECODE_PIXELS", "200")];
+        let flag = ["--max-decode-pixels", "100"];
+        for (flags, variables, ceiling) in [
+            (&flag[..], &[][..], 100),
+            (&[], &variable, 200),
+            (&flag, &variable, 100),
+        ] {
+            assert_eq!(
+                parse_with(&[&["check", "images"], flags].concat(), variables),
+                Ok(Command::Check(Targets {
+                    max_decode_pixels: NonZero::new(ceiling).expect("not zero"),
+                    ..targets(&["images"])
+                })),
+                "{flags:?} {variables:?}"
+            );
+        }
+        for (value, reason) in [
+            ("x", "invalid digit found in string"),
+            ("0", "number would be zero for non-zero type"),
+        ] {
+            assert_eq!(
+                parse(&["check", "images", "--max-decode-pixels", value]),
+                Err(format!("--max-decode-pixels: {reason}"))
+            );
+        }
+    }
+
+    #[test]
+    fn the_flags_of_check_are_taken_in_any_order() {
+        const URL: &str = "http://127.0.0.1:9000";
+        let endpoint = ["--endpoint", URL];
+        let ceiling = ["--max-decode-pixels", "100"];
+        let timeout = ["--store-timeout", "5"];
+        for flags in [[endpoint, ceiling, timeout], [timeout, ceiling, endpoint]] {
+            assert_eq!(
+                parse(&[&["check", "s3://a"], flags.as_flattened()].concat()),
+                Ok(Command::Check(Targets {
+                    endpoint: Some(URL.to_owned()),
+                    max_decode_pixels: NonZero::new(100).expect("not zero"),
+                    store_timeout: Duration::from_secs(5),
+                    ..targets(&["s3://a"])
+                })),
+                "{flags:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_takes_a_store_timeout_for_an_address_in_a_store() {
+        let variable = [("IIIF_SERVER_STORE_TIMEOUT", "6")];
+        let flag = ["--store-timeout", "5"];
+        for root in [
+            "s3://bucket/prefix",
+            "gs://bucket/prefix",
+            "az://container/prefix",
+        ] {
+            for (flags, variables, seconds) in [
+                (&flag[..], &[][..], 5),
+                (&[], &variable, 6),
+                (&flag, &variable, 5),
+            ] {
+                assert_eq!(
+                    parse_with(&[&["check", "images", root], flags].concat(), variables),
+                    Ok(Command::Check(Targets {
+                        store_timeout: Duration::from_secs(seconds),
+                        ..targets(&["images", root])
+                    })),
+                    "{root} {flags:?} {variables:?}"
+                );
+            }
+        }
+        assert_eq!(
+            parse(&["check", "s3://a", "--store-timeout", "0"]),
+            Err("--store-timeout: number would be zero for non-zero type".to_owned())
+        );
+        assert_eq!(
+            parse(&[&["check", "a", "b"], &flag[..]].concat()),
+            Err("--store-timeout is for an object-store root, not a b".to_owned())
+        );
+    }
+
+    /// The fixture is 512×384, which is 196,608 pixels.
+    #[test]
+    fn check_rejects_a_plain_master_past_the_ceiling_it_is_given() {
+        let path = repository("tests/fixtures/rgb_plain.png");
+        let master = path.to_str().expect("a UTF-8 path");
+        let under = |ceiling| ran(&["check", master, "--max-decode-pixels", ceiling]);
+        assert_eq!(
+            under("196608"),
+            (
+                ControlFlow::Break(ExitCode::SUCCESS),
+                format!("{master}: OK — 512×384, untiled\nchecked 1 file(s), 0 rejected\n"),
+                String::new()
+            )
+        );
+        let why = open_under(&path, NonZero::new(196_607).expect("not zero"))
+            .err()
+            .expect("it is past the ceiling");
+        assert_eq!(
+            under("196607"),
+            (
+                ControlFlow::Break(ExitCode::FAILURE),
+                format!("{}\nchecked 1 file(s), 1 rejected\n", rejected(&path, why)),
+                String::new()
+            )
+        );
+    }
+
+    /// A small request of it would be served, and one for the whole would not.
+    #[test]
+    fn check_rejects_a_jpeg_xl_whose_whole_picture_passes_the_ceiling() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("large.jxl");
+        let vips = |operation: &str, input: &Path, output: &Path, option: &str| {
+            let ran = process::Command::new("vips")
+                .arg(operation)
+                .args([input, output])
+                .arg(option)
+                .status()
+                .expect("vips runs");
+            assert!(ran.success(), "{operation}: {ran}");
+        };
+        let large = root.path().join("large.v");
+        vips(
+            "resize",
+            &repository("tests/fixtures/rgb_plain.png"),
+            &large,
+            "4",
+        );
+        vips("jxlsave", &large, &path, "--effort=3");
+        let master = path.to_str().expect("a UTF-8 path");
+        let under = |ceiling| ran(&["check", master, "--max-decode-pixels", ceiling]).1;
+        assert_eq!(
+            under("16777216"),
+            format!(
+                "{master}: REJECTED — limit exceeded: decoding this JPEG XL takes more memory \
+                 than the whole-decode ceiling of 16777216 pixels stands for; masters this large \
+                 must be pyramidal \u{2014} make a pyramid from its source\n\
+                 checked 1 file(s), 1 rejected\n"
+            )
+        );
+        let accepted = under("268435456");
+        assert!(
+            accepted.ends_with("checked 1 file(s), 0 rejected\n"),
+            "{accepted}"
         );
     }
 
@@ -1293,13 +1750,9 @@ mod tests {
     #[test]
     fn a_local_path_starts_no_runtime() {
         let mut started = None;
-        let targets = |location: &str| Targets {
-            locations: owned(&[location]),
-            endpoint: None,
-        };
-        places(&targets("images"), &mut started).expect("a path is a place");
+        places(&targets(&["images"]), &mut started).expect("a path is a place");
         assert!(started.is_none(), "a runtime for a directory");
-        places(&targets("s3://bucket"), &mut started).expect("an address is a place");
+        places(&targets(&["s3://bucket"]), &mut started).expect("an address is a place");
         assert!(started.is_some(), "no runtime for a store");
     }
 
@@ -1412,6 +1865,15 @@ mod tests {
             &["check", "s3://a", "--endpoint"],
             &["check", "--endpoint", "http://127.0.0.1:1"],
             &["check", "s3://a", "--workers", "1"],
+            &["check", "s3://a", "--endpoint", "http://127.0.0.1:1", "b"],
+            &[
+                "check",
+                "s3://a",
+                "--endpoint",
+                "http://127.0.0.1:1",
+                "b",
+                "c",
+            ],
         ] {
             assert_eq!(
                 ran(args),
@@ -1484,6 +1946,41 @@ mod tests {
                     ..defaults("images")
                 },
             ),
+            (
+                ["--cache-max-age", "0"],
+                Config {
+                    cache_max_age: Duration::ZERO,
+                    ..defaults("images")
+                },
+            ),
+            (
+                ["--drain-timeout", "0"],
+                Config {
+                    drain_timeout: Duration::ZERO,
+                    ..defaults("images")
+                },
+            ),
+            (
+                ["--max-decode-pixels", "5000000000"],
+                Config {
+                    max_decode_pixels: NonZero::new(5_000_000_000).expect("not zero"),
+                    ..defaults("images")
+                },
+            ),
+            (
+                ["--log-format", "json"],
+                Config {
+                    log_format: LogFormat::Json,
+                    ..defaults("images")
+                },
+            ),
+            (
+                ["--idle-timeout", "1"],
+                Config {
+                    idle_timeout: Duration::from_secs(1),
+                    ..defaults("images")
+                },
+            ),
         ];
         for ([flag, value], expected) in rows {
             assert_eq!(
@@ -1550,6 +2047,45 @@ mod tests {
     }
 
     #[test]
+    fn an_object_root_takes_a_store_timeout() {
+        for root in [
+            "s3://bucket/prefix",
+            "gs://bucket/prefix",
+            "az://container/prefix",
+        ] {
+            assert_eq!(
+                parse_with(
+                    &["serve", root, "--store-timeout", "1"],
+                    &[("IIIF_SERVER_STORE_TIMEOUT", "6")]
+                ),
+                Ok(Command::Serve(Config {
+                    store_timeout: Duration::from_secs(1),
+                    ..defaults(root)
+                })),
+                "{root}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_store_timeout_is_refused_beside_no_object_store() {
+        assert_eq!(
+            parse(&["serve", "images", "--store-timeout", "1"]),
+            Err("--store-timeout is for an object-store root, not images".to_owned())
+        );
+        assert_eq!(
+            parse_with(
+                &["serve", "a=images", "b=masters"],
+                &[("IIIF_SERVER_STORE_TIMEOUT", "1")]
+            ),
+            Err(
+                "IIIF_SERVER_STORE_TIMEOUT is for an object-store root, not a=images b=masters"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
     fn a_source_cache_is_refused_beside_no_object_store() {
         assert_eq!(
             parse(&["serve", "images", "--source-cache", "0"]),
@@ -1609,9 +2145,20 @@ mod tests {
                 "http://127.0.0.1:9000",
             ),
             ("IIIF_SERVER_SOURCE_CACHE", "--source-cache", "65536"),
+            ("IIIF_SERVER_CACHE_MAX_AGE", "--cache-max-age", "60"),
+            ("IIIF_SERVER_DRAIN_TIMEOUT", "--drain-timeout", "30"),
+            (
+                "IIIF_SERVER_MAX_DECODE_PIXELS",
+                "--max-decode-pixels",
+                "100",
+            ),
+            ("IIIF_SERVER_LOG_FORMAT", "--log-format", "json"),
+            ("IIIF_SERVER_IDLE_TIMEOUT", "--idle-timeout", "120"),
+            ("IIIF_SERVER_STORE_TIMEOUT", "--store-timeout", "5"),
         ] {
             let root = ["serve", "s3://bucket/prefix"];
             let set = parse_with(&root, &[(variable, value)]);
+            assert!(set.is_ok(), "{variable}: {set:?}");
             assert_eq!(
                 set,
                 parse(&[&root[..], &[flag, value]].concat()),
@@ -1634,13 +2181,28 @@ mod tests {
                     "60",
                     "--workers",
                     "2",
+                    "--cache-max-age",
+                    "60",
+                    "--drain-timeout",
+                    "30",
+                    "--max-decode-pixels",
+                    "100",
+                    "--log-format",
+                    "text",
+                    "--idle-timeout",
+                    "120",
                 ],
                 &[
+                    ("IIIF_SERVER_CACHE_MAX_AGE", "61"),
+                    ("IIIF_SERVER_DRAIN_TIMEOUT", "31"),
+                    ("IIIF_SERVER_MAX_DECODE_PIXELS", "101"),
                     ("IIIF_SERVER_MAX_WIDTH", "300"),
                     ("IIIF_SERVER_MAX_HEIGHT", "200"),
                     ("IIIF_SERVER_JPEG_QUALITY", "90"),
                     // Judged as the first of a repeated flag is.
                     ("IIIF_SERVER_WORKERS", "0"),
+                    ("IIIF_SERVER_LOG_FORMAT", "json"),
+                    ("IIIF_SERVER_IDLE_TIMEOUT", "121"),
                 ],
             ),
             Ok(Command::Serve(Config {
@@ -1648,6 +2210,10 @@ mod tests {
                 max_height: NonZero::new(200).expect("not zero"),
                 jpeg_quality: JpegQuality::new(60).expect("the encoder has it"),
                 pool: pool(2, 64),
+                cache_max_age: Duration::from_secs(60),
+                drain_timeout: Duration::from_secs(30),
+                max_decode_pixels: NonZero::new(100).expect("not zero"),
+                idle_timeout: Duration::from_secs(120),
                 ..defaults("images")
             }))
         );
@@ -1745,6 +2311,12 @@ mod tests {
             ("--jpeg-quality", "101", quality),
             ("--workers", "x", number),
             ("--queue-depth", "x", number),
+            ("--cache-max-age", "x", number),
+            ("--drain-timeout", "x", number),
+            ("--max-decode-pixels", "x", number),
+            ("--log-format", "x", "neither text nor json"),
+            ("--idle-timeout", "x", number),
+            ("--store-timeout", "x", number),
         ] {
             assert_eq!(
                 parse(&["serve", "images", flag, value]),
@@ -1812,12 +2384,35 @@ mod tests {
 
     #[test]
     fn a_limit_of_zero_is_refused() {
-        for flag in ["--max-width", "--max-height", "--max-area"] {
+        for flag in [
+            "--max-width",
+            "--max-height",
+            "--max-area",
+            "--max-decode-pixels",
+            "--idle-timeout",
+            "--store-timeout",
+        ] {
             assert_eq!(
                 parse(&["serve", "images", flag, "0"]),
                 Err(format!("{flag}: number would be zero for non-zero type"))
             );
         }
+    }
+
+    #[test]
+    fn a_limit_longer_than_the_clock_holds_is_refused() {
+        let with = |value| parse(&["serve", "images", "--idle-timeout", value]);
+        assert_eq!(
+            with("4294967295"),
+            Ok(Command::Serve(Config {
+                idle_timeout: Duration::from_secs(0xFFFF_FFFF),
+                ..defaults("images")
+            }))
+        );
+        assert_eq!(
+            with("4294967296"),
+            Err("--idle-timeout: number too large to fit in target type".to_owned())
+        );
     }
 
     #[test]
@@ -2091,6 +2686,53 @@ mod tests {
         );
     }
 
+    /// The lines of a copy of `two_pages.tif` at `path`.
+    fn two_pages(path: &Path) -> [String; 2] {
+        [
+            (1, "384×256, 128px tiles, scale factors [1, 2, 4]"),
+            (2, "256×320, 128px tiles, scale factors [1, 2, 4]"),
+        ]
+        .map(|(page, found)| format!("{}/{page}: OK — {found}", path.display()))
+    }
+
+    #[test]
+    fn each_page_of_a_file_has_a_line_of_its_own() {
+        let path = repository("tests/fixtures/two_pages.tif");
+        let [first, second] = two_pages(&path);
+        assert_eq!(
+            printed(&[&path]),
+            [first, second, "checked 1 file(s), 0 rejected".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_file_with_a_page_that_is_refused_is_rejected() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("scan.tif");
+        let mut bytes =
+            fs::read(repository("tests/fixtures/two_pages.tif")).expect("the fixture is read");
+        // Tag 259, one number of 16 bits: how an image is compressed. The
+        // second page's own is the fourth, and is made one that is unknown.
+        let entry = [3, 1, 3, 0, 1, 0, 0, 0];
+        let (at, _) = bytes
+            .windows(entry.len())
+            .enumerate()
+            .filter(|(_, window)| *window == entry)
+            .nth(3)
+            .expect("the page says how it is compressed");
+        let compression = bytes.iter_mut().skip(at).nth(entry.len());
+        *compression.expect("a number follows") = 0xFF;
+        fs::write(&path, bytes).expect("the copy is written");
+        let (end, out, err) = checked(&[&path]);
+        assert_eq!(end, ControlFlow::Break(ExitCode::FAILURE));
+        assert_eq!(err, "");
+        let [first, _] = two_pages(&path);
+        let start = format!("{first}\n{}/2: REJECTED — ", path.display());
+        let why = out.strip_prefix(&start).expect("the second is rejected");
+        assert_eq!(why.lines().count(), 2, "{out}");
+        assert!(why.ends_with("\nchecked 1 file(s), 1 rejected\n"), "{out}");
+    }
+
     #[test]
     fn a_master_given_twice_is_checked_once() {
         let root = TempDir::new().expect("a scratch directory");
@@ -2133,6 +2775,12 @@ mod tests {
             ("rgb_arithmetic.jpg", 512_u32, 384_u32),
             ("rgb_arithmetic_progressive.jpg", 512_u32, 384_u32),
             ("rgb_plain.png", 512_u32, 384_u32),
+            ("rgb_plain.gif", 512_u32, 384_u32),
+            ("rgb_plain.webp", 512_u32, 384_u32),
+            ("rgb_plain.bmp", 512_u32, 384_u32),
+            ("rgb_plain.ppm", 512_u32, 384_u32),
+            ("rgb_plain.jxl", 512_u32, 384_u32),
+            ("layout_strips.tif", 512_u32, 384_u32),
         ] {
             let path = repository("tests/fixtures").join(name);
             assert_eq!(
@@ -2169,6 +2817,80 @@ mod tests {
                     rejected(&path, why),
                     "checked 1 file(s), 1 rejected".to_owned(),
                 ]
+            );
+        }
+    }
+
+    /// The first half of each opens but that of a WebP, which states its length,
+    /// and that of a JPEG XL, whose decoder finds that it is cut.
+    #[test]
+    fn check_rejects_half_a_master_that_is_decoded_whole() {
+        let root = TempDir::new().expect("a scratch directory");
+        for (name, why) in [
+            ("rgb_plain.gif", "GIF decode: "),
+            (
+                "rgb_plain.webp",
+                "the WebP ends before the length it states",
+            ),
+            ("rgb_plain.bmp", "BMP decode: "),
+            ("rgb_plain.ppm", "PNM decode: "),
+            (
+                "rgb_plain.jxl",
+                "JPEG XL: the file ends before its picture does",
+            ),
+        ] {
+            let whole = fs::read(repository("tests/fixtures").join(name)).expect("it is read");
+            let (half, _) = whole.split_at(whole.len() / 2);
+            let path = root.path().join(name);
+            fs::write(&path, half).expect("the file is written");
+            let said = printed(&[&path]);
+            let start = format!("{}: REJECTED — corrupt master: {why}", path.display());
+            assert!(
+                matches!(&*said, [first, tally] if first.starts_with(&start)
+                    && tally == "checked 1 file(s), 1 rejected"),
+                "{said:?}"
+            );
+        }
+    }
+
+    /// A BMP of 33×21 pixels, all of the first of two colours, in so many `bits`
+    /// each. Its rows end in padding.
+    fn padded_bmp(bits: u16) -> Vec<u8> {
+        let row = u32::from(bits)
+            .saturating_mul(33)
+            .div_ceil(32)
+            .saturating_mul(4);
+        let pixels = usize::try_from(row.saturating_mul(21)).expect("they are few");
+        [
+            // The pixels start after the two headers and the palette.
+            b"BM\0\0\0\0\0\0\0\0\x3E\0\0\0".as_slice(),
+            b"\x28\0\0\0\x21\0\0\0\x15\0\0\0\x01\0",
+            &bits.to_le_bytes(),
+            // No compression, and two colours.
+            &[0; 16],
+            b"\x02\0\0\0\0\0\0\0",
+            b"\0\0\0\0\xFF\xFF\xFF\0",
+            &vec![0; pixels],
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn check_rejects_a_bmp_whose_padding_is_read_as_pixels() {
+        let root = TempDir::new().expect("a scratch directory");
+        for (bits, row) in [(1, "5"), (4, "17")] {
+            let path = root.path().join(format!("{bits}.bmp"));
+            fs::write(&path, padded_bmp(bits)).expect("the file is written");
+            let said = printed(&[&path]);
+            let start = format!(
+                "{}: REJECTED — unsupported master: a BMP of {bits} bits to a pixel in rows of \
+                {row} bytes",
+                path.display()
+            );
+            assert!(
+                matches!(&*said, [first, tally] if first.starts_with(&start)
+                    && tally == "checked 1 file(s), 1 rejected"),
+                "{said:?}"
             );
         }
     }
@@ -2235,10 +2957,174 @@ mod tests {
             printed(&[&path]),
             [
                 format!("{}: OK — 2001×2000, untiled", path.display()),
+                "  colour: sRGB".to_owned(),
                 format!("  advice: {advisory}"),
                 "checked 1 file(s), 0 rejected".to_owned(),
             ]
         );
+    }
+
+    /// The JPEG of 1024×768 with this EXIF `block` for its own, which is its
+    /// first segment.
+    fn jpeg_with_exif(block: &[u8]) -> Vec<u8> {
+        let stored = fs::read(repository("tests/fixtures/rgb_plain.jpg")).expect("the fixture");
+        let (start, own) = stored.split_at(2);
+        let (&[_, marker, high, low], _) = own.split_first_chunk().expect("a segment");
+        assert_eq!(marker, 0xE1);
+        // A segment's length counts itself, and not its marker.
+        let whole = usize::from(u16::from_be_bytes([high, low])).saturating_add(2);
+        let (_, rest) = own.split_at(whole);
+        let length = u16::try_from(block.len().saturating_add(8)).expect("it is short");
+        let segment = [b"\xFF\xE1", &length.to_be_bytes()[..], b"Exif\0\0", block].concat();
+        [start, &segment, rest].concat()
+    }
+
+    /// An EXIF block of one entry: an orientation of 6.
+    const TURNED: &[u8] = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+
+    #[test]
+    fn check_prints_a_turned_master_as_it_is_served() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("turned.jpg");
+        fs::write(&path, jpeg_with_exif(TURNED)).expect("the file is written");
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}: OK — 768×1024, untiled", path.display()),
+                "  orientation: 6, stored turned".to_owned(),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn check_advises_on_an_orientation_that_cannot_be_read() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("unread.jpg");
+        let (cut, _) = TURNED.split_at(20);
+        fs::write(&path, jpeg_with_exif(cut)).expect("the file is written");
+        let master = open(&path).expect("the JPEG is a master");
+        let [advisory] = <[Advice; 1]>::try_from(master.advisories()).expect("one advisory");
+        assert!(advisory.what.starts_with("its orientation cannot be read"));
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}: OK — 1024×768, untiled", path.display()),
+                format!("  advice: {advisory}"),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    /// What a file says its colours are is named, by the profile's own name.
+    #[test]
+    fn check_names_the_colours_it_follows() {
+        for (name, colour) in [("tiff_p3.tif", "sP3C"), ("tiff_cmyk.tif", "Chemical proof")] {
+            let path = repository("tests/fixtures").join(name);
+            assert_eq!(
+                printed(&[&path]),
+                [
+                    format!(
+                        "{}: OK — 512×384, 256px tiles, scale factors [1, 2]",
+                        path.display()
+                    ),
+                    format!("  colour: {colour}"),
+                    "checked 1 file(s), 0 rejected".to_owned(),
+                ]
+            );
+        }
+    }
+
+    /// A TIFF of `width` by 2,000 pixels of 8-bit black in one strip, and a last
+    /// tag, one number of 16 bits.
+    fn in_one_strip(width: u16, (tag, value): (u16, u16)) -> Vec<u8> {
+        let pixels = u32::from(width).saturating_mul(2000);
+        // Width, height, bits, colour (0 as black), the strip's place and
+        // length, then the last. The strip follows the directory.
+        let mut entries = vec![
+            (256, width.into()),
+            (257, 2000),
+            (258, 8),
+            (262, 1),
+            (273, 122),
+            (279, pixels),
+        ];
+        entries.push((tag, value.into()));
+        entries.sort_unstable();
+        entries.push((339, 1));
+        let mut file = b"II*\0\x08\0\0\0\x08\0".to_vec();
+        for (name, number) in entries {
+            file.extend(u16::to_le_bytes(name));
+            // One number of 32 bits.
+            file.extend([4, 0, 1, 0, 0, 0]);
+            file.extend(u32::to_le_bytes(number));
+        }
+        file.extend([0; 16]);
+        file.resize(pixels.saturating_add(122).try_into().expect("a file"), 0);
+        file
+    }
+
+    #[test]
+    fn a_large_untiled_tiff_is_accepted_with_advice() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("large.tif");
+        // An orientation of 1: it is stored as it is viewed.
+        fs::write(&path, in_one_strip(2001, (274, 1))).expect("the file is written");
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}: OK — 2001×2000, untiled", path.display()),
+                "  advice: large untiled TIFF: each request decodes every strip it touches, and \
+                 each strip is as wide as the image \u{2014} convert with: vips tiffsave \
+                 \"in.tif[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
+                    .to_owned(),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    /// Nor is a strip decoded: one that is not sound is found by the request that
+    /// needs it, as a tile is.
+    #[test]
+    fn check_reads_no_strip_of_an_untiled_tiff() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("cut.tif");
+        let mut cut = in_one_strip(16, (274, 1));
+        cut.truncate(1000);
+        fs::write(&path, cut).expect("the file is written");
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}: OK — 16×2000, untiled", path.display()),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tiff_the_decoder_reads_wrong_is_rejected() {
+        for (tag, what) in [
+            (266, "states a FillOrder of 2, which is not read"),
+            (
+                317,
+                "states a Predictor of 2 and is compressed with None, which has none",
+            ),
+        ] {
+            let root = TempDir::new().expect("a scratch directory");
+            let path = root.path().join("wrong.tif");
+            fs::write(&path, in_one_strip(16, (tag, 2))).expect("the file is written");
+            let why = format!(
+                "unsupported master: IFD 0 {what} \u{2014} convert with: vips tiffsave \
+                 \"in.tif[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
+            );
+            assert_eq!(
+                printed(&[&path]),
+                [
+                    rejected(&path, why),
+                    "checked 1 file(s), 1 rejected".to_owned(),
+                ]
+            );
+        }
     }
 
     /// With two links the paths double at every step, so a walk that took

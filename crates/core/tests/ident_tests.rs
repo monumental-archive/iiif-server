@@ -3,6 +3,8 @@
 
 //! Identifier decoding: the security component gets its own test file.
 
+use core::num::NonZeroU32;
+
 use iiif_core::ident::{Identifier, IdentifierError, decode_segment};
 use proptest::{collection::vec, prelude::*};
 
@@ -70,6 +72,35 @@ fn the_first_segment_is_split_from_the_rest() {
         let expected =
             split.map(|(first, rest)| (first, Identifier::decode(rest).expect("a valid rest")));
         assert_eq!(id.split_first(), expected, "input {raw:?}");
+    }
+}
+
+#[test]
+fn a_page_is_a_last_segment_that_is_a_number_from_one() {
+    for (raw, split) in [
+        ("scan.tif%2F2", Some(("scan.tif", 2))),
+        ("a%2Fscan.tif%2F10", Some(("a%2Fscan.tif", 10))),
+        ("a%2F2%2F3", Some(("a%2F2", 3))),
+        ("a%2F4294967295", Some(("a", u32::MAX))),
+        ("a%2F4294967296", None),
+        ("2", None),
+        ("a%2F0", None),
+        ("a%2F02", None),
+        ("a%2F+2", None),
+        ("a%2F-2", None),
+        ("a%2F2%20", None),
+        ("a%2F2.tif", None),
+        // Digits, and not the decimal ones of ASCII.
+        ("a%2F%D9%A2", None),
+        // Decoded once: this slash is part of the segment.
+        ("a%252F2", None),
+    ] {
+        let id = Identifier::decode(raw).expect("a valid identifier");
+        let expected = split.map(|(file, page)| {
+            let named = Identifier::decode(file).expect("a valid file");
+            (named, NonZeroU32::new(page).expect("not zero"))
+        });
+        assert_eq!(id.split_page(), expected, "input {raw:?}");
     }
 }
 

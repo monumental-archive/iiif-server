@@ -8,10 +8,14 @@
 extern crate alloc;
 
 use alloc::{collections::BTreeSet, sync::Arc};
-use core::{convert::Infallible, error::Error, num::NonZero, pin::pin, str, time::Duration};
+use core::{
+    convert::Infallible, error::Error, num::NonZero, ops::ControlFlow, pin::pin, str,
+    time::Duration,
+};
 #[cfg(unix)]
 use std::os::unix::net::UnixListener;
 use std::{
+    env::VarError,
     fs::{self, File},
     io,
     path::Path,
@@ -32,14 +36,15 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use iiif_core::{
-    codec::{Master as _, simple::SimpleMaster},
+    codec::{DEFAULT_MAX_DECODE_PIXELS, Master as _, simple::SimpleMaster},
+    colour::Engine,
     encode::JpegQuality,
     info::Limits,
 };
 use iiif_harness::{link, output, repository};
 use iiif_server::{
     app::{App, Roots, SourceRoot},
-    cli::PublicBase,
+    cli::{self, PublicBase},
     metrics::Metrics,
     pool::Pool,
 };
@@ -93,6 +98,8 @@ fn unshared_app() -> io::Result<App> {
         roots: Roots::One(fixture_root()?),
         limits: limits(8192).ok_or_else(|| io::Error::other("a limit is zero"))?,
         jpeg_quality: JpegQuality::DEFAULT,
+        max_decode_pixels: DEFAULT_MAX_DECODE_PIXELS,
+        cache_max_age: Duration::from_secs(3600),
         public_base: Some(
             PublicBase::new("--public-base", "https://images.example.org")
                 .map_err(io::Error::other)?,
@@ -101,6 +108,7 @@ fn unshared_app() -> io::Result<App> {
         decode_permits: Arc::new(Semaphore::new(4)),
         pool: pool(4, 4).ok_or_else(|| io::Error::other("no such pool"))?,
         metrics: Arc::new(Metrics::default()),
+        colours: Arc::new(Engine::default()),
     })
 }
 
@@ -109,6 +117,33 @@ fn unshared_app() -> io::Result<App> {
 /// The fixture directory is missing.
 fn app() -> io::Result<Arc<App>> {
     unshared_app().map(Arc::new)
+}
+
+/// The application of a server that was started with `flags`, as far as they
+/// set its cache lifetime and its ceiling on a master decoded whole.
+///
+/// # Errors
+///
+/// The fixture directory is missing, or the flags are refused.
+fn app_told(flags: &[&str]) -> io::Result<Arc<App>> {
+    let args: Vec<String> = [&["serve", "masters"], flags]
+        .concat()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let mut refusal = Vec::new();
+    let unset = |_: &str| Err(VarError::NotPresent);
+    let ControlFlow::Continue(config) = cli::run(&args, unset, |_| false, io::sink(), &mut refusal)
+    else {
+        return Err(io::Error::other(
+            String::from_utf8_lossy(&refusal).into_owned(),
+        ));
+    };
+    Ok(Arc::new(App {
+        cache_max_age: config.cache_max_age,
+        max_decode_pixels: config.max_decode_pixels,
+        ..unshared_app()?
+    }))
 }
 
 /// Answer a request that has no body. As one of HTTP/1.1 it needs a `Host`,
@@ -726,8 +761,12 @@ async fn a_box_larger_than_the_image_returns_it_at_its_own_size() {
     .await
     .expect("a valid request");
     assert_eq!(response.status(), StatusCode::OK);
-    let image =
-        SimpleMaster::from_jpeg(body_of(response).await.into()).expect("the body is a JPEG");
+    let image = SimpleMaster::from_jpeg(
+        body_of(response).await.into(),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("the body is a JPEG");
     let (width, height) = image.dimensions();
     assert_eq!((width.get(), height.get()), (1024, 768));
 }
@@ -1008,6 +1047,24 @@ async fn resident_pixel_ceiling_refusal_is_a_403_not_a_500() {
     );
 }
 
+/// The fixture is 512×384, which is 196,608 pixels.
+#[tokio::test]
+async fn the_ceiling_on_a_master_decoded_whole_is_the_one_asked_for() {
+    for (ceiling, status) in [
+        ("196608", StatusCode::OK),
+        ("196607", StatusCode::FORBIDDEN),
+    ] {
+        let app = app_told(&["--max-decode-pixels", ceiling]).expect("the flag is taken");
+        for path in [
+            "/iiif/3/rgb_plain.png/info.json",
+            "/iiif/3/rgb_plain.png/full/64,/0/default.jpg",
+        ] {
+            let response = get(&app, path).await.expect("a valid request");
+            assert_eq!(response.status(), status, "{ceiling}: {path}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_file_that_declares_far_more_than_it_holds_is_answered_at_once() {
     // 130 bytes that declare 65536×32768 pixels in 1,024 tiles, and hold one
@@ -1132,6 +1189,8 @@ async fn saturated_queue_returns_503_with_retry_after() {
     let app = Arc::new(App {
         // Zero admission permits: every request for an image is over capacity.
         admission: Arc::new(Semaphore::new(0)),
+        decode_permits: Arc::new(Semaphore::new(1)),
+        pool: pool(1, 0).expect("one worker"),
         ..unshared_app().expect("the fixture root opens")
     });
     let response = get(&app, "/iiif/3/rgb_pyramid.tif/full/max/0/default.jpg")
@@ -1331,6 +1390,24 @@ async fn etag_and_conditional_requests() {
     .await
     .expect("a valid request");
     assert_eq!(wildcard.status(), StatusCode::NOT_MODIFIED);
+}
+
+#[tokio::test]
+async fn the_cache_lifetime_is_the_one_asked_for() {
+    for (flags, value) in [
+        (&["--cache-max-age", "60"][..], "public, max-age=60"),
+        (&[], "public, max-age=3600"),
+    ] {
+        let app = app_told(flags).expect("the flags are taken");
+        for path in [
+            "/iiif/3/rgb_pyramid.tif/info.json",
+            "/iiif/3/rgb_pyramid.tif/full/64,/0/default.jpg",
+        ] {
+            let response = get(&app, path).await.expect("a valid request");
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(header(&response, "cache-control"), Some(value), "{path}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -1610,6 +1687,164 @@ async fn a_named_root_is_the_first_segment_of_the_identifier() {
             assert_eq!(missing.status(), StatusCode::NOT_FOUND, "{identifier}");
             assert_eq!(body_of(missing).await, "unknown identifier\n");
         }
+    }
+}
+
+/// A root in a directory of its own, and the application that serves it.
+///
+/// # Errors
+///
+/// The directory cannot be made, or the fixture directory is missing.
+fn scratch_app() -> io::Result<(TempDir, Arc<App>)> {
+    let scratch = TempDir::new()?;
+    let app = App {
+        roots: Roots::One(SourceRoot::Local(LocalRoot::new(scratch.path())?)),
+        ..unshared_app()?
+    };
+    Ok((scratch, Arc::new(app)))
+}
+
+#[tokio::test]
+async fn a_page_is_named_by_its_file_and_its_number() {
+    let app = app().expect("the fixture root opens");
+    let first_page: [(u32, u32); 3] = [(96, 64), (192, 128), (384, 256)];
+    let mut pictures = Vec::new();
+    for (identifier, sizes) in [
+        ("two_pages.tif", first_page),
+        ("two_pages.tif%2F1", first_page),
+        ("two_pages.tif%2F2", [(64, 80), (128, 160), (256, 320)]),
+    ] {
+        let info = get(&app, &format!("/iiif/3/{identifier}/info.json"))
+            .await
+            .expect("a valid request");
+        assert_eq!(info.status(), StatusCode::OK, "{identifier}");
+        let document: Value =
+            serde_json::from_slice(&body_of(info).await).expect("info.json is JSON");
+        let [_, _, (width, height)] = sizes;
+        let listed = sizes.map(|(across, down)| json!({ "width": across, "height": down }));
+        for (property, expected) in [
+            (
+                "id",
+                json!(format!("https://images.example.org/iiif/3/{identifier}")),
+            ),
+            ("width", json!(width)),
+            ("height", json!(height)),
+            ("sizes", json!(listed)),
+        ] {
+            assert_eq!(document.get(property), Some(&expected), "{identifier}");
+        }
+        let image = get(
+            &app,
+            &format!("/iiif/3/{identifier}/full/max/0/default.png"),
+        )
+        .await
+        .expect("a valid request");
+        assert_eq!(image.status(), StatusCode::OK, "{identifier}");
+        let tag = header(&image, "etag").expect("a tag").to_owned();
+        pictures.push((tag, body_of(image).await));
+    }
+    let [file, first, second] = <[_; 3]>::try_from(pictures).expect("three pictures");
+    // Not `assert_eq!`: a failure would print two whole images.
+    assert!(file.1 == first.1, "the file is not its first page");
+    assert!(first.1 != second.1, "the pages are one");
+    let tags = BTreeSet::from([file.0, first.0, second.0]);
+    assert_eq!(tags.len(), 3, "a tag is of the identifier");
+}
+
+#[tokio::test]
+async fn an_identifier_of_no_page_is_a_404() {
+    let app = app().expect("the fixture root opens");
+    for identifier in [
+        // Past the last.
+        "two_pages.tif%2F3",
+        // Not how a number is written.
+        "two_pages.tif%2F0",
+        "two_pages.tif%2F02",
+        // One picture has one identifier.
+        "rgb_pyramid.tif%2F1",
+        "rgb_plain.png%2F1",
+        // A page of no file, and of a page.
+        "missing.tif%2F2",
+        "two_pages.tif%2F1%2F1",
+    ] {
+        for rest in ["info.json", "full/max/0/default.png"] {
+            // `*` asks for whatever there is, and there is nothing.
+            for held in [None, Some("*")] {
+                let request = Request::get(format!("/iiif/3/{identifier}/{rest}"));
+                let asked = match held {
+                    Some(tag) => request.header("if-none-match", tag),
+                    None => request,
+                };
+                let response = send(&app, asked).await.expect("a valid request");
+                assert_eq!(
+                    response.status(),
+                    StatusCode::NOT_FOUND,
+                    "{identifier}/{rest}, {held:?}"
+                );
+                assert_eq!(body_of(response).await, "unknown identifier\n");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_page_a_client_holds_is_a_304() {
+    let app = app().expect("the fixture root opens");
+    for rest in ["info.json", "full/max/0/default.png"] {
+        let path = format!("/iiif/3/two_pages.tif%2F2/{rest}");
+        let first = get(&app, &path).await.expect("a valid request");
+        let tag = header(&first, "etag").expect("a tag");
+        for held in [tag, "*"] {
+            let again = send(&app, Request::get(&path).header("if-none-match", held))
+                .await
+                .expect("a valid request");
+            assert_eq!(again.status(), StatusCode::NOT_MODIFIED, "{rest}, {held}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_file_named_as_a_page_is_that_file() {
+    let (scratch, app) = scratch_app().expect("the scratch root opens");
+    let fixtures = repository("tests/fixtures");
+    let directory = scratch.path().join("a.tif");
+    fs::create_dir_all(&directory).expect("the scratch root is writable");
+    fs::copy(fixtures.join("rgb_plain.png"), directory.join("2")).expect("the fixture is copied");
+    for (identifier, status) in [
+        ("a.tif%2F2", StatusCode::OK),
+        // Its last segment is a number too, and it has one page.
+        ("a.tif%2F2%2F1", StatusCode::NOT_FOUND),
+        // What comes before is a directory.
+        ("a.tif%2F1", StatusCode::NOT_FOUND),
+    ] {
+        let info = get(&app, &format!("/iiif/3/{identifier}/info.json"))
+            .await
+            .expect("a valid request");
+        assert_eq!(info.status(), status, "{identifier}");
+        if status == StatusCode::OK {
+            let document: Value =
+                serde_json::from_slice(&body_of(info).await).expect("info.json is JSON");
+            assert_eq!(document.get("width"), Some(&json!(512_u32)));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_page_is_found_in_a_named_root() {
+    let root = fixture_root().expect("the fixture root opens");
+    let app = Arc::new(App {
+        roots: Roots::Named([("scans".to_owned(), root)].into()),
+        ..unshared_app().expect("the fixture root opens")
+    });
+    for (identifier, status) in [
+        ("scans%2Ftwo_pages.tif%2F2", StatusCode::OK),
+        // The name of a root is no file, and has no page.
+        ("scans%2F2", StatusCode::NOT_FOUND),
+    ] {
+        let info = get(&app, &format!("/iiif/3/{identifier}/info.json"))
+            .await
+            .expect("a valid request");
+        assert_eq!(info.status(), status, "{identifier}");
     }
 }
 

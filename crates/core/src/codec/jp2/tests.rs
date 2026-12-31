@@ -7,11 +7,15 @@
 use std::fs;
 
 use j2k::ReversibleTransform::{None53, Rct53};
+use moxcms::ColorProfile;
 use rstest::rstest;
 
 use super::*;
 use crate::{
-    codec::tests::{Held, advice_of, nonzero, remedied, run, whole},
+    codec::tests::{
+        Held, advice_of, assert_near, converted_by_vips, nonzero, remedied, run, whole,
+    },
+    colour::tests::encoded,
     encode::{JpegQuality, encode},
     grammar::Format,
     image::Picture,
@@ -35,7 +39,7 @@ fn ladder_of(origin: (u32, u32), size: (u32, u32), resolution_levels: u8) -> Lad
 ///
 /// The fixture does not open.
 fn pyramid() -> Result<Jp2Master, CodecError> {
-    Jp2Master::new(PYRAMID.to_vec())
+    Jp2Master::new(PYRAMID.to_vec(), &Engine::default())
 }
 
 #[test]
@@ -87,7 +91,9 @@ fn a_ladder_of_33_levels_ends_where_the_image_is_one_pixel() {
     ]
     .concat();
 
-    let described = Jp2Master::new(bytes).expect("the header parses").describe();
+    let described = Jp2Master::new(bytes, &Engine::default())
+        .expect("the header parses")
+        .describe();
     let factors: Vec<_> = described
         .tiles
         .iter()
@@ -267,7 +273,7 @@ fn a_gray_master_decodes_to_gray() {
         JpegQuality::DEFAULT,
     )
     .expect("the raster encodes");
-    let mut master = Jp2Master::new(bytes).expect("the master opens");
+    let mut master = Jp2Master::new(bytes, &Engine::default()).expect("the master opens");
     let whole = CropRect {
         x: 0,
         y: 0,
@@ -292,7 +298,7 @@ const PALETTE: &[u8] = include_bytes!("../../../../../tests/fixtures/jp2_palette
 ///
 /// The words they are refused with.
 fn opened(bytes: Vec<u8>) -> Result<(PixelFormat, Layout), String> {
-    Jp2Master::new(bytes)
+    Jp2Master::new(bytes, &Engine::default())
         .map(|master| master.output)
         .map_err(|err| err.to_string())
 }
@@ -333,7 +339,9 @@ fn a_tile_is_published_in_samples() {
         // Rounded up.
         (sampled(3, 3), (342, 256), (171, None)),
     ] {
-        let described = Jp2Master::new(bytes).expect("the header parses").describe();
+        let described = Jp2Master::new(bytes, &Engine::default())
+            .expect("the header parses")
+            .describe();
         assert_eq!((described.width.get(), described.height.get()), size);
         let tiles: Vec<_> = described
             .tiles
@@ -368,7 +376,8 @@ fn the_output_is_chosen_from_the_channels_the_palette_makes() {
         opened(PALETTE.to_vec()),
         Ok((PixelFormat::Rgb8, Layout::Rgb8))
     );
-    let mut master = Jp2Master::new(PALETTE.to_vec()).expect("the master opens");
+    let mut master =
+        Jp2Master::new(PALETTE.to_vec(), &Engine::default()).expect("the master opens");
     assert_eq!(master.ladder, ladder_of((0, 0), (128, 96), 1));
     // Index 200, by the palette's own rule: 73i, 255 - i and 151i.
     let corner = CropRect {
@@ -417,11 +426,12 @@ fn debug_shows_everything_but_the_bytes() {
         assert_eq!(
             format!("{master:?}"),
             format!(
-                "Jp2Master {{ kind: Jp2, ladder: {:?}, output: (Rgb8, Rgb8), full_size_only: None, \
-                is_classic_lossless: true, is_kept_by_htj2k: true, \
+                "Jp2Master {{ kind: Jp2, ladder: {:?}, output: (Rgb8, Rgb8), \
+                colour: {:?}, full_size_only: None, is_classic_lossless: true, is_kept_by_htj2k: true, \
                 sides: ({:?}, {:?}), tile: (512, 512), \
                 parallelism: {parallelism}, .. }}",
                 ladder_of((0, 0), (1024, 768), 4),
+                Engine::default().conversion(None, Model::Rgb, Depth::Eight),
                 side(0, 1024, 1),
                 side(0, 768, 1)
             )
@@ -715,7 +725,7 @@ const CLASSIC: &str = "large lossless JP2 in the classic coding: an HTJ2K copy h
 /// Check that the HTJ2K copy of a master holds its pixels.
 fn assert_htj2k_copy_holds(named: &Named) {
     let bytes = named.bytes();
-    let mut master = Jp2Master::new(bytes.clone()).expect("the master opens");
+    let mut master = Jp2Master::new(bytes.clone(), &Engine::default()).expect("the master opens");
     let pixels = whole(&mut master);
     let (_, layout) = master.output;
     assert_eq!(master.ladder.reduced.len(), usize::from(named.levels));
@@ -790,7 +800,7 @@ fn a_large_master_openjpeg_wrote_is_copied_to_htj2k() {
         "/../../tests/fixtures/jp2_lossless4k.jp2"
     );
     let bytes = fs::read(fixture).expect("the master is readable");
-    let mut master = Jp2Master::new(bytes.clone()).expect("the master opens");
+    let mut master = Jp2Master::new(bytes.clone(), &Engine::default()).expect("the master opens");
     let advice = advice_of(&master);
     assert_eq!(advice.what, CLASSIC);
     let pixels = whole(&mut master);
@@ -811,7 +821,7 @@ fn a_one_level_jp2_is_told_the_htj2k_command(
         .with_block_coding_mode(blocks)
         .with_max_decomposition_levels(Some(0));
     let bytes = lossless(size, depth, &options);
-    let mut master = Jp2Master::new(bytes.clone()).expect("the master opens");
+    let mut master = Jp2Master::new(bytes.clone(), &Engine::default()).expect("the master opens");
     let advice = advice_of(&master);
     assert_eq!(advice.what, ONE_LEVEL);
     assert_eq!(advice.remedy, to_htj2k(Layout::Rgb8));
@@ -903,7 +913,8 @@ fn a_kind_with_no_proven_htj2k_copy_is_not_advised_one() {
                 (what, lossy((96, 64), &options))
             });
         for (what, bytes) in lossy_ones.into_iter().chain(unnamed(levels)) {
-            let master = enlarged(Jp2Master::new(bytes).expect("the master opens"));
+            let master =
+                enlarged(Jp2Master::new(bytes, &Engine::default()).expect("the master opens"));
             assert_eq!(master.ladder.reduced.len(), usize::from(levels), "{what}");
             let advised: Vec<_> = master.advisories().iter().map(Advice::to_string).collect();
             let words = format!(
@@ -921,7 +932,7 @@ fn an_htj2k_master_with_levels_is_not_advised() {
         .with_block_coding_mode(j2k::J2kBlockCodingMode::HighThroughput)
         .with_max_decomposition_levels(Some(2));
     let bytes = lossless((96, 64), (3, 8), &options);
-    let master = enlarged(Jp2Master::new(bytes).expect("the master opens"));
+    let master = enlarged(Jp2Master::new(bytes, &Engine::default()).expect("the master opens"));
     assert_eq!(master.ladder.reduced.len(), 2, "it has levels");
     assert_eq!(master.advisories(), []);
 }
@@ -929,7 +940,7 @@ fn an_htj2k_master_with_levels_is_not_advised() {
 /// The one piece of advice the master of `bytes`, served from its full size
 /// alone, carries once it is said to be large, and its pixels.
 fn advised_at_full_size(bytes: &[u8]) -> (Advice, Raster) {
-    let mut master = Jp2Master::new(bytes.to_vec()).expect("the master opens");
+    let mut master = Jp2Master::new(bytes.to_vec(), &Engine::default()).expect("the master opens");
     let pixels = whole(&mut master);
     master.ladder = ladder_of((0, 0), (2000, 2000), 1);
     assert_eq!(master.advisories(), [], "it is not large yet");
@@ -1003,7 +1014,8 @@ fn a_ladder_ends_before_the_first_level_read_wrong() {
         // Wrong at a quarter alone.
         (&moved(at_8_8, 4, 0), (4, 0), 2, None),
     ] {
-        let master = Jp2Master::new(bytes.to_vec()).expect("full size is read right");
+        let master =
+            Jp2Master::new(bytes.to_vec(), &Engine::default()).expect("full size is read right");
         assert_eq!(master.ladder, ladder_of(origin, (256, 192), levels));
         assert_eq!(master.full_size_only, why, "from {origin:?}");
     }
@@ -1193,7 +1205,7 @@ fn gray_square(data: &[u8]) -> Vec<u8> {
 
 /// The samples `codestream` is served as, whole.
 fn served(codestream: Vec<u8>) -> Vec<u8> {
-    let mut master = Jp2Master::new(codestream).expect("the master opens");
+    let mut master = Jp2Master::new(codestream, &Engine::default()).expect("the master opens");
     whole(&mut master).data().to_vec()
 }
 
@@ -1342,4 +1354,154 @@ fn what_cannot_be_followed_is_refused() {
     }
     let no_codestream = missing_tiles(&[], 1).map_err(|err| err.to_string());
     assert_eq!(no_codestream, Err(HEADER_ASTRAY.to_owned()));
+}
+
+/// The [`samples`] of an image as a JP2 whose colour box holds this profile.
+fn in_colours_of(profile: &[u8], (channels, bits): (u8, u8)) -> Vec<u8> {
+    let stream = lossless(
+        TILED,
+        (channels, bits),
+        &j2k::J2kLosslessEncodeOptions::default(),
+    );
+    let options =
+        j2k::J2kFileWrapOptions::jp2().with_color(j2k::J2kFileColorSpec::IccProfile(profile));
+    j2k::wrap_j2k_codestream(&stream, options).expect("the codestream is wrapped")
+}
+
+/// Samples of an image of this `size` as a PNG with this profile, the higher
+/// byte of each first.
+fn png_twin(profile: &[u8], size: (u32, u32), (channels, bits): (u8, u8), data: &[u8]) -> Vec<u8> {
+    let mut info = png::Info::with_size(size.0, size.1);
+    info.color_type = if channels == 1 {
+        png::ColorType::Grayscale
+    } else {
+        png::ColorType::Rgb
+    };
+    if bits == 16 {
+        info.bit_depth = png::BitDepth::Sixteen;
+    }
+    info.icc_profile = Some(profile.to_vec().into());
+    let mut file = Vec::new();
+    png::Encoder::with_info(&mut file, info)
+        .and_then(png::Encoder::write_header)
+        .and_then(|mut writer| writer.write_image_data(data))
+        .expect("the picture encodes");
+    file
+}
+
+/// The samples that a `codestream` of [`TILED`] stores at the level halved so
+/// many times, of this `size`, the higher byte of each first.
+fn stored_at(
+    codestream: &[u8],
+    halvings: u8,
+    size: (u32, u32),
+    (channels, bits): (u8, u8),
+) -> Vec<u8> {
+    let format = match (channels, bits) {
+        (1, 8) => PixelFormat::Gray8,
+        (1, _) => PixelFormat::Gray16,
+        (_, 8) => PixelFormat::Rgb8,
+        _ => PixelFormat::Rgb16,
+    };
+    let bytes = [size.0, channels.into(), bits.div_ceil(8).into()];
+    let row = bytes.into_iter().product::<u32>();
+    let whole = row.checked_mul(size.1).expect("it is small");
+    let mut stored = vec![0; usize::try_from(whole).expect("it is small")];
+    J2kDecoder::new(codestream)
+        .expect("the codestream parses")
+        .decode_region_scaled_pow2_into(
+            &mut J2kScratchPool::new(),
+            &mut stored,
+            usize::try_from(row).expect("it is small"),
+            format,
+            Rect::full(TILED),
+            halvings,
+        )
+        .expect("the level decodes");
+    if bits == 16 {
+        for pair in stored.as_chunks_mut::<2>().0 {
+            pair.reverse();
+        }
+    }
+    stored
+}
+
+#[rstest]
+fn a_jp2_is_served_in_the_colours_its_profile_states(
+    #[values(1, 3)] channels: u8,
+    #[values(8, 16)] bits: u8,
+    #[values(0, 1)] halvings: u8,
+) {
+    let (model, profile) = if channels == 1 {
+        (Model::Gray, ColorProfile::new_gray_with_gamma(1.8))
+    } else {
+        (Model::Rgb, ColorProfile::new_display_p3())
+    };
+    let stated = encoded(&profile);
+    let kind = (channels, bits);
+    let file = in_colours_of(&stated, kind);
+    let codestream = codestream_of(&file).expect("it has one").to_vec();
+    let mut master = Jp2Master::new(file, &Engine::default()).expect("the master opens");
+    let level = master
+        .ladder
+        .level(halvings.into())
+        .expect("it has the level");
+    let size = (level.width, level.height);
+    let data = stored_at(&codestream, halvings, size, kind);
+    let twin = png_twin(&stated, size, kind, &data);
+    let right = converted_by_vips(("in.png", &twin), model, bits == 16);
+    let all = CropRect {
+        x: 0,
+        y: 0,
+        width: nonzero(TILED.0),
+        height: nonzero(TILED.1),
+    };
+    let made = master
+        .decode_crop(all, (nonzero(size.0), nonzero(size.1)))
+        .expect("the level decodes");
+    assert_near("a JP2", &made, &right, 2);
+}
+
+/// A profile that is sRGB, and one that is cut short, leave the samples as they
+/// are in a file with no profile.
+#[test]
+fn a_jp2_that_is_srgb_or_has_no_sound_profile_is_served_as_it_is_stored() {
+    let stream = lossless(TILED, (3, 8), &j2k::J2kLosslessEncodeOptions::default());
+    let plain = wrapped(&stream, j2k::J2kBlockCodingMode::Classic);
+    let opened = |file| Jp2Master::new(file, &Engine::default()).expect("the master opens");
+    let right = whole(&mut opened(plain));
+    let srgb = encoded(&ColorProfile::new_srgb());
+    let mut sound = opened(in_colours_of(&srgb, (3, 8)));
+    assert_eq!(whole(&mut sound), right);
+    assert_eq!(sound.advisories(), []);
+    let mut cut = encoded(&ColorProfile::new_display_p3());
+    cut.truncate(200);
+    let mut broken = opened(in_colours_of(&cut, (3, 8)));
+    assert_eq!(whole(&mut broken), right);
+    assert_eq!(
+        advice_of(&broken).what,
+        "the colour profile cannot be read, and the master is served as sRGB (Invalid ICC profile)"
+    );
+}
+
+/// The profile goes, and no other byte of the file.
+#[test]
+fn a_profile_is_replaced_in_its_own_box_alone() {
+    let profile = encoded(&ColorProfile::new_display_p3());
+    let file = in_colours_of(&profile, (3, 8));
+    let mut replaced = file.clone();
+    replace_profile(&mut replaced, Model::Rgb);
+    let start = file
+        .windows(4)
+        .position(|name| name == b"colr")
+        .expect("it has the box")
+        .saturating_add(4);
+    let own = start..start.saturating_add(7);
+    let changed = file.iter().zip(&replaced).enumerate();
+    assert!(
+        changed
+            .filter(|(_, (before, after))| before != after)
+            .all(|(place, _)| own.contains(&place))
+    );
+    assert_eq!(replaced.get(own), Some(&[1, 0, 0, 0, 0, 0, 16][..]));
 }

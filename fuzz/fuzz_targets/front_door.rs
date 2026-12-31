@@ -13,11 +13,13 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::{num::NonZero, str::from_utf8};
+use core::{num::NonZero, str::from_utf8, time::Duration};
 use std::{env, fs, process, sync::LazyLock};
 
 use hyper::Request;
-use iiif_core::{encode::JpegQuality, info::Limits};
+use iiif_core::{
+    codec::DEFAULT_MAX_DECODE_PIXELS, colour::Engine, encode::JpegQuality, info::Limits,
+};
 use iiif_server::{
     app::{App, Roots, SourceRoot},
     metrics::Metrics,
@@ -29,10 +31,14 @@ use tokio::{runtime::Runtime, sync::Semaphore};
 
 /// The harness's own choice: a sound master of each kind, by the identifier it
 /// is served under.
-const MASTERS: [(&str, &[u8]); 10] = [
+const MASTERS: [(&str, &[u8]); 11] = [
     (
         "rgb_pyramid.tif",
         include_bytes!("../../tests/fixtures/rgb_pyramid.tif"),
+    ),
+    (
+        "two_pages.tif",
+        include_bytes!("../../tests/fixtures/two_pages.tif"),
     ),
     (
         "layout_gray16.tif",
@@ -95,12 +101,15 @@ static SERVER: LazyLock<(Runtime, Arc<App>)> = LazyLock::new(|| {
         roots: Roots::One(SourceRoot::Local(root)),
         limits: Limits::new(MAX_SIDE, MAX_SIDE, NonZero::<u64>::MAX),
         jpeg_quality: JpegQuality::DEFAULT,
+        max_decode_pixels: DEFAULT_MAX_DECODE_PIXELS,
+        cache_max_age: Duration::ZERO,
         // The base of every `id` is then read from the request's `Host`.
         public_base: None,
         admission: Arc::new(Semaphore::new(pool.admitted())),
         decode_permits: Arc::new(Semaphore::new(pool.workers())),
         pool,
         metrics: Arc::new(Metrics::default()),
+        colours: Arc::new(Engine::default()),
     };
     let runtime = pool.runtime().expect("the runtime starts");
     (runtime, Arc::new(app))

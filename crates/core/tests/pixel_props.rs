@@ -23,7 +23,8 @@ use core::{error::Error, num::NonZero};
 use std::io;
 
 use iiif_core::{
-    codec::{Master, MasterKind, open_master},
+    codec::{DEFAULT_MAX_DECODE_PIXELS, Master, MasterKind, open_master},
+    colour::Engine,
     encode::JpegQuality,
     eval::{EvalError, evaluate},
     grammar::{ImageRequest, Region, Rotation, Size, SizeKind},
@@ -45,17 +46,31 @@ use crate::{
 
 /// A master of each kind that keeps every sample, and a pyramid one pixel
 /// high.
-const LOSSLESS: [&str; 18] = [
+const LOSSLESS: [&str; 32] = [
     "rgb_pyramid.tif",
+    "tiff_p3.tif",
+    "tiff_cmyk.tif",
     "layout_lzw.tif",
     "layout_packbits.tif",
     "layout_planar.tif",
     "layout_bigtiff_be.tif",
     "layout_gray16.tif",
+    "layout_strips.tif",
+    "layout_fax.tif",
+    "layout_bits_white.tif",
+    "layout_gray_alpha.tif",
+    "layout_rgb_alpha.tif",
+    "layout_rgb_multiplied.tif",
+    "layout_webp.tif",
+    "layout_cmyk_alpha.tif",
     "thin_gdal_pyramid.tif",
     "rgb_plain.png",
     "layout_palette.png",
     "layout_gray_alpha.png",
+    "rgb_plain.webp",
+    "rgb_plain.bmp",
+    "rgb_plain.ppm",
+    "rgb_plain.jxl",
     "lossless_rgb.jpg",
     "rgb_exact.jp2",
     "rgb_pyramid.jp2",
@@ -67,13 +82,18 @@ const LOSSLESS: [&str; 18] = [
 ];
 
 /// A master of each kind that keeps an approximation.
-const LOSSY: [&str; 6] = [
+const LOSSY: [&str; 11] = [
     "rgb_plain.jpg",
     "rgb_progressive.jpg",
     "rgb_arithmetic.jpg",
     "rgb_arithmetic_progressive.jpg",
     "jpeg_tiff_ycbcr420.tif",
+    "layout_jpeg_gray_alpha.tif",
+    "layout_jpeg_gray_multiplied.tif",
+    "layout_jpeg_rgb_alpha.tif",
+    "layout_jpeg_rgb_multiplied.tif",
     "jp2_subsampled.jp2",
+    "rgb_plain.gif",
 ];
 
 /// The side of the largest output these tests ask for, in pixels: their own
@@ -103,8 +123,16 @@ impl Sound {
     /// The file does not open as a master.
     fn opened(&self) -> Result<Box<dyn Master>, Box<dyn Error>> {
         Ok(match self {
-            Self::Fixture(name) => open_master(fixture(name)?)?,
-            Self::Built(master) => open_master(io::Cursor::new(master.file.clone()))?,
+            Self::Fixture(name) => open_master(
+                fixture(name)?,
+                DEFAULT_MAX_DECODE_PIXELS,
+                &Engine::default(),
+            )?,
+            Self::Built(master) => open_master(
+                io::Cursor::new(master.file.clone()),
+                DEFAULT_MAX_DECODE_PIXELS,
+                &Engine::default(),
+            )?,
         })
     }
 

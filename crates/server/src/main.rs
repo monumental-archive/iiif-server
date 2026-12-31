@@ -19,20 +19,19 @@ use std::{
 };
 
 use hyper::{server::conn::http1, service::service_fn};
-use hyper_util::rt::TokioIo;
-use iiif_core::info::Limits;
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    server::graceful::GracefulShutdown,
+};
+use iiif_core::{colour::Engine, info::Limits};
 use iiif_server::{
     app::{App, SourceRoot},
-    cli::{self, Config},
-    lifecycle::DRAIN_TIMEOUT,
+    cli::{self, Config, LogFormat},
     metrics::Metrics,
 };
 use iiif_sources::{BlockCache, LocalRoot, ObjectRoot, store_kind};
-use tokio::{
-    net::TcpListener,
-    sync::{Semaphore, mpsc, watch},
-    time::timeout,
-};
+use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
+use tokio_io_timeout::TimeoutStream;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
@@ -75,14 +74,19 @@ fn levels() -> EnvFilter {
     EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
 }
 
-/// Log to the standard output.
-fn log_to_output() {
+/// Log to the standard output, in the form `format`.
+fn log_to_output(format: LogFormat) {
     let log = tracing_subscriber::fmt().with_env_filter(levels());
-    if io::stdout().is_terminal() {
-        // In colour, unless `NO_COLOR` is set.
-        log.init();
-    } else {
-        log.with_ansi(false).init();
+    match format {
+        LogFormat::Json => log.json().init(),
+        LogFormat::Text => {
+            if io::stdout().is_terminal() {
+                // In colour, unless `NO_COLOR` is set.
+                log.init();
+            } else {
+                log.with_ansi(false).init();
+            }
+        }
     }
 }
 
@@ -108,7 +112,13 @@ fn run(config: &Config, stop: impl Future<Output = ()>, ready: impl FnOnce()) ->
         .pool
         .runtime()
         .map_err(|err| format!("runtime startup failed: {err}"))
-        .and_then(|runtime| runtime.block_on(serve(config, stop, ready)));
+        .and_then(|runtime| {
+            let ended = runtime.block_on(serve(config, stop, ready));
+            // Dropped, it would wait for a decode that runs, which has had the
+            // time it is given.
+            runtime.shutdown_background();
+            ended
+        });
     match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
@@ -119,18 +129,21 @@ fn run(config: &Config, stop: impl Future<Output = ()>, ready: impl FnOnce()) ->
 }
 
 /// Open the root at `location`, in the backend its form names. An object
-/// store's blocks are kept in `cache`.
+/// store's blocks are kept in `cache`, and `config` has the rest of what its
+/// client is told.
 ///
 /// # Errors
 ///
 /// `location` is no directory, or no object store a client can be built for.
 fn open_root(
     location: &str,
-    endpoint: Option<&str>,
+    config: &Config,
     cache: &Arc<BlockCache>,
 ) -> Result<SourceRoot, String> {
     if store_kind(location)?.is_some() {
-        ObjectRoot::new(location, endpoint, Arc::clone(cache)).map(SourceRoot::Object)
+        let endpoint = config.endpoint.as_deref();
+        ObjectRoot::new(location, endpoint, config.store_timeout, Arc::clone(cache))
+            .map(SourceRoot::Object)
     } else {
         LocalRoot::new(Path::new(location))
             .map(SourceRoot::Local)
@@ -157,17 +170,20 @@ async fn serve(
     let cache = Arc::new(BlockCache::new(config.source_cache));
     let roots = config
         .roots
-        .try_map(|location| open_root(location, config.endpoint.as_deref(), &cache))?;
+        .try_map(|location| open_root(location, config, &cache))?;
     let admission = Arc::new(Semaphore::new(config.pool.admitted()));
     let app = Arc::new(App {
         roots,
         limits: Limits::new(config.max_width, config.max_height, config.max_area),
         jpeg_quality: config.jpeg_quality,
+        max_decode_pixels: config.max_decode_pixels,
+        cache_max_age: config.cache_max_age,
         public_base: config.public_base.clone(),
         admission,
         decode_permits: Arc::new(Semaphore::new(config.pool.workers())),
         pool: config.pool,
         metrics: Arc::new(Metrics::default()),
+        colours: Arc::new(Engine::default()),
     });
     let unbound = |err| format!("bind {}: {err}", config.bind);
     let listener = TcpListener::bind(config.bind).await.map_err(unbound)?;
@@ -181,13 +197,7 @@ async fn serve(
     );
     ready();
 
-    // Shutdown plumbing. `shutdown` fans the stop request out to every live
-    // connection; `drain` is a channel nobody sends on — each connection task
-    // holds a sender, so the receiver resolving to None means the last one
-    // finished. Both are tokio primitives already in the tree.
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let (drain_tx, mut drain_rx) = mpsc::channel::<()>(1);
-
+    let connections = GracefulShutdown::new();
     let mut shutdown = pin!(stop);
     loop {
         let (stream, _peer) = tokio::select! {
@@ -204,53 +214,43 @@ async fn serve(
             },
         };
         let app = Arc::clone(&app);
-        let mut connection_shutdown = shutdown_rx.clone();
-        let connection_drain = drain_tx.clone();
+        let service = service_fn(move |req| {
+            let app = Arc::clone(&app);
+            async move { Ok::<_, Infallible>(app.handle(req).await) }
+        });
+        // The one limit covers a client that sends no request and one that
+        // takes no answer. Nothing limits the reads: hyper reads on while an
+        // answer is made, to notice a client that leaves.
+        let mut writes_limited = TimeoutStream::new(stream);
+        writes_limited.set_write_timeout(Some(config.idle_timeout));
+        let connection = http1::Builder::new()
+            .timer(TokioTimer::new())
+            .header_read_timeout(config.idle_timeout)
+            .serve_connection(TokioIo::new(Box::pin(writes_limited)), service);
+        // Watched before its task starts, so a stop misses no connection.
+        let watched = connections.watch(connection);
         tokio::spawn(async move {
-            let service = service_fn(move |req| {
-                let app = Arc::clone(&app);
-                async move { Ok::<_, Infallible>(app.handle(req).await) }
-            });
-            let connection = http1::Builder::new().serve_connection(TokioIo::new(stream), service);
-            tokio::pin!(connection);
-            tokio::select! {
-                result = connection.as_mut() => {
-                    if let Err(err) = result {
-                        // Client disconnects are routine; log at debug level only.
-                        tracing::debug!("connection ended: {err}");
-                    }
-                },
-                _ = connection_shutdown.changed() => {
-                    // Finish the request in flight, refuse further ones on this
-                    // keep-alive connection, then close.
-                    connection.as_mut().graceful_shutdown();
-                    if let Err(err) = connection.await {
-                        tracing::debug!("connection ended during shutdown: {err}");
-                    }
-                },
+            if let Err(err) = watched.await {
+                // Client disconnects are routine; log at debug level only.
+                tracing::debug!("connection ended: {err}");
             }
-            drop(connection_drain);
         });
     }
 
     // Stop listening first, so nothing new is admitted while we drain.
     drop(listener);
-    // A closed receiver means every worker already stopped, which is the
-    // outcome this send is asking for.
-    #[expect(
-        clippy::let_underscore_must_use,
-        clippy::let_underscore_untyped,
-        reason = "the only error this can return is `SendError`, meaning no \
-                  receiver is left — which is the state the send is trying \
-                  to reach. `drop()` is refused in turn, because the result \
-                  is `Copy` (`dropping_copy_types`)."
-    )]
-    let _ = shutdown_tx.send(true);
-    drop(drain_tx);
-    if timeout(DRAIN_TIMEOUT, drain_rx.recv()).await.is_ok() {
+    // Each connection finishes the request it has, takes no further one, and
+    // closes.
+    if timeout(config.drain_timeout, connections.shutdown())
+        .await
+        .is_ok()
+    {
         info!("drained cleanly");
     } else {
-        info!("drain timed out after {DRAIN_TIMEOUT:?}; exiting anyway");
+        info!(
+            "drain timed out after {:?}; exiting anyway",
+            config.drain_timeout
+        );
     }
     Ok(())
 }

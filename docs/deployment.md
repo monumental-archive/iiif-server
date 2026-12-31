@@ -198,6 +198,30 @@ stores](#object-stores). The only other knobs:
 | `--queue-depth` | `IIIF_SERVER_QUEUE_DEPTH` | 64 | admitted waiters beyond the workers; overflow → 503 + Retry-After |
 | `--endpoint` | `IIIF_SERVER_ENDPOINT` | — | S3-compatible endpoint URL, for every S3 root; needs one |
 | `--source-cache` | `IIIF_SERVER_SOURCE_CACHE` | 268435456 (256 MiB) | bytes of masters in object stores kept in memory, for all such roots together; 0 keeps none; needs an object-store root |
+| `--cache-max-age` | `IIIF_SERVER_CACHE_MAX_AGE` | 3600 (1 hour) | seconds a cache may keep an image or an info.json before it asks again: the `max-age` of `Cache-Control`; 0 has it ask each time |
+| `--drain-timeout` | `IIIF_SERVER_DRAIN_TIMEOUT` | 8 | seconds a stop waits for the requests in flight before the process ends; 0 waits for none |
+| `--max-decode-pixels` | `IIIF_SERVER_MAX_DECODE_PIXELS` | 268435456 | pixels of the largest master that is served by decoding it whole, at least 1; one of more is a 403 that says how to make a pyramid of it |
+| `--log-format` | `IIIF_SERVER_LOG_FORMAT` | `text` | form of the log on the standard output: `text`, or `json` for one object a line; a [Windows service](#windows) logs to the Event Log whatever it says |
+| `--idle-timeout` | `IIIF_SERVER_IDLE_TIMEOUT` | 75 | seconds, at least 1, after which a connection is closed whose client sends no whole request, or takes nothing of an answer; none run while an answer is made |
+| `--store-timeout` | `IIIF_SERVER_STORE_TIMEOUT` | 30 | seconds one read of a master from an object store may take, tries included, at least 1; needs an object-store root |
+
+- `--cache-max-age`: long where masters do not change, short where they are
+  replaced in place, since a cache serves the old picture until then.
+- `--drain-timeout`: set it below the time the platform allows a stop, which is
+  10 seconds for Docker and 30 for Kubernetes unless they are told otherwise.
+  Past that time the platform kills the server, and the requests with it.
+- `--max-decode-pixels`: a master of any kind but TIFF, JPEG 2000 and JPEG XL
+  is decoded
+  whole, and one request holds all its pixels: three bytes of memory for each in
+  colour, and one in gray, before what the answer takes. That is about 800 MB in
+  colour at the default, for each worker. While the colours of one are converted
+  it takes twice that, and up to about five times for a PNG of 16 bits. A
+  pyramidal TIFF or a JP2 is decoded by region, and is not bounded by it.
+  A JPEG XL is decoded by region too, and what its decoder holds is bounded by
+  three bytes for each of these pixels.
+- `--idle-timeout`: set it above the idle keep-alive of the proxy in front, so
+  that the proxy closes a connection first and sends no request down one the
+  server has just closed.
 
 Each flag can be set by its environment variable instead, and a flag given on
 the command line holds over its variable. The image's own command gives
@@ -206,6 +230,20 @@ command is replaced; every other variable takes effect there.
 
 A value the server cannot run with is refused at start, by a message that
 names the flag or the variable it came from.
+
+A line of the log as `text`:
+
+```text
+2026-12-31T02:29:32.134532Z  INFO iiif_server: drained cleanly
+```
+
+The same line as `json`, for a platform that reads fields from its logs:
+
+```json
+{"timestamp":"2026-12-31T02:29:32.134532Z","level":"INFO","fields":{"message":"drained cleanly"},"target":"iiif_server"}
+```
+
+`RUST_LOG` chooses the levels in either form, `info` where it is not set.
 
 Endpoints: `/iiif/3/…` (Image API 3.0), `/iiif/2/…` (Image API 2.1),
 `/healthz`, `/metrics` (Prometheus text).
@@ -222,13 +260,16 @@ iiif-server check ./images
 iiif-server check s3://bucket/prefix --endpoint https://objects.example.com
 ```
 
-It is `iiif-server check <root>... [--endpoint URL]`: every root given is
-checked, a file reached twice once, and the last line counts them all. The
-status is 0 only where nothing was rejected. A local path opens no connection.
-In a store it lists and reads, and changes nothing: each object under the
-address is a line that names it by the address and its key, and an address that
-is one object's is that object. The credentials, and `IIIF_SERVER_ENDPOINT`, are
-`serve`'s ([Object stores](#object-stores)). A store that does not answer, or
+It is `iiif-server check <root>... [--endpoint URL] [--max-decode-pixels N]
+[--store-timeout SECONDS]`, its flags in any order: every root given is checked,
+a file reached twice once, and the last line counts them all. The status is 0
+only where nothing was rejected. A local path opens no connection. In a store it
+lists and reads, and changes nothing: each object under the address is a line
+that names it by the address and its key, or a line for each of its
+[pages](#pages-of-a-tiff), and an address that is one object's is that object.
+The credentials, the flags and their variables are `serve`'s
+([Object stores](#object-stores)): give `check` the ceiling the server has, and
+it rejects what the server would refuse. A store that does not answer, or
 refuses the listing, is one line on the error stream and counts as rejected. So
 is a folder that holds a key whose path has an empty, `.` or `..` segment, such
 as `a//b`: the client then lists none of the folder, and nothing in it or below
@@ -275,6 +316,29 @@ docker run --rm -p 6363:6363 -v ./maps:/maps:ro -v ./photos:/photos:ro \
     serve maps=/maps photos=/photos --bind 0.0.0.0:6363
 ```
 
+## Pages of a TIFF
+
+A TIFF can hold several pages, such as a scanned document in one file. Each is
+served as a master of its own, named by its file, a slash and its number from 1:
+the second page of `scan.tif` is the identifier `scan.tif/2`, and its slash is
+encoded in a URI:
+
+```text
+/iiif/3/scan.tif%2F2/info.json
+```
+
+- `scan.tif` alone is its first page, and so is `scan.tif/1`.
+- A page past the last is a 404, and so is a page's number on a file of one
+  page.
+- A file or an object that has the whole name is served before a page is looked
+  for. In a bucket that holds both `scan.tif` and `scan.tif/2`, the second is
+  that object.
+- An info.json says nothing of the other pages. `iiif-server check` prints a
+  line for each, with the name it is asked for by.
+
+A page is an image that the file does not mark as a reduced version of another.
+The reduced images after it are its levels.
+
 ## Object stores
 
 A root that holds `://` is the address of an object store. The masters are
@@ -297,7 +361,8 @@ is read too, and names the account.
 
 An identifier, once decoded and without its root's name where the server has
 [several](#several-roots), is the object's key under the root's prefix, byte for
-byte.
+byte. One that names a [page](#pages-of-a-tiff) names the object before its last
+slash.
 
 Credentials come from the environment. `object_store` reads it, each kind of
 store its own way:
@@ -320,19 +385,65 @@ two take a custom endpoint from their own variables: `GOOGLE_BASE_URL`, and
 ### What is fetched, and what is held in memory
 
 A master is read by range, in blocks of 65,536 bytes, and only where a request
-needs it. A pyramidal TIFF is read at its directories and at the tiles a request
-covers. A JP2, a JPEG or a PNG is read whole. A master is not downloaded ahead
+needs it. A TIFF is read at its directories and at the tiles or strips a request
+covers. A master of any other kind is read whole. A master is not downloaded ahead
 of its turn: only a request that has a worker reads one.
 
 The blocks read last are kept for the next request, up to `--source-cache`
-bytes. Each request still asks the store once whether the master changed; one
-that did is read anew. A master that is replaced while a request reads it is a
-500 for that request, and the next is answered from the new one.
+bytes. Each request still asks the store whether the master changed, once, or
+twice for a page by its number; one that did is read anew. A master that is
+replaced while a request reads it is a 500 for that request, and the next is
+answered from the new one.
+
+A store that fails, or cannot be reached, is asked again, at most ten times and
+for no longer than `--store-timeout`, 30 seconds unless told otherwise. That
+bounds each look at a master, each read of one and each listing `check` makes,
+from its first try to the last byte of the answer. A request whose store has not
+answered by then is a 500, and the worker it held is free again; `check` counts
+that master or folder as rejected and goes on.
 
 Memory for masters in object stores is bounded by the source cache, and for each
 worker one master of a kind that is read whole, held once, with one block and
 one chunk of an answer as it arrives. A budget smaller than such a master never
 holds it, and every request for it downloads it again.
+
+A decode of a JPEG XL is held to what the largest master decoded whole takes:
+three bytes for each pixel of `--max-decode-pixels`, 805 MB at the default. What
+one needs depends on the file: more where it is lossy, of 16 bits, in other
+colours than sRGB, or has channels beside its colours. A request that would take
+more is refused, and smaller ones of the same master are served. `check` rejects
+a master whose whole picture takes more, with what makes a pyramid of it.
+
+## Orientation
+
+A camera stores a picture as its sensor lies, and says in an orientation tag how
+to turn it. A TIFF, a JPEG, a PNG or a WebP with such a tag is served as it is
+viewed: the width, height, sizes and tiles of its info.json, the regions asked
+of it and the pixels are all those of the turned picture. No copy with the
+pixels turned is needed. `check` prints the size as served, and the tag's value
+where it turns the picture. It advises where the tag cannot be read: such a
+master is served as it is stored.
+
+## Colour
+
+Every image is served in sRGB. A master whose file says that its colours are
+others is converted as it is decoded: by its ICC profile, by a PNG's `cICP`, or
+its `gAMA` and `cHRM`, or as Adobe RGB where a JPEG's EXIF block says so. So a
+master scanned to CMYK, or photographed in Display P3 or ProPhoto, needs no copy
+made for the web. A file that says nothing is taken for sRGB, and so is a BMP
+whose header states primaries and a gamma of its own and holds no profile.
+`check` prints what it follows, by the profile's own name, and advises where a
+profile cannot be read: such a master is served as if it had none.
+
+```text
+masters/scan.tif: OK — 512×384, 256px tiles, scale factors [1, 2]
+  colour: Chemical proof
+```
+
+A CMYK master with no profile is served by a plain formula, which knows nothing
+of the inks or the paper. Give it the profile it was made for. A PNG that the
+server writes says that it is sRGB, and no other output says what it is: an image
+with no profile is taken for sRGB on the web.
 
 ## HTJ2K copies of JPEG 2000 masters
 
@@ -452,7 +563,9 @@ location = /_authz {
 
 Traefik ForwardAuth / Caddy `forward_auth` are equivalent. Per-image
 policy belongs to the auth service, which sees the original URI
-(identifier included).
+(identifier included). The [pages of a TIFF](#pages-of-a-tiff) have identifiers
+of their own: a rule for `scan.tif` has to hold for `scan.tif%2F1` and the rest
+too.
 
 ## Systemd sketch
 
@@ -482,8 +595,8 @@ it: it takes no more requests, finishes the ones it has and ends.
 Stop it that way, or with the service's stop. When the console is closed or
 Windows shuts down, the server starts to finish its requests at once, but
 Windows ends it at a limit of its own: about 5 seconds for a closed console,
-less than the 8 the server allows itself. A request still running then is cut
-off, and no program can extend that limit.
+less than the 8 the server allows itself by default. A request still running
+then is cut off, and no program can extend that limit.
 
 It is also a Windows service. In Windows PowerShell, as an administrator:
 
@@ -512,5 +625,6 @@ A name with a colon is not found on Windows, where it names a stream of a
 file and not a file.
 
 Some messages of `check` and of the server name a `vips` command. Of the
-libvips builds for Windows, `web` reads no JP2 and no TIFF in ZSTD. The
+libvips builds for Windows, `web` reads no JP2, BMP, PNM or JPEG XL,
+and no TIFF in ZSTD. The
 message says so where its command needs the `all` build.

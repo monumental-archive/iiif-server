@@ -9,10 +9,10 @@ publish.workspace = true
 [dependencies]
 iiif-core.workspace = true
 bytes.workspace = true
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "time"] }
 # Pin-forever class (pure compute, no hostile bytes): which block of a master
 # to evict. Its default feature brings foldhash, whose licence is Zlib.
-lru = { version = "0.19.2", default-features = false }
+lru.workspace = true
 # Tracked class: owns the credential swamp (design spec, Sources decision).
 # The three -base features + ring: requests signed via ring, the crate that
 # is also the TLS crypto provider below. Its C is trusted compute (design

@@ -11,6 +11,7 @@ use jpeg_encoder::{
     ColorType as Samples,
     SamplingFactor::{self, F_1_1, F_1_2, F_1_4, F_2_1, F_2_2, F_2_4, F_4_1, F_4_2},
 };
+use moxcms::ColorProfile;
 use png::{
     ColorType::{Grayscale, GrayscaleAlpha, Indexed, Rgb, Rgba},
     chunk::IDAT,
@@ -20,36 +21,71 @@ use tiff::encoder::compression::{CompressionAlgorithm as _, Deflate};
 
 use super::*;
 use crate::{
-    codec::tests::{
-        Held, advice_of, after_the_words, nonzero, remedied, remedy_of, run, sample_at, whole,
+    codec::{
+        DEFAULT_MAX_DECODE_PIXELS, open_master,
+        tests::{
+            Held, LONG_SIDE, ODD, advice_of, after_the_words, answered, assert_near, attempted,
+            converted_by_vips, decoded_by_vips, exif_of, flattened_by_vips, nonzero, odd_samples,
+            pnm, pnm_of_bytes, remedied, remedy_of, run, sample_at, saved_as, saved_with_alpha,
+            webp, webp_canvas, webp_chunk, webp_of_a_part, webp_pixels, whole,
+        },
     },
+    colour::tests::{encoded, exif_naming},
     encode::{JpegQuality, encode},
     grammar::Format,
     image::Picture,
 };
 
-/// The master `bytes` open to: a plain JPEG or a PNG.
-type Open = fn(Vec<u8>) -> Result<SimpleMaster, CodecError>;
+/// The master `bytes` open to, one of a kind that is decoded whole.
+type Open = fn(Vec<u8>, NonZeroU64, &Engine) -> Result<SimpleMaster, CodecError>;
+
+/// The file of a kind that holds an RGB picture of this size and these samples.
+type Made = fn((u16, u16), &[u8]) -> Vec<u8>;
+
+/// The answer this server gives in a `format` that holds this picture.
+fn answer_of((width, height): (u16, u16), samples: &[u8], format: Format) -> Vec<u8> {
+    let raster = Raster::new(width.into(), height.into(), Layout::Rgb8, samples.to_vec());
+    encode(
+        &Picture::Opaque(raster.expect("it is whole")),
+        format,
+        JpegQuality::DEFAULT,
+    )
+    .expect("the raster encodes")
+}
 
 #[rstest]
-#[case::png(Format::Png, SimpleMaster::from_png, "in.png")]
-#[case::jpeg(Format::Jpg, SimpleMaster::from_jpeg, "in.jpg")]
+#[case::png(|size, samples: &[u8]| answer_of(size, samples, Format::Png), SimpleMaster::from_png, "in.png")]
+#[case::jpeg(
+    |size, samples: &[u8]| answer_of(size, samples, Format::Jpg),
+    SimpleMaster::from_jpeg,
+    "in.jpg"
+)]
+#[case::gif(|size, samples: &[u8]| answer_of(size, samples, Format::Gif), SimpleMaster::from_gif, "in.gif")]
+#[case::webp(
+    |size, samples: &[u8]| answer_of(size, samples, Format::Webp),
+    SimpleMaster::from_webp,
+    "in.webp"
+)]
+#[case::bmp(bmp_of_rgb, SimpleMaster::from_bmp, "in.bmp")]
+#[case::pnm(pnm_of_bytes, SimpleMaster::from_pnm, "in.ppm")]
 fn a_large_master_is_advised_to_become_a_pyramid(
-    #[case] format: Format,
+    #[case] made: Made,
     #[case] open: Open,
     #[case] input: &str,
 ) {
-    let samples = samples((2001, 2000), 3);
-    let raster = Raster::new(2001, 2000, Layout::Rgb8, samples).expect("it is whole");
-    let bytes =
-        encode(&Picture::Opaque(raster), format, JpegQuality::DEFAULT).expect("the raster encodes");
-    let mut master = open(bytes.clone()).expect("the master opens");
+    let bytes = made((2001, 2000), &samples((2001, 2000), 3));
+    let mut master = open(bytes.clone(), DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+        .expect("the master opens");
     let advice = advice_of(&master);
     assert_eq!(
-        advice.to_string(),
+        advice.what,
+        "untiled 2001\u{d7}2000 master decodes whole on every request"
+    );
+    assert_eq!(
+        advice.remedy.told(false),
         format!(
-            "untiled 2001\u{d7}2000 master decodes whole on every request \u{2014} convert \
-            with: vips tiffsave \"{input}[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
+            "convert with: vips tiffsave \"{input}[fail_on=warning]\" out.tif --tile --pyramid \
+            --compression deflate"
         )
     );
     let pixels = whole(&mut master);
@@ -60,11 +96,44 @@ fn a_large_master_is_advised_to_become_a_pyramid(
 fn a_master_of_four_million_pixels_is_not_large() {
     for (width, advised) in [(4_000_000, 0), (4_000_001, 1)] {
         let remedy = Remedy::made_plain_first(PNG_INPUT);
-        let master =
-            SimpleMaster::opened((width, 1), Encoded::Png(Vec::new()), Layout::Gray8, remedy)
-                .expect("the size is under the ceiling");
+        let master = SimpleMaster::opened(
+            (width, 1),
+            DEFAULT_MAX_DECODE_PIXELS,
+            (
+                Encoded::Png(Vec::new()),
+                Layout::Gray8,
+                Engine::default().conversion(None, Model::Gray, Depth::Eight),
+            ),
+            remedy,
+        )
+        .expect("the size is under the ceiling");
         assert_eq!(master.advisories().len(), advised, "{width}\u{d7}1");
     }
+}
+
+/// Of a kind of each: 512×384 pixels, which are 196,608.
+#[rstest]
+#[case::png(PNG, "in.png")]
+#[case::jpeg(include_bytes!("../../../../../tests/fixtures/rgb_progressive.jpg"), "in.jpg")]
+fn a_master_past_the_ceiling_it_is_opened_under_is_refused(
+    #[case] file: &'static [u8],
+    #[case] input: &str,
+) {
+    let under = |pixels| {
+        let ceiling = NonZeroU64::new(pixels).expect("not zero");
+        open_master(Cursor::new(file), ceiling, &Engine::default())
+    };
+    let mut master = under(196_608).expect("it is as large as the ceiling");
+    let served = whole(master.as_mut());
+    assert_eq!((served.width(), served.height()), (512, 384));
+    assert_eq!(
+        under(196_607).map(|_| ()).map_err(|err| err.to_string()),
+        Err(format!(
+            "limit exceeded: 512\u{d7}384 exceeds the whole-decode ceiling of 196607 pixels; \
+            masters this large must be pyramidal \u{2014} convert with: vips tiffsave \
+            \"{input}[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
+        ))
+    );
 }
 
 #[test]
@@ -86,7 +155,8 @@ fn a_master_past_the_ceiling_is_made_a_pyramid_by_its_command() {
         .write_header()
         .and_then(|mut writer| writer.write_image_data(&data))
         .expect("the image encodes");
-    let err = SimpleMaster::from_png(bytes.clone()).expect_err("it is past the ceiling");
+    let err = SimpleMaster::from_png(bytes.clone(), DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+        .expect_err("it is past the ceiling");
 
     let (right, bottom) = (19_744, 13_744);
     let regions = [
@@ -373,7 +443,12 @@ fn told(mut master: SimpleMaster) -> Remedy {
 
 /// Check that the command a master is told makes a copy of its pixels.
 fn assert_copied(what: &str, open: Open, bytes: &[u8]) {
-    let mut master = open(bytes.to_vec()).expect("the master opens");
+    let mut master = open(
+        bytes.to_vec(),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("the master opens");
     let pixels = whole(&mut master);
     remedied(what, bytes, &told(master), &Held::Whole(&pixels));
 }
@@ -494,9 +569,13 @@ const LOSSLESS: &[u8] = include_bytes!("../../../../../tests/fixtures/layout_los
 ///
 /// The words they are refused with.
 fn opened(bytes: &[u8]) -> Result<(NonZeroU32, NonZeroU32), String> {
-    SimpleMaster::from_jpeg(bytes.to_vec())
-        .map(|master| master.dimensions())
-        .map_err(|err| err.to_string())
+    SimpleMaster::from_jpeg(
+        bytes.to_vec(),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .map(|master| master.dimensions())
+    .map_err(|err| err.to_string())
 }
 
 /// A JPEG that ends where its image data would start: a Huffman table, then
@@ -605,7 +684,10 @@ fn remedy_of_an_unsaid_colour(file: &[u8]) -> Remedy {
         RGB \u{2014} convert with: vips tiffsave \"in.jpg[fail_on=warning]\" out.tif --tile \
         --pyramid --compression deflate";
     assert_eq!(opened(file), Err(refusal.to_owned()));
-    remedy_of(SimpleMaster::from_jpeg(file.to_vec()).expect_err("it is refused"))
+    remedy_of(
+        SimpleMaster::from_jpeg(file.to_vec(), DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+            .expect_err("it is refused"),
+    )
 }
 
 #[test]
@@ -618,17 +700,18 @@ fn a_lossless_jpeg_that_names_no_colour_is_refused() {
 
 #[test]
 fn a_lossless_jpeg_marked_rgb_is_served() {
-    let stored = SimpleMaster::from_png(PNG.to_vec())
-        .and_then(|mut source| {
-            let crop = CropRect {
-                x: 224,
-                y: 232,
-                width: nonzero(64),
-                height: nonzero(48),
-            };
-            source.decode_crop(crop, (nonzero(64), nonzero(48)))
-        })
-        .expect("the source decodes");
+    let stored =
+        SimpleMaster::from_png(PNG.to_vec(), DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+            .and_then(|mut source| {
+                let crop = CropRect {
+                    x: 224,
+                    y: 232,
+                    width: nonzero(64),
+                    height: nonzero(48),
+                };
+                source.decode_crop(crop, (nonzero(64), nonzero(48)))
+            })
+            .expect("the source decodes");
     assert_eq!(decoded(jpeg(LOSSLESS_RGB)), Ok(stored));
 }
 
@@ -741,7 +824,12 @@ fn decoded(mut master: SimpleMaster) -> Result<Raster, String> {
 
 /// The master of a JPEG whose header is whole.
 fn jpeg(bytes: &[u8]) -> SimpleMaster {
-    SimpleMaster::from_jpeg(bytes.to_vec()).expect("the header is whole")
+    SimpleMaster::from_jpeg(
+        bytes.to_vec(),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("the header is whole")
 }
 
 #[test]
@@ -781,9 +869,10 @@ fn a_jpeg_without_its_end_is_made_whole_by_its_command(
     #[values(JPEG, PROGRESSIVE, ARITHMETIC, ARITHMETIC_PROGRESSIVE)] file: &[u8],
 ) {
     let endless = file.strip_suffix(b"\xFF\xD9").expect("an end marker");
-    let err = jpeg(endless)
+    let master = jpeg(endless);
+    let err = master
         .encoded
-        .decode(Layout::Rgb8, 1, 1)
+        .decode(&master.colour, Layout::Rgb8, (1, 1))
         .expect_err("the image data has no end");
     let pixels = whole(&mut jpeg(file));
     let commands = after_the_words(&remedy_of(err));
@@ -825,7 +914,8 @@ fn a_png_cut_short_is_an_error() {
     // image data: a file that lacks only those is whole.
     for kept in [105_538, 211_077, 316_615, 422_149] {
         let cut = PNG.get(..kept).expect("the fixture is longer").to_vec();
-        let master = SimpleMaster::from_png(cut).expect("the header is whole");
+        let master = SimpleMaster::from_png(cut, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+            .expect("the header is whole");
         assert_eq!(
             decoded(master),
             Err("corrupt master: PNG decode: unexpected end of file".to_owned()),
@@ -838,12 +928,20 @@ fn a_png_cut_short_is_an_error() {
 fn opening_reads_the_header_and_no_pixel() {
     for (opened, (width, height), refusal) in [
         (
-            SimpleMaster::from_png(CUT_PNG.to_vec()),
+            SimpleMaster::from_png(
+                CUT_PNG.to_vec(),
+                DEFAULT_MAX_DECODE_PIXELS,
+                &Engine::default(),
+            ),
             (512, 384),
             "corrupt master: PNG decode: unexpected end of file",
         ),
         (
-            SimpleMaster::from_jpeg(CUT_JPEG.to_vec()),
+            SimpleMaster::from_jpeg(
+                CUT_JPEG.to_vec(),
+                DEFAULT_MAX_DECODE_PIXELS,
+                &Engine::default(),
+            ),
             (16, 16),
             CUT_SHORT,
         ),
@@ -858,7 +956,9 @@ fn opening_reads_the_header_and_no_pixel() {
 
 #[test]
 fn every_crop_is_cut_from_one_decode() {
-    let mut master = SimpleMaster::from_png(PNG.to_vec()).expect("the master opens");
+    let mut master =
+        SimpleMaster::from_png(PNG.to_vec(), DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+            .expect("the master opens");
     let corner = CropRect {
         x: 0,
         y: 0,
@@ -903,9 +1003,979 @@ fn an_indexed_png_without_its_palette_is_refused_when_opened() {
         .and_then(|chunk| chunk.first_chunk_mut())
         .map(|name| *name = *b"plTe")
         .expect("the name is four bytes");
-    let err = SimpleMaster::from_png(bytes).expect_err("there is no palette");
+    let err = SimpleMaster::from_png(bytes, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+        .expect_err("there is no palette");
     assert_eq!(
         err.to_string(),
         "corrupt master: PNG headers: an indexed image has no palette"
+    );
+}
+
+/// How the pixels of a BMP are stored, in a header of 40 bytes or a longer one.
+struct Bmp {
+    /// Width and height.
+    size: (u16, u16),
+    /// Whether its first row is the first of the picture, and not the last.
+    runs_down: bool,
+    /// Bits to a pixel.
+    bits: u16,
+    /// The number of its compression.
+    compression: u32,
+    /// The length its header says it has.
+    header: u32,
+    /// What follows the first 40 bytes of the header: masks, and the palette.
+    between: Vec<u8>,
+    /// Its pixels.
+    data: Vec<u8>,
+}
+
+impl Bmp {
+    /// One with no compression, whose bytes are samples of no picture, those
+    /// that end a row among them.
+    fn plain((width, height): (u16, u16), bits: u16, between: Vec<u8>) -> Self {
+        let row = u32::from(width)
+            .wrapping_mul(bits.into())
+            .div_ceil(32)
+            .wrapping_mul(4);
+        let data = (0..u32::from(height))
+            .flat_map(|y| (0..row).map(move |x| sample_at(x, y, 1)))
+            .collect();
+        Self {
+            size: (width, height),
+            runs_down: false,
+            bits,
+            compression: 0,
+            header: 40,
+            between,
+            data,
+        }
+    }
+
+    /// The file.
+    fn file(&self) -> Vec<u8> {
+        let height = i32::from(self.size.1);
+        let stated = if self.runs_down {
+            height.wrapping_neg()
+        } else {
+            height
+        };
+        let start = u32::try_from(self.between.len())
+            .expect("it is short")
+            .wrapping_add(54);
+        [
+            b"BM\0\0\0\0\0\0\0\0".as_slice(),
+            &start.to_le_bytes(),
+            &self.header.to_le_bytes(),
+            &u32::from(self.size.0).to_le_bytes(),
+            &stated.to_le_bytes(),
+            &[1, 0],
+            &self.bits.to_le_bytes(),
+            &self.compression.to_le_bytes(),
+            &[0; 20],
+            &self.between,
+            &self.data,
+        ]
+        .concat()
+    }
+}
+
+/// A BMP of 24 bits to a pixel that holds an RGB picture.
+fn bmp_of_rgb((width, height): (u16, u16), samples: &[u8]) -> Vec<u8> {
+    let length = usize::from(width).wrapping_mul(3);
+    let padding = length.next_multiple_of(4).wrapping_sub(length);
+    let data = samples
+        .chunks(length)
+        .rev()
+        .flat_map(|row| {
+            let (pixels, _) = row.as_chunks::<3>();
+            pixels
+                .iter()
+                .flat_map(|[red, green, blue]| [*blue, *green, *red])
+                .chain(iter::repeat_n(0, padding))
+        })
+        .collect();
+    Bmp {
+        data,
+        ..Bmp::plain((width, height), 24, Vec::new())
+    }
+    .file()
+}
+
+/// A palette of `count` colours, each of so many bytes, that are all unlike.
+fn palette(count: u16, bytes: usize) -> Vec<u8> {
+    (0..count)
+        .flat_map(|index| {
+            let [low, _] = index.to_le_bytes();
+            [low.wrapping_mul(73), !low, low.wrapping_mul(151), 0]
+                .into_iter()
+                .take(bytes)
+        })
+        .collect()
+}
+
+/// A BMP in run lengths, of 8 bits or of 4: in each row a run, three pixels of
+/// their own, and a run.
+fn in_runs(bits: u16) -> Bmp {
+    let (compression, own): (u32, &[u8]) = if bits == 8 {
+        (1, &[0, 3, 1, 2, 3, 0])
+    } else {
+        (2, &[0, 3, 0x12, 0x30])
+    };
+    let data = (0_u8..=255)
+        .flat_map(|row| {
+            let end = [0, u8::from(row == 255)];
+            [&[200, row], own, &[54, !row], &end].concat()
+        })
+        .collect();
+    Bmp {
+        compression,
+        data,
+        ..Bmp::plain((257, 256), bits, palette(1 << bits, 4))
+    }
+}
+
+/// The BMP whose header is the oldest, of 12 bytes, which has sides of 16 bits
+/// and a palette of three bytes to a colour.
+fn oldest_bmp((width, height): (u16, u16), bits: u16) -> Vec<u8> {
+    let colours = palette(1 << bits, 3);
+    let start = u32::try_from(colours.len())
+        .expect("it is short")
+        .wrapping_add(26);
+    [
+        b"BM\0\0\0\0\0\0\0\0".as_slice(),
+        &start.to_le_bytes(),
+        &[12, 0, 0, 0],
+        &width.to_le_bytes(),
+        &height.to_le_bytes(),
+        &[1, 0],
+        &bits.to_le_bytes(),
+        &colours,
+        &Bmp::plain((width, height), bits, Vec::new()).data,
+    ]
+    .concat()
+}
+
+/// The masks of red, green, blue and alpha of a BMP of 32 bits, and the rest of
+/// a header of 108 bytes.
+fn masks_with_alpha() -> Vec<u8> {
+    let masks = [0xFF_0000_u32, 0xFF00, 0xFF, 0xFF00_0000].map(u32::to_le_bytes);
+    [masks.as_flattened(), b"BGRs", &[0; 48]].concat()
+}
+
+/// A BMP of 32 bits with a mask for alpha.
+fn bmp_with_alpha() -> Vec<u8> {
+    Bmp {
+        compression: 3,
+        header: 108,
+        ..Bmp::plain((257, 256), 32, masks_with_alpha())
+    }
+    .file()
+}
+
+/// Of each number of bits, and in runs, from the last row up or the first down.
+#[rstest]
+#[case::bits_1(Bmp::plain((64, 256), 1, palette(2, 4)).file())]
+#[case::bits_4(Bmp::plain((64, 256), 4, palette(16, 4)).file())]
+#[case::bits_8(Bmp::plain((257, 256), 8, palette(256, 4)).file())]
+#[case::bits_24(Bmp::plain((257, 256), 24, Vec::new()).file())]
+#[case::bits_24_down(Bmp { runs_down: true, ..Bmp::plain((257, 255), 24, Vec::new()) }.file())]
+#[case::bits_32(Bmp::plain((257, 256), 32, Vec::new()).file())]
+#[case::runs_of_8(in_runs(8).file())]
+#[case::runs_of_4(in_runs(4).file())]
+#[case::oldest(oldest_bmp((257, 256), 8))]
+fn a_bmps_command_makes_a_copy_of_its_pixels(#[case] file: Vec<u8>) {
+    assert_copied("a BMP", SimpleMaster::from_bmp, &file);
+}
+
+#[test]
+fn the_alpha_of_a_bmp_is_laid_over_white() {
+    let file = bmp_with_alpha();
+    let served = attempted(&file).expect("it is served");
+    assert_eq!(served, flattened_by_vips(ODD, "in.bmp", &file));
+}
+
+/// The remedy of a BMP that is refused for its rows.
+fn remedy_of_short_rows(file: &[u8], bits: u16, row: u32) -> Remedy {
+    let refusal =
+        SimpleMaster::from_bmp(file.to_vec(), DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+            .expect_err("it is refused");
+    assert!(
+        refusal.to_string().starts_with(&format!(
+            "unsupported master: a BMP of {bits} bits to a pixel in rows of {row} bytes, which \
+            the BMP decoder reads wrongly unless they are a multiple of 4 \u{2014} convert with: \
+            vips tiffsave \"in.bmp[fail_on=warning]\" out.tif"
+        )),
+        "{refusal}"
+    );
+    remedy_of(refusal)
+}
+
+/// The decoder takes the bytes that end a row for the first of the next.
+#[rstest]
+fn a_bmp_of_few_bits_in_padded_rows_is_refused_with_a_command(
+    #[values((33, 1, 5), (257, 1, 33), (33, 4, 17), (257, 4, 129))] (width, bits, row): (
+        u16,
+        u16,
+        u32,
+    ),
+) {
+    let newer = Bmp::plain((width, 256), bits, palette(1 << bits, 4)).file();
+    for file in [newer, oldest_bmp((width, 256), bits)] {
+        let remedy = remedy_of_short_rows(&file, bits, row);
+        let pixels = decoded_by_vips((width, 256), "in.bmp", &file);
+        remedied("padded rows", &file, &remedy, &Held::Whole(&pixels));
+    }
+}
+
+/// The decoder makes black of run lengths without a palette, and moves the
+/// samples of 8 bits.
+#[test]
+fn a_bmp_that_lacks_its_palette_is_corrupt() {
+    for (bits, compression) in [(8, 0), (8, 1), (32, 1), (32, 2), (24, 1)] {
+        let file = Bmp {
+            compression,
+            ..Bmp::plain((64, 4), bits, Vec::new())
+        }
+        .file();
+        let refusal = attempted(&file).expect_err("it is refused").to_string();
+        assert!(
+            refusal.starts_with("corrupt master: BMP "),
+            "{bits}, {compression}: {refusal}"
+        );
+    }
+}
+
+#[test]
+fn a_bmp_of_a_kind_that_is_not_read_is_unsupported() {
+    let file = Bmp {
+        compression: 4,
+        ..Bmp::plain((64, 4), 24, Vec::new())
+    }
+    .file();
+    let refusal = SimpleMaster::from_bmp(file, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+        .expect_err("it is refused");
+    let words = "a BMP that is not read: Unsupported BMP compression scheme";
+    assert_eq!(
+        refusal.to_string(),
+        outside_the_matrix(words, BMP_INPUT).to_string()
+    );
+}
+
+#[test]
+fn a_bmp_that_ends_in_its_header_is_corrupt() {
+    let file = Bmp::plain((64, 4), 24, Vec::new()).file();
+    for kept in 2..54 {
+        let cut = file.get(..kept).expect("it is longer").to_vec();
+        let refusal = SimpleMaster::from_bmp(cut, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+            .expect_err("it is refused");
+        assert!(
+            refusal.to_string().starts_with("corrupt master: BMP "),
+            "{kept}: {refusal}"
+        );
+    }
+}
+
+/// The decoder says so of a few kinds alone.
+#[rstest]
+#[case::bits_1(Bmp::plain((64, 256), 1, palette(2, 4)).file())]
+#[case::bits_8(Bmp::plain((257, 256), 8, palette(256, 4)).file())]
+#[case::bits_16(Bmp::plain((257, 256), 16, Vec::new()).file())]
+#[case::bits_24(Bmp::plain((257, 256), 24, Vec::new()).file())]
+#[case::bits_32(Bmp::plain((257, 256), 32, Vec::new()).file())]
+#[case::alpha(bmp_with_alpha())]
+#[case::runs_of_8(in_runs(8).file())]
+#[case::runs_of_4(in_runs(4).file())]
+fn a_bmp_cut_short_is_an_error_and_never_a_picture(#[case] file: Vec<u8>) {
+    attempted(&file).expect("it is sound whole");
+    // Four bytes are more than any padding.
+    let but_the_last = file.len().saturating_sub(4);
+    let parts = (0..32).map(|part| file.len().saturating_mul(part) / 32);
+    for kept in parts.chain([but_the_last]) {
+        let cut = file.get(..kept).expect("it is shorter");
+        assert!(attempted(cut).is_err(), "{kept} of {} bytes", file.len());
+    }
+}
+
+/// Transparent pixels, frames that cover their screen or not, and samples of
+/// more than 8 bits.
+#[rstest]
+#[case::gif(SimpleMaster::from_gif, saved_as(ODD, &odd_samples(3), "gifsave", "out.gif"))]
+#[case::keyed_gif(SimpleMaster::from_gif, saved_with_alpha("gifsave", "out.gif"))]
+#[case::webp(SimpleMaster::from_webp, saved_as(ODD, &odd_samples(3), "webpsave", "out.webp"))]
+#[case::webp_with_alpha(SimpleMaster::from_webp, saved_with_alpha("webpsave", "out.webp"))]
+#[case::frame_with_alpha(SimpleMaster::from_webp, webp_of_a_part(true))]
+#[case::pgm(SimpleMaster::from_pnm, pnm_of_bytes(ODD, &odd_samples(1)))]
+#[case::deep_ppm(
+    SimpleMaster::from_pnm,
+    pnm(ODD, u16::MAX, &odd_samples(3).into_iter().map(|low| u16::from_be_bytes([!low, low])).collect::<Vec<_>>())
+)]
+fn a_command_makes_a_copy_of_the_pixels(#[case] open: Open, #[case] file: Vec<u8>) {
+    assert_copied("a kind decoded whole", open, &file);
+}
+
+/// `vips` reads each of these another way than it is served.
+#[rstest]
+#[case::bare_screen(SimpleMaster::from_gif, gif_header((8, 6), (1, 0), (7, 6)), GIF_INPUT)]
+#[case::narrow_frame(SimpleMaster::from_gif, gif_header((8, 6), (0, 0), (7, 6)), GIF_INPUT)]
+#[case::frame_of_a_webp(SimpleMaster::from_webp, webp_of_a_part(false), WEBP_INPUT)]
+#[case::white_of_100(SimpleMaster::from_pnm, pnm((1, 1), 100, &[1]), PNM_INPUT)]
+#[case::bits_16(
+    SimpleMaster::from_bmp,
+    Bmp::plain((257, 256), 16, Vec::new()).file(),
+    BMP_INPUT
+)]
+#[case::alpha(SimpleMaster::from_bmp, bmp_with_alpha(), BMP_INPUT)]
+fn a_kind_that_vips_reads_another_way_is_told_in_words(
+    #[case] open: Open,
+    #[case] file: Vec<u8>,
+    #[case] input: &'static str,
+) {
+    let remedy = told(
+        open(file, DEFAULT_MAX_DECODE_PIXELS, &Engine::default()).expect("its header is whole"),
+    );
+    assert_eq!(remedy, Remedy::made_plain_first(input));
+}
+
+/// A GIF of a screen, and of a frame of a size at a place, of whose pixels there
+/// are two.
+fn gif_header(screen: (u16, u16), corner: (u16, u16), size: (u16, u16)) -> Vec<u8> {
+    let sides = |(across, down): (u16, u16)| [across.to_le_bytes(), down.to_le_bytes()].concat();
+    [
+        b"GIF87a".as_slice(),
+        &sides(screen),
+        // A palette of two colours.
+        b"\x80\0\0\0\0\0\xFF\xFF\xFF\x2C",
+        &sides(corner),
+        &sides(size),
+        // No palette of its own, and the first bytes of its pixels.
+        b"\0\x02\x02\x4C\x01\0;",
+    ]
+    .concat()
+}
+
+/// A WebP of this size that ends where its pixels would start.
+fn webp_header(size: (u32, u32)) -> Vec<u8> {
+    webp(&[webp_canvas(0, size), b"VP8L\0\0\0\0".to_vec()])
+}
+
+#[rstest]
+#[case::gif(SimpleMaster::from_gif, gif_header((20_000, 14_000), (0, 0), (20_000, 14_000)), "in.gif")]
+#[case::webp(SimpleMaster::from_webp, webp_header((20_000, 14_000)), "in.webp")]
+#[case::bmp(
+    SimpleMaster::from_bmp,
+    Bmp { data: Vec::new(), ..Bmp::plain((20_000, 14_000), 24, Vec::new()) }.file(),
+    "in.bmp"
+)]
+#[case::pnm(SimpleMaster::from_pnm, b"P6 20000 14000 255\n".to_vec(), "in.ppm")]
+fn a_header_past_the_ceiling_is_refused(
+    #[case] open: Open,
+    #[case] file: Vec<u8>,
+    #[case] input: &str,
+) {
+    let refusal = open(file, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+        .expect_err("it is past the ceiling");
+    assert!(
+        refusal.to_string().starts_with(&format!(
+            "limit exceeded: 20000\u{d7}14000 exceeds the whole-decode ceiling of 268435456 \
+            pixels; masters this large must be pyramidal \u{2014} convert with: vips tiffsave \
+            \"{input}[fail_on=warning]\" out.tif"
+        )),
+        "{refusal}"
+    );
+}
+
+/// One side alone is past what the decoders take by themselves, and each way
+/// round.
+#[rstest]
+#[case::bmp(bmp_of_rgb((LONG_SIDE, 1), &samples((LONG_SIDE.into(), 1), 3)))]
+#[case::tall_bmp(bmp_of_rgb((1, LONG_SIDE), &samples((1, LONG_SIDE.into()), 3)))]
+#[case::pnm(pnm_of_bytes((LONG_SIDE, 1), &samples((LONG_SIDE.into(), 1), 3)))]
+#[case::tall_pnm(pnm_of_bytes((1, LONG_SIDE), &samples((1, LONG_SIDE.into()), 3)))]
+fn a_long_side_is_no_reason_to_refuse(#[case] file: Vec<u8>) {
+    let pixels = attempted(&file).expect("it is served");
+    let (width, height) = (pixels.width(), pixels.height());
+    assert_eq!(width.max(height), u32::from(LONG_SIDE));
+    assert!(pixels.data() == samples((width, height), 3), "its samples");
+}
+
+#[test]
+fn a_frame_past_the_ceiling_is_refused_though_its_screen_is_small() {
+    let file = gif_header((2, 2), (0, 0), (20_000, 14_000));
+    let refusal = attempted(&file).expect_err("it is too large");
+    assert!(
+        refusal
+            .to_string()
+            .starts_with("limit exceeded: 20000\u{d7}14000 exceeds the whole-decode ceiling"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn a_gif_without_a_frame_is_refused_when_opened() {
+    let file = b"GIF89a\x08\0\x06\0\0\0\0;;;";
+    let refusal =
+        SimpleMaster::from_gif(file.to_vec(), DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+            .expect_err("there is no picture");
+    assert_eq!(
+        refusal.to_string(),
+        "corrupt master: GIF decode: there is no frame"
+    );
+}
+
+/// The decoder would not miss the last byte, which is no pixel's.
+#[test]
+fn a_webp_shorter_than_it_states_is_refused_when_opened() {
+    let whole = include_bytes!("../../../../../tests/fixtures/rgb_plain.webp");
+    let (_, cut) = whole.split_last().expect("it has bytes");
+    for file in [cut, b"RIFF\0\0"] {
+        let refusal =
+            SimpleMaster::from_webp(file.to_vec(), DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+                .expect_err("it is cut");
+        assert_eq!(
+            refusal.to_string(),
+            "corrupt master: the WebP ends before the length it states, so the file is cut short"
+        );
+    }
+}
+
+#[test]
+fn a_pnm_of_no_size_is_corrupt() {
+    for (file, refusal) in [
+        (
+            "P5 0 1 255\n",
+            "the header declares 0\u{d7}1, an image with no pixels",
+        ),
+        (
+            "P5 1 4294967296 255\n",
+            "PNM decode: Height 4294967296 greater than max height 4294967295",
+        ),
+        (
+            "P5 1 1 65536\n",
+            "PNM decode: MAX value 65536 is not between 1 and 65535",
+        ),
+    ] {
+        let err =
+            SimpleMaster::from_pnm(file.into(), DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+                .expect_err("it is refused");
+        assert_eq!(err.to_string(), format!("corrupt master: {refusal}"));
+    }
+}
+
+/// libvips' `web` build for Windows reads neither a BMP nor a PNM.
+#[test]
+fn a_command_names_the_build_it_needs_on_windows() {
+    let needs = " \u{2014} this command needs libvips' `all` build";
+    for (input, end) in [
+        (JPEG_INPUT, ""),
+        (PNG_INPUT, ""),
+        (GIF_INPUT, ""),
+        (WEBP_INPUT, ""),
+        (BMP_INPUT, needs),
+        (PNM_INPUT, needs),
+    ] {
+        let remedy = Remedy::commands(Commands::direct(input));
+        assert_eq!(
+            remedy.told(true),
+            format!("{}{end}", remedy.told(false)),
+            "{input}"
+        );
+    }
+}
+
+/// The [`samples`] of a picture as a PNG of 8 bits, or of 16, each its byte
+/// twice, after `stating` what its colours are.
+fn stating(
+    (color, channels): (png::ColorType, u8),
+    is_deep: bool,
+    say: impl FnOnce(&mut png::Info<'_>),
+) -> Vec<u8> {
+    let stored = samples(SIZE, channels);
+    let mut info = png::Info::with_size(SIZE.0, SIZE.1);
+    info.color_type = color;
+    info.bit_depth = if is_deep {
+        png::BitDepth::Sixteen
+    } else {
+        png::BitDepth::Eight
+    };
+    say(&mut info);
+    let data = if is_deep {
+        stored.iter().flat_map(|each| [*each; 2]).collect()
+    } else {
+        stored
+    };
+    let mut file = Vec::new();
+    png::Encoder::with_info(&mut file, info)
+        .and_then(png::Encoder::write_header)
+        .and_then(|mut writer| writer.write_image_data(&data))
+        .expect("the picture encodes");
+    file
+}
+
+/// The chromaticities of Adobe RGB, as a PNG states them.
+fn of_adobe_rgb() -> png::SourceChromaticities {
+    png::SourceChromaticities::new((0.3127, 0.3290), (0.64, 0.33), (0.21, 0.71), (0.15, 0.06))
+}
+
+#[rstest]
+fn a_png_is_served_as_its_gamma_and_chromaticities_state(
+    #[values((Rgb, 3), (Grayscale, 1))] kind: (png::ColorType, u8),
+    #[values(false, true)] is_deep: bool,
+) {
+    let master = stating(kind, is_deep, |info| {
+        info.source_gamma = Some(png::ScaledFloat::from_scaled(45_455));
+        info.source_chromaticities = Some(of_adobe_rgb());
+    });
+    let stated = Statement::Gamma {
+        gamma: 45_455,
+        chromaticities: Some([
+            (31_270, 32_900),
+            (64_000, 33_000),
+            (21_000, 71_000),
+            (15_000, 6000),
+        ]),
+    };
+    let model = if kind.0 == Grayscale {
+        Model::Gray
+    } else {
+        Model::Rgb
+    };
+    let (profile, _) = stated.profile(model).expect("they are of colours");
+    let twin = stating(kind, is_deep, |info| {
+        info.icc_profile = Some(encoded(&profile).into());
+    });
+    let mut opened = SimpleMaster::from_png(master, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+        .expect("the master opens");
+    assert_eq!(opened.colour(), Some("a gamma of 2.20"));
+    let right = converted_by_vips(("in.png", &twin), model, is_deep);
+    assert_near("by its gamma", &whole(&mut opened), &right, 2);
+    let mut other = SimpleMaster::from_png(twin, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+        .expect("the master opens");
+    assert_near("by its profile", &whole(&mut other), &right, 2);
+}
+
+/// What a PNG says first, by the order of the standard, is what is followed.
+#[test]
+fn a_png_is_followed_in_the_order_of_the_standard() {
+    let gamma = |info: &mut png::Info<'_>| {
+        info.source_gamma = Some(png::ScaledFloat::from_scaled(45_455));
+    };
+    let profile = |info: &mut png::Info<'_>| {
+        info.icc_profile = Some(encoded(&ColorProfile::new_display_p3()).into());
+    };
+    let code_points = |info: &mut png::Info<'_>| {
+        info.coding_independent_code_points = Some(png::CodingIndependentCodePoints {
+            color_primaries: 9,
+            transfer_function: 13,
+            matrix_coefficients: 0,
+            is_video_full_range_image: true,
+        });
+    };
+    let named = |say: &dyn Fn(&mut png::Info<'_>)| {
+        let file = stating((Rgb, 3), false, say);
+        // The encoder writes no code points, and no gamma beside a profile.
+        SimpleMaster::from_png(file, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+            .expect("the master opens")
+            .colour()
+            .map(str::to_owned)
+    };
+    assert_eq!(named(&|_| ()), None);
+    assert_eq!(named(&gamma).as_deref(), Some("a gamma of 2.20"));
+    assert_eq!(
+        named(&|info| {
+            gamma(info);
+            info.srgb = Some(png::SrgbRenderingIntent::Perceptual);
+        })
+        .as_deref(),
+        Some("sRGB")
+    );
+    assert_eq!(named(&profile).as_deref(), Some("Display P3"));
+    let mut info = png::Info::with_size(1, 1);
+    gamma(&mut info);
+    info.gama_chunk = info.source_gamma;
+    profile(&mut info);
+    code_points(&mut info);
+    let stated = statements_of_a_png(&info);
+    assert!(
+        matches!(
+            stated.as_slice(),
+            [
+                Statement::CodePoints {
+                    primaries: 9,
+                    transfer: 13,
+                    is_full_range: true
+                },
+                Statement::Profile(_),
+                Statement::Gamma {
+                    gamma: 45_455,
+                    chromaticities: None
+                },
+            ]
+        ),
+        "{stated:?}"
+    );
+    // Code points of no colours say nothing, and the next is read.
+    if let Some(chunk) = &mut info.coding_independent_code_points {
+        chunk.color_primaries = 2;
+    }
+    let made = Engine::default().conversion(statements_of_a_png(&info), Model::Rgb, Depth::Eight);
+    assert_eq!(made.followed(), Some("Display P3"));
+}
+
+/// `jpeg` with a segment of this `marker` and these contents after its start.
+fn with_segment(jpeg: &[u8], marker: u8, contents: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(contents.len().saturating_add(2)).expect("it is short");
+    let (start, rest) = jpeg.split_at(2);
+    [
+        start,
+        &[0xFF, marker],
+        &length.to_be_bytes(),
+        contents,
+        rest,
+    ]
+    .concat()
+}
+
+/// `jpeg` with this profile, in one segment.
+fn with_profile(jpeg: &[u8], profile: &ColorProfile) -> Vec<u8> {
+    let contents = [b"ICC_PROFILE\0\x01\x01", encoded(profile).as_slice()].concat();
+    with_segment(jpeg, 0xE2, &contents)
+}
+
+/// A JPEG of colours that has no EXIF block, as the fixtures do.
+fn without_exif() -> Vec<u8> {
+    lossy((3, Samples::Rgb), F_1_1, BASELINE)
+}
+
+/// `jpeg` whose EXIF block says that it is Adobe RGB.
+fn with_exif(jpeg: &[u8]) -> Vec<u8> {
+    let contents = [b"Exif\0\0", exif_naming(*b"R03").as_slice()].concat();
+    with_segment(jpeg, 0xE1, &contents)
+}
+
+/// The decoders of the two servers differ by themselves, so libvips converts
+/// what this one makes of the same file without its EXIF block.
+#[test]
+fn a_jpeg_is_adobe_rgb_where_its_exif_block_says_so() {
+    let file = without_exif();
+    let plain = whole(&mut jpeg(&file));
+    let profile = encoded(&ColorProfile::new_adobe_rgb());
+    let mut info = png::Info::with_size(plain.width(), plain.height());
+    info.color_type = Rgb;
+    info.icc_profile = Some(profile.into());
+    let mut twin = Vec::new();
+    png::Encoder::with_info(&mut twin, info)
+        .and_then(png::Encoder::write_header)
+        .and_then(|mut writer| writer.write_image_data(plain.data()))
+        .expect("the picture encodes");
+    let right = converted_by_vips(("in.png", &twin), Model::Rgb, false);
+    let mut master = jpeg(&with_exif(&file));
+    assert_eq!(master.colour(), Some("Adobe RGB, by EXIF"));
+    let made = whole(&mut master);
+    assert_ne!(made, plain);
+    assert_near("by its EXIF block", &made, &right, 2);
+}
+
+#[test]
+fn a_jpegs_profile_comes_before_its_exif_block() {
+    let both = with_profile(&with_exif(&without_exif()), &ColorProfile::new_display_p3());
+    assert_eq!(jpeg(&both).colour(), Some("Display P3"));
+}
+
+/// The copy of a PNG or of a JPEG has its profile, and is served as it is. A
+/// copy has nothing else that says what the colours are, and lays alpha over
+/// white in the colours that are stored.
+#[test]
+fn a_command_makes_a_copy_that_has_the_masters_profile() {
+    let profile = ColorProfile::new_display_p3();
+    assert_copied(
+        "a JPEG in Display P3",
+        SimpleMaster::from_jpeg,
+        &with_profile(
+            &said_to_be_rgb(&lossy((3, Samples::Rgb), F_1_1, BASELINE)),
+            &profile,
+        ),
+    );
+    for is_deep in [false, true] {
+        let file = stating((Rgb, 3), is_deep, |info| {
+            info.icc_profile = Some(encoded(&profile).into());
+        });
+        assert_copied("a PNG in Display P3", SimpleMaster::from_png, &file);
+    }
+    let in_words = remedy_of(outside_the_matrix("a plain master", PNG_INPUT));
+    let with_alpha = stating((Rgba, 4), false, |info| {
+        info.icc_profile = Some(encoded(&profile).into());
+    });
+    let by_gamma = stating((Rgb, 3), false, |info| {
+        info.source_gamma = Some(png::ScaledFloat::from_scaled(45_455));
+    });
+    for file in [with_alpha, by_gamma] {
+        let master = SimpleMaster::from_png(file, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+            .expect("the master opens");
+        assert_eq!(told(master), in_words);
+    }
+    assert_eq!(
+        told(jpeg(&with_exif(&without_exif()))),
+        remedy_of(outside_the_matrix("a plain master", JPEG_INPUT))
+    );
+}
+
+/// The colours are converted first, and alpha is laid over white after.
+#[test]
+fn alpha_is_laid_over_white_once_the_colours_are_converted() {
+    let profile = || Some(encoded(&ColorProfile::new_adobe_rgb()).into());
+    let with_alpha = stating((Rgba, 4), true, |info| info.icc_profile = profile());
+    let colours: Vec<u8> = samples(SIZE, 4)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|[red, green, blue, _]| [*red, *green, *blue])
+        .collect();
+    let opaque = {
+        let mut info = png::Info::with_size(SIZE.0, SIZE.1);
+        info.color_type = Rgb;
+        info.bit_depth = png::BitDepth::Sixteen;
+        info.icc_profile = profile();
+        let data: Vec<u8> = colours.iter().flat_map(|each| [*each; 2]).collect();
+        let mut file = Vec::new();
+        png::Encoder::with_info(&mut file, info)
+            .and_then(png::Encoder::write_header)
+            .and_then(|mut writer| writer.write_image_data(&data))
+            .expect("the picture encodes");
+        file
+    };
+    let open = |file| {
+        SimpleMaster::from_png(file, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+            .expect("the master opens")
+    };
+    let converted = whole(&mut open(opaque));
+    let stored = samples(SIZE, 4);
+    let alphas = stored.iter().skip(3).step_by(4);
+    let pixels = converted.data().as_chunks::<3>().0.iter().zip(alphas);
+    let data = pixels.flat_map(|([red, green, blue], alpha)| [*red, *green, *blue, *alpha]);
+    let right = AlphaRaster::new(SIZE.0, SIZE.1, Layout::Rgb8, data.collect())
+        .expect("it is whole")
+        .flatten_over_white();
+    assert_eq!(whole(&mut open(with_alpha)), right);
+}
+
+/// A profile that is no profile of inks leaves them as the decoder has them.
+#[test]
+fn inks_in_a_jpeg_with_no_profile_are_the_decoders_own() {
+    for taken_for in [Samples::Cmyk, Samples::CmykAsYcck] {
+        let file = lossy((4, taken_for), F_1_1, BASELINE);
+        let own = JpegDecoder::new(ZCursor::new(file.as_slice()))
+            .decode()
+            .expect("the decoder converts them");
+        assert_eq!(whole(&mut jpeg(&file)).data(), own);
+    }
+}
+
+/// A BMP in the longest header, which says that its colours are of this `kind`
+/// and that a profile of 4 bytes is where there is none.
+fn bmp_without_its_profile(kind: [u8; 4]) -> Vec<u8> {
+    let mut rest = [0; 84];
+    let (_, stated) = rest.split_at_mut(16);
+    *stated.first_chunk_mut().expect("it is longer") = kind;
+    // Where it is, and its length, follow the intent.
+    let (_, last) = rest.split_at_mut(72);
+    *last.first_chunk_mut().expect("it is longer") = [0xFF, 0xFF, 0xFF, 0, 4, 0, 0, 0];
+    Bmp {
+        header: 124,
+        ..Bmp::plain((64, 4), 24, rest.to_vec())
+    }
+    .file()
+}
+
+#[test]
+fn a_bmp_whose_profile_is_not_in_it_is_corrupt() {
+    let refusal = SimpleMaster::from_bmp(
+        bmp_without_its_profile(*b"DEBM"),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect_err("it lacks its profile");
+    assert_eq!(
+        refusal.to_string(),
+        "corrupt master: BMP headers: the profile that they say is in the file is not there"
+    );
+}
+
+/// Where a BMP says that it has no profile, what it says of its place is
+/// nothing.
+#[test]
+fn a_bmp_that_states_no_profile_is_not_looked_through_for_one() {
+    let plain = Bmp::plain((64, 4), 24, Vec::new()).file();
+    assert_eq!(
+        attempted(&bmp_without_its_profile(*b"BGRs")).map_err(|err| err.to_string()),
+        attempted(&plain).map_err(|err| err.to_string())
+    );
+}
+
+#[test]
+fn a_webp_whose_profile_is_longer_than_the_file_is_corrupt() {
+    let mut profile = webp_chunk(*b"ICCP", b"");
+    *profile
+        .get_mut(4..)
+        .and_then(<[u8]>::first_chunk_mut)
+        .expect("a length") = 0x7FFF_FFFF_u32.to_le_bytes();
+    let file = webp(&[
+        webp_canvas(0x20, (512, 384)),
+        webp_pixels().to_vec(),
+        profile,
+    ]);
+    let refusal = SimpleMaster::from_webp(file, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+        .expect_err("it is not there");
+    assert_eq!(
+        refusal.to_string(),
+        "corrupt master: WebP decode: Memory limit exceeded"
+    );
+}
+
+/// The commands would lose the profile of a GIF, and lay the alpha of a WebP
+/// over white before its colours are converted.
+#[test]
+fn a_kind_whose_colours_a_command_would_change_is_told_in_words() {
+    let p3 = encoded(&ColorProfile::new_display_p3());
+    let blocks: Vec<u8> = p3
+        .chunks(255)
+        .flat_map(|block| {
+            let length = u8::try_from(block.len()).expect("255 at most");
+            iter::once(length).chain(block.iter().copied())
+        })
+        .collect();
+    let gif = gif_header((8, 6), (0, 0), (8, 6));
+    let (screen, frame) = gif.split_at(19);
+    let labelled = [screen, b"\x21\xFF\x0BICCRGBG1012", &blocks, b"\0", frame].concat();
+    let of_webp = |flags| {
+        webp(&[
+            webp_canvas(flags, (512, 384)),
+            webp_chunk(*b"ICCP", &p3),
+            webp_pixels().to_vec(),
+        ])
+    };
+    let remedy = |open: Open, file| {
+        told(open(file, DEFAULT_MAX_DECODE_PIXELS, &Engine::default()).expect("it opens"))
+    };
+    assert_eq!(
+        remedy(SimpleMaster::from_gif, labelled),
+        Remedy::made_plain_first(GIF_INPUT)
+    );
+    assert_eq!(
+        remedy(SimpleMaster::from_webp, of_webp(0x30)),
+        Remedy::made_plain_first(WEBP_INPUT)
+    );
+    assert_eq!(
+        remedy(SimpleMaster::from_webp, of_webp(0x20)),
+        Remedy::commands(Commands::direct(WEBP_INPUT))
+    );
+}
+
+/// The decoder counts the rows of a JPEG whose height is not in its header by
+/// the longest side it is told of, so one of many samples to a row is refused
+/// before any is made room for.
+#[rstest]
+#[case::colour(
+    BASELINE,
+    b"\x03\x01\x22\0\x02\x11\0\x03\x11\0",
+    b"\x03\x01\0\x02\0\x03\0\0\x3F\0"
+)]
+#[case::colour_by_steps(
+    BY_STEPS,
+    b"\x03\x01\x11\0\x02\x11\0\x03\x11\0",
+    b"\x03\x01\0\x02\0\x03\0\0\0\0"
+)]
+#[case::gray(BASELINE, b"\x01\x01\x11\0", b"\x01\x01\0\0\x3F\0")]
+#[case::gray_by_steps(BY_STEPS, b"\x01\x01\x11\0", b"\x01\x01\0\0\0\0")]
+fn a_wide_jpeg_with_no_height_in_its_header_is_refused_at_once(
+    #[case] coding: u8,
+    #[case] components: &[u8],
+    #[case] scan: &[u8],
+) {
+    let length = |held: &[u8], before: usize| {
+        let whole = held.len().saturating_add(before);
+        u8::try_from(whole).expect("it is short")
+    };
+    let frame = [
+        &[0xFF, coding, 0, length(components, 7), 8, 0, 0, 0xFF, 0xFF],
+        components,
+    ]
+    .concat();
+    let first = [&[0xFF, 0xDA, 0, length(scan, 2)], scan].concat();
+    assert_eq!(
+        opened(&header(&frame, &first)),
+        Err(
+            "unsupported master: a JPEG whose height is not in its header but after its image \
+            data (DNL) \u{2014} export it again from its source"
+                .to_owned()
+        )
+    );
+}
+
+/// `stored` as it is viewed where its file states the `orientation`, pixel by
+/// pixel from the table of TIFF 6.0, page 36.
+fn turned(stored: &Raster, orientation: u16) -> Raster {
+    let across = |x: u32| stored.width().saturating_sub(x).saturating_sub(1);
+    let down = |y: u32| stored.height().saturating_sub(y).saturating_sub(1);
+    // Where a pixel of the viewed picture is in the stored one.
+    let place = |x: u32, y: u32| match orientation {
+        2 => (across(x), y),
+        3 => (across(x), down(y)),
+        4 => (x, down(y)),
+        5 => (y, x),
+        6 => (y, down(x)),
+        7 => (across(y), down(x)),
+        8 => (across(y), x),
+        _ => (x, y),
+    };
+    let (width, height) = if orientation < 5 {
+        (stored.width(), stored.height())
+    } else {
+        (stored.height(), stored.width())
+    };
+    let pixels = stored.data().as_chunks::<3>().0;
+    let data = (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
+        .flat_map(|(x, y)| {
+            let (column, row) = place(x, y);
+            let index = usize::try_from(row.saturating_mul(stored.width()).saturating_add(column))
+                .expect("it fits");
+            *pixels.get(index).expect("it is in the picture")
+        })
+        .collect();
+    Raster::new(width, height, Layout::Rgb8, data).expect("it is whole")
+}
+
+/// `jpeg` with an EXIF block that states the `orientation`.
+fn turned_jpeg(jpeg: &[u8], orientation: u16) -> Vec<u8> {
+    let contents = [b"Exif\0\0", exif_of(orientation).as_slice()].concat();
+    with_segment(jpeg, 0xE1, &contents)
+}
+
+#[rstest]
+fn a_jpeg_stored_turned_is_served_as_viewed(#[values(1, 2, 3, 4, 5, 6, 7, 8)] orientation: u16) {
+    let plain = without_exif();
+    let right = turned(&whole(&mut jpeg(&plain)), orientation);
+    let made = answered(&turned_jpeg(&plain, orientation), "full/max/0/default.png");
+    assert_near("a JPEG", &made, &right, 2);
+}
+
+/// The copy that a command makes of a JPEG states the orientation as a TIFF
+/// does.
+#[test]
+fn a_pyramid_of_a_turned_jpeg_keeps_the_way_up() {
+    let file = turned_jpeg(&without_exif(), 6);
+    let Commands {
+        input,
+        in_order,
+        output,
+        windows: _,
+    } = Preparation::of(JPEG_INPUT).pyramid();
+    let copy = run((input, &file), &in_order, output).expect("libvips makes it");
+    let full = "full/max/0/default.png";
+    assert_near(
+        "the copy",
+        &answered(&copy, full),
+        &answered(&file, full),
+        2,
     );
 }

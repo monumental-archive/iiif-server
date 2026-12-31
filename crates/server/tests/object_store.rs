@@ -12,7 +12,10 @@ pub mod s3_endpoint;
 pub mod server;
 
 use core::{error::Error, net::SocketAddr, time::Duration};
-use std::{collections::HashMap, fs, io, net::TcpListener, path::MAIN_SEPARATOR, process::Command};
+use std::{
+    collections::HashMap, fs, io, net::TcpListener, path::MAIN_SEPARATOR, process::Command,
+    time::Instant,
+};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Empty};
@@ -381,6 +384,105 @@ async fn an_info_json_a_client_holds_costs_no_byte_of_the_master() {
 }
 
 #[tokio::test]
+async fn an_info_json_of_a_page_a_client_holds_costs_no_byte_either() {
+    let endpoint = s3_endpoint::start(HashMap::from([(
+        ("masters", "collection/scan.tif"),
+        fixture("two_pages.tif").expect("the fixture is committed"),
+    )]))
+    .await
+    .expect("the endpoint starts");
+    // With no cache, whatever reads the master fetches it.
+    let mut command = serve("s3://masters/collection");
+    command.args(["--source-cache", "0"]);
+    let server = beside_a_bucket(command, &endpoint).expect("the server starts");
+    let path = "/iiif/3/scan.tif%2F2/info.json";
+    let first = answer(server.address(), path, None)
+        .await
+        .expect("an answer");
+    let tag = first.headers().get(ETAG).expect("a tag");
+    assert!(endpoint.served().1 > 0, "the document came from nowhere");
+    for (held, is_read) in [(tag, false), (&HeaderValue::from_static("*"), true)] {
+        let again = answer(server.address(), path, Some(held))
+            .await
+            .expect("an answer");
+        assert_eq!(again.status(), StatusCode::NOT_MODIFIED, "{held:?}");
+        let (heads, gets, _) = endpoint.served();
+        assert_eq!((heads, gets > 0), (2, is_read), "{held:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_page_costs_a_second_look_and_only_where_no_object_has_its_name() {
+    let endpoint = s3_endpoint::start(HashMap::from([
+        (
+            ("masters", "collection/scan.tif"),
+            fixture("two_pages.tif").expect("the fixture is committed"),
+        ),
+        (
+            ("masters", "collection/both.tif"),
+            fixture("two_pages.tif").expect("the fixture is committed"),
+        ),
+        (
+            ("masters", "collection/both.tif/2"),
+            fixture("rgb_plain.png").expect("the fixture is committed"),
+        ),
+    ]))
+    .await
+    .expect("the endpoint starts");
+    let server =
+        beside_a_bucket(serve("s3://masters/collection"), &endpoint).expect("the server starts");
+    for (identifier, width, heads) in [
+        ("scan.tif", Some(384), 1),
+        ("scan.tif%2F2", Some(256), 2),
+        ("scan.tif%2F3", None, 2),
+        // Both keys are there, and the object of the whole name is served.
+        ("both.tif%2F2", Some(512), 1),
+        ("both.tif%2F1", Some(384), 2),
+        ("x%2F7", None, 2),
+        ("x%2Fy.tif", None, 1),
+        ("7", None, 1),
+    ] {
+        let (status, body) = get(server.address(), &format!("/iiif/3/{identifier}/info.json"))
+            .await
+            .expect("an answer");
+        let found = serde_json::from_slice::<Value>(&body)
+            .ok()
+            .and_then(|info| info.get("width").and_then(Value::as_u64));
+        assert_eq!(found, width, "{identifier}: {body:?}");
+        let expected = if width.is_some() {
+            StatusCode::OK
+        } else {
+            StatusCode::NOT_FOUND
+        };
+        assert_eq!(status, expected, "{identifier}");
+        assert_eq!(endpoint.served().0, heads, "{identifier}");
+    }
+}
+
+#[tokio::test]
+async fn check_of_a_store_judges_each_page() {
+    let endpoint = s3_endpoint::start(HashMap::from([(
+        ("masters", "scan.tif"),
+        fixture("two_pages.tif").expect("the fixture is committed"),
+    )]))
+    .await
+    .expect("the endpoint starts");
+    assert_eq!(
+        check(&["s3://masters"], &s3_settings(&endpoint, SECRET_KEY))
+            .await
+            .expect("check runs"),
+        (
+            true,
+            "s3://masters/scan.tif/1: OK — 384×256, 128px tiles, scale factors [1, 2, 4]\n\
+             s3://masters/scan.tif/2: OK — 256×320, 128px tiles, scale factors [1, 2, 4]\n\
+             checked 1 file(s), 0 rejected\n"
+                .to_owned(),
+            String::new()
+        )
+    );
+}
+
+#[tokio::test]
 async fn the_pool_bounds_what_is_fetched_at_once() {
     let (endpoint, server) = counted(&["--workers", "1", "--queue-depth", "0"])
         .await
@@ -715,4 +817,40 @@ async fn check_of_a_directory_makes_no_connection() {
         "{printed}"
     );
     assert_eq!(endpoint.served(), (0, 0, 0));
+}
+
+#[tokio::test]
+async fn a_store_that_never_answers_holds_nothing_past_the_limit() {
+    // The system accepts for it, and nothing is ever sent.
+    let silent = TcpListener::bind("127.0.0.1:0").expect("a free local port");
+    let address = silent.local_addr().expect("the port is known");
+    let endpoint = collection_endpoint().await.expect("the endpoint starts");
+    let mut settings = s3_settings(&endpoint, SECRET_KEY);
+    settings[3].1 = format!("http://{address}");
+    // Less than the 30 seconds that hold where the flag is not read.
+    let within = |started: Instant| started.elapsed() < Duration::from_secs(20);
+    let checking = Instant::now();
+    let (sound, printed, said) = check(
+        &["s3://masters/collection", "--store-timeout", "1"],
+        &settings,
+    )
+    .await
+    .expect("check runs");
+    assert!(within(checking), "{:?}", checking.elapsed());
+    assert!(!sound, "{printed}");
+    // The client's own limit is as long, so either of the two can say why.
+    assert!(
+        said.starts_with("s3://masters/collection: unreadable directory: "),
+        "{said}"
+    );
+    assert_eq!(said.lines().count(), 1, "{said}");
+    let mut command = serve("s3://masters/collection");
+    command
+        .args(["--store-timeout", "1"])
+        .envs(settings.iter().cloned());
+    let server = start(&spawn, &mut command, health::LIMIT).expect("the server starts");
+    let asking = Instant::now();
+    let status = tile_status(server.address(), "a.tif").await;
+    assert_eq!(status, Ok(StatusCode::INTERNAL_SERVER_ERROR));
+    assert!(within(asking), "{:?}", asking.elapsed());
 }

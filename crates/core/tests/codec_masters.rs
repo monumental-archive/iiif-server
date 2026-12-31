@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The codec seam across source formats: the same deterministic pattern
-//! served from pyramidal TIFF, lossless JP2, plain JPEG, and plain PNG —
-//! all through `open_master` and the shared pipeline.
+//! served from pyramidal TIFF, lossless JP2, plain JPEG, plain PNG, GIF, WebP,
+//! BMP, PNM and JPEG XL — all through `open_master` and the shared pipeline.
 
 #[path = "support/golden.rs"]
 pub mod golden;
@@ -20,7 +20,8 @@ use core::{error::Error, num::NonZeroU32};
 use std::io::{self, Read as _};
 
 use iiif_core::{
-    codec::{CodecError, Master, TiffPyramid, open_master},
+    codec::{CodecError, DEFAULT_MAX_DECODE_PIXELS, Master, TiffPyramid, open_master, open_page},
+    colour::Engine,
     eval::evaluate,
     grammar::ImageRequest,
     image::Layout,
@@ -29,8 +30,7 @@ use tiff::{
     TiffResult,
     encoder::{
         TiffEncoder,
-        colortype::Gray8,
-        compression::{CompressionAlgorithm as _, Lzw},
+        compression::{CompressionAlgorithm as _, Deflate, Lzw},
     },
     tags::{
         CompressionMethod, PhotometricInterpretation, PlanarConfiguration, Predictor, SampleFormat,
@@ -61,7 +61,12 @@ struct Crop {
 /// The fixture does not open, the request is not served, or the answer is
 /// not a PNG.
 fn crop_via_pipeline(name: &str, path: &str) -> Result<Crop, Box<dyn Error>> {
-    let master = open_master(fixture(name)?)?.dimensions();
+    let master = open_master(
+        fixture(name)?,
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )?
+    .dimensions();
     decoded(master, serve(name, path)?)
 }
 
@@ -117,7 +122,9 @@ fn jp2_exact_grid_master_serves_exact_pixels() {
 #[test]
 fn jp2_describe_exposes_resolution_ladder() {
     let file = fixture("rgb_pyramid.jp2").expect("the fixture is committed");
-    let description = open_master(file).expect("the master opens").describe();
+    let description = open_master(file, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+        .expect("the master opens")
+        .describe();
     assert_eq!(description.width.get(), 1024);
     let tiles: Vec<_> = description
         .tiles
@@ -178,7 +185,8 @@ fn a_gray_jpeg_is_decoded_to_one_channel() {
         "gray_arithmetic_progressive.jpg",
     ] {
         let file = fixture(name).expect("the fixture is committed");
-        let mut master = open_master(file).expect("the master opens");
+        let mut master = open_master(file, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+            .expect("the master opens");
         assert_eq!(master.layout(), Layout::Gray8, "{name}");
         let (width, height) = master.dimensions();
         let request = ImageRequest::parse("full/max/0/default.png").expect("a valid request");
@@ -207,7 +215,9 @@ fn plain_png_master_serves() {
 #[test]
 fn simple_masters_describe_honestly() {
     let file = fixture("rgb_plain.png").expect("the fixture is committed");
-    let description = open_master(file).expect("the master opens").describe();
+    let description = open_master(file, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+        .expect("the master opens")
+        .describe();
     assert!(description.tiles.is_empty(), "no fake tiling advertised");
     assert_eq!(description.sizes.len(), 1);
 }
@@ -219,7 +229,7 @@ fn declared_dimension_bomb_is_rejected_before_allocating() {
     // allocation before any pixel arrived; the whole-decode ceiling now
     // rejects it at the header, with conversion advice.
     let file = fixture("bomb_declared_512x16777335.png").expect("the fixture is committed");
-    let message = open_master(file)
+    let message = open_master(file, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
         .err()
         .expect("dimension bomb must be rejected")
         .to_string();
@@ -269,6 +279,15 @@ fn each_supported_layout_serves_the_pixels_of_its_8_bit_twin() {
         ("layout_bigtiff_le.tif", "rgb_plain.png", "full"),
         ("layout_bigtiff_be.tif", "rgb_plain.png", "full"),
         ("layout_packbits.tif", "rgb_plain.png", "0,0,64,48"),
+        ("rgb_plain.webp", "rgb_plain.png", "full"),
+        ("rgb_plain.bmp", "rgb_plain.png", "full"),
+        ("rgb_plain.ppm", "rgb_plain.png", "full"),
+        ("rgb_plain.jxl", "rgb_plain.png", "full"),
+        ("layout_strips.tif", "rgb_plain.png", "full"),
+        ("layout_fax.tif", "layout_bits_twin.png", "full"),
+        ("layout_bits_white.tif", "layout_bits_twin.png", "full"),
+        ("layout_gray_alpha.tif", "layout_flat_twin.png", "full"),
+        ("layout_webp.tif", "rgb_plain.png", "full"),
     ] {
         let served =
             crop_via_pipeline(name, "full/max/0/default.png").expect("the master is served");
@@ -285,7 +304,7 @@ fn each_supported_layout_serves_the_pixels_of_its_8_bit_twin() {
 #[test]
 fn an_lzw_tile_the_edge_cuts_is_read() {
     let file = fixture("layout_lzw.tif").expect("the fixture is committed");
-    let mut master = TiffPyramid::open(file).expect("the master opens");
+    let mut master = TiffPyramid::open(file, &Engine::default()).expect("the master opens");
     let levels = [(512_u32, 384_u32), (256, 192), (128, 96)];
     let tiles = levels
         .iter()
@@ -329,7 +348,9 @@ fn an_lzw_tile_the_edge_cuts_is_read() {
 #[test]
 fn a_palette_jp2_serves_its_colours_from_one_level() {
     let file = fixture("jp2_palette.jp2").expect("the fixture is committed");
-    let description = open_master(file).expect("the master opens").describe();
+    let description = open_master(file, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+        .expect("the master opens")
+        .describe();
     let sizes: Vec<_> = description
         .sizes
         .iter()
@@ -374,7 +395,7 @@ const TILE_ZSTD: &str = if cfg!(windows) {
 type Refused = (TiledImage, &'static str, &'static str, &'static str);
 
 /// One of each layout outside the matrix.
-fn layouts_outside_the_matrix() -> [Refused; 10] {
+fn layouts_outside_the_matrix() -> [Refused; 8] {
     let gray = || TiledImage::gray((16, 16), |_, _| 0);
     let colour = |color, samples| TiledImage {
         color,
@@ -383,30 +404,10 @@ fn layouts_outside_the_matrix() -> [Refused; 10] {
     };
     [
         (
-            TiledImage { bits: 1, ..gray() },
-            "is BlackIsZero, 1\u{d7}1-bit (Uint, Chunky)",
+            TiledImage { bits: 2, ..gray() },
+            "is BlackIsZero, 1\u{d7}2-bit (Uint, Chunky)",
             CONVERT,
             TILE_IT,
-        ),
-        (
-            colour(PhotometricInterpretation::CMYK, 4),
-            "is CMYK, 4\u{d7}8-bit (Uint, Chunky)",
-            CONVERT,
-            "vips colourspace \"in.tif[fail_on=warning]\" colourspace.v srgb && \
-            vips tiffsave colourspace.v out.tif --tile --pyramid --compression deflate",
-        ),
-        (
-            TiledImage {
-                extra: Some(2),
-                ..colour(PhotometricInterpretation::RGB, 4)
-            },
-            "is RGB, 4\u{d7}8-bit (Uint, Chunky)",
-            CONVERT,
-            "vips cast \"in.tif[fail_on=warning]\" double.v double && \
-            vips flatten double.v flatten.v --background 255 && \
-            vips round flatten.v round.v rint && \
-            vips cast round.v whole.v uchar && \
-            vips tiffsave whole.v out.tif --tile --pyramid --compression deflate",
         ),
         (
             TiledImage {
@@ -504,9 +505,16 @@ fn an_extra_sample_of_no_meaning_is_dropped() {
 fn a_plane_of_no_meaning_is_dropped_though_a_predictor_is_used() {
     // Each tile is one sample to a pixel, which the fault of the predictor
     // does not reach. A row is its first sample, then no differences.
-    let plane = |value| [vec![value], vec![0; 15]].concat().repeat(16);
+    let plane = |value| {
+        let mut stream = Vec::new();
+        Deflate::default()
+            .write_to(&mut stream, &[vec![value], vec![0; 15]].concat().repeat(16))
+            .map(|_| stream)
+            .expect("the plane compresses")
+    };
     let whole = whole_of(TiledImage {
         planes: PlanarConfiguration::Planar,
+        compression: CompressionMethod::Deflate,
         predictor: Predictor::Horizontal,
         tiles: [10, 20, 30, 40].map(plane).to_vec(),
         ..four_samples()
@@ -522,7 +530,11 @@ fn a_plane_of_no_meaning_is_dropped_though_a_predictor_is_used() {
 ///
 /// It opens: its dimensions.
 fn refusal(file: Vec<u8>) -> Result<CodecError, (NonZeroU32, NonZeroU32)> {
-    match open_master(io::Cursor::new(file)) {
+    match open_master(
+        io::Cursor::new(file),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    ) {
         Ok(master) => Err(master.dimensions()),
         Err(err) => Ok(err),
     }
@@ -691,12 +703,13 @@ fn a_layout_the_decoder_cannot_be_relied_on_is_refused_when_opened() {
     for (images, what, words, commands) in [
         (
             vec![TiledImage {
+                compression: CompressionMethod::Deflate,
                 predictor: Predictor::Horizontal,
                 ..four_samples()
             }],
             "IFD 0 has 4 samples to a pixel of RGB, stored with a predictor, which is not read",
-            MADE_PLAIN,
-            TILE_IT,
+            CONVERT,
+            TO_THREE,
         ),
         (
             vec![TiledImage {
@@ -785,8 +798,8 @@ fn a_level_outside_the_matrix_is_refused_when_opened() {
     let images = [
         TiledImage::gray((48, 48), |_, _| 10),
         TiledImage {
-            color: PhotometricInterpretation::CMYK,
-            samples: 4,
+            color: PhotometricInterpretation::CIELab,
+            samples: 3,
             ..TiledImage::reduced((24, 24), 0)
         },
     ];
@@ -794,8 +807,9 @@ fn a_level_outside_the_matrix_is_refused_when_opened() {
     assert_eq!(
         refusal(file).map(|err| err.to_string()),
         Ok(format!(
-            "unsupported master: IFD 1 is CMYK, 4\u{d7}8-bit (Uint, Chunky), where 8-bit and \
-            16-bit gray and RGB are served \u{2014} {CONVERT}{TILE_IT}"
+            "unsupported master: IFD 1 is CIELab, 3\u{d7}8-bit (Uint, Chunky), where gray of \
+            1, 8 and 16 bits, and RGB and CMYK of 8 and 16 bits, are served \u{2014} \
+            {CONVERT}{TILE_IT}"
         ))
     );
 }
@@ -825,17 +839,6 @@ fn bare_tiff(compression: CompressionMethod) -> TiffResult<Vec<u8>> {
     Ok(file.into_inner())
 }
 
-/// A TIFF of one image in strips.
-///
-/// # Errors
-///
-/// The TIFF does not encode.
-fn untiled_tiff() -> TiffResult<Vec<u8>> {
-    let mut file = io::Cursor::new(Vec::new());
-    TiffEncoder::new(&mut file)?.write_image::<Gray8>(16, 16, &[0; 256])?;
-    Ok(file.into_inner())
-}
-
 #[test]
 fn every_refusal_names_the_conversion() {
     const ANY: &str =
@@ -851,16 +854,10 @@ fn every_refusal_names_the_conversion() {
         (
             b"not an image at all".to_vec(),
             "unrecognized master format (supported: TIFF, JP2, JPH, JPEG 2000 codestream, HTJ2K \
-             codestream, JPEG, PNG)"
+             codestream, JPEG, PNG, GIF, WebP, BMP, PNM, JPEG XL)"
                 .to_owned(),
             MADE_PLAIN,
             ANY,
-        ),
-        (
-            untiled_tiff().expect("the TIFF encodes"),
-            "IFD 0 is not tiled".to_owned(),
-            CONVERT,
-            TILE_IT,
         ),
         (
             compressed(CompressionMethod::JPEG),
@@ -886,7 +883,10 @@ fn every_refusal_names_the_conversion() {
         layouts_outside_the_matrix().map(|(image, layout, words, commands)| {
             (
                 tiled_tiff(&[image]).expect("the TIFF encodes"),
-                format!("IFD 0 {layout}, where 8-bit and 16-bit gray and RGB are served"),
+                format!(
+                    "IFD 0 {layout}, where gray of 1, 8 and 16 bits, and RGB and CMYK of 8 and \
+                    16 bits, are served"
+                ),
                 words,
                 commands,
             )
@@ -908,13 +908,17 @@ fn every_refusal_names_the_conversion() {
 ///
 /// The TIFF does not encode, or is refused as a master.
 fn open_tiff(images: &[TiledImage]) -> Result<Box<dyn Master>, Box<dyn Error>> {
-    Ok(open_master(io::Cursor::new(tiled_tiff(images)?))?)
+    Ok(open_master(
+        io::Cursor::new(tiled_tiff(images)?),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )?)
 }
 
-/// What a TIFF is told whose second image is not a level.
-const NOT_A_LEVEL: &str = "unsupported master: IFD 1 is not marked as a reduced version of the \
-    image before it, or is not one; a pyramid holds one image and its reductions, and a copy \
-    holds the first image alone \u{2014} convert with: vips tiffsave \"in.tif[fail_on=warning]\" out.tif --tile --pyramid --compression deflate";
+/// What a TIFF is told whose second image is marked as a level and is none.
+const NOT_A_LEVEL: &str = "unsupported master: IFD 1 is marked as a reduced version of the image \
+    before it, and is not one; a page holds one image and its reductions, and a copy holds the \
+    page's first image alone \u{2014} convert with: vips tiffsave \"in.tif[fail_on=warning]\" out.tif --tile --pyramid --compression deflate";
 
 #[test]
 fn a_level_that_is_not_a_whole_fraction_serves_its_own_pixels() {
@@ -933,23 +937,25 @@ fn a_level_that_is_not_a_whole_fraction_serves_its_own_pixels() {
 }
 
 #[test]
-fn a_second_image_that_is_not_marked_reduced_is_no_level() {
+fn a_second_image_that_is_not_marked_reduced_is_another_page() {
     // No mark, a mark that says nothing, a page of several, and a mask.
     for kind in [None, Some(0), Some(2), Some(4)] {
         let pages = [
             TiledImage::gray((48, 48), |_, _| 10),
             TiledImage {
                 kind,
-                ..TiledImage::gray((32, 32), |_, _| 200)
+                ..TiledImage::gray((24, 24), |_, _| 200)
             },
         ];
-        assert_eq!(
-            open_tiff(&pages)
-                .map(|master| master.dimensions())
-                .map_err(|err| err.to_string()),
-            Err(NOT_A_LEVEL.to_owned()),
-            "{kind:?}"
-        );
+        let first = open_tiff(&pages).expect("the first page opens").describe();
+        // The second would be a level of the first by its size.
+        assert_eq!(first.sizes.len(), 1, "{kind:?}");
+        let file = tiled_tiff(&pages).expect("the TIFF encodes");
+        let second = NonZeroU32::new(2).expect("not zero");
+        let (width, height) = open_page(io::Cursor::new(file), second, &Engine::default())
+            .expect("the second page opens")
+            .dimensions();
+        assert_eq!((width.get(), height.get()), (24, 24), "{kind:?}");
     }
 }
 
@@ -970,8 +976,8 @@ fn a_marked_level_of_another_shape_is_refused() {
 /// What a TIFF is told whose second image is marked as a level of the first,
 /// and is another kind of picture.
 const ANOTHER_KIND: &str = "unsupported master: IFD 1 is marked as a reduced version of the image \
-    before it, and is another kind of picture; the images of a pyramid are all gray or all RGB, \
-    and a copy holds the first image alone \u{2014} convert with: ";
+    before it, and is another kind of picture; the images of a page are all gray, all RGB or all \
+    CMYK, and a copy holds the page's first image alone \u{2014} convert with: ";
 
 /// `image` in RGB, the three samples of a pixel each its gray one.
 fn in_colour(image: TiledImage) -> TiledImage {
@@ -1047,7 +1053,7 @@ fn a_pyramid_of_a_one_pixel_side_is_served() {
     let (levels, _) = golden.samples.as_chunks::<3>();
 
     let file = fixture("thin_gdal_pyramid.tif").expect("the fixture is committed");
-    let mut master = TiffPyramid::open(file).expect("the master opens");
+    let mut master = TiffPyramid::open(file, &Engine::default()).expect("the master opens");
     let sizes: Vec<_> = master
         .describe()
         .sizes

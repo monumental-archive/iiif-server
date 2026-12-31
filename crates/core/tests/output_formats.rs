@@ -590,3 +590,15 @@ fn an_encoder_failure_carries_what_the_encoder_said() {
         "encoder failure: disk full"
     );
 }
+
+#[test]
+fn a_png_says_that_it_is_srgb() {
+    let encoded = serve(MASTER, &format!("{REGION}.png")).expect("the request is served");
+    let reader = png::Decoder::new(io::Cursor::new(encoded))
+        .read_info()
+        .expect("it is a PNG");
+    assert_eq!(
+        reader.info().srgb,
+        Some(png::SrgbRenderingIntent::RelativeColorimetric)
+    );
+}
