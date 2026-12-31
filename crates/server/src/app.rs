@@ -13,7 +13,8 @@ use alloc::{collections::BTreeMap, sync::Arc};
 use core::{
     fmt::{self, Display},
     hash::{Hash as _, Hasher as _},
-    num::NonZeroU32,
+    num::{NonZero, NonZeroU32},
+    time::Duration,
 };
 use std::{
     collections::hash_map::DefaultHasher,
@@ -60,11 +61,6 @@ use crate::{
 const LD_JSON: &str = "application/ld+json;profile=\"http://iiif.io/api/image/3/context.json\"";
 /// The `Content-Type` a v2.1 info.json is served with.
 const LD_JSON_V2: &str = "application/ld+json;profile=\"http://iiif.io/api/image/2/context.json\"";
-
-/// M5 cache posture: strong validator (`ETag`) plus a modest freshness
-/// window — the CDN/proxy in front owns long-lived caching policy; our
-/// job is correct revalidation semantics.
-const CACHE_CONTROL_VALUE: &str = "public, max-age=3600";
 
 /// The request header every info.json is negotiated on.
 const NEGOTIATED: &str = "Accept";
@@ -145,16 +141,19 @@ fn etag_for(document: &Document<'_>) -> String {
 struct Validators {
     /// The strong tag.
     etag: String,
+    /// How long a cache may keep the document before it asks again.
+    max_age: Duration,
     /// The request headers the document's bytes depend on, if any.
     vary: Option<&'static str>,
 }
 
 impl Validators {
-    /// The validators of one document, whose bytes `vary` with these headers
-    /// of the request.
-    fn of(document: &Document<'_>, vary: Option<&'static str>) -> Self {
+    /// The validators of one document that a cache may keep for `max_age`,
+    /// whose bytes `vary` with these headers of the request.
+    fn of(document: &Document<'_>, max_age: Duration, vary: Option<&'static str>) -> Self {
         Self {
             etag: etag_for(document),
+            max_age,
             vary,
         }
     }
@@ -172,7 +171,10 @@ impl Validators {
         let answer = Response::builder()
             .status(status)
             .header(ETAG, &self.etag)
-            .header(CACHE_CONTROL, CACHE_CONTROL_VALUE);
+            .header(
+                CACHE_CONTROL,
+                format!("public, max-age={}", self.max_age.as_secs()),
+            );
         varying(answer, self.vary)
     }
 
@@ -671,22 +673,24 @@ impl Resolved {
         }
     }
 
-    /// Open the master with the decoder its content asks for, its colours
-    /// converted by `engine`. It reads the master, so it runs
+    /// Open the master with the decoder its content asks for, under the
+    /// `ceiling` of [`App::max_decode_pixels`], its colours converted by
+    /// `engine`. It reads the master, so it runs
     /// [on a worker](App::on_a_worker).
     ///
     /// # Errors
     ///
     /// Whatever [`open_master`] refuses, or [`open_page`] of a page.
-    fn open(self, engine: &Engine) -> Result<Box<dyn Master>, CodecError> {
+    fn open(self, ceiling: NonZero<u64>, engine: &Engine) -> Result<Box<dyn Master>, CodecError> {
         match self.stored {
-            Stored::Local(file) => opened(file.into_std_file(), self.page, engine),
-            Stored::Object(master) => opened(master, self.page, engine),
+            Stored::Local(file) => opened(file.into_std_file(), self.page, ceiling, engine),
+            Stored::Object(master) => opened(master, self.page, ceiling, engine),
         }
     }
 }
 
-/// Open the `page` of a master, or the master where no page is named.
+/// Open the `page` of a master, or the master where no page is named: under
+/// this `ceiling` where its kind is decoded whole, which none with pages is.
 ///
 /// # Errors
 ///
@@ -694,6 +698,7 @@ impl Resolved {
 fn opened<R>(
     reader: R,
     page: Option<NonZeroU32>,
+    ceiling: NonZero<u64>,
     engine: &Engine,
 ) -> Result<Box<dyn Master>, CodecError>
 where
@@ -701,7 +706,7 @@ where
 {
     match page {
         Some(number) => open_page(reader, number, engine),
-        None => open_master(reader, engine),
+        None => open_master(reader, ceiling, engine),
     }
 }
 
@@ -726,6 +731,11 @@ pub struct App {
     pub roots: Roots,
     /// Deployment size limits, published in info.json and enforced.
     pub limits: Limits,
+    /// The most pixels of a master that is decoded whole; one of more is
+    /// refused.
+    pub max_decode_pixels: NonZero<u64>,
+    /// How long a cache may keep an image or an info.json.
+    pub cache_max_age: Duration,
     /// What `id` values start with. When absent, each is read from its
     /// request.
     pub public_base: Option<PublicBase>,
@@ -881,16 +891,21 @@ impl App {
             limits: self.limits,
             base: base.address.as_str(),
         });
-        let validators = Validators::of(&document, Some(base.read_from.unwrap_or(NEGOTIATED)));
+        let validators = Validators::of(
+            &document,
+            self.cache_max_age,
+            Some(base.read_from.unwrap_or(NEGOTIATED)),
+        );
         let candidates = list_of(req, &IF_NONE_MATCH);
         let is_held = validators.named_by(&candidates);
         if is_held && (source.page.is_none() || candidates != "*") {
             return validators.not_modified();
         }
         let limits = self.limits;
+        let ceiling = self.max_decode_pixels;
         let colours = Arc::clone(&self.colours);
         self.on_a_worker(move |_| {
-            let description = match source.open(&colours) {
+            let description = match source.open(ceiling, &colours) {
                 Ok(master) => master.describe(),
                 Err(err) => return codec_error(&err),
             };
@@ -969,11 +984,13 @@ impl App {
             Err(message) => return error(StatusCode::BAD_REQUEST, &message),
         };
         let limits = self.limits;
+        let ceiling = self.max_decode_pixels;
+        let max_age = self.cache_max_age;
         let source_version = source.source_version();
         let candidates = list_of(req, &IF_NONE_MATCH);
         let colours = Arc::clone(&self.colours);
         let answer = move |spare_worker| {
-            let mut master = source.open(&colours)?;
+            let mut master = source.open(ceiling, &colours)?;
             master.set_internal_parallelism(spare_worker);
             let (full_w, full_h) = master.dimensions();
             let plan = evaluate(&request, full_w, full_h, master.layout(), limits)
@@ -992,7 +1009,7 @@ impl App {
                 width: plan.out_w.get(),
                 height: plan.out_h.get(),
             });
-            let validators = Validators::of(&document, None);
+            let validators = Validators::of(&document, max_age, None);
             if validators.named_by(&candidates) {
                 return Ok(validators.not_modified());
             }

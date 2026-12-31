@@ -50,36 +50,44 @@ use crate::{
     info::{ImageDescription, SizeEntry, TileSet},
 };
 
-/// Decompression-bomb ceiling for masters that must be decoded whole (those of
-/// [`simple`]): 268 million pixels, i.e.
+/// The most pixels of a master that is decoded whole (one of [`simple`]),
+/// unless an operator says otherwise: 268 million, under a gigabyte of RGB.
 ///
-/// under a gigabyte of RGB. Region-decoded masters (pyramidal TIFF, tiled JP2)
-/// are not bounded by this — they never materialize the full image.
+/// Region-decoded masters (TIFF, tiled JP2) are not bounded by it: a TIFF has a
+/// limit for each tile or strip of its own.
 ///
 /// Found by fuzzing: a 12-byte PNG header claiming 512×16777335 drove a
 /// 25 GB allocation before any pixel arrived.
 #[expect(
     clippy::decimal_literal_representation,
-    reason = "clippy suggests 0x1000_0000. The doc comment two lines up \
-              says \"268 million pixels\" and the fuzzing record says \
+    reason = "clippy suggests 0x1000_0000. The doc comment above \
+              says \"268 million\" and the fuzzing record says \
               512x16777335 — this constant is read against decimal pixel \
               counts, and hex would hide the one property a reader checks \
               it for. Being a round power of two is a coincidence of the \
               ceiling, not its meaning."
 )]
-pub const MAX_RESIDENT_PIXELS: u64 = 268_435_456;
+#[expect(
+    clippy::expect_used,
+    reason = "evaluated at compile time: a zero here does not build."
+)]
+pub const DEFAULT_MAX_DECODE_PIXELS: NonZeroU64 = NonZeroU64::new(268_435_456).expect("not zero");
 
-/// Reject declared dimensions that would exceed [`MAX_RESIDENT_PIXELS`],
-/// before anything is allocated.
+/// Reject declared dimensions of more pixels than `ceiling`, before anything is
+/// allocated.
 ///
 /// # Errors
 ///
 /// [`CodecError::LimitExceeded`] with the `remedy` of the master.
-fn guard_resident_pixels(width: u32, height: u32, remedy: &Remedy) -> Result<(), CodecError> {
-    if pixel_count(width, height) > MAX_RESIDENT_PIXELS {
+fn guard_resident_pixels(
+    (width, height): (u32, u32),
+    ceiling: NonZeroU64,
+    remedy: &Remedy,
+) -> Result<(), CodecError> {
+    if pixel_count(width, height) > ceiling.get() {
         return Err(CodecError::LimitExceeded {
             what: format!(
-                "{width}×{height} exceeds the whole-decode ceiling of {MAX_RESIDENT_PIXELS} \
+                "{width}×{height} exceeds the whole-decode ceiling of {ceiling} \
                 pixels; masters this large must be pyramidal"
             ),
             remedy: remedy.clone(),
@@ -508,6 +516,10 @@ where
 /// `&[u8]`, the design spec's acknowledged model for JP2. A file of no
 /// supported kind is read no further than its first bytes.
 ///
+/// `ceiling` is the most pixels a master may have that is decoded whole, one of
+/// [`simple`]. A decode of a JPEG XL holds no more memory than such a master
+/// takes. Any other is decoded by region, and has none.
+///
 /// `engine` makes what converts the master's samples to sRGB, where the file
 /// says what its colours are.
 ///
@@ -515,9 +527,14 @@ where
 ///
 /// [`CodecError::Unsupported`] with an actionable message for anything
 /// outside the supported matrix; [`CodecError::Corrupt`] where the master
-/// cannot be read, or is malformed.
+/// cannot be read, or is malformed; [`CodecError::LimitExceeded`] where it is
+/// past `ceiling`.
 #[inline]
-pub fn open_master<R>(mut reader: R, engine: &Engine) -> Result<Box<dyn Master>, CodecError>
+pub fn open_master<R>(
+    mut reader: R,
+    ceiling: NonZeroU64,
+    engine: &Engine,
+) -> Result<Box<dyn Master>, CodecError>
 where
     R: Read + Seek + Send + 'static,
 {
@@ -531,7 +548,7 @@ where
         return Ok(Box::new(jp2::Jp2Master::new(read_whole(reader)?, engine)?));
     }
     if let Some(open) = simple::opener(&magic) {
-        let master = open(read_whole(reader)?, engine)?;
+        let master = open(read_whole(reader)?, ceiling, engine)?;
         let stated = master.stated_orientation().clone();
         return Ok(as_viewed(Box::new(master), &stated));
     }
@@ -539,8 +556,8 @@ where
     if magic.starts_with(b"\xFF\x0A") || magic.starts_with(b"\0\0\0\x0CJXL \r\n\x87\n") {
         return Ok(Box::new(jxl::JxlMaster::new(
             read_whole(reader)?,
+            ceiling,
             engine,
-            MAX_RESIDENT_PIXELS,
         )?));
     }
     let supported: Vec<_> = MasterKind::VARIANTS
@@ -1705,13 +1722,27 @@ impl<R: Read + Seek> TiffPyramid<R> {
             return Ok(());
         };
         let coded = read_extent(self.decoder.inner(), *extent).map_err(TiffError::IoError)?;
-        // A last strip is no higher than the rows it holds, and a tile is whole.
+        let (width, full) = (tiling.chunk.0.get(), tiling.chunk.1.get());
         let (_, rows) = self.decoder.chunk_data_dimensions(index);
-        let sides = match tiling.kind {
-            ChunkType::Tile => (tiling.chunk.0.get(), tiling.chunk.1.get()),
-            ChunkType::Strip => (tiling.chunk.0.get(), rows),
+        // A tile is whole. A strip is as high as the rows it holds.
+        let height = match tiling.kind {
+            ChunkType::Tile => full,
+            ChunkType::Strip => rows,
         };
-        match Frame::of(&coded).and_then(|frame| frame.fault(sides)) {
+        // A last one may be coded as high as any other: libtiff drops the rows
+        // past the image, and the decoder reads none of them. All are decoded,
+        // so they are held to its limit.
+        let whole = full
+            .to_usize()
+            .unwrap_or(usize::MAX)
+            .saturating_mul(tiling.row_bytes);
+        let highest = if whole <= self.limits.decoding_buffer_size {
+            full
+        } else {
+            height
+        };
+        let frame = Frame::of(&coded);
+        match frame.and_then(|own| own.fault((width, height), highest)) {
             Some(fault) => Err(CodecError::Unsupported {
                 what: format!(
                     "IFD {} has {} of {fault}, which is not read",
@@ -1793,14 +1824,14 @@ fn as_served(
     layout: Layout,
     (width, height): (u32, u32),
 ) -> Result<Raster, CodecError> {
-    let Some(alpha) = alpha else {
+    let Some(kind) = alpha else {
         let pixels = colour.to_srgb(samples)?;
         return Ok(Raster::new(width, height, layout, pixels)?);
     };
     // A conversion is of the colours themselves, and not of what their
     // alpha leaves of them.
     let is_converted = colour.is_needed() || colour.model() == Model::Cmyk;
-    let is_divided = alpha == Alpha::Associated && is_converted;
+    let is_divided = kind == Alpha::Associated && is_converted;
     let (stored, covering) = parted(samples, colour.model().samples().into(), is_divided);
     let colours = colour.to_srgb(stored)?;
     let pixels = colours
@@ -1809,7 +1840,7 @@ fn as_served(
         .flat_map(|(one, over)| one.iter().copied().chain([over]))
         .collect();
     let picture = AlphaRaster::new(width, height, layout, pixels)?;
-    Ok(if alpha == Alpha::Associated && !is_divided {
+    Ok(if kind == Alpha::Associated && !is_divided {
         picture.flatten_multiplied_over_white()
     } else {
         picture.flatten_over_white()
@@ -1938,10 +1969,15 @@ impl Stored {
                 | CompressionMethod::PackBits
         );
         let (is_read, what) = if compression == CompressionMethod::ModernJPEG {
-            // No other decoder says that the alpha in a JPEG is right.
+            // The decoder reads no frame of more samples to a pixel.
+            let in_a_frame = if self.planes == PlanarConfiguration::Planar {
+                1
+            } else {
+                self.samples
+            };
             (
-                self.bits != 1 && self.alpha().is_none(),
-                "read of samples of 8 bits without alpha alone",
+                self.bits != 1 && in_a_frame <= 4,
+                "read of samples of 8 bits and up to 4 to a pixel alone",
             )
         } else if compression == CompressionMethod::Fax4 {
             (self.bits == 1, "read of 1-bit gray alone")
@@ -2248,8 +2284,9 @@ const fn layout_of(model: Model) -> Layout {
 /// The colour profile of the image the decoder points at, or `None` where it
 /// has none.
 ///
-/// One longer than the engine reads is not read past that, and one that the
-/// file ends within is cut there: the engine then says what it lacks.
+/// One longer than the engine reads is not read past its limit, which the engine
+/// refuses. Of one that the file ends within there are no bytes, and the engine
+/// says of none that they are no profile.
 ///
 /// # Errors
 ///
@@ -2457,9 +2494,10 @@ impl Frame {
     }
 
     /// Why this may not be the frame of a chunk of these `sides`, its width and
-    /// height, or `None` where it may.
-    fn fault(self, sides: (u32, u32)) -> Option<String> {
-        let (name, own) = match self {
+    /// height, or `None` where it may. A JPEG may be as high as the `highest`
+    /// instead.
+    fn fault(self, sides: (u32, u32), highest: u32) -> Option<String> {
+        let (name, own, or_as_high) = match self {
             // The decoder reads one, but neither libjpeg-turbo nor libvips does:
             // nothing says that its pixels are right.
             Self::Jpeg(0xCB, ..) => {
@@ -2471,12 +2509,13 @@ impl Frame {
             Self::Jpeg(_, bits, _) if bits > 8 => {
                 return Some(format!("JPEG of {bits}-bit samples"));
             }
-            Self::Jpeg(_, _, own) => ("JPEG", own),
-            Self::WebP(own) => ("WebP", own),
+            Self::Jpeg(_, _, own) => ("JPEG", own, highest),
+            Self::WebP(own) => ("WebP", own, sides.1),
         };
         // The decoder takes the samples of one for those of a chunk of the
         // right sides, row after row, and the picture comes out sheared.
-        (own != sides).then(|| {
+        let is_right = own == sides || own == (sides.0, or_as_high);
+        (!is_right).then(|| {
             format!(
                 "{}\u{d7}{} pixels and in one of them a {name} of {}\u{d7}{}",
                 sides.0, sides.1, own.0, own.1
@@ -2532,11 +2571,8 @@ where
     let compression = stored.compression;
     // It reads no such tag, and takes the bits of every byte in the one order.
     // A JPEG's are in that order whatever the tag says, for libtiff too.
-    if stored.fill_order != 1 && compression != CompressionMethod::ModernJPEG {
-        return Some(format!(
-            "states a FillOrder of {}, which is not read",
-            stored.fill_order
-        ));
+    if stored.fill_order == 2 && compression != CompressionMethod::ModernJPEG {
+        return Some("states a FillOrder of 2, which is not read".to_owned());
     }
     if stored.predictor != Predictor::None {
         let number = stored.predictor.to_u16();

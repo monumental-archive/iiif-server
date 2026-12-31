@@ -7,8 +7,8 @@
 //! reads its header. They have no pyramid or tiles to exploit, so the first crop
 //! decodes the whole image, and every crop is cut from it.
 //!
-//! A further kind is a signature in [`opener`], the function that opens it, and
-//! a variant of [`Encoded`], which the compiler then asks how to decode.
+//! A further kind is a signature in `opener`, the function that opens it, and
+//! a variant of `Encoded`, which the compiler then asks how to decode.
 //!
 //! `check` advises converting large ones to pyramids; small images are fine
 //! here.
@@ -24,9 +24,9 @@ use core::{
 use std::io::{self, BufRead, Cursor, Read, Seek, SeekFrom};
 
 use super::{
-    Advice, CodecError, Commands, Ladder, MAX_RESIDENT_PIXELS, Master, MasterKind, Orientation,
-    Preparation, Remedy, StatedOrientation, advice_on_orientation, frame_header,
-    guard_resident_pixels, outside_the_matrix, sides, unread_colour,
+    Advice, CodecError, Commands, Ladder, Master, MasterKind, Orientation, Preparation, Remedy,
+    StatedOrientation, advice_on_orientation, frame_header, guard_resident_pixels,
+    outside_the_matrix, sides, unread_colour,
 };
 use image_webp::WebPDecoder;
 use zune_bmp::{BmpDecoder, BmpDecoderErrors};
@@ -111,7 +111,7 @@ pub(super) const BMP_INPUT: &str = "in.bmp";
 pub(super) const PNM_INPUT: &str = "in.ppm";
 
 /// What opens a master of one of these kinds, given the whole file.
-type Opener = fn(Vec<u8>, &Engine) -> Result<SimpleMaster, CodecError>;
+type Opener = fn(Vec<u8>, NonZeroU64, &Engine) -> Result<SimpleMaster, CodecError>;
 
 /// What opens the file whose first 12 bytes are `magic`, where it is of one of
 /// these kinds.
@@ -156,10 +156,10 @@ impl Encoded {
 }
 
 impl SimpleMaster {
-    /// Open a plain JPEG master by its header: one of one component is gray,
-    /// and one of any other colour is RGB, CMYK and YCCK among them. `engine`
-    /// makes what converts it, by its profile, or by its EXIF block where that
-    /// says Adobe RGB.
+    /// Open a plain JPEG master of at most `ceiling` pixels by its header: one
+    /// of one component is gray, and one of any other colour is RGB, CMYK and
+    /// YCCK among them. `engine` makes what converts it, by its profile, or by
+    /// its EXIF block where that says Adobe RGB.
     ///
     /// # Errors
     ///
@@ -167,9 +167,14 @@ impl SimpleMaster {
     /// [`CodecError::Unsupported`] for a kind of JPEG that is not read, one
     /// whose height is not in its header, or a lossless one of three components
     /// that are not said to be RGB;
-    /// [`CodecError::LimitExceeded`] when it declares too many pixels.
+    /// [`CodecError::LimitExceeded`] when it declares more pixels than
+    /// that.
     #[inline]
-    pub fn from_jpeg(bytes: Vec<u8>, engine: &Engine) -> Result<Self, CodecError> {
+    pub fn from_jpeg(
+        bytes: Vec<u8>,
+        ceiling: NonZeroU64,
+        engine: &Engine,
+    ) -> Result<Self, CodecError> {
         let frame = frame_header(&bytes);
         if let Some((marker, bits)) = frame {
             refuse_unread_arithmetic(marker, bits)?;
@@ -233,24 +238,34 @@ impl SimpleMaster {
         };
         let orientation = orientation_in(decoder.exif().map(Vec::as_slice));
         let size = (info.width.into(), info.height.into());
+        let opened = Self::opened(
+            size,
+            ceiling,
+            (Encoded::Jpeg(bytes), layout, conversion),
+            remedy,
+        )?;
         Ok(Self {
             orientation,
-            ..Self::opened(size, Encoded::Jpeg(bytes), layout, conversion, remedy)?
+            ..opened
         })
     }
 
-    /// Open a PNG master of any colour type and depth by its header: a
-    /// palette is applied, a 16-bit sample is its high byte, and alpha is
-    /// composited over white. `engine` makes what converts it, by what its
-    /// chunks say of its colours.
+    /// Open a PNG master of at most `ceiling` pixels, of any colour type and
+    /// depth, by its header: a palette is applied, a 16-bit sample is its high
+    /// byte, and alpha is composited over white. `engine` makes what converts
+    /// it, by what its chunks say of its colours.
     ///
     /// # Errors
     ///
     /// [`CodecError::Corrupt`] when what comes before the image data is
-    /// malformed; [`CodecError::LimitExceeded`] when it declares too many
-    /// pixels.
+    /// malformed; [`CodecError::LimitExceeded`] when it declares more pixels
+    /// than that.
     #[inline]
-    pub fn from_png(bytes: Vec<u8>, engine: &Engine) -> Result<Self, CodecError> {
+    pub fn from_png(
+        bytes: Vec<u8>,
+        ceiling: NonZeroU64,
+        engine: &Engine,
+    ) -> Result<Self, CodecError> {
         let (size, layout, conversion, orientation, remedy) = {
             let reader = png_reader(&bytes, png::Transformations::normalize_to_color8())?;
             let info = reader.info();
@@ -279,23 +294,33 @@ impl SimpleMaster {
             let orientation = orientation_in(info.exif_metadata.as_deref());
             (info.size(), layout, conversion, orientation, remedy)
         };
+        let opened = Self::opened(
+            size,
+            ceiling,
+            (Encoded::Png(bytes), layout, conversion),
+            remedy,
+        )?;
         Ok(Self {
             orientation,
-            ..Self::opened(size, Encoded::Png(bytes), layout, conversion, remedy)?
+            ..opened
         })
     }
 
-    /// Open a GIF master by its header and that of its first frame, which is
-    /// the picture. A palette is colour, whatever is in it. `engine` makes what
+    /// Open a GIF master of at most `ceiling` pixels by its header and that of its
+    /// first frame, which is the picture. A palette is colour, whatever is in it. `engine` makes what
     /// converts it, by its profile.
     ///
     /// # Errors
     ///
     /// [`CodecError::Corrupt`] when what comes before the first frame's pixels
     /// is malformed, or there is no frame; [`CodecError::LimitExceeded`] when
-    /// it declares too many pixels.
+    /// it declares too many pixels, or its frame does.
     #[inline]
-    pub fn from_gif(bytes: Vec<u8>, engine: &Engine) -> Result<Self, CodecError> {
+    pub fn from_gif(
+        bytes: Vec<u8>,
+        ceiling: NonZeroU64,
+        engine: &Engine,
+    ) -> Result<Self, CodecError> {
         let (size, conversion, remedy) = {
             let mut reader = gif_reader(&bytes)?;
             let screen = (reader.width(), reader.height());
@@ -314,12 +339,21 @@ impl SimpleMaster {
             } else {
                 Remedy::made_plain_first(GIF_INPUT)
             };
+            // The frame is decoded whole too, and may be larger than the screen.
+            let drawn = (frame.width.into(), frame.height.into());
+            guard_resident_pixels(drawn, ceiling, &remedy)?;
             ((screen.0.into(), screen.1.into()), conversion, remedy)
         };
-        Self::opened(size, Encoded::Gif(bytes), Layout::Rgb8, conversion, remedy)
+        Self::opened(
+            size,
+            ceiling,
+            (Encoded::Gif(bytes), Layout::Rgb8, conversion),
+            remedy,
+        )
     }
 
-    /// Open a WebP master, lossy or lossless, by its header. The first frame of
+    /// Open a WebP master of at most `ceiling` pixels, lossy or lossless, by its
+    /// header. The first frame of
     /// an animation is the picture. `engine` makes what converts it, by its
     /// profile, and its EXIF block says which way up it is stored.
     ///
@@ -329,7 +363,11 @@ impl SimpleMaster {
     /// shorter than it says; [`CodecError::LimitExceeded`] when it declares too
     /// many pixels.
     #[inline]
-    pub fn from_webp(bytes: Vec<u8>, engine: &Engine) -> Result<Self, CodecError> {
+    pub fn from_webp(
+        bytes: Vec<u8>,
+        ceiling: NonZeroU64,
+        engine: &Engine,
+    ) -> Result<Self, CodecError> {
         refuse_a_cut_webp(&bytes)?;
         let (size, conversion, orientation, remedy) = {
             let mut decoder = webp_reader(&bytes)?;
@@ -364,11 +402,16 @@ impl SimpleMaster {
         };
         Ok(Self {
             orientation,
-            ..Self::opened(size, Encoded::Webp(bytes), Layout::Rgb8, conversion, remedy)?
+            ..Self::opened(
+                size,
+                ceiling,
+                (Encoded::Webp(bytes), Layout::Rgb8, conversion),
+                remedy,
+            )?
         })
     }
 
-    /// Open a BMP master by its header. A palette is applied. `engine` makes
+    /// Open a BMP master of at most `ceiling` pixels by its header. A palette is applied. `engine` makes
     /// what converts it, by the profile in it.
     ///
     /// # Errors
@@ -379,7 +422,11 @@ impl SimpleMaster {
     /// the decoder reads wrongly; [`CodecError::LimitExceeded`] when it declares
     /// too many pixels.
     #[inline]
-    pub fn from_bmp(bytes: Vec<u8>, engine: &Engine) -> Result<Self, CodecError> {
+    pub fn from_bmp(
+        bytes: Vec<u8>,
+        ceiling: NonZeroU64,
+        engine: &Engine,
+    ) -> Result<Self, CodecError> {
         let (size, conversion, stored) = {
             let is_cut = Cell::new(false);
             let mut decoder = bmp_reader(&bytes, &is_cut);
@@ -403,10 +450,15 @@ impl SimpleMaster {
             (size, by_profile(engine, profile, model), stored)
         };
         let remedy = stored.remedy();
-        Self::opened(size, Encoded::Bmp(bytes), Layout::Rgb8, conversion, remedy)
+        Self::opened(
+            size,
+            ceiling,
+            (Encoded::Bmp(bytes), Layout::Rgb8, conversion),
+            remedy,
+        )
     }
 
-    /// Open a binary PGM or PPM master by its header: a sample of more than 8
+    /// Open a binary PGM or PPM master of at most `ceiling` pixels by its header: a sample of more than 8
     /// bits is its high byte, once the largest that the file may hold is white.
     /// It has nothing that says what its colours are.
     ///
@@ -415,7 +467,11 @@ impl SimpleMaster {
     /// [`CodecError::Corrupt`] when the header is malformed;
     /// [`CodecError::LimitExceeded`] when it declares too many pixels.
     #[inline]
-    pub fn from_pnm(bytes: Vec<u8>, engine: &Engine) -> Result<Self, CodecError> {
+    pub fn from_pnm(
+        bytes: Vec<u8>,
+        ceiling: NonZeroU64,
+        engine: &Engine,
+    ) -> Result<Self, CodecError> {
         let (size, layout, conversion, remedy) = {
             let mut decoder = pnm_reader(&bytes);
             decoder.decode_headers().map_err(|err| pnm_refusal(&err))?;
@@ -434,7 +490,12 @@ impl SimpleMaster {
             // Nothing is converted, so the depth is not asked.
             (size, layout, by_profile(engine, None, model), remedy)
         };
-        Self::opened(size, Encoded::Pnm(bytes), layout, conversion, remedy)
+        Self::opened(
+            size,
+            ceiling,
+            (Encoded::Pnm(bytes), layout, conversion),
+            remedy,
+        )
     }
 
     /// What its file says of the way up it is stored.
@@ -449,16 +510,15 @@ impl SimpleMaster {
     /// # Errors
     ///
     /// [`CodecError::Corrupt`] when there are none;
-    /// [`CodecError::LimitExceeded`] when they are too many to decode whole.
+    /// [`CodecError::LimitExceeded`] when they are more than `ceiling`.
     fn opened(
         (width, height): (u32, u32),
-        encoded: Encoded,
-        layout: Layout,
-        colour: Conversion,
+        ceiling: NonZeroU64,
+        (encoded, layout, colour): (Encoded, Layout, Conversion),
         remedy: Remedy,
     ) -> Result<Self, CodecError> {
         let size = sides(width, height)?;
-        guard_resident_pixels(width, height, &remedy)?;
+        guard_resident_pixels((width, height), ceiling, &remedy)?;
         Ok(Self {
             ladder: Ladder::new(size),
             encoded,
@@ -625,7 +685,10 @@ fn decode_png(bytes: &[u8], colour: &Conversion) -> Result<Samples, CodecError> 
     buf.truncate(info.buffer_size());
     Ok(if info.bit_depth == png::BitDepth::Sixteen {
         let (pairs, _) = buf.as_chunks();
-        Samples::Sixteen(pairs.iter().copied().map(u16::from_be_bytes).collect())
+        let samples = pairs.iter().copied().map(u16::from_be_bytes).collect();
+        // Both are whole pictures: one is held at a time where it can be.
+        drop(buf);
+        Samples::Sixteen(samples)
     } else {
         Samples::Eight(buf)
     })
@@ -633,9 +696,8 @@ fn decode_png(bytes: &[u8], colour: &Conversion) -> Result<Samples, CodecError> 
 
 /// A GIF read up to its first frame, whose pixels decode to RGB and alpha.
 ///
-/// Its frame states a size of its own, so the decoder's limit is what holds
-/// that to the pixels that may be decoded whole, of four bytes each. The one
-/// byte more holds no pixel.
+/// No limit is set: a frame past the ceiling is refused when the master is
+/// opened.
 ///
 /// # Errors
 ///
@@ -643,8 +705,7 @@ fn decode_png(bytes: &[u8], colour: &Conversion) -> Result<Samples, CodecError> 
 fn gif_reader(bytes: &[u8]) -> Result<gif::Decoder<&[u8]>, CodecError> {
     let mut options = gif::DecodeOptions::new();
     options.set_color_output(gif::ColorOutput::RGBA);
-    let most = NonZeroU64::MIN.saturating_add(MAX_RESIDENT_PIXELS.saturating_mul(4));
-    options.set_memory_limit(gif::MemoryLimit::Bytes(most));
+    options.set_memory_limit(gif::MemoryLimit::Unlimited);
     options.read_info(bytes).map_err(|err| gif_refusal(&err))
 }
 

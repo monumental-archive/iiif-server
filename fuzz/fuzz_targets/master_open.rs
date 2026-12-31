@@ -15,7 +15,7 @@ use core::num::NonZero;
 use std::io;
 
 use iiif_core::{
-    codec::{CodecError, count_pages, open_master, open_page},
+    codec::{CodecError, DEFAULT_MAX_DECODE_PIXELS, count_pages, open_master, open_page},
     colour::Engine,
     eval::evaluate,
     grammar::{Format, ImageRequest, Quality, Region, Rotation, Size, SizeKind},
@@ -26,8 +26,9 @@ use libfuzzer_sys::fuzz_target;
 
 /// The most pixels a master without tiles may have. Such a master is decoded
 /// whole, or in strips each of which may be the whole of it, so its cost is its
-/// size by design, and the server's own ceiling for it is sixteen times this
-/// one or more. The harness's own limit, so that one input stays quick.
+/// size by design, and the server's own ceiling for it is by default sixteen
+/// times this one or more. The harness's own limit, so that one input stays
+/// quick.
 ///
 /// A master with tiles has no such limit. Its cost is meant to follow what is
 /// asked of it, which [`MAX_SIDE`] bounds, so a small file that declares a huge
@@ -49,7 +50,7 @@ fuzz_target!(|data: &[u8]| {
             let page = NonZero::<u32>::MIN.saturating_add(u32::from(place) % count);
             open_page(file, page, &engine)
         }
-        _ => open_master(file, &engine),
+        _ => open_master(file, DEFAULT_MAX_DECODE_PIXELS, &engine),
     };
     assert!(
         !matches!(opened, Err(CodecError::NoSuchPage)),

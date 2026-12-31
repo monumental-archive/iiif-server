@@ -33,14 +33,13 @@ encoding-confusion are the obvious attacks, and they are the reason
 identifier resolution is fuzzed separately from the grammar rather than as
 part of it.
 
-**Source masters are semi-trusted.** An operator curates what is in the
-image root or the bucket. A hostile master is therefore an availability
-problem rather than a code-execution problem — but only because every
-decoder is Rust that meets the
-[bar of the design spec](design-spec.md#architecture). The `master_open` fuzz target covers this
-path, with the image request drawn from the same input. If a decoder here
-were C, this row would be the most serious in the table instead of the
-least.
+**Source masters are semi-trusted.** An operator curates what is in the image
+root or the bucket. A hostile master is therefore an availability problem rather
+than a code-execution problem — but only because every decoder is Rust that
+meets the [bar of the design spec](design-spec.md#architecture). The
+`master_open` fuzz target covers this path, with the image request drawn from
+the same input. If a decoder here were C, this row would be the most serious in
+the table instead of the least.
 
 **Supply-chain substitution.** Someone convinces an operator to run bytes
 we did not build — a forged image, a tampered binary, a poisoned
