@@ -15,7 +15,7 @@ use crate::{
     codec::tests::{
         Held, advice_of, assert_near, converted_by_vips, nonzero, remedied, run, whole,
     },
-    colour::tests::encoded,
+    colour::{description, tests::encoded},
     encode::encode,
     grammar::Format,
     image::Picture,
@@ -1437,6 +1437,7 @@ fn a_jp2_is_served_in_the_colours_its_profile_states(
     let file = in_colours_of(&stated, kind);
     let codestream = codestream_of(&file).expect("it has one").to_vec();
     let mut master = Jp2Master::new(file, &Engine::default()).expect("the master opens");
+    assert_eq!(master.colour(), Some(description(&profile).as_str()));
     let level = master
         .ladder
         .level(halvings.into())
@@ -1444,7 +1445,7 @@ fn a_jp2_is_served_in_the_colours_its_profile_states(
     let size = (level.width, level.height);
     let data = stored_at(&codestream, halvings, size, kind);
     let twin = png_twin(&stated, size, kind, &data);
-    let right = converted_by_vips(("in.png", &twin), model, bits == 16);
+    let (right, most) = converted_by_vips(("in.png", &twin), model, bits == 16);
     let all = CropRect {
         x: 0,
         y: 0,
@@ -1454,7 +1455,7 @@ fn a_jp2_is_served_in_the_colours_its_profile_states(
     let made = master
         .decode_crop(all, (nonzero(size.0), nonzero(size.1)))
         .expect("the level decodes");
-    assert_near("a JP2", &made, &right, 2);
+    assert_near("a JP2", &made, &right, most);
 }
 
 /// A profile that is sRGB, and one that is cut short, leave the samples as they

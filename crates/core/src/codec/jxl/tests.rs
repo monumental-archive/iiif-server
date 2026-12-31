@@ -9,7 +9,10 @@ use rstest::rstest;
 use super::*;
 use crate::codec::{
     DEFAULT_MAX_DECODE_PIXELS,
-    tests::{Held, advice_of, nonzero, of_multiplied_colours, p3_in_jpeg_xl, remedied, run, whole},
+    tests::{
+        Held, JXLSAVE, advice_of, nonzero, of_multiplied_colours, p3_in_jpeg_xl, remedied, run,
+        whole,
+    },
 };
 
 /// The committed picture as a JPEG XL that these `commands` make of it.
@@ -26,15 +29,15 @@ fn opened(file: Vec<u8>) -> JxlMaster {
 /// No test shows that a copy of any of these holds the same pixels.
 #[rstest]
 #[case::multiplied(of_multiplied_colours())]
-#[case::lossy(made_by("vips jxlsave in.png out.jxl"))]
-#[case::linear(made_by(
-    "vips colourspace in.png in.v scrgb && vips jxlsave in.v out.jxl --lossless"
-))]
-#[case::profile_and_alpha(made_by(
+#[case::lossy(made_by(&format!("{JXLSAVE} in.png out.jxl")))]
+#[case::linear(made_by(&format!(
+    "vips colourspace in.png in.v scrgb && {JXLSAVE} in.v out.jxl --lossless"
+)))]
+#[case::profile_and_alpha(made_by(&format!(
     "vips icc_import in.png lab.v --input-profile srgb && \
     vips icc_export lab.v p3.v --output-profile p3 --depth 8 && \
-    vips bandjoin_const p3.v in.v 100 && vips jxlsave in.v out.jxl --lossless"
-))]
+    vips bandjoin_const p3.v in.v 100 && {JXLSAVE} in.v out.jxl --lossless"
+)))]
 fn a_large_one_of_another_kind_is_told_in_words(#[case] small: Vec<u8>) {
     let mut master = opened(small);
     master.ladder = Ladder::new((nonzero(2001), nonzero(2000)));

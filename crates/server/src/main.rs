@@ -10,7 +10,7 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::{convert::Infallible, future, ops::ControlFlow, pin::pin};
+use core::{convert::Infallible, future, ops::ControlFlow, pin::pin, time::Duration};
 use std::{
     env,
     io::{self, IsTerminal as _},
@@ -18,19 +18,25 @@ use std::{
     process::ExitCode,
 };
 
-use hyper::{server::conn::http1, service::service_fn};
+use http_body_util::BodyExt as _;
+use hyper::{Response, server::conn::http1, service::service_fn};
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
-    server::graceful::GracefulShutdown,
+    server::graceful::{GracefulConnection, GracefulShutdown},
 };
 use iiif_core::{colour::Engine, info::Limits};
 use iiif_server::{
     app::{App, SourceRoot},
+    body::InParts,
     cli::{self, Config, LogFormat},
     metrics::Metrics,
 };
 use iiif_sources::{BlockCache, LocalRoot, ObjectRoot, store_kind};
-use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::Semaphore,
+    time::timeout,
+};
 use tokio_io_timeout::TimeoutStream;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
@@ -105,9 +111,12 @@ fn main() -> ExitCode {
     platform::run(&config)
 }
 
-/// Serve on a runtime of its own until `stop` resolves, and call `ready`
-/// once the server listens. The log says why a server failed.
-fn run(config: &Config, stop: impl Future<Output = ()>, ready: impl FnOnce()) -> ExitCode {
+/// Serve on a runtime of its own until what `stop` makes there resolves, and
+/// call `ready` once the server listens. The log says why a server failed.
+fn run<S>(config: &Config, stop: impl FnOnce() -> S, ready: impl FnOnce()) -> ExitCode
+where
+    S: Future<Output = ()>,
+{
     let served = config
         .pool
         .runtime()
@@ -148,22 +157,50 @@ fn open_root(
     }
 }
 
-/// Bind, call `ready`, serve until `stop` resolves, and drain.
+/// The connection of the client on `stream`, whose requests `app` answers. It
+/// ends when the client leaves or makes no progress for `idle_timeout`.
+fn converse(
+    stream: TcpStream,
+    app: Arc<App>,
+    idle_timeout: Duration,
+) -> impl GracefulConnection<Error = hyper::Error> {
+    let service = service_fn(move |req| {
+        let answering = Arc::clone(&app);
+        async move {
+            let (head, body) = answering.handle(req).await.into_parts();
+            let whole = body.collect().await?.to_bytes();
+            Ok::<_, Infallible>(Response::from_parts(head, InParts::new(whole)))
+        }
+    });
+    // The one limit covers a client that sends no request and one that takes
+    // no answer. Nothing limits the reads: hyper reads on while an answer is
+    // made, to notice a client that leaves.
+    let mut writes_limited = TimeoutStream::new(stream);
+    writes_limited.set_write_timeout(Some(idle_timeout));
+    http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(idle_timeout)
+        .serve_connection(TokioIo::new(Box::pin(writes_limited)), service)
+}
+
+/// Make the stop, bind, call `ready`, serve until the stop resolves, and
+/// drain.
 ///
 /// # Errors
 ///
 /// A message describing whichever of bind, root resolution or the
 /// accept loop failed.
-#[expect(
-    clippy::shadow_reuse,
-    reason = "the rebindings are per-connection `Arc::clone`s that \
-              deliberately keep the name of what they clone."
-)]
-async fn serve(
+async fn serve<S>(
     config: &Config,
-    stop: impl Future<Output = ()>,
+    stop: impl FnOnce() -> S,
     ready: impl FnOnce(),
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: Future<Output = ()>,
+{
+    // First, so that no server that can be connected to is without its
+    // handlers.
+    let mut shutdown = pin!(stop());
     let cache = Arc::new(BlockCache::new(config.source_cache));
     let roots = config
         .roots
@@ -194,7 +231,6 @@ async fn serve(
     ready();
 
     let connections = GracefulShutdown::new();
-    let mut shutdown = pin!(stop);
     loop {
         let (stream, _peer) = tokio::select! {
             () = &mut shutdown => {
@@ -202,29 +238,15 @@ async fn serve(
                 break;
             },
             accepted = listener.accept() => match accepted {
-                Ok(accepted) => accepted,
+                Ok(connected) => connected,
                 Err(err) => {
                     error!("accept: {err}");
                     continue;
                 },
             },
         };
-        let app = Arc::clone(&app);
-        let service = service_fn(move |req| {
-            let app = Arc::clone(&app);
-            async move { Ok::<_, Infallible>(app.handle(req).await) }
-        });
-        // The one limit covers a client that sends no request and one that
-        // takes no answer. Nothing limits the reads: hyper reads on while an
-        // answer is made, to notice a client that leaves.
-        let mut writes_limited = TimeoutStream::new(stream);
-        writes_limited.set_write_timeout(Some(config.idle_timeout));
-        let connection = http1::Builder::new()
-            .timer(TokioTimer::new())
-            .header_read_timeout(config.idle_timeout)
-            .serve_connection(TokioIo::new(Box::pin(writes_limited)), service);
         // Watched before its task starts, so a stop misses no connection.
-        let watched = connections.watch(connection);
+        let watched = connections.watch(converse(stream, Arc::clone(&app), config.idle_timeout));
         tokio::spawn(async move {
             if let Err(err) = watched.await {
                 // Client disconnects are routine; log at debug level only.
@@ -249,4 +271,41 @@ async fn serve(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use core::cell::Cell;
+
+    use iiif_harness::repository;
+
+    use super::*;
+
+    #[test]
+    fn the_stop_is_made_before_the_server_listens() {
+        let root = repository("tests/fixtures");
+        let args = [
+            "serve",
+            root.to_str().expect("a UTF-8 path"),
+            "--bind",
+            "127.0.0.1:0",
+        ]
+        .map(str::to_owned);
+        let unset = |_: &str| Err(env::VarError::NotPresent);
+        let config = cli::run(&args, unset, |_| false, io::sink(), io::sink())
+            .continue_value()
+            .expect("a server to run");
+        let made = Cell::new(false);
+        let found = Cell::new(None);
+        let ended = run(
+            &config,
+            || {
+                made.set(true);
+                future::ready(())
+            },
+            || found.set(Some(made.get())),
+        );
+        assert_eq!(found.get(), Some(true));
+        assert_eq!(ended, ExitCode::SUCCESS);
+    }
 }
