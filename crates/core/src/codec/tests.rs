@@ -2624,6 +2624,9 @@ fn a_length_there_is_no_memory_for_is_an_error() {
 /// an odd number of pixels in padding.
 pub(super) const ODD: (u16, u16) = (257, 256);
 
+/// One pixel more than the `zune` decoders take a side to have by themselves.
+pub(super) const LONG_SIDE: u16 = 0x4001;
+
 /// The samples of a picture of the size [`ODD`], so many `channels` to a pixel.
 pub(super) fn odd_samples(channels: u8) -> Vec<u8> {
     places(ODD)
@@ -3490,10 +3493,10 @@ fn a_profile_beside_alpha_or_lab_is_told_in_words(#[case] command: &str) {
 /// One side is past what the `zune` decoders take by themselves, and the
 /// pixels are few.
 #[rstest]
-#[case::jpeg((16_385, 64), "jpegsave --Q 95", "out.jpg")]
-#[case::tall_jpeg((64, 16_385), "jpegsave --Q 95", "out.jpg")]
-#[case::bmp((16_385, 64), "magicksave --format bmp", "out.bmp")]
-#[case::ppm((16_385, 64), "ppmsave", "out.ppm")]
+#[case::jpeg((LONG_SIDE, 64), "jpegsave --Q 95", "out.jpg")]
+#[case::tall_jpeg((64, LONG_SIDE), "jpegsave --Q 95", "out.jpg")]
+#[case::bmp((LONG_SIDE, 64), "magicksave --format bmp", "out.bmp")]
+#[case::ppm((LONG_SIDE, 64), "ppmsave", "out.ppm")]
 fn a_side_past_the_decoders_default_is_served(
     #[case] size: (u16, u16),
     #[case] saves: &str,

@@ -74,9 +74,9 @@ handled as Renovate bumps with occasional 0.x API absorption: a handful of
 interventions a year, mostly auto-merged. That — not "zero maintenance" —
 is the claim.
 
-The last three read a master's bytes as the decoders do: `moxcms` its colour
-profile, `kamadak-exif` its EXIF block, and `image-webp` the WebP tiles of a
-TIFF.
+Two of them read a part of a master and not its pixels: `moxcms` its colour
+profile, and `kamadak-exif` its EXIF block. `image-webp` decodes the WebP
+tiles of a TIFF as it does a WebP.
 
 One correction to an earlier version of that list, found by generating an
 SBOM from the shipped binary rather than by reading the design spec.
