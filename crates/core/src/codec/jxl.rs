@@ -10,20 +10,18 @@
 use core::{error::Error, iter, num::NonZeroU32};
 
 use jxl_grid::OutOfMemory;
-use jxl_oxide::{
-    AllocTracker, CropInfo, EnumColourEncoding, JxlImage, Render, RenderingIntent,
-    color::ColourEncoding,
-};
+use jxl_oxide::{AllocTracker, CropInfo, EnumColourEncoding, JxlImage, Render, RenderingIntent};
 
 use super::{Advice, CodecError, Ladder, Master, MasterKind, Preparation, Remedy, sides};
 use crate::{
+    colour::{Conversion, Depth, Engine, Model, Statement},
     eval::CropRect,
     image::{AlphaRaster, Layout, Raster},
     info::ImageDescription,
 };
 
 /// The name a command reads a JPEG XL by.
-const INPUT: &str = "in.jxl";
+pub(super) const INPUT: &str = "in.jxl";
 
 /// A JPEG XL master, whose header was read and whose picture is all there.
 #[derive(Debug)]
@@ -43,13 +41,16 @@ pub struct JxlMaster {
     ceiling: u64,
     /// The layout of its colours.
     layout: Layout,
+    /// What it says its colours are. The decoder makes the conversion.
+    colour: Conversion,
     /// What makes a pyramid of it.
     remedy: Remedy,
 }
 
 impl JxlMaster {
     /// Open a JPEG XL master, a bare codestream or in boxes. A decode of it
-    /// holds no more than a picture of `ceiling` pixels takes.
+    /// holds no more than a picture of `ceiling` pixels takes. `engine` reads
+    /// what the file says its colours are.
     ///
     /// # Errors
     ///
@@ -57,7 +58,7 @@ impl JxlMaster {
     /// [`CodecError::LimitExceeded`] when its headers alone take more memory
     /// than that.
     #[inline]
-    pub fn new(bytes: Vec<u8>, ceiling: u64) -> Result<Self, CodecError> {
+    pub fn new(bytes: Vec<u8>, engine: &Engine, ceiling: u64) -> Result<Self, CodecError> {
         let image = read(&bytes, ceiling)
             .map_err(|err| refusal(err.as_ref(), ceiling, &Remedy::made_plain_first(INPUT)))?;
         let size = sides(image.width(), image.height())?;
@@ -66,17 +67,22 @@ impl JxlMaster {
                 "JPEG XL: the file ends before its picture does",
             ));
         }
-        let layout = if image.image_header().metadata.grayscale() {
-            Layout::Gray8
+        let (model, layout) = if image.image_header().metadata.grayscale() {
+            (Model::Gray, Layout::Gray8)
         } else {
-            Layout::Rgb8
+            (Model::Rgb, Layout::Rgb8)
         };
-        let remedy = remedy_of(&image);
+        // The file's own profile, or one that the decoder writes of what the
+        // file says in another way.
+        let stated = Statement::Profile(image.rendered_icc().into());
+        let colour = engine.conversion([stated], model, Depth::Eight);
+        let remedy = remedy_of(&image, is_srgb(&colour));
         Ok(Self {
             ladder: Ladder::new(size),
             bytes,
             ceiling,
             layout,
+            colour,
             remedy,
         })
     }
@@ -111,29 +117,17 @@ fn refusal(err: &(dyn Error + 'static), ceiling: u64, remedy: &Remedy) -> CodecE
     }
 }
 
-/// sRGB, or gray on its curve for a gray image, as the decoder is asked for
-/// it.
-///
-/// The intent is the file's own: the decoder takes two encodings that differ
-/// in it alone for two, and would convert sRGB to sRGB.
-fn srgb_for(image: &JxlImage) -> EnumColourEncoding {
-    let metadata = &image.image_header().metadata;
-    let intent = match &metadata.colour_encoding {
-        ColourEncoding::Enum(stated) => stated.rendering_intent,
-        ColourEncoding::IccProfile(_) => RenderingIntent::Relative,
-    };
-    if metadata.grayscale() {
-        EnumColourEncoding::gray_srgb(intent)
-    } else {
-        EnumColourEncoding::srgb(intent)
-    }
+/// Whether samples of this `colour` are sRGB as they are stored. Of one that
+/// the engine does not read, the decoder is asked.
+fn is_srgb(colour: &Conversion) -> bool {
+    colour.followed().is_some() && !colour.is_needed()
 }
 
-/// What makes a pyramid of a master: commands for a lossless one, whose copy a
-/// test shows to hold the same pixels.
-fn remedy_of(image: &JxlImage) -> Remedy {
+/// What makes a pyramid of a master: commands for a lossless one in sRGB, whose
+/// copy a test shows to hold the same pixels.
+fn remedy_of(image: &JxlImage, is_srgb: bool) -> Remedy {
     let metadata = &image.image_header().metadata;
-    if metadata.xyb_encoded {
+    if metadata.xyb_encoded || !is_srgb {
         return Remedy::words("make a pyramid from its source");
     }
     let is_deep = metadata.bit_depth.bits_per_sample() > 8;
@@ -193,6 +187,11 @@ impl Master for JxlMaster {
     }
 
     #[inline]
+    fn colour(&self) -> Option<&str> {
+        self.colour.followed()
+    }
+
+    #[inline]
     fn advisories(&self) -> Vec<Advice> {
         if !self.ladder.is_large_with_one_level() {
             return Vec::new();
@@ -216,8 +215,12 @@ impl Master for JxlMaster {
         let refused =
             |err: Box<dyn Error + Send + Sync>| refusal(err.as_ref(), self.ceiling, &self.remedy);
         let mut image = read(&self.bytes, self.ceiling).map_err(refused)?;
-        let srgb = srgb_for(&image);
-        image.request_color_encoding(srgb);
+        if !is_srgb(&self.colour) {
+            image.request_color_encoding(match layout {
+                Layout::Gray8 => EnumColourEncoding::gray_srgb(RenderingIntent::Relative),
+                Layout::Rgb8 => EnumColourEncoding::srgb(RenderingIntent::Relative),
+            });
+        }
         image.set_image_region(CropInfo {
             width,
             height,
