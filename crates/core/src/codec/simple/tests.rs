@@ -7,15 +7,21 @@
 use core::iter;
 use std::collections::HashSet;
 
-use jpeg_encoder::{ColorType as Samples, SamplingFactor};
-use png::chunk::IDAT;
+use jpeg_encoder::{
+    ColorType as Samples,
+    SamplingFactor::{self, F_1_1, F_1_2, F_1_4, F_2_1, F_2_2, F_2_4, F_4_1, F_4_2},
+};
+use png::{
+    ColorType::{Grayscale, GrayscaleAlpha, Indexed, Rgb, Rgba},
+    chunk::IDAT,
+};
+use rstest::rstest;
 use tiff::encoder::compression::{CompressionAlgorithm as _, Deflate};
 
 use super::*;
 use crate::{
     codec::tests::{
-        Held, advice_of, after_the_words, for_each_at_once, nonzero, remedied, remedy_of, run,
-        sample_at, whole,
+        Held, advice_of, after_the_words, nonzero, remedied, remedy_of, run, sample_at, whole,
     },
     encode::encode,
     grammar::Format,
@@ -25,29 +31,28 @@ use crate::{
 /// The master `bytes` open to: a plain JPEG or a PNG.
 type Open = fn(Vec<u8>) -> Result<SimpleMaster, CodecError>;
 
-#[test]
-fn a_large_master_is_advised_to_become_a_pyramid() {
+#[rstest]
+#[case::png(Format::Png, SimpleMaster::from_png, "in.png")]
+#[case::jpeg(Format::Jpg, SimpleMaster::from_jpeg, "in.jpg")]
+fn a_large_master_is_advised_to_become_a_pyramid(
+    #[case] format: Format,
+    #[case] open: Open,
+    #[case] input: &str,
+) {
     let samples = samples((2001, 2000), 3);
     let raster = Raster::new(2001, 2000, Layout::Rgb8, samples).expect("it is whole");
-    let picture = Picture::Opaque(raster);
-    let kinds: [(Format, Open, &str); 2] = [
-        (Format::Png, SimpleMaster::from_png, "in.png"),
-        (Format::Jpg, SimpleMaster::from_jpeg, "in.jpg"),
-    ];
-    for (format, open, input) in kinds {
-        let bytes = encode(&picture, format).expect("the raster encodes");
-        let mut master = open(bytes.clone()).expect("the master opens");
-        let advice = advice_of(&master);
-        assert_eq!(
-            advice.to_string(),
-            format!(
-                "untiled 2001\u{d7}2000 master decodes whole on every request \u{2014} convert \
-                with: vips tiffsave \"{input}[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
-            )
-        );
-        let pixels = whole(&mut master);
-        remedied(input, &bytes, &advice.remedy, &Held::Whole(&pixels));
-    }
+    let bytes = encode(&Picture::Opaque(raster), format).expect("the raster encodes");
+    let mut master = open(bytes.clone()).expect("the master opens");
+    let advice = advice_of(&master);
+    assert_eq!(
+        advice.to_string(),
+        format!(
+            "untiled 2001\u{d7}2000 master decodes whole on every request \u{2014} convert \
+            with: vips tiffsave \"{input}[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
+        )
+    );
+    let pixels = whole(&mut master);
+    remedied(input, &bytes, &advice.remedy, &Held::Whole(&pixels));
 }
 
 #[test]
@@ -177,7 +182,7 @@ impl PngKind {
     /// What its `tRNS` chunk holds: the alpha of each colour of a palette but
     /// the last, or the colour of the pixel at 0, 5.
     fn transparent(self) -> Vec<u8> {
-        if self.color == png::ColorType::Indexed {
+        if self.color == Indexed {
             let but_the_last = 0..self.most();
             return but_the_last.map(|index| index.wrapping_mul(37)).collect();
         }
@@ -230,7 +235,7 @@ impl PngKind {
         info.bit_depth = png::BitDepth::from_u8(self.bits).expect("there is such a depth");
         info.interlaced = self.is_interlaced;
         info.trns = self.is_keyed.then(|| self.transparent().into());
-        info.palette = (self.color == png::ColorType::Indexed).then(|| {
+        info.palette = (self.color == Indexed).then(|| {
             (0..=self.most())
                 .flat_map(|index| [index.wrapping_mul(73), !index, index.wrapping_mul(151)])
                 .collect()
@@ -245,33 +250,6 @@ impl PngKind {
             .expect("the PNG encodes");
         file
     }
-}
-
-/// Every kind of PNG there is.
-fn png_kinds() -> Vec<PngKind> {
-    use png::ColorType::{Grayscale, GrayscaleAlpha, Indexed, Rgb, Rgba};
-    // Each colour type, its depths, and whether it may have a `tRNS` chunk.
-    let kinds: [(_, &[u8], &[bool]); 5] = [
-        (Grayscale, &[1, 2, 4, 8, 16], &[false, true]),
-        (Rgb, &[8, 16], &[false, true]),
-        (Indexed, &[1, 2, 4, 8], &[false, true]),
-        (GrayscaleAlpha, &[8, 16], &[false]),
-        (Rgba, &[8, 16], &[false]),
-    ];
-    let mut all = Vec::new();
-    for (color, depths, keyed) in kinds {
-        for &bits in depths {
-            for &is_keyed in keyed {
-                all.extend([false, true].map(|is_interlaced| PngKind {
-                    color,
-                    bits,
-                    is_keyed,
-                    is_interlaced,
-                }));
-            }
-        }
-    }
-    all
 }
 
 /// The marker that starts the frame of a JPEG of each coding this server reads
@@ -382,66 +360,90 @@ fn lossless(names: &[u8]) -> Vec<u8> {
     .concat()
 }
 
-/// A kind of plain master: what it is, what opens it, and a file of it.
-type Kind = (String, Open, Vec<u8>);
-
-/// A PNG of each kind there is.
-fn pngs() -> Vec<Kind> {
-    png_kinds()
-        .into_iter()
-        .map(|kind| {
-            let open: Open = SimpleMaster::from_png;
-            (format!("{kind:?}"), open, kind.file())
-        })
-        .collect()
-}
-
-/// The JPEGs whose copy has their pixels: gray and RGB in each coding, and luma
-/// and chroma in each with loss, the chroma sampled in every way.
-fn jpegs() -> Vec<Kind> {
-    use SamplingFactor::{F_1_1, F_1_2, F_1_4, F_2_1, F_2_2, F_2_4, F_4_1, F_4_2};
-    let mut files = vec![
-        ("gray, without loss".to_owned(), lossless(&[1])),
-        ("RGB, without loss".to_owned(), lossless(b"RGB")),
-    ];
-    for coding in [BASELINE, EXTENDED, BY_STEPS] {
-        let gray = lossy((1, Samples::Luma), F_1_1, coding);
-        files.push((format!("gray, coding {coding:X}"), gray));
-        for sampling in [F_1_1, F_1_2, F_1_4, F_2_1, F_2_2, F_2_4, F_4_1, F_4_2] {
-            let what = format!("coding {coding:X}, {sampling:?}");
-            let file = lossy((3, Samples::Ycbcr), sampling, coding);
-            files.push((format!("RGB, {what}"), said_to_be_rgb(&file)));
-            files.push((format!("YCbCr, {what}"), file));
-        }
-    }
-    files
-        .into_iter()
-        .map(|(what, file)| {
-            let open: Open = SimpleMaster::from_jpeg;
-            (what, open, file)
-        })
-        .collect()
-}
-
 /// What `master` is advised to do once it is said to be large.
 fn told(mut master: SimpleMaster) -> Remedy {
     master.ladder = Ladder::new((nonzero(2001), nonzero(2000)));
     advice_of(&master).remedy
 }
 
-#[test]
-fn a_plain_masters_command_makes_a_copy_of_its_pixels() {
-    let kinds = [jpegs(), pngs()].concat();
-    for_each_at_once(&kinds, |(what, open, bytes)| {
-        let mut master = open(bytes.clone()).expect("the master opens");
-        let pixels = whole(&mut master);
-        remedied(what, bytes, &told(master), &Held::Whole(&pixels));
+/// Check that the command a master is told makes a copy of its pixels.
+fn assert_copied(what: &str, open: Open, bytes: &[u8]) {
+    let mut master = open(bytes.to_vec()).expect("the master opens");
+    let pixels = whole(&mut master);
+    remedied(what, bytes, &told(master), &Held::Whole(&pixels));
+}
+
+/// [`assert_copied`] of a PNG.
+fn assert_png_copied(kind: PngKind) {
+    assert_copied(&format!("{kind:?}"), SimpleMaster::from_png, &kind.file());
+}
+
+/// Each colour type that may have a `tRNS` chunk, at each of its depths.
+#[rstest]
+fn a_pngs_command_makes_a_copy_of_its_pixels(
+    #[values(
+        (Grayscale, 1), (Grayscale, 2), (Grayscale, 4), (Grayscale, 8), (Grayscale, 16),
+        (Rgb, 8), (Rgb, 16),
+        (Indexed, 1), (Indexed, 2), (Indexed, 4), (Indexed, 8)
+    )]
+    (color, bits): (png::ColorType, u8),
+    #[values(false, true)] is_keyed: bool,
+    #[values(false, true)] is_interlaced: bool,
+) {
+    assert_png_copied(PngKind {
+        color,
+        bits,
+        is_keyed,
+        is_interlaced,
     });
+}
+
+#[rstest]
+fn a_command_makes_a_copy_of_a_png_with_alpha(
+    #[values(GrayscaleAlpha, Rgba)] color: png::ColorType,
+    #[values(8, 16)] bits: u8,
+    #[values(false, true)] is_interlaced: bool,
+) {
+    assert_png_copied(PngKind {
+        color,
+        bits,
+        is_keyed: false,
+        is_interlaced,
+    });
+}
+
+/// Gray, and RGB.
+#[rstest]
+fn a_command_makes_a_copy_of_a_jpeg_without_loss(#[values(&[1], b"RGB")] names: &[u8]) {
+    assert_copied("without loss", SimpleMaster::from_jpeg, &lossless(names));
+}
+
+#[rstest]
+fn a_command_makes_a_copy_of_a_gray_jpeg(#[values(BASELINE, EXTENDED, BY_STEPS)] coding: u8) {
+    let file = lossy((1, Samples::Luma), F_1_1, coding);
+    assert_copied("gray", SimpleMaster::from_jpeg, &file);
+}
+
+/// Luma and chroma, the chroma sampled in every way, and the same said to be
+/// RGB.
+#[rstest]
+fn a_command_makes_a_copy_of_a_jpeg_of_colours(
+    #[values(BASELINE, EXTENDED, BY_STEPS)] coding: u8,
+    #[values(F_1_1, F_1_2, F_1_4, F_2_1, F_2_2, F_2_4, F_4_1, F_4_2)] sampling: SamplingFactor,
+    #[values(false, true)] is_rgb: bool,
+) {
+    let luma_and_chroma = lossy((3, Samples::Ycbcr), sampling, coding);
+    let file = if is_rgb {
+        said_to_be_rgb(&luma_and_chroma)
+    } else {
+        luma_and_chroma
+    };
+    assert_copied("three components", SimpleMaster::from_jpeg, &file);
 }
 
 #[test]
 fn a_plain_kind_with_no_proven_conversion_is_told_in_words() {
-    let one_to_one = SamplingFactor::F_1_1;
+    let one_to_one = F_1_1;
     for (what, bytes) in [
         ("CMYK", lossy((4, Samples::Cmyk), one_to_one, BASELINE)),
         (
@@ -662,19 +664,17 @@ fn a_jpeg_without_its_end_marker_is_refused_like_a_cut_one() {
     }
 }
 
-#[test]
-fn a_jpeg_without_its_end_is_made_whole_by_its_command() {
-    for file in [JPEG, PROGRESSIVE] {
-        let endless = file.strip_suffix(b"\xFF\xD9").expect("an end marker");
-        let err = jpeg(endless)
-            .encoded
-            .decode(Layout::Rgb8, 1, 1)
-            .expect_err("the image data has no end");
-        let pixels = whole(&mut jpeg(file));
-        let commands = after_the_words(&remedy_of(err));
-        let copy = remedied("no end", endless, &commands, &Held::Whole(&pixels));
-        assert!(copy.file == file, "the copy is another file");
-    }
+#[rstest]
+fn a_jpeg_without_its_end_is_made_whole_by_its_command(#[values(JPEG, PROGRESSIVE)] file: &[u8]) {
+    let endless = file.strip_suffix(b"\xFF\xD9").expect("an end marker");
+    let err = jpeg(endless)
+        .encoded
+        .decode(Layout::Rgb8, 1, 1)
+        .expect_err("the image data has no end");
+    let pixels = whole(&mut jpeg(file));
+    let commands = after_the_words(&remedy_of(err));
+    let copy = remedied("no end", endless, &commands, &Held::Whole(&pixels));
+    assert!(copy.file == file, "the copy is another file");
 }
 
 #[test]

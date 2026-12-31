@@ -35,7 +35,7 @@ use proptest::{
 };
 
 use crate::{
-    awkward::{AwkwardMaster, awkward_shapes, masters_of},
+    awkward::{AwkwardMaster, awkward_masters, master_of},
     pixels::Pixels,
     requests::{format_strategy, quality_strategy, request_strategy},
     serving::{fixture, serve, serve_from},
@@ -128,10 +128,9 @@ fn sound_masters(
     names: &[&'static str],
     only_lossless: bool,
 ) -> Result<[Vec<Sound>; 2], Box<dyn Error>> {
-    let of_shapes: Vec<_> = awkward_shapes().map(masters_of).collect::<Result<_, _>>()?;
+    let of_shapes: Vec<_> = awkward_masters().map(master_of).collect::<Result<_, _>>()?;
     let built = of_shapes
         .into_iter()
-        .flatten()
         .filter(|master| master.samples.is_some() || !only_lossless)
         .map(Sound::Built);
     let committed = names.iter().map(|name| Sound::Fixture(name));

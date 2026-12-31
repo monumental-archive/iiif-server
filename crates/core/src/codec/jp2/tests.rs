@@ -6,9 +6,12 @@
 
 use std::fs;
 
+use j2k::ReversibleTransform::{None53, Rct53};
+use rstest::rstest;
+
 use super::*;
 use crate::{
-    codec::tests::{Held, advice_of, for_each_at_once, nonzero, remedied, run, whole},
+    codec::tests::{Held, advice_of, nonzero, remedied, run, whole},
     encode::encode,
     grammar::Format,
     image::Picture,
@@ -612,80 +615,61 @@ fn tile_alone(
     .concat()
 }
 
-/// A master of a kind that is named for the HTJ2K command.
+/// A kind of master that is named for the HTJ2K command.
 struct Named {
-    /// What it is.
-    what: String,
+    /// How many channels it has, and bits to a sample.
+    depth: (u8, u8),
+    /// How its colours are transformed.
+    transform: j2k::ReversibleTransform,
+    /// Its block coding.
+    blocks: j2k::J2kBlockCodingMode,
     /// How many times it is halved: its levels but for the full image.
     levels: u8,
-    /// The samples it was made of, as a PNM file holds them.
-    pnm: Vec<u8>,
-    /// The file.
-    bytes: Vec<u8>,
+    /// Its place on the grid: which tile of the image of four it is, the one to
+    /// the right or not, below or not.
+    place: (bool, bool),
+    /// The points of the grid from one of its samples to the next.
+    step: u8,
+    /// Whether it is a file, or a codestream alone.
+    is_file: bool,
 }
 
-/// The masters of so many channels and bits: with the colours transformed and
-/// as they are, in each block coding and at the levels each is named at, at
-/// each place on the grid and in each sampling, as a file and as a codestream
-/// alone.
-fn named(depth: (u8, u8)) -> Vec<Named> {
-    use j2k::{
-        J2kBlockCodingMode::{Classic, HighThroughput},
-        ReversibleTransform::{None53, Rct53},
-    };
-    let (channels, _) = depth;
-    // One channel has no colours to transform.
-    let transforms: &[_] = if channels == 1 {
-        &[Rct53]
-    } else {
-        &[Rct53, None53]
-    };
-    let pixel = pnm_samples((1, 1), depth).len();
-    let image = pnm_samples(TILED, depth);
-    let row = image.len().checked_div(71).expect("there are 71 rows");
-    let mut masters = Vec::new();
-    for &transform in transforms {
-        // An HTJ2K master with levels has no use for another.
-        for (blocks, levels) in [(Classic, 2), (Classic, 0), (HighThroughput, 0)] {
-            let options = j2k::J2kLosslessEncodeOptions::default()
-                .with_block_coding_mode(blocks)
-                .with_reversible_transform(transform)
-                .with_max_decomposition_levels(Some(levels))
-                .with_tile_size(Some(TILE));
-            let codestream = lossless(TILED, depth, &options);
-            for (right, below) in [(false, false), (true, false), (false, true), (true, true)] {
-                let ((left, top), (width, height)) = tile_area(right, below);
-                let bytes_of = |pixels: u32| {
-                    let count = usize::try_from(pixels).expect("it fits");
-                    count.saturating_mul(pixel)
-                };
-                let pnm: Vec<u8> = image
-                    .chunks(row)
-                    .skip(usize::try_from(top).expect("it fits"))
-                    .take(usize::try_from(height).expect("it fits"))
-                    .flat_map(|line| line.iter().skip(bytes_of(left)).take(bytes_of(width)))
-                    .copied()
-                    .collect();
-                for step in [1, 2] {
-                    let master = tile_alone(&codestream, depth, (right, below), step);
-                    for (form, bytes) in
-                        [("file", wrapped(&master, blocks)), ("codestream", master)]
-                    {
-                        masters.push(Named {
-                            what: format!(
-                                "{depth:?}, {transform:?}, {blocks:?}, halved {levels} times, at \
-                                {left},{top} by {step}, a {form}"
-                            ),
-                            levels,
-                            pnm: pnm.clone(),
-                            bytes,
-                        });
-                    }
-                }
-            }
+impl Named {
+    /// The master.
+    fn bytes(&self) -> Vec<u8> {
+        let options = j2k::J2kLosslessEncodeOptions::default()
+            .with_block_coding_mode(self.blocks)
+            .with_reversible_transform(self.transform)
+            .with_max_decomposition_levels(Some(self.levels))
+            .with_tile_size(Some(TILE));
+        let codestream = lossless(TILED, self.depth, &options);
+        let master = tile_alone(&codestream, self.depth, self.place, self.step);
+        if self.is_file {
+            wrapped(&master, self.blocks)
+        } else {
+            master
         }
     }
-    masters
+
+    /// The samples it is made of, as a PNM file holds them.
+    fn pnm(&self) -> Vec<u8> {
+        let (corner, size) = tile_area(self.place.0, self.place.1);
+        let [left, top, width, height] = [corner.0, corner.1, size.0, size.1]
+            .map(|side| usize::try_from(side).expect("it fits"));
+        let pixel = pnm_samples((1, 1), self.depth).len();
+        let image = pnm_samples(TILED, self.depth);
+        let pixels: Vec<_> = image.chunks(pixel).collect();
+        let row = pixels.len().checked_div(71).expect("there are 71 rows");
+        pixels
+            .chunks(row)
+            .skip(top)
+            .take(height)
+            .flat_map(|line| line.iter().skip(left).take(width))
+            .copied()
+            .flatten()
+            .copied()
+            .collect()
+    }
 }
 
 /// `master` said to be large, at as many resolution levels as it has.
@@ -723,55 +707,75 @@ const ONE_LEVEL: &str =
 const CLASSIC: &str = "large lossless JP2 in the classic coding: an HTJ2K copy holds the same \
     pixels and decodes faster, in a larger file";
 
-/// Check that the HTJ2K copy of each master [`named`] of so many channels and
-/// bits holds its pixels.
-fn assert_htj2k_copies_hold(depth: (u8, u8)) {
-    for_each_at_once(&named(depth), |row| {
-        let Named {
-            what,
-            levels,
-            pnm,
-            bytes,
-        } = row;
-        let mut master = Jp2Master::new(bytes.clone()).expect("the master opens");
-        let pixels = whole(&mut master);
-        let (_, layout) = master.output;
-        assert_eq!(master.ladder.reduced.len(), usize::from(*levels), "{what}");
-        let advice = advice_of(&enlarged(master));
-        let expected = if *levels == 0 { ONE_LEVEL } else { CLASSIC };
-        assert_eq!(advice.what, expected, "{what}");
-        assert_eq!(advice.remedy, to_htj2k(layout), "{what}");
-        remedied(what, bytes, &advice.remedy, &Held::Whole(&pixels));
-        assert_made_of(pnm, bytes, &advice.remedy, what);
+/// Check that the HTJ2K copy of a master holds its pixels.
+fn assert_htj2k_copy_holds(named: &Named) {
+    let bytes = named.bytes();
+    let mut master = Jp2Master::new(bytes.clone()).expect("the master opens");
+    let pixels = whole(&mut master);
+    let (_, layout) = master.output;
+    assert_eq!(master.ladder.reduced.len(), usize::from(named.levels));
+    let advice = advice_of(&enlarged(master));
+    let expected = if named.levels == 0 {
+        ONE_LEVEL
+    } else {
+        CLASSIC
+    };
+    assert_eq!(advice.what, expected);
+    assert_eq!(advice.remedy, to_htj2k(layout));
+    let what = "a named master";
+    remedied(what, &bytes, &advice.remedy, &Held::Whole(&pixels));
+    assert_made_of(&named.pnm(), &bytes, &advice.remedy, what);
+}
+
+/// One channel has no colours to transform. An HTJ2K master with levels has no
+/// use for another.
+#[rstest]
+fn an_htj2k_copy_holds_gray(
+    #[values(1, 4, 8, 10, 12, 16)] bits: u8,
+    #[values(
+        (j2k::J2kBlockCodingMode::Classic, 2),
+        (j2k::J2kBlockCodingMode::Classic, 0),
+        (j2k::J2kBlockCodingMode::HighThroughput, 0)
+    )]
+    (blocks, levels): (j2k::J2kBlockCodingMode, u8),
+    #[values((false, false), (true, false), (false, true), (true, true))] place: (bool, bool),
+    #[values(1, 2)] step: u8,
+    #[values(true, false)] is_file: bool,
+) {
+    assert_htj2k_copy_holds(&Named {
+        depth: (1, bits),
+        transform: Rct53,
+        blocks,
+        levels,
+        place,
+        step,
+        is_file,
     });
 }
 
-/// A test for each depth, of [`assert_htj2k_copies_hold`]: every master starts
-/// processes, and the gate can spread them only by the test.
-macro_rules! htj2k_copies_hold {
-    ($($name:ident: $depth:expr,)+) => {
-        $(
-            #[test]
-            fn $name() {
-                assert_htj2k_copies_hold($depth);
-            }
-        )+
-    };
-}
-
-htj2k_copies_hold! {
-    an_htj2k_copy_holds_gray_of_1_bit: (1, 1),
-    an_htj2k_copy_holds_gray_of_4_bits: (1, 4),
-    an_htj2k_copy_holds_gray_of_8_bits: (1, 8),
-    an_htj2k_copy_holds_gray_of_10_bits: (1, 10),
-    an_htj2k_copy_holds_gray_of_12_bits: (1, 12),
-    an_htj2k_copy_holds_gray_of_16_bits: (1, 16),
-    an_htj2k_copy_holds_colour_of_1_bit: (3, 1),
-    an_htj2k_copy_holds_colour_of_4_bits: (3, 4),
-    an_htj2k_copy_holds_colour_of_8_bits: (3, 8),
-    an_htj2k_copy_holds_colour_of_10_bits: (3, 10),
-    an_htj2k_copy_holds_colour_of_12_bits: (3, 12),
-    an_htj2k_copy_holds_colour_of_16_bits: (3, 16),
+#[rstest]
+fn an_htj2k_copy_holds_colour(
+    #[values(1, 4, 8, 10, 12, 16)] bits: u8,
+    #[values(Rct53, None53)] transform: j2k::ReversibleTransform,
+    #[values(
+        (j2k::J2kBlockCodingMode::Classic, 2),
+        (j2k::J2kBlockCodingMode::Classic, 0),
+        (j2k::J2kBlockCodingMode::HighThroughput, 0)
+    )]
+    (blocks, levels): (j2k::J2kBlockCodingMode, u8),
+    #[values((false, false), (true, false), (false, true), (true, true))] place: (bool, bool),
+    #[values(1, 2)] step: u8,
+    #[values(true, false)] is_file: bool,
+) {
+    assert_htj2k_copy_holds(&Named {
+        depth: (3, bits),
+        transform,
+        blocks,
+        levels,
+        place,
+        step,
+        is_file,
+    });
 }
 
 #[test]
@@ -789,33 +793,36 @@ fn a_large_master_openjpeg_wrote_is_copied_to_htj2k() {
     remedied(what, &bytes, &advice.remedy, &Held::Whole(&pixels));
 }
 
-#[test]
-fn a_one_level_jp2_is_told_the_htj2k_command() {
-    use j2k::J2kBlockCodingMode::{Classic, HighThroughput};
+#[rstest]
+fn a_one_level_jp2_is_told_the_htj2k_command(
+    #[values(
+        j2k::J2kBlockCodingMode::Classic,
+        j2k::J2kBlockCodingMode::HighThroughput
+    )]
+    blocks: j2k::J2kBlockCodingMode,
+) {
     let (size, depth) = ((2001, 2000), (3, 8));
-    for_each_at_once(&[Classic, HighThroughput], |&blocks| {
-        let options = j2k::J2kLosslessEncodeOptions::default()
-            .with_block_coding_mode(blocks)
-            .with_max_decomposition_levels(Some(0));
-        let bytes = lossless(size, depth, &options);
-        let mut master = Jp2Master::new(bytes.clone()).expect("the master opens");
-        let advice = advice_of(&master);
-        assert_eq!(advice.what, ONE_LEVEL, "{blocks:?}");
-        assert_eq!(advice.remedy, to_htj2k(Layout::Rgb8), "{blocks:?}");
-        let pixels = whole(&mut master);
-        let what = format!("one level, {blocks:?}");
-        let copy = remedied(&what, &bytes, &advice.remedy, &Held::Whole(&pixels));
-        let factors: Vec<_> = copy
-            .master
-            .describe()
-            .tiles
-            .iter()
-            .map(|tiles| tiles.scale_factors.clone())
-            .collect();
-        assert_eq!(factors, [[1, 2, 4, 8, 16, 32]], "{blocks:?}");
-        let pnm = pnm_samples(size, depth);
-        assert_made_of(&pnm, &bytes, &advice.remedy, "a large one");
-    });
+    let options = j2k::J2kLosslessEncodeOptions::default()
+        .with_block_coding_mode(blocks)
+        .with_max_decomposition_levels(Some(0));
+    let bytes = lossless(size, depth, &options);
+    let mut master = Jp2Master::new(bytes.clone()).expect("the master opens");
+    let advice = advice_of(&master);
+    assert_eq!(advice.what, ONE_LEVEL);
+    assert_eq!(advice.remedy, to_htj2k(Layout::Rgb8));
+    let pixels = whole(&mut master);
+    let what = "a large one";
+    let copy = remedied(what, &bytes, &advice.remedy, &Held::Whole(&pixels));
+    let factors: Vec<_> = copy
+        .master
+        .describe()
+        .tiles
+        .iter()
+        .map(|tiles| tiles.scale_factors.clone())
+        .collect();
+    assert_eq!(factors, [[1, 2, 4, 8, 16, 32]]);
+    let pnm = pnm_samples(size, depth);
+    assert_made_of(&pnm, &bytes, &advice.remedy, what);
 }
 
 /// Lossless masters of 96 × 64 pixels in the classic coding, of each kind that

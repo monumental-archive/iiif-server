@@ -4,7 +4,7 @@
 //! Masters of awkward shapes, built in memory: one row, one column, and few
 //! pixels in tiles made for more. Each sample says where it is.
 
-use core::error::Error;
+use core::{error::Error, fmt};
 
 use j2k::{
     J2kFileWrapOptions, J2kLosslessEncodeOptions, J2kLosslessSamples, encode_j2k_lossless,
@@ -20,6 +20,75 @@ const SIDES: [u16; 5] = [1, 2, 3, 7, 3000];
 
 /// The longest side that makes a pair awkward.
 const SHORT: u16 = 3;
+
+/// Whether a picture has colours.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Colours {
+    /// One channel.
+    Gray,
+    /// Red, green and blue.
+    Rgb,
+}
+
+impl Colours {
+    /// How many samples a pixel has.
+    const fn channels(self) -> u8 {
+        match self {
+            Self::Gray => 1,
+            Self::Rgb => 3,
+        }
+    }
+
+    /// What a TIFF says its samples mean.
+    const fn of_tiff(self) -> PhotometricInterpretation {
+        match self {
+            Self::Gray => PhotometricInterpretation::BlackIsZero,
+            Self::Rgb => PhotometricInterpretation::RGB,
+        }
+    }
+}
+
+impl fmt::Display for Colours {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Gray => "gray",
+            Self::Rgb => "colour",
+        })
+    }
+}
+
+/// What a master is, but for its shape.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Kind {
+    /// A PNG.
+    Png(Colours),
+    /// A JPEG.
+    Jpeg(Colours),
+    /// A TIFF of one level.
+    TiledTiff(Colours),
+    /// A TIFF of two levels: the picture, and one of half its size.
+    PyramidTiff(Colours),
+    /// A JP2.
+    Jp2(Colours),
+    /// A PNG of a palette of six colours, for a picture of 2×3.
+    PalettePng,
+    /// A PNG of black under an alpha.
+    GrayAndAlphaPng,
+}
+
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Png(colours) => write!(f, "{colours} PNG"),
+            Self::Jpeg(colours) => write!(f, "{colours} JPEG"),
+            Self::TiledTiff(colours) => write!(f, "{colours} tiled TIFF"),
+            Self::PyramidTiff(colours) => write!(f, "{colours} pyramid TIFF"),
+            Self::Jp2(colours) => write!(f, "{colours} JP2"),
+            Self::PalettePng => f.write_str("palette PNG"),
+            Self::GrayAndAlphaPng => f.write_str("gray and alpha PNG"),
+        }
+    }
+}
 
 /// A master of an awkward shape.
 #[derive(Debug, Clone)]
@@ -101,25 +170,25 @@ fn tiles(size: (u16, u16), channels: u8, step: u16) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// The images of a TIFF pyramid: the picture, and one of half its size where
-/// neither side of that is zero, as `vips tiffsave --pyramid` writes them.
-fn pyramid(size: (u16, u16), channels: u8) -> Vec<TiledImage> {
-    let coloured = |image: TiledImage, step| TiledImage {
-        color: if channels == 1 {
-            PhotometricInterpretation::BlackIsZero
-        } else {
-            PhotometricInterpretation::RGB
-        },
-        samples: channels.into(),
-        tiles: tiles(image.size, channels, step),
-        ..image
-    };
-    let half = (size.0 / 2, size.1 / 2);
-    let mut images = vec![coloured(TiledImage::gray(size, |_, _| 0), 1)];
-    if half.0 > 0 && half.1 > 0 {
-        images.push(coloured(TiledImage::reduced(half, 0), 2));
+/// The picture as an image of a TIFF.
+fn full_size(size: (u16, u16), colours: Colours) -> TiledImage {
+    TiledImage {
+        color: colours.of_tiff(),
+        samples: colours.channels().into(),
+        tiles: tiles(size, colours.channels(), 1),
+        ..TiledImage::gray(size, |_, _| 0)
     }
-    images
+}
+
+/// The picture at half its size, as `vips tiffsave --pyramid` writes it.
+fn half_size((width, height): (u16, u16), colours: Colours) -> TiledImage {
+    let half = (width / 2, height / 2);
+    TiledImage {
+        color: colours.of_tiff(),
+        samples: colours.channels().into(),
+        tiles: tiles(half, colours.channels(), 2),
+        ..TiledImage::reduced(half, 0)
+    }
 }
 
 /// A lossless JP2.
@@ -147,75 +216,92 @@ fn jp2_of(
     )?)
 }
 
-/// Every awkward shape: a master's width and height in pixels.
-pub(crate) fn awkward_shapes() -> impl Iterator<Item = (u16, u16)> {
+/// Every awkward shape, a master's width and height in pixels, with each kind
+/// of master there is of it: each format, gray and in colour, a pyramid only
+/// where neither side of its half is zero. Of 2×3 there are two more: a PNG of
+/// a palette and one of gray with alpha.
+pub(crate) fn awkward_masters() -> impl Iterator<Item = ((u16, u16), Kind)> {
     SIDES
         .iter()
         .flat_map(|&width| SIDES.iter().map(move |&height| (width, height)))
         .filter(|&(width, height)| width.min(height) <= SHORT)
+        .flat_map(|shape| kinds_of(shape).into_iter().map(move |kind| (shape, kind)))
 }
 
-/// A master of this shape in each format, gray and in colour. Of 2×3 there
-/// are two more: a PNG of a palette and one of gray with alpha.
+/// Each kind of master there is of this shape.
+fn kinds_of(shape: (u16, u16)) -> Vec<Kind> {
+    let mut kinds = Vec::new();
+    for colours in [Colours::Gray, Colours::Rgb] {
+        kinds.extend([Kind::Png, Kind::Jpeg, Kind::TiledTiff, Kind::Jp2].map(|kind| kind(colours)));
+        if shape.0.min(shape.1) > 1 {
+            kinds.push(Kind::PyramidTiff(colours));
+        }
+    }
+    if shape == (2, 3) {
+        kinds.extend([Kind::PalettePng, Kind::GrayAndAlphaPng]);
+    }
+    kinds
+}
+
+/// The master of this shape and kind.
 ///
 /// # Errors
 ///
-/// An encoder refuses a picture.
-pub(crate) fn masters_of(size: (u16, u16)) -> Result<Vec<AwkwardMaster>, Box<dyn Error>> {
-    let mut masters = Vec::new();
-    let mut add = |kind: &str, whole: Option<&[u8]>, file| {
-        let name = format!("{}×{} {kind}", size.0, size.1);
-        masters.push(AwkwardMaster {
-            name,
-            samples: whole.map(<[u8]>::to_vec),
-            file,
-        });
-    };
-    for (channels, colours, png_color, jpeg_color) in [
-        (
-            1,
-            "gray",
-            png::ColorType::Grayscale,
-            jpeg_encoder::ColorType::Luma,
-        ),
-        (
-            3,
-            "colour",
-            png::ColorType::Rgb,
-            jpeg_encoder::ColorType::Rgb,
-        ),
-    ] {
-        let data = samples(size, channels);
-        let png = png_of(size, png_color, None, &data)?;
-        add(&format!("{colours} PNG"), Some(&data), png);
-        let mut jpeg = Vec::new();
-        jpeg_encoder::Encoder::new(&mut jpeg, 90).encode(&data, size.0, size.1, jpeg_color)?;
-        add(&format!("{colours} JPEG"), None, jpeg);
-        let levels = pyramid(size, channels);
-        let one_level = levels.get(..1).ok_or("a pyramid has a base")?;
-        let tiled = tiled_tiff(one_level)?;
-        add(&format!("{colours} tiled TIFF"), Some(&data), tiled);
-        // Where it has no second level, it is the one above.
-        if levels.len() > 1 {
-            let file = tiled_tiff(&levels)?;
-            add(&format!("{colours} pyramid TIFF"), Some(&data), file);
+/// An encoder refuses the picture.
+pub(crate) fn master_of((size, kind): ((u16, u16), Kind)) -> Result<AwkwardMaster, Box<dyn Error>> {
+    let (shown, file) = match kind {
+        Kind::Png(colours) => {
+            let data = samples(size, colours.channels());
+            let color = match colours {
+                Colours::Gray => png::ColorType::Grayscale,
+                Colours::Rgb => png::ColorType::Rgb,
+            };
+            let file = png_of(size, color, None, &data)?;
+            (Some(data), file)
         }
-        let jp2 = jp2_of(size, channels, &data)?;
-        add(&format!("{colours} JP2"), Some(&data), jp2);
-    }
-    if size == (2, 3) {
-        let colours = samples((6, 1), 3);
-        // The palette's last colour first, so that a place is no colour's.
-        let places = [5, 4, 3, 2, 1, 0];
-        let shown: Vec<_> = colours.as_chunks::<3>().0.iter().rev().copied().collect();
-        let indexed = png_of(size, png::ColorType::Indexed, Some(&colours), &places)?;
-        add("palette PNG", Some(shown.as_flattened()), indexed);
-        // Black everywhere: over white, a pixel is what its alpha leaves.
-        let alphas = samples(size, 1);
-        let black: Vec<_> = alphas.iter().flat_map(|&alpha| [0, alpha]).collect();
-        let over_white: Vec<_> = alphas.iter().map(|&alpha| !alpha).collect();
-        let with_alpha = png_of(size, png::ColorType::GrayscaleAlpha, None, &black)?;
-        add("gray and alpha PNG", Some(&over_white), with_alpha);
-    }
-    Ok(masters)
+        Kind::Jpeg(colours) => {
+            let data = samples(size, colours.channels());
+            let color = match colours {
+                Colours::Gray => jpeg_encoder::ColorType::Luma,
+                Colours::Rgb => jpeg_encoder::ColorType::Rgb,
+            };
+            let mut file = Vec::new();
+            jpeg_encoder::Encoder::new(&mut file, 90).encode(&data, size.0, size.1, color)?;
+            (None, file)
+        }
+        Kind::TiledTiff(colours) => (
+            Some(samples(size, colours.channels())),
+            tiled_tiff(&[full_size(size, colours)])?,
+        ),
+        Kind::PyramidTiff(colours) => (
+            Some(samples(size, colours.channels())),
+            tiled_tiff(&[full_size(size, colours), half_size(size, colours)])?,
+        ),
+        Kind::Jp2(colours) => {
+            let data = samples(size, colours.channels());
+            let file = jp2_of(size, colours.channels(), &data)?;
+            (Some(data), file)
+        }
+        Kind::PalettePng => {
+            let colours = samples((6, 1), 3);
+            // The palette's last colour first, so that a place is no colour's.
+            let places = [5, 4, 3, 2, 1, 0];
+            let shown: Vec<_> = colours.as_chunks::<3>().0.iter().rev().copied().collect();
+            let file = png_of(size, png::ColorType::Indexed, Some(&colours), &places)?;
+            (Some(shown.into_flattened()), file)
+        }
+        Kind::GrayAndAlphaPng => {
+            // Black everywhere: over white, a pixel is what its alpha leaves.
+            let alphas = samples(size, 1);
+            let black: Vec<_> = alphas.iter().flat_map(|&alpha| [0, alpha]).collect();
+            let over_white = alphas.iter().map(|&alpha| !alpha).collect();
+            let file = png_of(size, png::ColorType::GrayscaleAlpha, None, &black)?;
+            (Some(over_white), file)
+        }
+    };
+    Ok(AwkwardMaster {
+        name: format!("{}×{} {kind}", size.0, size.1),
+        samples: shown,
+        file,
+    })
 }
