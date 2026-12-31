@@ -345,8 +345,9 @@ fn the_largest_lossless_outputs_hold_the_pixels_of_the_png() {
 
 #[test]
 fn a_jpeg_answer_is_the_same_bytes_on_every_platform() {
-    // The encoder takes another path on an x86-64 processor with AVX2. The
-    // pattern's edges fall inside a block, and neither side is whole blocks.
+    // An answer has one strong `ETag`, whatever machine made it, so its bytes
+    // may not depend on the processor. The pattern's edges fall inside a
+    // block, and neither side is whole blocks.
     let rgb: &[u8] = include_bytes!("../../../tests/fixtures/jpeg_answer_rgb.jpg");
     let gray: &[u8] = include_bytes!("../../../tests/fixtures/jpeg_answer_gray.jpg");
     for (quality, recorded) in [("default", rgb), ("gray", gray)] {

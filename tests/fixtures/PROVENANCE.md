@@ -558,13 +558,13 @@ Expected outputs of the rotation sampler. Read by
 ## `jpeg_answer_rgb.jpg` and `jpeg_answer_gray.jpg`
 
 A colour and a gray JPEG answer, which every platform must give byte for
-byte: the encoder takes another path on an x86-64 processor with AVX2.
-Read by `crates/core/tests/output_formats.rs`.
+byte: an answer has one strong `ETag`, whatever machine made it. Read by
+`crates/core/tests/output_formats.rs`.
 
 - **Source:** `rgb_pyramid.tif`.
 
-- **Tool:** this server, on macOS arm64, on 2026-12-30, by the encoder's
-  portable path: each file is its response, saved as served.
+- **Tool:** this server, on macOS arm64, on 2026-12-30: each file is its
+  response, saved as served.
 
 - **Requests:**
 
