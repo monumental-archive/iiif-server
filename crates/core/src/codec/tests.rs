@@ -2761,11 +2761,20 @@ fn bits_in_the_other_order_are_refused(#[values(false, true)] is_tiled: bool) {
 
 /// The bits of a JPEG have one order, whatever the tag says.
 #[rstest]
-fn a_jpeg_is_served_whatever_order_of_bits_is_stated(#[values("", " --tile")] tiles: &str) {
-    let how = format!("jpeg{tiles}");
-    let file = saved(&Strip::varied(RGB, 8, &[]), &how);
-    let stated = with_a_tag(&file, Tag::FillOrder, 2);
-    assert_served(&how, &stated, &read_by_vips(&stated, &[]), 1);
+fn a_jpeg_is_served_whatever_order_of_bits_is_stated(#[values(false, true)] is_tiled: bool) {
+    let strip = Strip::varied(BlackIsZero, 8, &[]);
+    let (width, height) = strip.size;
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, 90)
+        .encode(&strip.data, width, height, jpeg_encoder::ColorType::Luma)
+        .expect("the samples encode");
+    let coded = Strip {
+        compression: CompressionMethod::ModernJPEG,
+        data: jpeg,
+        ..strip
+    };
+    let stated = with_a_tag(&in_a_chunk(&coded, is_tiled), Tag::FillOrder, 2);
+    assert_served("a JPEG", &stated, &read_by_vips(&stated, &[]), 1);
 }
 
 /// `file` with a `tag` of one number of 16 bits, in place of one that every
