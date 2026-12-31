@@ -2352,9 +2352,9 @@ fn a_refused_tile_behind_another_first_tile_is_not_served(
     );
 }
 
-/// A 16×16 lossless JPEG whose components are of these `samplings`, each factor
-/// 1 or 2, and are in one scan, or in one each where they `are_apart` and their
-/// samplings are equal.
+/// A 16×16 lossless JPEG whose components are of these `samplings`, and are in
+/// one scan, where each factor is 1 or 2, or in one each, where they `are_apart`
+/// and their samplings are equal.
 ///
 /// Every sample is 4 to 7 more or less than the one it is predicted from, the
 /// one before it in its row, or above it where it is the first. So each is coded
@@ -2480,6 +2480,7 @@ const SEVERAL: &str = "with several samples of each component to a unit";
 #[case::subsampled(RGB, &[0x22, 0x11, 0x11], false, SUBSAMPLED, true)]
 #[case::a_scan_to_each(RGB, &[0x11; 3], true, APART, true)]
 #[case::a_scan_to_each_of_equal_factors(RGB, &[0x22; 3], true, APART, true)]
+#[case::a_scan_to_each_of_sixteen_samples(RGB, &[0x44; 3], true, APART, true)]
 #[case::two_samples_of_each(RGB, &[0x21; 3], false, SEVERAL, true)]
 #[case::twelve_samples_to_a_unit(RGB, &[0x22; 3], false, OVERFULL, false)]
 #[case::sixteen_samples_of_inks_to_a_unit(CMYK, &[0x22; 4], false, OVERFULL, false)]
