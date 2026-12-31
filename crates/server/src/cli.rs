@@ -1547,9 +1547,10 @@ mod tests {
     fn check_rejects_a_jpeg_xl_whose_whole_picture_passes_the_ceiling() {
         let root = TempDir::new().expect("a scratch directory");
         let path = root.path().join("large.jxl");
+        // One thread, as every JPEG XL of a test is saved.
         let vips = |operation: &str, input: &Path, output: &Path, option: &str| {
             let ran = process::Command::new("vips")
-                .arg(operation)
+                .args([operation, "--vips-concurrency=1"])
                 .args([input, output])
                 .arg(option)
                 .status()
@@ -2646,17 +2647,19 @@ mod tests {
             .saturating_mul(33)
             .div_ceil(32)
             .saturating_mul(4);
-        let pixels = usize::try_from(row.saturating_mul(21)).expect("they are few");
+        let pixels = row.saturating_mul(21);
         [
+            b"BM".as_slice(),
+            &pixels.saturating_add(62).to_le_bytes(),
             // The pixels start after the two headers and the palette.
-            b"BM\0\0\0\0\0\0\0\0\x3E\0\0\0".as_slice(),
+            b"\0\0\0\0\x3E\0\0\0",
             b"\x28\0\0\0\x21\0\0\0\x15\0\0\0\x01\0",
             &bits.to_le_bytes(),
             // No compression, and two colours.
             &[0; 16],
             b"\x02\0\0\0\0\0\0\0",
             b"\0\0\0\0\xFF\xFF\xFF\0",
-            &vec![0; pixels],
+            &vec![0; usize::try_from(pixels).expect("they are few")],
         ]
         .concat()
     }

@@ -4939,9 +4939,13 @@ fn alpha_in_a_jpeg_is_laid_over_white(
     }
 }
 
+/// The command that saves a JPEG XL. It has one thread, so that each run of a
+/// test makes its file the same way.
+pub(super) const JXLSAVE: &str = "vips jxlsave --vips-concurrency=1";
+
 /// The image of `strip` as libvips saves it in JPEG XL, with these `options`.
 fn as_jpeg_xl(strip: &Strip, options: &str) -> Vec<u8> {
-    let command = format!("vips jxlsave in.tif out.jxl {options}");
+    let command = format!("{JXLSAVE} in.tif out.jxl {options}");
     run(("in.tif", &strip.file()), &[command], "out.jxl").expect("libvips saves the image")
 }
 
@@ -5008,7 +5012,7 @@ fn large_lossy_jpeg_xl() -> Vec<u8> {
         "vips resize in.png large.v 4".to_owned(),
         "vips extract_area large.v square.v 0 0 2048 1536".to_owned(),
         "vips embed square.v whole.v 0 0 2048 2048 --extend mirror".to_owned(),
-        "vips jxlsave whole.v out.jxl --effort 3".to_owned(),
+        format!("{JXLSAVE} whole.v out.jxl --effort 3"),
     ];
     let picture = include_bytes!("../../../../tests/fixtures/rgb_plain.png");
     run(("in.png", picture), &commands, "out.jxl").expect("libvips saves the image")
@@ -5072,7 +5076,7 @@ fn the_command_for_a_jpeg_xl_keeps_its_pixels(
     let small = as_jpeg_xl(&Strip::varied(color, bits, extra), "--lossless");
     let enlarge = [
         "vips replicate in.jxl large.v 8 8".to_owned(),
-        "vips jxlsave large.v out.jxl --lossless --effort 1".to_owned(),
+        format!("{JXLSAVE} large.v out.jxl --lossless --effort 1"),
     ];
     let file = run(("in.jxl", &small), &enlarge, "out.jxl").expect("libvips saves the image");
     let mut master = open_master(
@@ -5113,10 +5117,10 @@ fn a_jpeg_xl_decode_counts_its_extra_channel() {
         let commands: Vec<_> = steps.iter().map(ToString::to_string).collect();
         run(("in.png", picture), &commands, "out.jxl").expect("libvips saves the image")
     };
-    let plain = saved(&["vips jxlsave in.png out.jxl --lossless"]);
+    let plain = saved(&[&format!("{JXLSAVE} in.png out.jxl --lossless")]);
     let with_alpha = saved(&[
         "vips bandjoin_const in.png alpha.v 100",
-        "vips jxlsave alpha.v out.jxl --lossless",
+        &format!("{JXLSAVE} alpha.v out.jxl --lossless"),
     ]);
     // 14 bytes for each of its 512 by 384 pixels: the colours take 12, and
     // alpha 4 beside them.
@@ -5152,7 +5156,7 @@ fn a_lossy_jpeg_xl_is_as_libvips_decodes_it(
 /// `options`.
 pub(super) fn p3_in_jpeg_xl(depth: u8, options: &str) -> Vec<u8> {
     let labelled = exported("made.tif", IN_TILES, "p3", depth);
-    let command = format!("vips jxlsave made.tif out.jxl {options}");
+    let command = format!("{JXLSAVE} made.tif out.jxl {options}");
     run(("made.tif", &labelled), &[command], "out.jxl").expect("libvips saves the image")
 }
 
@@ -5221,7 +5225,7 @@ fn animated_and_turned(orientation: u8) -> Vec<u8> {
     let commands = [
         "vips invert in.png next.v".to_owned(),
         "vips join in.png next.v both.v vertical".to_owned(),
-        "vips jxlsave both.v out.jxl --lossless --page-height 384".to_owned(),
+        format!("{JXLSAVE} both.v out.jxl --lossless --page-height 384"),
     ];
     let mut file = run(("in.png", KNOWN), &commands, "out.jxl").expect("libvips saves the image");
     let start = file.windows(2).position(|pair| pair == b"\xFF\x0A");

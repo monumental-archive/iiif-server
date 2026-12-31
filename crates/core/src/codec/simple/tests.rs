@@ -1006,6 +1006,17 @@ fn an_indexed_png_without_its_palette_is_refused_when_opened() {
     );
 }
 
+/// A BMP of these `parts`, which follow its first 10 bytes: its signature, its
+/// length and four that are kept free. `ImageMagick`, by which `vips` reads
+/// one, refuses a file of another length than it states, and did not before its
+/// version 7.1.2-36.
+fn stating_its_length(parts: &[&[u8]]) -> Vec<u8> {
+    let after = parts.concat();
+    let length = after.len().saturating_add(10);
+    let stated = u32::try_from(length).expect("it is short").to_le_bytes();
+    [b"BM", stated.as_slice(), &[0; 4], &after].concat()
+}
+
 /// How the pixels of a BMP are stored, in a header of 40 bytes or a longer one.
 struct Bmp {
     /// Width and height.
@@ -1057,8 +1068,7 @@ impl Bmp {
         let start = u32::try_from(self.between.len())
             .expect("it is short")
             .wrapping_add(54);
-        [
-            b"BM\0\0\0\0\0\0\0\0".as_slice(),
+        stating_its_length(&[
             &start.to_le_bytes(),
             &self.header.to_le_bytes(),
             &u32::from(self.size.0).to_le_bytes(),
@@ -1069,8 +1079,7 @@ impl Bmp {
             &[0; 20],
             &self.between,
             &self.data,
-        ]
-        .concat()
+        ])
     }
 }
 
@@ -1136,8 +1145,7 @@ fn oldest_bmp((width, height): (u16, u16), bits: u16) -> Vec<u8> {
     let start = u32::try_from(colours.len())
         .expect("it is short")
         .wrapping_add(26);
-    [
-        b"BM\0\0\0\0\0\0\0\0".as_slice(),
+    stating_its_length(&[
         &start.to_le_bytes(),
         &[12, 0, 0, 0],
         &width.to_le_bytes(),
@@ -1146,8 +1154,7 @@ fn oldest_bmp((width, height): (u16, u16), bits: u16) -> Vec<u8> {
         &bits.to_le_bytes(),
         &colours,
         &Bmp::plain((width, height), bits, Vec::new()).data,
-    ]
-    .concat()
+    ])
 }
 
 /// The masks of red, green, blue and alpha of a BMP of 32 bits, and the rest of
