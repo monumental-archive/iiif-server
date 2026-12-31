@@ -421,11 +421,12 @@ fn debug_shows_everything_but_the_bytes() {
         assert_eq!(
             format!("{master:?}"),
             format!(
-                "Jp2Master {{ kind: Jp2, ladder: {:?}, output: (Rgb8, Rgb8), full_size_only: None, \
-                is_classic_lossless: true, is_kept_by_htj2k: true, \
+                "Jp2Master {{ kind: Jp2, ladder: {:?}, output: (Rgb8, Rgb8), \
+                colour: {:?}, full_size_only: None, is_classic_lossless: true, is_kept_by_htj2k: true, \
                 sides: ({:?}, {:?}), tile: (512, 512), \
                 parallelism: {parallelism}, .. }}",
                 ladder_of((0, 0), (1024, 768), 4),
+                Engine::default().conversion(None, Model::Rgb, Depth::Eight),
                 side(0, 1024, 1),
                 side(0, 768, 1)
             )
@@ -1362,34 +1363,69 @@ fn in_colours_of(profile: &[u8], (channels, bits): (u8, u8)) -> Vec<u8> {
     j2k::wrap_j2k_codestream(&stream, options).expect("the codestream is wrapped")
 }
 
-/// The same samples as a PNG with this profile.
-fn png_twin(profile: &[u8], (channels, bits): (u8, u8)) -> Vec<u8> {
-    let mut info = png::Info::with_size(TILED.0, TILED.1);
+/// Samples of an image of this `size` as a PNG with this profile, the higher
+/// byte of each first.
+fn png_twin(profile: &[u8], size: (u32, u32), (channels, bits): (u8, u8), data: &[u8]) -> Vec<u8> {
+    let mut info = png::Info::with_size(size.0, size.1);
     info.color_type = if channels == 1 {
         png::ColorType::Grayscale
     } else {
         png::ColorType::Rgb
     };
-    let mut data = samples(TILED, channels.into(), bits);
     if bits == 16 {
         info.bit_depth = png::BitDepth::Sixteen;
-        for pair in data.as_chunks_mut::<2>().0 {
-            pair.reverse();
-        }
     }
     info.icc_profile = Some(profile.to_vec().into());
     let mut file = Vec::new();
     png::Encoder::with_info(&mut file, info)
         .and_then(png::Encoder::write_header)
-        .and_then(|mut writer| writer.write_image_data(&data))
+        .and_then(|mut writer| writer.write_image_data(data))
         .expect("the picture encodes");
     file
+}
+
+/// The samples that a `codestream` of [`TILED`] stores at the level halved so
+/// many times, of this `size`, the higher byte of each first.
+fn stored_at(
+    codestream: &[u8],
+    halvings: u8,
+    size: (u32, u32),
+    (channels, bits): (u8, u8),
+) -> Vec<u8> {
+    let format = match (channels, bits) {
+        (1, 8) => PixelFormat::Gray8,
+        (1, _) => PixelFormat::Gray16,
+        (_, 8) => PixelFormat::Rgb8,
+        _ => PixelFormat::Rgb16,
+    };
+    let bytes = [size.0, channels.into(), bits.div_ceil(8).into()];
+    let row = bytes.into_iter().product::<u32>();
+    let whole = row.checked_mul(size.1).expect("it is small");
+    let mut stored = vec![0; usize::try_from(whole).expect("it is small")];
+    J2kDecoder::new(codestream)
+        .expect("the codestream parses")
+        .decode_region_scaled_pow2_into(
+            &mut J2kScratchPool::new(),
+            &mut stored,
+            usize::try_from(row).expect("it is small"),
+            format,
+            Rect::full(TILED),
+            halvings,
+        )
+        .expect("the level decodes");
+    if bits == 16 {
+        for pair in stored.as_chunks_mut::<2>().0 {
+            pair.reverse();
+        }
+    }
+    stored
 }
 
 #[rstest]
 fn a_jp2_is_served_in_the_colours_its_profile_states(
     #[values(1, 3)] channels: u8,
     #[values(8, 16)] bits: u8,
+    #[values(0, 1)] halvings: u8,
 ) {
     let (model, profile) = if channels == 1 {
         (Model::Gray, ColorProfile::new_gray_with_gamma(1.8))
@@ -1397,15 +1433,32 @@ fn a_jp2_is_served_in_the_colours_its_profile_states(
         (Model::Rgb, ColorProfile::new_display_p3())
     };
     let stated = encoded(&profile);
-    let file = in_colours_of(&stated, (channels, bits));
+    let kind = (channels, bits);
+    let file = in_colours_of(&stated, kind);
+    let codestream = codestream_of(&file).expect("it has one").to_vec();
     let mut master = Jp2Master::new(file, &Engine::default()).expect("the master opens");
-    let twin = png_twin(&stated, (channels, bits));
+    let level = master
+        .ladder
+        .level(halvings.into())
+        .expect("it has the level");
+    let size = (level.width, level.height);
+    let data = stored_at(&codestream, halvings, size, kind);
+    let twin = png_twin(&stated, size, kind, &data);
     let right = converted_by_vips(("in.png", &twin), model, bits == 16);
-    assert_near("a JP2", &whole(&mut master), &right, 2);
+    let all = CropRect {
+        x: 0,
+        y: 0,
+        width: nonzero(TILED.0),
+        height: nonzero(TILED.1),
+    };
+    let made = master
+        .decode_crop(all, (nonzero(size.0), nonzero(size.1)))
+        .expect("the level decodes");
+    assert_near("a JP2", &made, &right, 2);
 }
 
-/// A profile that is sRGB, and one that is none, leave the samples as they are
-/// in a file with no profile.
+/// A profile that is sRGB, and one that is cut short, leave the samples as they
+/// are in a file with no profile.
 #[test]
 fn a_jp2_that_is_srgb_or_has_no_sound_profile_is_served_as_it_is_stored() {
     let stream = lossless(TILED, (3, 8), &j2k::J2kLosslessEncodeOptions::default());
@@ -1416,10 +1469,34 @@ fn a_jp2_that_is_srgb_or_has_no_sound_profile_is_served_as_it_is_stored() {
     let mut sound = opened(in_colours_of(&srgb, (3, 8)));
     assert_eq!(whole(&mut sound), right);
     assert_eq!(sound.advisories(), []);
-    let mut broken = opened(in_colours_of(b"no profile", (3, 8)));
+    let mut cut = encoded(&ColorProfile::new_display_p3());
+    cut.truncate(200);
+    let mut broken = opened(in_colours_of(&cut, (3, 8)));
     assert_eq!(whole(&mut broken), right);
     assert_eq!(
         advice_of(&broken).what,
         "the colour profile cannot be read, and the master is served as sRGB (Invalid ICC profile)"
     );
+}
+
+/// The profile goes, and no other byte of the file.
+#[test]
+fn a_profile_is_replaced_in_its_own_box_alone() {
+    let profile = encoded(&ColorProfile::new_display_p3());
+    let file = in_colours_of(&profile, (3, 8));
+    let mut replaced = file.clone();
+    replace_profile(&mut replaced, Model::Rgb);
+    let start = file
+        .windows(4)
+        .position(|name| name == b"colr")
+        .expect("it has the box")
+        .saturating_add(4);
+    let own = start..start.saturating_add(7);
+    let changed = file.iter().zip(&replaced).enumerate();
+    assert!(
+        changed
+            .filter(|(_, (before, after))| before != after)
+            .all(|(place, _)| own.contains(&place))
+    );
+    assert_eq!(replaced.get(own), Some(&[1, 0, 0, 0, 0, 0, 16][..]));
 }

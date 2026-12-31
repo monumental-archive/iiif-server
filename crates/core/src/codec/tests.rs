@@ -167,18 +167,19 @@ pub(super) fn assert_near(what: &str, made: &Raster, right: &Raster, most: u8) {
 /// in it, of samples of a `model`: converted at 16 bits where it `is_deep`, and
 /// cut to its high bytes, or at 8. A gray master's is gray. libvips reads it by its name, `input`.
 ///
-/// Light is converted in two steps, by way of floats. In one, libvips takes the
-/// colours of 16 bits from a table of a few, and is up to 15 of 255 off. Inks
-/// are converted in one: a profile of them is a table, and the engine too takes
+/// Gray and RGB of 16 bits are converted in two steps, by way of floats: in one,
+/// libvips takes them from a table of a few colours, and is up to 14 of 255 off.
+/// At 8 bits one step is the nearer to exact arithmetic. Inks are converted in
+/// one at either depth: a profile of them is a table, and the engine too takes
 /// them to sRGB by one table made of it.
 pub(super) fn converted_by_vips(
     (input, file): (&str, &[u8]),
     model: Model,
     is_deep: bool,
 ) -> Raster {
-    let depth = if is_deep { 16 } else { 8 };
-    let channels = if model == Model::Gray { 1 } else { 3 };
-    let convert = if model == Model::Cmyk {
+    let depth = if is_deep { "16" } else { "8" };
+    let channels = if model == Model::Gray { "1" } else { "3" };
+    let convert = if model == Model::Cmyk || !is_deep {
         format!("vips icc_transform {input} srgb.v srgb --embedded --depth {depth}")
     } else {
         format!(
@@ -2819,10 +2820,10 @@ fn a_profile_that_cannot_be_read_is_none(
     assert_same(why, &served(master), &served(picture));
 }
 
-/// The picture in the PNG `file` as a TIFF of one tile, with the bytes `profile`
+/// The picture in a `png` as a TIFF of one tile, with the bytes `profile`
 /// for its profile, whatever they are: libvips writes none that it cannot read.
-fn labelled_as_it_is(file: &[u8], profile: &[u8]) -> Vec<u8> {
-    let picture = served(file.to_vec());
+fn labelled_as_it_is(png: &[u8], profile: &[u8]) -> Vec<u8> {
+    let picture = served(png.to_vec());
     let is_gray = picture.layout() == Layout::Gray8;
     let side = |length: u32| length.next_multiple_of(16);
     let mut tile = Raster::zeroed(
@@ -2839,7 +2840,7 @@ fn labelled_as_it_is(file: &[u8], profile: &[u8]) -> Vec<u8> {
     };
     tile.blit(&picture, all, 0, 0).expect("the tile holds it");
     let mut file = Cursor::new(Vec::new());
-    let mut write = || {
+    let mut write = || -> TiffResult<()> {
         let mut encoder = TiffEncoder::new(&mut file)?;
         let mut directory = encoder.image_directory()?;
         let offset = u32::try_from(directory.write_data(tile.data())?)?;
@@ -2862,7 +2863,7 @@ fn labelled_as_it_is(file: &[u8], profile: &[u8]) -> Vec<u8> {
         directory.write_tag(Tag::IccProfile, profile)?;
         directory.finish()
     };
-    write().map(|()| ()).expect("the TIFF encodes");
+    write().expect("the TIFF encodes");
     file.into_inner()
 }
 

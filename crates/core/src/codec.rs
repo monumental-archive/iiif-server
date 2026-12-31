@@ -1657,7 +1657,7 @@ where
     let held = entry
         .count()
         .to_usize()
-        .map_or(profile_limit(), |count| count.min(profile_limit()));
+        .map_or_else(profile_limit, |count| count.min(profile_limit()));
     let mut bytes = vec![0; held];
     let read = tags.find_tag_bytes(Tag::IccProfile, &mut bytes, 0);
     match read {
@@ -1697,7 +1697,7 @@ where
         remedy: remedy.clone(),
     };
     let tile = tile_sides(decoder.chunk_dimensions())?;
-    let model = match (stored.format, decoder.colortype().ok(), stored.planes) {
+    let told = match (stored.format, decoder.colortype().ok(), stored.planes) {
         (SampleFormat::Uint, Some(ColorType::Gray(8 | 16)), _) => Some(Model::Gray),
         (SampleFormat::Uint, Some(ColorType::RGB(8 | 16)), _)
         | (SampleFormat::Uint, Some(ColorType::YCbCr(8)), PlanarConfiguration::Chunky) => {
@@ -1706,7 +1706,7 @@ where
         (SampleFormat::Uint, Some(ColorType::CMYK(8 | 16)), _) => Some(Model::Cmyk),
         _ => None,
     };
-    let Some(model) = model else {
+    let Some(model) = told else {
         return Err(refused(format_args!(
             "is {:?}, {}\u{d7}{}-bit ({:?}, {:?}), where 8-bit and 16-bit gray, RGB and CMYK are \
             served",
@@ -1745,11 +1745,7 @@ where
         Packing::Planes(_) => Model::Gray,
         Packing::Pixels | Packing::YCbCr => model,
     };
-    let (depth, sample_bytes) = if stored.bits > 8 {
-        (Depth::Sixteen, 2)
-    } else {
-        (Depth::Eight, 1)
-    };
+    let depth = Depth::holding(stored.bits);
     let tiling = Tiling {
         tile,
         packing,
@@ -1757,7 +1753,7 @@ where
         row_bytes: Layout::Gray8
             .run_len(tile.0.get())
             .saturating_mul(held.samples().into())
-            .saturating_mul(sample_bytes),
+            .saturating_mul(stored.bits.div_ceil(8).into()),
         jpegs,
     };
     if let Some(fault) = fault_of_the_decoder(decoder, stored, &tiling, limits) {
@@ -1996,8 +1992,8 @@ fn interleaved(planes: Vec<Samples>) -> Result<Samples, CodecError> {
         }
     }
     match (of_8_bits.as_slice(), of_16_bits.as_slice()) {
-        (planes, []) => Ok(Samples::Eight(woven(planes))),
-        ([], planes) => Ok(Samples::Sixteen(woven(planes))),
+        (eight, []) => Ok(Samples::Eight(woven(eight))),
+        ([], sixteen) => Ok(Samples::Sixteen(woven(sixteen))),
         _ => Err(CodecError::corrupt(OTHER_DEPTH)),
     }
 }
@@ -2012,8 +2008,8 @@ where
     let pixels = planes.iter().map(Vec::len).min().unwrap_or(0);
     let mut made = vec![S::default(); pixels.saturating_mul(planes.len())];
     for (place, plane) in planes.iter().enumerate() {
-        let places = made.iter_mut().skip(place).step_by(planes.len());
-        for (sample, stored) in places.zip(plane) {
+        let own = made.iter_mut().skip(place).step_by(planes.len());
+        for (sample, stored) in own.zip(plane) {
             *sample = *stored;
         }
     }
