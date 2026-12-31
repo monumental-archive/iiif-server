@@ -5,13 +5,12 @@
 //!
 //! `jpg`/`png` are the level-2 core; `tif`, `gif`, `jp2` (lossless), `pdf`
 //! (hand-rolled single-image wrapper), and `webp` (lossless — the one
-//! documented asterisk: valid `image/webp`, larger files, because lossy webp
-//! would require C libwebp) complete it.
+//! documented asterisk, which its encoder explains) complete it.
 
 extern crate alloc;
 
 use alloc::borrow::Cow;
-use core::{error::Error, fmt, iter};
+use core::{error::Error, fmt, iter, str::FromStr};
 use std::{
     collections::{HashMap, hash_map::Entry},
     io,
@@ -71,13 +70,50 @@ impl fmt::Display for EncodeError {
 
 impl Error for EncodeError {}
 
-/// JPEG quality used for all lossy output. Fixed: capability is baked in,
-/// not toggled, and derivative caching lives at the CDN — a stable byte
-/// stream per URL matters more than a knob.
-const JPEG_QUALITY: u8 = 85;
+/// How close a JPEG is to its picture, against the bytes it takes: a whole
+/// number from 1, the fewest bytes, to 100, the closest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct JpegQuality(u8);
 
-/// Encode a picture in the requested format. PNG and WebP keep its alpha;
-/// the other formats are opaque here, and take it composited over white.
+impl JpegQuality {
+    /// The quality of a server that is told no other.
+    pub const DEFAULT: Self = Self(85);
+
+    /// The quality `number` gives, or `None` where the encoder has no such
+    /// quality.
+    #[must_use]
+    #[inline]
+    pub fn new(number: u8) -> Option<Self> {
+        (1..=100).contains(&number).then_some(Self(number))
+    }
+
+    /// This quality where the bytes of an answer in `format` depend on it: a
+    /// JPEG, and a PDF, which holds one.
+    #[must_use]
+    #[inline]
+    pub const fn applied_to(self, format: Format) -> Option<Self> {
+        match format {
+            Format::Jpg | Format::Pdf => Some(self),
+            Format::Png | Format::Tif | Format::Gif | Format::Webp | Format::Jp2 => None,
+        }
+    }
+}
+
+impl FromStr for JpegQuality {
+    type Err = &'static str;
+
+    #[inline]
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse()
+            .ok()
+            .and_then(Self::new)
+            .ok_or("not a whole number from 1 to 100")
+    }
+}
+
+/// Encode a picture in the requested format, a JPEG at `jpeg_quality`. PNG
+/// and WebP keep its alpha; the other formats are opaque here, and take it
+/// composited over white.
 ///
 /// # Errors
 ///
@@ -86,20 +122,24 @@ const JPEG_QUALITY: u8 = 85;
 #[inline]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "`encode::encode(picture, format)` is how this reads at the \
+    reason = "`encode::encode(picture, format, …)` is how this reads at the \
           call site, and the module is the noun while the function is \
           the verb. Renaming the verb to avoid the noun would make both \
           worse."
 )]
-pub fn encode(picture: &Picture, format: Format) -> Result<Vec<u8>, EncodeError> {
+pub fn encode(
+    picture: &Picture,
+    format: Format,
+    jpeg_quality: JpegQuality,
+) -> Result<Vec<u8>, EncodeError> {
     match format {
-        Format::Jpg => encode_jpeg(&opaque(picture)),
+        Format::Jpg => encode_jpeg(&opaque(picture), jpeg_quality),
         Format::Png => encode_png(picture),
         Format::Tif => encode_tiff(&opaque(picture)),
         Format::Gif => encode_gif(&opaque(picture)),
         Format::Webp => encode_webp(picture),
         Format::Jp2 => encode_jp2(&opaque(picture)),
-        Format::Pdf => encode_pdf(&opaque(picture)),
+        Format::Pdf => encode_pdf(&opaque(picture), jpeg_quality),
     }
 }
 
@@ -272,16 +312,15 @@ fn palette_sample(pixels: &[[u8; 3]]) -> Vec<u8> {
 
 /// Encode as a lossless WebP.
 ///
-/// Lossless only — the single documented asterisk in the compliance
-/// table, because lossy WebP would require C libwebp and this crate
-/// parses and produces no C.
+/// This is the single documented asterisk in the compliance table: valid
+/// `image/webp`, in more bytes than a lossy one. The lossy encoder of
+/// `image-webp` 0.2.5 writes wrong pictures and reports no error, so lossy
+/// `WebP` waits for a release that corrects it (iiif-server#626).
 ///
 /// # Errors
 ///
 /// [`EncodeError::Internal`] if the encoder rejects the picture.
 fn encode_webp(picture: &Picture) -> Result<Vec<u8>, EncodeError> {
-    // Lossless only — the single documented asterisk in the compliance
-    // table (lossy webp would require C libwebp).
     let mut out = Vec::new();
     let encoder = image_webp::WebPEncoder::new(io::Cursor::new(&mut out));
     let (width, height, samples, color) = match picture {
@@ -359,8 +398,8 @@ fn encode_jp2(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
     clippy::too_many_lines,
     reason = "a minimal PDF writer is one linear object list; splitting scatters the xref math"
 )]
-fn encode_pdf(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
-    let jpeg = encode_jpeg(raster)?;
+fn encode_pdf(raster: &Raster, quality: JpegQuality) -> Result<Vec<u8>, EncodeError> {
+    let jpeg = encode_jpeg(raster, quality)?;
     let (width, height) = (raster.width(), raster.height());
     let colorspace = match raster.layout() {
         Layout::Gray8 => "/DeviceGray",
@@ -476,10 +515,10 @@ startxref
 /// [`EncodeError::DimensionsBeyondFormat`] when either axis exceeds
 /// `u16::MAX`, which is the format's own ceiling, and
 /// [`EncodeError::Internal`] if the encoder rejects the raster.
-fn encode_jpeg(raster: &Raster) -> Result<Vec<u8>, EncodeError> {
+fn encode_jpeg(raster: &Raster, quality: JpegQuality) -> Result<Vec<u8>, EncodeError> {
     let (width, height) = sides_in_u16(raster, Format::Jpg)?;
     let mut out = Vec::new();
-    let encoder = jpeg_encoder::Encoder::new(&mut out, JPEG_QUALITY);
+    let encoder = jpeg_encoder::Encoder::new(&mut out, quality.0);
     let samples = match raster.layout() {
         Layout::Gray8 => jpeg_encoder::ColorType::Luma,
         Layout::Rgb8 => jpeg_encoder::ColorType::Rgb,

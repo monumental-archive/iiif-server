@@ -193,6 +193,7 @@ stores](#object-stores). The only other knobs:
 | `--max-width` | `IIIF_SERVER_MAX_WIDTH` | 8192 | published and enforced width limit, at least 1 |
 | `--max-height` | `IIIF_SERVER_MAX_HEIGHT` | 8192 | published and enforced height limit, at least 1 |
 | `--max-area` | `IIIF_SERVER_MAX_AREA` | 33554432 (32 MP) | published and enforced area limit, at least 1 |
+| `--jpeg-quality` | `IIIF_SERVER_JPEG_QUALITY` | 85 | quality of every JPEG, the one in a PDF included: 1, the fewest bytes, to 100, the closest picture |
 | `--workers` | `IIIF_SERVER_WORKERS` | CPU count | concurrent decode bound, at least 1; each has a thread |
 | `--queue-depth` | `IIIF_SERVER_QUEUE_DEPTH` | 64 | admitted waiters beyond the workers; overflow → 503 + Retry-After |
 | `--endpoint` | `IIIF_SERVER_ENDPOINT` | — | S3-compatible endpoint URL, for every S3 root; needs one |

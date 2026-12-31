@@ -24,6 +24,7 @@ use std::io;
 use iiif_core::{
     codec::{CodecError, DEFAULT_MAX_DECODE_PIXELS, Master, open_master},
     colour::Engine,
+    encode::JpegQuality,
     eval::{EvalError, evaluate},
     grammar::ImageRequest,
     info::Limits,
@@ -493,7 +494,7 @@ fn answered(master: &mut dyn Master, path: &str) -> Result<(Answer, Vec<u8>), Bo
         Ok(plan) => plan,
         Err(reason) => return Ok((Err(reason), Vec::new())),
     };
-    let body = execute(master, &plan)?;
+    let body = execute(master, &plan, JpegQuality::DEFAULT)?;
     Ok((Ok(stated_size(request.format, &body)?), body))
 }
 

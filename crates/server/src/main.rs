@@ -5,7 +5,7 @@
 //! IIIF grammar in `iiif-core` *is* the router.
 //!
 //! Near-zero config: `iiif-server serve ./images` just works. The only
-//! deployment-varying values are the numeric limits and pool sizing.
+//! deployment-varying values are the flags of `serve`.
 
 extern crate alloc;
 
@@ -212,6 +212,7 @@ where
     let app = Arc::new(App {
         roots,
         limits: Limits::new(config.max_width, config.max_height, config.max_area),
+        jpeg_quality: config.jpeg_quality,
         max_decode_pixels: config.max_decode_pixels,
         cache_max_age: config.cache_max_age,
         public_base: config.public_base.clone(),

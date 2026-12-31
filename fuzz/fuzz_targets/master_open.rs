@@ -17,6 +17,7 @@ use std::io;
 use iiif_core::{
     codec::{CodecError, DEFAULT_MAX_DECODE_PIXELS, count_pages, open_master, open_page},
     colour::Engine,
+    encode::JpegQuality,
     eval::evaluate,
     grammar::{Format, ImageRequest, Quality, Region, Rotation, Size, SizeKind},
     info::Limits,
@@ -117,6 +118,8 @@ fuzz_target!(|data: &[u8]| {
     let limits = Limits::new(MAX_SIDE, MAX_SIDE, NonZero::<u64>::MAX);
     let request = ImageRequest::new(region, size, rotation, quality, format);
     if let Ok(plan) = evaluate(&request, width, height, master.layout(), limits) {
-        drop(execute(master.as_mut(), &plan));
+        // The byte also says how wide a region is; what is no quality is the default.
+        let jpeg_quality = JpegQuality::new(across).unwrap_or(JpegQuality::DEFAULT);
+        drop(execute(master.as_mut(), &plan, jpeg_quality));
     }
 });

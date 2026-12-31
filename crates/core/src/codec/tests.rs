@@ -35,6 +35,7 @@ use png::chunk::ChunkType;
 
 use crate::{
     colour::{description, tests::encoded},
+    encode::JpegQuality,
     eval::evaluate,
     grammar::ImageRequest,
     info::Limits as Ceilings,
@@ -3479,7 +3480,7 @@ pub(crate) fn answered(file: &[u8], request: &str) -> Raster {
     let asked = ImageRequest::parse(request).expect("a valid request");
     let limits = Ceilings::new(NonZeroU32::MAX, NonZeroU32::MAX, NonZeroU64::MAX);
     let plan = evaluate(&asked, width, height, master.layout(), limits).expect("it is in bounds");
-    served(execute(master.as_mut(), &plan).expect("the master decodes"))
+    served(execute(master.as_mut(), &plan, JpegQuality::DEFAULT).expect("the master decodes"))
 }
 
 /// What `vips autorot` makes of `file`, which it reads by the name `input`.

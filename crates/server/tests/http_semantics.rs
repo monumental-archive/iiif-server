@@ -38,6 +38,7 @@ use hyper_util::rt::TokioIo;
 use iiif_core::{
     codec::{DEFAULT_MAX_DECODE_PIXELS, Master as _, simple::SimpleMaster},
     colour::Engine,
+    encode::JpegQuality,
     info::Limits,
 };
 use iiif_harness::{link, output, repository};
@@ -96,6 +97,7 @@ fn unshared_app() -> io::Result<App> {
     Ok(App {
         roots: Roots::One(fixture_root()?),
         limits: limits(8192).ok_or_else(|| io::Error::other("a limit is zero"))?,
+        jpeg_quality: JpegQuality::DEFAULT,
         max_decode_pixels: DEFAULT_MAX_DECODE_PIXELS,
         cache_max_age: Duration::from_secs(3600),
         public_base: Some(
@@ -1480,6 +1482,36 @@ async fn a_changed_limit_changes_the_tags_it_reaches() {
         let before_tag = header(&before, "etag").expect("an etag header");
         let after_tag = header(&after, "etag").expect("an etag header");
         assert_eq!(before_tag != after_tag, reached, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_changed_quality_is_another_validator() {
+    let at_85 = app().expect("the fixture root opens");
+    let again = app().expect("the fixture root opens");
+    let at_60 = Arc::new(App {
+        jpeg_quality: JpegQuality::new(60).expect("the encoder has it"),
+        ..unshared_app().expect("the fixture root opens")
+    });
+    // A PDF holds a JPEG, and a PNG does not.
+    for (format, reached) in [("jpg", true), ("pdf", true), ("png", false)] {
+        let path = format!("/iiif/3/rgb_pyramid.tif/full/64,/0/default.{format}");
+        let held = get(&at_85, &path).await.expect("a valid request");
+        let tag = header(&held, "etag").expect("an etag header");
+        let same = get(&again, &path).await.expect("a valid request");
+        assert_eq!(header(&same, "etag"), Some(tag), "{format}");
+        let other = get(&at_60, &path).await.expect("a valid request");
+        assert_eq!(header(&other, "etag") != Some(tag), reached, "{format}");
+        // Whoever holds the first answer is sent the new bytes.
+        let asked = get_with(&at_60, &path, &[("if-none-match", tag)])
+            .await
+            .expect("a valid request");
+        let status = if reached {
+            StatusCode::OK
+        } else {
+            StatusCode::NOT_MODIFIED
+        };
+        assert_eq!(asked.status(), status, "{format}");
     }
 }
 

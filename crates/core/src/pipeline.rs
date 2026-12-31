@@ -12,7 +12,7 @@ use num_traits::cast::ToPrimitive as _;
 
 use crate::{
     codec::{CodecError, Master},
-    encode::{EncodeError, encode},
+    encode::{EncodeError, JpegQuality, encode},
     eval::Plan,
     grammar::Quality,
     image::{Layout, Picture, Raster, RasterError},
@@ -90,13 +90,18 @@ impl From<RasterError> for PipelineError {
     }
 }
 
-/// Execute a plan against an opened master, returning encoded bytes.
+/// Execute a plan against an opened master, returning encoded bytes: a JPEG
+/// at `jpeg_quality`.
 ///
 /// # Errors
 ///
 /// See [`PipelineError`].
 #[inline]
-pub fn execute(source: &mut dyn Master, plan: &Plan) -> Result<Vec<u8>, PipelineError> {
+pub fn execute(
+    source: &mut dyn Master,
+    plan: &Plan,
+    jpeg_quality: JpegQuality,
+) -> Result<Vec<u8>, PipelineError> {
     // 1. Decode the crop with enough detail for the output's size; the codec picks
     //    its own cheapest path (pyramid level, reduced- resolution wavelet decode,
     //    or resident raster).
@@ -126,7 +131,7 @@ pub fn execute(source: &mut dyn Master, plan: &Plan) -> Result<Vec<u8>, Pipeline
     };
 
     // 5. Encode.
-    Ok(encode(&picture, plan.format)?)
+    Ok(encode(&picture, plan.format, jpeg_quality)?)
 }
 
 /// Resample a raster to exactly `out_w` x `out_h`, Lanczos3 via

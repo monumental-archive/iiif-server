@@ -31,7 +31,7 @@ use crate::{
         },
     },
     colour::tests::{encoded, exif_naming},
-    encode::encode,
+    encode::{JpegQuality, encode},
     grammar::Format,
     image::Picture,
 };
@@ -45,7 +45,12 @@ type Made = fn((u16, u16), &[u8]) -> Vec<u8>;
 /// The answer this server gives in a `format` that holds this picture.
 fn answer_of((width, height): (u16, u16), samples: &[u8], format: Format) -> Vec<u8> {
     let raster = Raster::new(width.into(), height.into(), Layout::Rgb8, samples.to_vec());
-    encode(&Picture::Opaque(raster.expect("it is whole")), format).expect("the raster encodes")
+    encode(
+        &Picture::Opaque(raster.expect("it is whole")),
+        format,
+        JpegQuality::DEFAULT,
+    )
+    .expect("the raster encodes")
 }
 
 #[rstest]

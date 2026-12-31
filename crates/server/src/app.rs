@@ -39,7 +39,7 @@ use hyper::{
 use iiif_core::{
     codec::{CodecError, Master, open_master, open_page},
     colour::Engine,
-    encode::EncodeError,
+    encode::{EncodeError, JpegQuality},
     eval::{EvalError, evaluate},
     grammar::{ImageRequest, ParseError},
     ident::{Identifier, decode_segment},
@@ -115,6 +115,8 @@ struct ImageInputs<'request> {
     width: u32,
     /// The output height, which the path of `max` does not hold.
     height: u32,
+    /// The JPEG quality, for a format whose bytes depend on it.
+    jpeg_quality: Option<JpegQuality>,
 }
 
 /// The M5 `ETag` definition.
@@ -731,6 +733,8 @@ pub struct App {
     pub roots: Roots,
     /// Deployment size limits, published in info.json and enforced.
     pub limits: Limits,
+    /// The quality of every JPEG, the one in a PDF included.
+    pub jpeg_quality: JpegQuality,
     /// The most pixels of a master that is decoded whole; one of more is
     /// refused.
     pub max_decode_pixels: NonZero<u64>,
@@ -984,6 +988,7 @@ impl App {
             Err(message) => return error(StatusCode::BAD_REQUEST, &message),
         };
         let limits = self.limits;
+        let jpeg_quality = self.jpeg_quality;
         let ceiling = self.max_decode_pixels;
         let max_age = self.cache_max_age;
         let source_version = source.source_version();
@@ -1008,13 +1013,14 @@ impl App {
                 canonical_path: &canonical_path,
                 width: plan.out_w.get(),
                 height: plan.out_h.get(),
+                jpeg_quality: jpeg_quality.applied_to(plan.format),
             });
             let validators = Validators::of(&document, max_age, None);
             if validators.named_by(&candidates) {
                 return Ok(validators.not_modified());
             }
-            let bytes =
-                pipeline::execute(master.as_mut(), &plan).map_err(ImageFailure::Pipeline)?;
+            let bytes = pipeline::execute(master.as_mut(), &plan, jpeg_quality)
+                .map_err(ImageFailure::Pipeline)?;
             // Optional features `canonicalLinkHeader` + `profileLinkHeader`.
             let link = format!(
                 "<{}/{canonical_path}>;rel=\"canonical\", {}",
