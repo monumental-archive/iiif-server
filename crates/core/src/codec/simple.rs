@@ -11,7 +11,10 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::{fmt, num::NonZeroU32};
+use core::{
+    fmt,
+    num::{NonZeroU32, NonZeroU64},
+};
 use std::io;
 
 use super::{
@@ -99,10 +102,10 @@ impl Encoded {
 }
 
 impl SimpleMaster {
-    /// Open a plain JPEG master by its header: one of one component is gray,
-    /// and one of any other colour is RGB, CMYK and YCCK among them. `engine`
-    /// makes what converts it, by its profile, or by its EXIF block where that
-    /// says Adobe RGB.
+    /// Open a plain JPEG master of at most `ceiling` pixels by its header: one
+    /// of one component is gray, and one of any other colour is RGB, CMYK and
+    /// YCCK among them. `engine` makes what converts it, by its profile, or by
+    /// its EXIF block where that says Adobe RGB.
     ///
     /// # Errors
     ///
@@ -110,9 +113,14 @@ impl SimpleMaster {
     /// [`CodecError::Unsupported`] for a kind of JPEG that is not read, one
     /// whose height is not in its header, or a lossless one of three components
     /// that are not said to be RGB;
-    /// [`CodecError::LimitExceeded`] when it declares too many pixels.
+    /// [`CodecError::LimitExceeded`] when it declares more pixels than
+    /// that.
     #[inline]
-    pub fn from_jpeg(bytes: Vec<u8>, engine: &Engine) -> Result<Self, CodecError> {
+    pub fn from_jpeg(
+        bytes: Vec<u8>,
+        ceiling: NonZeroU64,
+        engine: &Engine,
+    ) -> Result<Self, CodecError> {
         let frame = frame_header(&bytes);
         if let Some((marker, bits)) = frame {
             refuse_unread_arithmetic(marker, bits)?;
@@ -175,21 +183,30 @@ impl SimpleMaster {
             Layout::Rgb8
         };
         let size = (info.width.into(), info.height.into());
-        Self::opened(size, Encoded::Jpeg(bytes), layout, conversion, remedy)
+        Self::opened(
+            size,
+            ceiling,
+            (Encoded::Jpeg(bytes), layout, conversion),
+            remedy,
+        )
     }
 
-    /// Open a PNG master of any colour type and depth by its header: a
-    /// palette is applied, a 16-bit sample is its high byte, and alpha is
-    /// composited over white. `engine` makes what converts it, by what its
-    /// chunks say of its colours.
+    /// Open a PNG master of at most `ceiling` pixels, of any colour type and
+    /// depth, by its header: a palette is applied, a 16-bit sample is its high
+    /// byte, and alpha is composited over white. `engine` makes what converts
+    /// it, by what its chunks say of its colours.
     ///
     /// # Errors
     ///
     /// [`CodecError::Corrupt`] when what comes before the image data is
-    /// malformed; [`CodecError::LimitExceeded`] when it declares too many
-    /// pixels.
+    /// malformed; [`CodecError::LimitExceeded`] when it declares more pixels
+    /// than that.
     #[inline]
-    pub fn from_png(bytes: Vec<u8>, engine: &Engine) -> Result<Self, CodecError> {
+    pub fn from_png(
+        bytes: Vec<u8>,
+        ceiling: NonZeroU64,
+        engine: &Engine,
+    ) -> Result<Self, CodecError> {
         let (size, layout, conversion, remedy) = {
             let reader = png_reader(&bytes, png::Transformations::normalize_to_color8())?;
             let info = reader.info();
@@ -217,7 +234,12 @@ impl SimpleMaster {
             };
             (info.size(), layout, conversion, remedy)
         };
-        Self::opened(size, Encoded::Png(bytes), layout, conversion, remedy)
+        Self::opened(
+            size,
+            ceiling,
+            (Encoded::Png(bytes), layout, conversion),
+            remedy,
+        )
     }
 
     /// The master of a file whose header declares `width` × `height` pixels,
@@ -227,16 +249,15 @@ impl SimpleMaster {
     /// # Errors
     ///
     /// [`CodecError::Corrupt`] when there are none;
-    /// [`CodecError::LimitExceeded`] when they are too many to decode whole.
+    /// [`CodecError::LimitExceeded`] when they are more than `ceiling`.
     fn opened(
         (width, height): (u32, u32),
-        encoded: Encoded,
-        layout: Layout,
-        colour: Conversion,
+        ceiling: NonZeroU64,
+        (encoded, layout, colour): (Encoded, Layout, Conversion),
         remedy: Remedy,
     ) -> Result<Self, CodecError> {
         let size = sides(width, height)?;
-        guard_resident_pixels(width, height, &remedy)?;
+        guard_resident_pixels((width, height), ceiling, &remedy)?;
         Ok(Self {
             ladder: Ladder::new(size),
             encoded,
@@ -365,7 +386,10 @@ fn decode_png(
     buf.truncate(info.buffer_size());
     let samples = if info.bit_depth == png::BitDepth::Sixteen {
         let (pairs, _) = buf.as_chunks();
-        Samples::Sixteen(pairs.iter().copied().map(u16::from_be_bytes).collect())
+        let samples = pairs.iter().copied().map(u16::from_be_bytes).collect();
+        // Both are whole pictures: one is held at a time where it can be.
+        drop(buf);
+        Samples::Sixteen(samples)
     } else {
         Samples::Eight(buf)
     };

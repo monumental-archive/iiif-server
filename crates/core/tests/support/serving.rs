@@ -7,7 +7,7 @@ use core::{error::Error, num::NonZero};
 use std::{fs::File, io, path::Path};
 
 use iiif_core::{
-    codec::{Master, open_master},
+    codec::{DEFAULT_MAX_DECODE_PIXELS, Master, open_master},
     colour::Engine,
     eval::evaluate,
     grammar::ImageRequest,
@@ -42,7 +42,12 @@ pub(crate) fn fixture(name: &str) -> io::Result<File> {
 /// execute against it.
 pub(crate) fn serve(name: &str, path: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     serve_from(
-        open_master(fixture(name)?, &Engine::default())?.as_mut(),
+        open_master(
+            fixture(name)?,
+            DEFAULT_MAX_DECODE_PIXELS,
+            &Engine::default(),
+        )?
+        .as_mut(),
         path,
     )
 }

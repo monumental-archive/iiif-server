@@ -110,9 +110,13 @@ fn copied(what: &str, master: &[u8], remedy: &Remedy) -> Remedied {
     let file = run((input, master), in_order, output)
         .map_err(|err| format!("{what}: {err}"))
         .expect("each command succeeds");
-    let copy = open_master(Cursor::new(file.clone()), &Engine::default())
-        .map_err(|err| format!("{what}: {err}"))
-        .expect("the copy opens");
+    let copy = open_master(
+        Cursor::new(file.clone()),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .map_err(|err| format!("{what}: {err}"))
+    .expect("the copy opens");
     Remedied { file, master: copy }
 }
 
@@ -638,9 +642,12 @@ fn edge_within_refuses_outside_runs() {
 
 #[test]
 fn the_whole_decode_ceiling_admits_its_own_size() {
-    let ceiling = u32::try_from(MAX_RESIDENT_PIXELS).expect("the ceiling fits one side");
+    let ceiling = u32::try_from(DEFAULT_MAX_DECODE_PIXELS.get()).expect("it fits one side");
     let remedy = Remedy::commands(Commands::direct("in.png"));
-    let guarded = |height| guard_resident_pixels(1, height, &remedy).map_err(|err| err.to_string());
+    let guarded = |height| {
+        guard_resident_pixels((1, height), DEFAULT_MAX_DECODE_PIXELS, &remedy)
+            .map_err(|err| err.to_string())
+    };
     assert_eq!(guarded(ceiling), Ok(()));
     assert_eq!(
         guarded(ceiling.saturating_add(1)),
@@ -687,7 +694,12 @@ fn of_a_large_jpeg(file: &[u8], marker: u8) -> Remedy {
         .and_then(|header| header.get_mut(5..9))
         .expect("a height and a width")
         .copy_from_slice(&[0x07, 0xD1, 0x07, 0xD1]);
-    let master = open_master(Cursor::new(large), &Engine::default()).expect("its header is read");
+    let master = open_master(
+        Cursor::new(large),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("its header is read");
     advice_of(master.as_ref()).remedy
 }
 
@@ -916,7 +928,7 @@ fn an_empty_tile_is_corrupt() {
 fn a_file_shorter_than_any_signature_is_unrecognized() {
     for bytes in [b"".as_slice(), b"\0\0\0\x0CjP  \r\n\x87"] {
         assert_eq!(
-            open_master(Cursor::new(bytes), &Engine::default())
+            open_master(Cursor::new(bytes), DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
                 .map(|master| master.dimensions())
                 .map_err(|err| err.to_string()),
             Err(
@@ -940,9 +952,13 @@ fn the_refusal_of_an_unrecognized_file_names_every_kind() {
 
 /// How opening `file` is refused, or the sides it opens at.
 fn opened(file: Vec<u8>) -> Result<(NonZeroU32, NonZeroU32), String> {
-    open_master(Cursor::new(file), &Engine::default())
-        .map(|master| master.dimensions())
-        .map_err(|err| err.to_string())
+    open_master(
+        Cursor::new(file),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .map(|master| master.dimensions())
+    .map_err(|err| err.to_string())
 }
 
 #[test]
@@ -1234,9 +1250,13 @@ fn wide(sample: u8) -> u16 {
 
 /// The refusal a TIFF is met with.
 fn refused(file: &[u8]) -> CodecError {
-    open_master(Cursor::new(file.to_vec()), &Engine::default())
-        .map(|master| master.dimensions())
-        .expect_err("the master is refused")
+    open_master(
+        Cursor::new(file.to_vec()),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .map(|master| master.dimensions())
+    .expect_err("the master is refused")
 }
 
 /// An image of this `size` whose samples are `data`, one or three to a pixel.
@@ -1267,8 +1287,12 @@ fn converted(what: &str, strip: &Strip) -> Raster {
 
 /// The pixels of a master this server serves.
 fn served(file: Vec<u8>) -> Raster {
-    let mut master =
-        open_master(Cursor::new(file), &Engine::default()).expect("the master is served");
+    let mut master = open_master(
+        Cursor::new(file),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("the master is served");
     whole(master.as_mut())
 }
 
@@ -2432,8 +2456,12 @@ fn a_large_tiled_tiff_with_one_level_is_advised() {
     let sample = |x: u16, y: u16| sample_at(x.into(), y.into(), 0);
     let opened = |image: TiledImage| {
         let file = file_of(&[image]);
-        let master = open_master(Cursor::new(file.clone()), &Engine::default())
-            .expect("the master is served");
+        let master = open_master(
+            Cursor::new(file.clone()),
+            DEFAULT_MAX_DECODE_PIXELS,
+            &Engine::default(),
+        )
+        .expect("the master is served");
         (file, master)
     };
     let (file, mut large) = opened(TiledImage::gray((2001, 2000), sample));
@@ -2516,8 +2544,12 @@ fn a_master_states_the_layout_it_decodes_to() {
         ),
     ];
     for (what, file, layout) in fixtures {
-        let mut master =
-            open_master(Cursor::new(file), &Engine::default()).expect("the fixture opens");
+        let mut master = open_master(
+            Cursor::new(file),
+            DEFAULT_MAX_DECODE_PIXELS,
+            &Engine::default(),
+        )
+        .expect("the fixture opens");
         assert_eq!(master.layout(), layout, "{what}");
         assert_eq!(whole(master.as_mut()).layout(), layout, "{what}");
     }
@@ -2587,7 +2619,7 @@ fn opened_noting(file: &'static [u8], sound: u64) -> (Result<(), String>, Vec<us
         sound,
         reads,
     };
-    let opened = open_master(master, &Engine::default())
+    let opened = open_master(master, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
         .map(|_| ())
         .map_err(|err| err.to_string());
     (opened, noted.iter().collect())
@@ -2640,9 +2672,13 @@ impl Seek for Overstated {
 #[test]
 fn a_length_there_is_no_memory_for_is_an_error() {
     let png = include_bytes!("../../../../tests/fixtures/rgb_plain.png");
-    let refused = open_master(Overstated(Cursor::new(png)), &Engine::default())
-        .map(|_| ())
-        .map_err(|err| err.to_string());
+    let refused = open_master(
+        Overstated(Cursor::new(png)),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .map(|_| ())
+    .map_err(|err| err.to_string());
     assert_eq!(
         refused,
         Err(
@@ -2690,8 +2726,12 @@ fn gray_png() -> Vec<u8> {
 
 /// What a master says its colours are, and what is advised of it.
 fn said_of(file: &[u8]) -> (Option<String>, Vec<String>) {
-    let master =
-        open_master(Cursor::new(file.to_vec()), &Engine::default()).expect("the master is served");
+    let master = open_master(
+        Cursor::new(file.to_vec()),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("the master is served");
     let advice = master.advisories();
     (
         master.colour().map(str::to_owned),

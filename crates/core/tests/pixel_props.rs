@@ -23,7 +23,7 @@ use core::{error::Error, num::NonZero};
 use std::io;
 
 use iiif_core::{
-    codec::{Master, MasterKind, open_master},
+    codec::{DEFAULT_MAX_DECODE_PIXELS, Master, MasterKind, open_master},
     colour::Engine,
     eval::{EvalError, evaluate},
     grammar::{ImageRequest, Region, Rotation, Size, SizeKind},
@@ -105,10 +105,16 @@ impl Sound {
     /// The file does not open as a master.
     fn opened(&self) -> Result<Box<dyn Master>, Box<dyn Error>> {
         Ok(match self {
-            Self::Fixture(name) => open_master(fixture(name)?, &Engine::default())?,
-            Self::Built(master) => {
-                open_master(io::Cursor::new(master.file.clone()), &Engine::default())?
-            }
+            Self::Fixture(name) => open_master(
+                fixture(name)?,
+                DEFAULT_MAX_DECODE_PIXELS,
+                &Engine::default(),
+            )?,
+            Self::Built(master) => open_master(
+                io::Cursor::new(master.file.clone()),
+                DEFAULT_MAX_DECODE_PIXELS,
+                &Engine::default(),
+            )?,
         })
     }
 
