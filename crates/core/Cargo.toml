@@ -22,7 +22,7 @@ moxcms = { version = "=0.8.1", default-features = false, features = [
   "lut",
   "options",
 ] }
-exif = { package = "kamadak-exif", version = "=0.6.1" }
+exif = { package = "kamadak-exif", version = "=0.6.2" }
 # Without its `moxcms` feature, which would turn on the SIMD paths of the one
 # engine there is.
 jxl-oxide = { version = "0.12.6", default-features = false }
