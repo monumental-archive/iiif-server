@@ -2671,15 +2671,15 @@ fn a_tile_refused_as_it_is_read_is_told_of_its_own_page() {
     );
 }
 
-/// A TIFF of images of 16×32 pixels, each in one strip: a gray one that says
-/// nothing of itself, or one in RGB that says it is in Display P3 and stored a
-/// quarter turned.
+/// A TIFF of images of 16×32 pixels: a gray one in a tile that says nothing of
+/// itself, or one in a strip of RGB with alpha that says it is in Display P3 and
+/// stored a quarter turned.
 fn of_plain_and_declared(are_declared: &[bool]) -> Vec<u8> {
     let profile = encoded(&ColorProfile::new_display_p3());
     let mut file = Cursor::new(Vec::new());
     let mut encoder = TiffEncoder::new(&mut file).expect("the file starts");
     for is_declared in are_declared {
-        let channels: &[u8] = if *is_declared { &[0, 1, 2] } else { &[3] };
+        let channels: &[u8] = if *is_declared { &[0, 1, 2, 3] } else { &[4] };
         let samples: Vec<_> = places((16, 32))
             .flat_map(|(x, y)| {
                 channels
@@ -2690,20 +2690,25 @@ fn of_plain_and_declared(are_declared: &[bool]) -> Vec<u8> {
         let mut write = || -> TiffResult<()> {
             let mut directory = encoder.image_directory()?;
             let offset = u32::try_from(directory.write_data(samples.as_slice())?)?;
-            for (tag, value) in [
-                (Tag::ImageWidth, 16),
-                (Tag::ImageLength, 32),
-                (Tag::RowsPerStrip, 32),
-                (Tag::StripOffsets, offset),
-                (Tag::StripByteCounts, u32::try_from(samples.len())?),
-            ] {
-                directory.write_tag(tag, value)?;
-            }
+            directory.write_tag(Tag::ImageWidth, 16_u32)?;
+            directory.write_tag(Tag::ImageLength, 32_u32)?;
+            let (place, length) = if *is_declared {
+                directory.write_tag(Tag::RowsPerStrip, 32_u32)?;
+                (Tag::StripOffsets, Tag::StripByteCounts)
+            } else {
+                directory.write_tag(Tag::TileWidth, 16_u32)?;
+                directory.write_tag(Tag::TileLength, 32_u32)?;
+                (Tag::TileOffsets, Tag::TileByteCounts)
+            };
+            directory.write_tag(place, offset)?;
+            directory.write_tag(length, u32::try_from(samples.len())?)?;
             let color = if *is_declared { RGB } else { BlackIsZero };
             directory.write_tag(Tag::PhotometricInterpretation, color.to_u16())?;
             directory.write_tag(Tag::SamplesPerPixel, u16::try_from(channels.len())?)?;
             directory.write_tag(Tag::BitsPerSample, vec![8_u16; channels.len()].as_slice())?;
             if *is_declared {
+                // Alpha that the colour is not multiplied by.
+                directory.write_tag(Tag::ExtraSamples, 2_u16)?;
                 directory.write_tag(Tag::Orientation, 6_u16)?;
                 directory.write_tag(Tag::IccProfile, profile.as_slice())?;
             }
@@ -2734,6 +2739,7 @@ fn each_page_is_served_by_what_it_says_of_itself() {
                 "{what}"
             );
             assert_eq!(master.colour().is_some(), is_declared, "{what}");
+            assert_eq!(master.describe().tiles.is_empty(), is_declared, "{what}");
             let alone = served(of_plain_and_declared(&[is_declared]));
             assert_same(&what, &whole(master.as_mut()), &alone);
         }

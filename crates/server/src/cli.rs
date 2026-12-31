@@ -2819,6 +2819,65 @@ mod tests {
         }
     }
 
+    /// The fixture `tiff_p3.tif`, said to be stored a quarter turned, after a
+    /// page of 16×32 gray pixels in one strip that says nothing of itself.
+    fn plain_then_declared() -> Vec<u8> {
+        let mut file =
+            fs::read(repository("tests/fixtures/tiff_p3.tif")).expect("the fixture is read");
+        // One number of 16 bits, which is 1. The first is the page's own image's.
+        let upright = [0x12, 1, 3, 0, 1, 0, 0, 0, 1, 0];
+        let (at, _) = file
+            .windows(upright.len())
+            .enumerate()
+            .find(|(_, window)| *window == upright)
+            .expect("the fixture says how it is stored");
+        let value = file.iter_mut().skip(at).nth(8);
+        *value.expect("a number follows") = 6;
+
+        file.resize(file.len().next_multiple_of(2), 0);
+        let place = u32::try_from(file.len()).expect("the file is small");
+        // Its pixels are whatever bytes follow the header.
+        let entries = [
+            (256, 16),
+            (257, 32),
+            (258, 8),
+            (262, 1),
+            (273, 8),
+            (279, 512),
+        ];
+        file.extend([6, 0]);
+        for (name, number) in entries {
+            file.extend(u16::to_le_bytes(name));
+            // One number of 32 bits.
+            file.extend([4, 0, 1, 0, 0, 0]);
+            file.extend(u32::to_le_bytes(number));
+        }
+        // What was the first directory comes after this one, which is now first.
+        let first: Vec<_> = file.splice(4..8, place.to_le_bytes()).collect();
+        file.extend(first);
+        file
+    }
+
+    #[test]
+    fn what_check_prints_of_a_page_stands_under_that_page() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("scan.tif");
+        fs::write(&path, plain_then_declared()).expect("the file is written");
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}/1: OK — 16×32, untiled", path.display()),
+                format!(
+                    "{}/2: OK — 384×512, 256px tiles, scale factors [1, 2]",
+                    path.display()
+                ),
+                "  orientation: 6, stored turned".to_owned(),
+                "  colour: sP3C".to_owned(),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
     /// A TIFF of `width` by 2,000 pixels of 8-bit black in one strip, and a last
     /// tag, one number of 16 bits.
     fn in_one_strip(width: u16, (tag, value): (u16, u16)) -> Vec<u8> {
