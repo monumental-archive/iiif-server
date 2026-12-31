@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! JPEG XL masters. The decoder reads the region a request needs, at full
-//! size, converts its colours to sRGB and turns it as the file says it is
-//! viewed. The format has no levels that a request could be drawn from.
+//! JPEG XL masters.
+//!
+//! The decoder reads the region a request needs, at full size, converts its
+//! colours to sRGB and turns it as the file says it is viewed. The format
+//! has no levels that a request could be drawn from.
 
 use core::{error::Error, iter, num::NonZeroU32};
 
@@ -96,7 +98,7 @@ fn read(bytes: &[u8], ceiling: u64) -> jxl_oxide::Result<JxlImage> {
 /// Why the decoder stopped: at the limit that `ceiling` sets, which a copy that
 /// `remedy` makes stays under, or at what is wrong with the file.
 fn refusal(err: &(dyn Error + 'static), ceiling: u64, remedy: &Remedy) -> CodecError {
-    if iter::successors(Some(err), |&cause| cause.source()).any(|cause| cause.is::<OutOfMemory>()) {
+    if iter::successors(Some(err), |&cause| cause.source()).any(<dyn Error>::is::<OutOfMemory>) {
         CodecError::LimitExceeded {
             what: format!(
                 "decoding this JPEG XL takes more memory than the whole-decode ceiling of \

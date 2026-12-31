@@ -2719,7 +2719,7 @@ fn two_decodes_of_one_jpeg_xl_do_not_share_a_limit() {
     let ceiling = 40 << 20_i32;
     let together = Barrier::new(2);
     thread::scope(|threads| {
-        for _ in 0..2_i32 {
+        for _ in 0_i32..2_i32 {
             threads.spawn(|| {
                 let mut master =
                     jxl::JxlMaster::new(file.clone(), ceiling).expect("the master opens");
@@ -2730,100 +2730,35 @@ fn two_decodes_of_one_jpeg_xl_do_not_share_a_limit() {
     });
 }
 
-/// Numbers, each in so many bits, the first in the lowest.
-fn in_bits(numbers: &[(u128, u32)]) -> Vec<u8> {
-    let (bits, length) = numbers
-        .iter()
-        .fold((0, 0_u32), |(bits, length), &(number, width)| {
-            (bits | number << length, length.wrapping_add(width))
-        });
-    bits.to_le_bytes()
-        .into_iter()
-        .take(length.div_ceil(8).to_usize().expect("it is under 16"))
-        .collect()
-}
-
-/// A black lossless JPEG XL of 1024 by 1024 pixels in RGB, with `extra`
-/// channels of depth beside its colours: none, or 2 to 17. libvips writes no
-/// more than one.
-fn black_with_channels(extra: u8) -> Vec<u8> {
-    let each = |fields: &[(u128, u32)]| fields.repeat(extra.into());
-    let count = match extra.checked_sub(2) {
-        None => vec![(0, 2)],
-        Some(past_two) => vec![(2, 2), (past_two.into(), 4)],
-    };
-    let image = [
-        // The height, and a width by the ratio 1:1.
-        vec![(0, 1), (1, 2), (1023, 13), (1, 3)],
-        // Samples of 8 bits, in buffers of 16.
-        vec![(0, 1), (0, 1), (0, 1), (0, 2), (1, 1)],
-        count,
-        // Each is of depth, at 8 bits and full size, and has no name.
-        each(&[(0, 1), (1, 2), (0, 1), (0, 2), (0, 2), (0, 2)]),
-        // Not in XYB, and sRGB.
-        vec![(0, 1), (1, 1), (0, 2), (1, 1)],
-    ]
-    .concat();
-    let frame = [
-        // A frame in the lossless coding, no channel of it reduced.
-        vec![(0, 1), (0, 2), (1, 1), (0, 2), (0, 1), (0, 2)],
-        each(&[(0, 2)]),
-        // In one group of 1024 pixels and one pass, over the whole image.
-        vec![(3, 2), (0, 2), (0, 1), (0, 2)],
-        each(&[(0, 2)]),
-        // The last, with no name and no filter.
-        vec![(1, 1), (0, 2), (0, 1), (0, 1), (0, 2), (0, 2), (0, 2)],
-        // Its sections are in their order.
-        vec![(0, 1)],
-    ]
-    .concat();
-    // A code of one symbol, which takes no bits.
-    let code = [(1, 1), (0, 4), (0, 1)];
-    let samples = in_bits(
-        &[
-            &[(1, 1), (0, 1), (0, 1), (1, 1), (0, 2)][..],
-            // The tree is a leaf that says zero, and so is every sample.
-            &[(0, 1), (1, 1), (0, 2)],
-            &code,
-            &[(0, 1)],
-            &code,
-        ]
-        .concat(),
-    );
-    let length = u128::try_from(samples.len()).expect("it is a few bytes");
-    [
-        b"\xFF\x0A".to_vec(),
-        in_bits(&image),
-        in_bits(&frame),
-        in_bits(&[(0, 2), (length, 10)]),
-        samples,
-    ]
-    .concat()
-}
-
 #[test]
-fn a_jpeg_xl_is_held_to_the_ceiling_by_what_its_extra_channels_take() {
-    // 15 MiB: the colours take 12, and eight more channels 32 beside them.
-    let ceiling = 5 << 20_i32;
-    let mut plain = jxl::JxlMaster::new(black_with_channels(0), ceiling).expect("it opens");
-    let black = whole(&mut plain);
-    assert!(
-        black.data().iter().all(|&sample| sample == 0),
-        "it is black"
-    );
-
-    let file = black_with_channels(8);
-    let mut master = jxl::JxlMaster::new(file.clone(), ceiling).expect("it opens");
-    let size = master.dimensions();
+fn a_jpeg_xl_decode_counts_its_extra_channel() {
+    let picture = include_bytes!("../../../../tests/fixtures/rgb_plain.png");
+    let saved = |steps: &[&str]| {
+        let commands: Vec<_> = steps.iter().map(ToString::to_string).collect();
+        run(("in.png", picture), &commands, "out.jxl").expect("libvips saves the image")
+    };
+    let plain = saved(&["vips jxlsave in.png out.jxl --lossless"]);
+    let with_alpha = saved(&[
+        "vips bandjoin_const in.png alpha.v 100",
+        "vips jxlsave alpha.v out.jxl --lossless",
+    ]);
+    // 14 bytes for each of its 512 by 384 pixels: the colours take 12, and
+    // alpha 4 beside them.
+    let ceiling = 917_504;
     let all = CropRect {
         x: 0,
         y: 0,
-        width: size.0,
-        height: size.1,
+        width: nonzero(512),
+        height: nonzero(384),
     };
-    let err = master
-        .decode_crop(all, size)
-        .expect_err("its channels take too much");
-    assert!(matches!(err, CodecError::LimitExceeded { .. }), "{err}");
-    assert_same("by default", &served(file), &black);
+    let under_it = |file: &[u8]| {
+        jxl::JxlMaster::new(file.to_vec(), ceiling)
+            .expect("the master opens")
+            .decode_crop(all, (all.width, all.height))
+    };
+    let colours = under_it(&plain).expect("the colours fit");
+    assert_same("the colours", &colours, &served(plain));
+    let err = under_it(&with_alpha).expect_err("alpha is too much");
+    assert!(err.to_string().starts_with("limit exceeded: "), "{err}");
+    assert_eq!(served(with_alpha).width(), 512);
 }
