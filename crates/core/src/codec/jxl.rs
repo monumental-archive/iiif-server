@@ -44,7 +44,7 @@ pub(super) const INPUT: &str = "in.jxl";
 )]
 pub struct JxlMaster {
     /// The one level the format has.
-    pub(super) ladder: Ladder,
+    ladder: Ladder,
     /// The file. Each decode reads it anew, under a limit of its own.
     bytes: Vec<u8>,
     /// The most pixels a master decoded whole may have, which what a decode
@@ -57,7 +57,7 @@ pub struct JxlMaster {
     /// How its samples become sRGB, where the decoder does not make them that.
     colour: Conversion,
     /// What makes a pyramid of it.
-    pub(super) remedy: Remedy,
+    remedy: Remedy,
 }
 
 impl JxlMaster {
@@ -165,7 +165,7 @@ fn remedy_of(metadata: &ImageMetadata, alpha: Option<Alpha>, colour: &Conversion
         ColourEncoding::IccProfile(_) => {
             colour.is_kept_by_vips() && (alpha.is_none() || !colour.is_needed())
         }
-        stated => stated.is_srgb(),
+        ColourEncoding::Enum(stated) => stated.is_srgb(),
     };
     // libvips takes the colours of every file for ones not multiplied.
     if metadata.xyb_encoded || !is_kept || alpha == Some(Alpha::Associated) {
@@ -282,3 +282,6 @@ impl Master for JxlMaster {
         )
     }
 }
+
+#[cfg(test)]
+mod tests;

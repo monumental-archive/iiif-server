@@ -1595,14 +1595,14 @@ fn as_served(
     layout: Layout,
     (width, height): (u32, u32),
 ) -> Result<Raster, CodecError> {
-    let Some(alpha) = alpha else {
+    let Some(kind) = alpha else {
         let pixels = colour.to_srgb(samples)?;
         return Ok(Raster::new(width, height, layout, pixels)?);
     };
     // A conversion is of the colours themselves, and not of what their
     // alpha leaves of them.
     let is_converted = colour.is_needed() || colour.model() == Model::Cmyk;
-    let is_divided = alpha == Alpha::Associated && is_converted;
+    let is_divided = kind == Alpha::Associated && is_converted;
     let (stored, covering) = parted(samples, colour.model().samples().into(), is_divided);
     let colours = colour.to_srgb(stored)?;
     let pixels = colours
@@ -1611,7 +1611,7 @@ fn as_served(
         .flat_map(|(one, over)| one.iter().copied().chain([over]))
         .collect();
     let picture = AlphaRaster::new(width, height, layout, pixels)?;
-    Ok(if alpha == Alpha::Associated && !is_divided {
+    Ok(if kind == Alpha::Associated && !is_divided {
         picture.flatten_multiplied_over_white()
     } else {
         picture.flatten_over_white()

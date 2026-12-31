@@ -4440,7 +4440,7 @@ fn a_lossy_jpeg_xl_is_as_libvips_decodes_it(
 
 /// [`KNOWN`] in Display P3 at `depth`, as libvips saves it in JPEG XL with these
 /// `options`.
-fn p3_in_jpeg_xl(depth: u8, options: &str) -> Vec<u8> {
+pub(super) fn p3_in_jpeg_xl(depth: u8, options: &str) -> Vec<u8> {
     let labelled = exported("made.tif", IN_TILES, "p3", depth);
     let command = format!("vips jxlsave made.tif out.jxl {options}");
     run(("made.tif", &labelled), &[command], "out.jxl").expect("libvips saves the image")
@@ -4482,7 +4482,7 @@ fn a_lossy_jpeg_xl_in_other_colours_is_served_as_srgb() {
 
 /// A lossless JPEG XL of 16 bits whose colours are multiplied by their alpha:
 /// one that libvips saves, which says they are not, with that bit changed.
-fn of_multiplied_colours() -> Vec<u8> {
+pub(super) fn of_multiplied_colours() -> Vec<u8> {
     let mut file = as_jpeg_xl(&Strip::varied(RGB, 16, &[ALPHA]), "--lossless");
     let start = file.windows(2).position(|pair| pair == b"\xFF\x0A");
     let flag = file
@@ -4506,37 +4506,4 @@ fn a_jpeg_xl_of_multiplied_colours_is_laid_over_white() {
     });
     let picture = raster(SIZE, seen.collect());
     assert_same("the master", &served(of_multiplied_colours()), &picture);
-}
-
-/// No test shows that a copy of any of these holds the same pixels.
-#[rstest]
-#[case::multiplied(of_multiplied_colours())]
-#[case::lossy(as_jpeg_xl(&Strip::varied(RGB, 8, &[]), ""))]
-#[case::linear(run(
-    ("in.png", KNOWN),
-    &["vips colourspace in.png in.v scrgb && vips jxlsave in.v out.jxl --lossless".to_owned()],
-    "out.jxl",
-).expect("libvips saves it"))]
-#[case::profile_and_alpha(run(
-    ("in.tif", &exported("made.tif", IN_TILES, "p3", 8)),
-    &["vips addalpha in.tif in.v && vips jxlsave in.v out.jxl --lossless".to_owned()],
-    "out.jxl",
-).expect("libvips saves it"))]
-fn a_large_jpeg_xl_of_another_kind_is_told_in_words(#[case] small: Vec<u8>) {
-    let mut master =
-        jxl::JxlMaster::new(small, &Engine::default(), MAX_RESIDENT_PIXELS).expect("it opens");
-    master.ladder = Ladder::new((nonzero(2001), nonzero(2000)));
-    assert_eq!(
-        advice_of(&master).remedy,
-        Remedy::words("make a pyramid from its source")
-    );
-}
-
-#[test]
-fn the_command_for_a_jpeg_xl_keeps_its_profile() {
-    let file = p3_in_jpeg_xl(16, "--lossless");
-    let mut master = jxl::JxlMaster::new(file.clone(), &Engine::default(), MAX_RESIDENT_PIXELS)
-        .expect("it opens");
-    let pixels = whole(&mut master);
-    remedied("Display P3", &file, &master.remedy, &Held::Whole(&pixels));
 }

@@ -549,5 +549,6 @@ A name with a colon is not found on Windows, where it names a stream of a
 file and not a file.
 
 Some messages of `check` and of the server name a `vips` command. Of the
-libvips builds for Windows, `web` reads no JP2, BMP, PNM or JPEG XL, and no TIFF in ZSTD. The
+libvips builds for Windows, `web` reads no JP2, BMP, PNM or
+JPEG XL, and no TIFF in ZSTD. The
 message says so where its command needs the `all` build.
