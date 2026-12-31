@@ -176,11 +176,13 @@ by deployment.
   > `SSL_CERT_FILE` pointing at it, and is still `FROM scratch`. Worth noting
   > the failure shape this hid: serving local files works regardless, so only
   > `s3://` deployments would have broken.
-- **Allocator:** musl's malloc is a known multithreaded-workload hazard and the
-  M0 bench measured `mimalloc` 1.5–2.0× faster on concurrent decode
-  ([record](spikes/alloc-bench.md)). So mimalloc ships — it is C, classified
-  honestly as **trusted-compute C that never parses hostile bytes**. The precise
-  headline: *zero C parsing untrusted input.*
+- **Allocator:** mimalloc version 3 with its basic mitigations: guard pages,
+  randomisation, encoded free lists and detection of a double free. musl's
+  malloc is a known multithreaded-workload hazard, and on 2026-07-26 the M0
+  bench measured the `mimalloc` crate of that day 1.5–2.0× faster than it on
+  concurrent decode ([record](spikes/alloc-bench.md)). So mimalloc ships — it is
+  C, classified honestly as **trusted-compute C that never parses hostile
+  bytes**. The precise headline: *zero C parsing untrusted input.*
 - **TLS crypto provider: `ring`** — DECIDED 2026-12-24 (owner). Its C and
   assembly are **trusted compute, in the same class as the allocator**, and the
   headline stands as worded.
@@ -216,7 +218,7 @@ majors, absorbed at bump time). Sorting the tree by that metric:
 | Class | Members | Policy |
 | --- | --- | --- |
 | **Tracked** (security watch, forever) | `hyper`, `tokio`, `rustls`, `object_store`, `tiff`, `zune-jpeg`, `png`, `j2k` | Renovate + advisory response within the MAINTENANCE.md window. Eight crates, all Rust — memory safety demotes decoder advisories from RCE-class to mostly DoS-class. `moxcms` joins them with colour management ([#45]). `ring`, the crypto provider under `rustls`, is C and assembly, ruled on above |
-| **Pin-forever** (no hostile bytes, pure compute) | `fast_image_resize`, `jpeg-encoder`, `gif`, `color_quant`, `image-webp`, PDF writer, all geometry/rotation/canonicalization math, `lru` (which block of a master to evict) | Pinned at known-good versions; never forced to update. `fast_image_resize` being at major v6 is irrelevant — nobody sends an attack payload through a resampler |
+| **Pin-forever** (no hostile bytes, pure compute) | `fast_image_resize`, `jpeg-encoder`, `gif`, `color_quant`, `image-webp`, PDF writer, all geometry/rotation/canonicalization math, `lru` (which block of a master to evict) | Pinned at known-good versions; never forced to update, and moved by a release that corrects what the crate computes. `fast_image_resize` being at major v6 is irrelevant — nobody sends an attack payload through a resampler |
 
 Honesty note, on the record: apart from hyper/tokio, the tracked class is 0.x
 (versions as inspected 2026-07-26: tiff 0.11.3, zune-jpeg 0.5.15, png 0.18.1,
@@ -423,6 +425,11 @@ it: the decoder does not tell the two apart.
 A JP2 that lacks a whole tile is rejected when it is opened, though its
 codestream ends as it should: the decoder would make the tile gray and not say
 so. A tile that is there with no data is the decoder's to judge.
+
+A JP2 whose codestream cannot be followed from one marker to the next, as when a
+segment of its main header states a wrong length, is rejected when it is opened
+too. The decoder may read such a segment by its content alone, where OpenJPEG
+and JasPer refuse the file.
 
 A TIFF may have a sample past its colour of which it says nothing
 (`ExtraSamples` 0). Its colour is served and that sample dropped, except where

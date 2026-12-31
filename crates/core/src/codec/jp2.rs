@@ -35,6 +35,9 @@ const START: [u8; 2] = [0xFF, 0x4F];
 /// The code of the marker a tile-part starts with (SOT, ITU-T T.800, A.4.2).
 const TILE_PART: u8 = 0x90;
 
+/// The marker a codestream ends with (EOC, ITU-T T.800, A.4.4).
+const END: [u8; 2] = [0xFF, 0xD9];
+
 /// What makes a master whose every component has a sample at each level's first
 /// pixel. No command does: libvips does not read components that differ in
 /// size, and `opj_decompress` 2.5.4 rounds their colours another way.
@@ -169,8 +172,9 @@ impl Jp2Master {
     /// # Errors
     ///
     /// [`CodecError::Corrupt`] when the stream does not parse, its header
-    /// cannot be read as it is written, its codestream lacks a tile, or its file
-    /// has a palette or a component mapping without the other;
+    /// cannot be read as it is written, its codestream lacks a tile or has
+    /// markers that do not lead from one to the next, or its file has a palette
+    /// or a component mapping without the other;
     /// [`CodecError::Unsupported`] for a file outside the matrix: neither
     /// gray nor RGB, or of a kind the decoder does not read, or reads wrong.
     #[inline]
@@ -218,7 +222,8 @@ impl Jp2Master {
         decoder
             .region_decode_plan(output.0, Rect::full(grid.image_size), 0)
             .map_err(|err| refusal(&err, "plan"))?;
-        if let Some(missing @ 1..) = missing_tiles(&bytes, tiles) {
+        let missing = missing_tiles(&bytes, tiles)?;
+        if missing > 0 {
             return Err(CodecError::corrupt(format!(
                 "JP2 plan: the codestream lacks {missing} of its {tiles} tiles"
             )));
@@ -332,24 +337,52 @@ fn refusal(err: &J2kError, step: &str) -> CodecError {
 /// have no tile-part. A tile-part that is there and holds no data is left to
 /// the decoder: a sound tile may need none.
 ///
-/// `None` where the markers do not lead from one to the next, as in a main
-/// header with a segment of a wrong length, which `j2k` 0.15.1 reads without
-/// it (<https://github.com/frames-sg/j2k/issues/500>): that file too is the
-/// decoder's to judge.
+/// `j2k` 0.15.1 reads a segment of the main header by its content and ignores
+/// a wrong length (<https://github.com/frames-sg/j2k/issues/500>), and decodes
+/// a tile that is not there to mid-gray
+/// (<https://github.com/frames-sg/j2k/issues/502>). The count goes when a
+/// release refuses a file that lacks a tile or says that it is not whole.
 ///
-/// `j2k` 0.15.1 decodes a tile that is not there to mid-gray, and calls the
-/// codestream complete (<https://github.com/frames-sg/j2k/issues/502>). This
-/// goes, with what it calls, when a release refuses the file or says that it
-/// is not whole.
-fn missing_tiles(file: &[u8], declared: u32) -> Option<u32> {
+/// # Errors
+///
+/// [`CodecError::Corrupt`] when the markers do not lead from one to the next:
+/// from the start to the first tile-part, or from there to the end.
+fn missing_tiles(file: &[u8], declared: u32) -> Result<u32, CodecError> {
+    let parts = first_tile_part(file).ok_or_else(|| {
+        CodecError::corrupt(
+            "JP2 plan: the segments of the codestream's main header do not lead to its first \
+            tile-part",
+        )
+    })?;
+    let present = tiles_present(parts).ok_or_else(|| {
+        CodecError::corrupt(
+            "JP2 plan: the length of a tile-part does not lead to the next, or to the \
+            codestream's end",
+        )
+    })?;
+    Ok(declared.saturating_sub(present))
+}
+
+/// The codestream in `file` from its first tile-part on. `None` where the
+/// segments of its main header do not lead there.
+fn first_tile_part(file: &[u8]) -> Option<&[u8]> {
     let mut rest = codestream_of(file)?.strip_prefix(&START)?;
     while !rest.starts_with(&[0xFF, TILE_PART]) {
         rest = after_marker(rest)?;
     }
+    Some(rest)
+}
+
+/// How many tiles the tile-parts that `rest` starts with are of. `None` where
+/// the length of one leads neither to another nor to the end marker.
+fn tiles_present(mut rest: &[u8]) -> Option<u32> {
     let mut present = BTreeSet::new();
-    while let Some((&[0xFF, TILE_PART, _, _, high, low, length @ ..], _)) =
-        rest.split_first_chunk::<10>()
-    {
+    while !rest.starts_with(&END) {
+        let (&[0xFF, TILE_PART, _, _, high, low, length @ ..], _) =
+            rest.split_first_chunk::<10>()?
+        else {
+            return None;
+        };
         present.insert([high, low]);
         rest = match usize::try_from(u32::from_be_bytes(length)).ok()? {
             // The last: it ends with the codestream.
@@ -357,7 +390,7 @@ fn missing_tiles(file: &[u8], declared: u32) -> Option<u32> {
             size => rest.get(size..)?,
         };
     }
-    Some(declared.saturating_sub(u32::try_from(present.len()).ok()?))
+    u32::try_from(present.len()).ok()
 }
 
 /// The codestream in `file`: all of it, or the contents of its first `jp2c`

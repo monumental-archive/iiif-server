@@ -48,8 +48,10 @@ use unix as platform;
 #[cfg(windows)]
 use windows as platform;
 
-/// Bench-decided allocator (docs/spikes/alloc-bench.md): musl's malloc
-/// contends badly under concurrent decode; mimalloc measured ~2×.
+/// The allocator: mimalloc version 3 with its basic mitigations. musl's
+/// malloc contends badly under concurrent decode: on 2026-07-26 the
+/// mimalloc crate of that day measured 1.5–2.0× faster
+/// (docs/spikes/alloc-bench.md).
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;

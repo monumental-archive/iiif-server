@@ -85,9 +85,10 @@ implemented (#45). It joins the class when that lands, so the class is eight
 crates today and nine then.
 
 Everything else (`fast_image_resize`, `jpeg-encoder`, `gif`,
-`image-webp`, the hand-rolled PDF writer, all geometry math) is
-**pin-forever**: pure compute that never sees hostile bytes and is never
-forced to update.
+`color_quant`, `image-webp`, the hand-rolled PDF writer, all geometry
+math) is **pin-forever**: pure compute that never sees hostile bytes and
+is never forced to update. A pin there moves for a release that corrects
+what the crate computes.
 
 ## What a version number promises
 
