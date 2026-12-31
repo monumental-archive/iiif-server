@@ -145,7 +145,7 @@ pub(super) fn remedy_of(refusal: CodecError) -> Remedy {
         CodecError::Unsupported { what: _, remedy }
         | CodecError::LimitExceeded { what: _, remedy } => Some(remedy),
         CodecError::Corrupt { what: _, remedy } => remedy,
-        CodecError::Raster(_) => None,
+        CodecError::NoSuchPage | CodecError::Raster(_) => None,
     }
     .expect("the refusal names a remedy")
 }
@@ -800,7 +800,7 @@ fn a_pyramid_debugs_as_its_levels_and_not_its_file() {
     assert_eq!(
         format!("{tiff:?}"),
         format!(
-            "TiffPyramid {{ ladder: {ladder:?}, layout: Rgb8, tilings: {tilings:?}, \
+            "TiffPyramid {{ first_ifd: 0, ladder: {ladder:?}, layout: Rgb8, tilings: {tilings:?}, \
             current_ifd: 2, .. }}"
         )
     );
@@ -812,7 +812,7 @@ fn a_level_the_file_does_not_hold_is_corrupt() {
     assert_eq!(
         tiff.decode_region(3, 0, 0, NonZeroU32::MIN, NonZeroU32::MIN)
             .map_err(|err| err.to_string()),
-        Err("corrupt master: no level with IFD 3".to_owned())
+        Err("corrupt master: no level 3".to_owned())
     );
 }
 
@@ -2322,9 +2322,10 @@ fn the_command_of_a_tiff_of_arithmetic_tiles_copies_its_pixels(#[case] file: &[u
     );
 }
 
-/// An image that is not said to be a version of the one before it.
-fn unrelated() -> TiledImage {
-    TiledImage::gray((16, 16), |_, _| 7)
+/// An image that is said to be a version of the one before it, 100 by 90, and
+/// is of another shape.
+fn misshapen() -> TiledImage {
+    TiledImage::reduced((16, 16), 7)
 }
 
 /// An image that is said to be a version of the one before it, 100 by 90, and
@@ -2339,7 +2340,7 @@ fn inked() -> TiledImage {
 
 #[rstest]
 fn a_conversion_compresses_and_keeps_the_pixels(
-    #[values(unrelated, inked)] second: fn() -> TiledImage,
+    #[values(misshapen, inked)] second: fn() -> TiledImage,
 ) {
     let sample = |x: u16, y: u16| sample_at(x.into(), y.into(), 0);
     let samples = (0..90).flat_map(|y| (0..100).map(move |x| sample(x, y)));
@@ -2389,6 +2390,271 @@ fn a_large_tiled_tiff_with_one_level_is_advised() {
     assert_eq!(in_words.remedy.first, Some(STORED_PLAINLY));
     // Joined, its planes are samples of 8 bits like the gray ones.
     assert_eq!(after_the_words(&in_words.remedy), advice.remedy);
+}
+
+/// A page of a gray picture whose samples are those of a `channel`, in its own
+/// image of this `size` and one reduced level, half of it, that is all `half`.
+fn page((width, height): (u16, u16), channel: u8, half: u8) -> [TiledImage; 2] {
+    [
+        TiledImage::gray((width, height), |x, y| {
+            sample_at(x.into(), y.into(), channel)
+        }),
+        TiledImage::reduced((width / 2, height / 2), half),
+    ]
+}
+
+/// The page numbered `number`, and not from zero.
+fn paged(file: &[u8], number: u32) -> Result<Box<dyn Master>, CodecError> {
+    open_page(Cursor::new(file.to_vec()), nonzero(number))
+}
+
+/// The number of pages `file` has.
+fn pages(file: &[u8]) -> Result<u32, String> {
+    count_pages(&mut Cursor::new(file))
+        .map(NonZeroU32::get)
+        .map_err(|err| err.to_string())
+}
+
+/// The picture libvips reads in the image numbered `ifd` of a TIFF.
+fn read_by_vips(file: &[u8], ifd: usize) -> Raster {
+    let command = format!("vips copy \"in.tif[fail_on=warning,page={ifd}]\" out.png");
+    served(run((TIFF_INPUT, file), &[command], "out.png").expect("vips reads the image"))
+}
+
+#[test]
+fn each_page_of_a_tiff_is_a_master_with_its_own_levels() {
+    let file = file_of(&vec![page((64, 48), 0, 100), page((96, 160), 1, 200)].into_flattened());
+    assert_eq!(pages(&file), Ok(2));
+    let first = open_master(Cursor::new(file.clone())).expect("the file opens");
+    for (what, mut master, ifd, half) in [
+        ("the file", first, 0, 100),
+        ("page 1", paged(&file, 1).expect("page 1 opens"), 0, 100),
+        ("page 2", paged(&file, 2).expect("page 2 opens"), 2, 200),
+    ] {
+        let (width, height) = master.dimensions();
+        let halved = [width, height].map(|side| nonzero(side.get() / 2));
+        let sizes: Vec<_> = master.describe().sizes;
+        let listed: Vec<_> = sizes.iter().map(|size| (size.width, size.height)).collect();
+        assert_eq!(
+            listed,
+            [
+                (halved[0].get(), halved[1].get()),
+                (width.get(), height.get())
+            ],
+            "{what}"
+        );
+        let pixels = read_by_vips(&file, ifd);
+        // The level between is read, so the page's own image is gone back to.
+        for _ in 0..2_u8 {
+            assert_same(what, &whole(master.as_mut()), &pixels);
+            let all = CropRect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            };
+            let level = master
+                .decode_crop(all, (halved[0], halved[1]))
+                .expect("the level decodes");
+            assert_eq!(
+                (level.width(), level.height()),
+                (halved[0].get(), halved[1].get())
+            );
+            assert!(level.data().iter().all(|sample| *sample == half), "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_page_there_is_not_is_no_such_page() {
+    let two = file_of(&vec![page((64, 48), 0, 100), page((96, 160), 1, 200)].into_flattened());
+    let one = file_of(&page((64, 48), 0, 100));
+    let png = include_bytes!("../../../../tests/fixtures/rgb_plain.png");
+    for (what, file, count, numbers) in [
+        ("two pages", two.as_slice(), 2, &[3, 4, u32::MAX][..]),
+        // One picture has one identifier, which is the file's.
+        ("one page", &one, 1, &[1, 2, 3]),
+        ("a PNG", png, 1, &[1, 2]),
+    ] {
+        assert_eq!(pages(file), Ok(count), "{what}");
+        for number in numbers {
+            let refusal = paged(file, *number).err().expect("there is no such page");
+            assert!(
+                matches!(refusal, CodecError::NoSuchPage),
+                "{what}, {number}: {refusal}"
+            );
+            assert_eq!(refusal.to_string(), "the master has no such page");
+        }
+    }
+}
+
+#[test]
+fn a_page_that_is_refused_keeps_no_other_from_being_served() {
+    let sound = || TiledImage::gray((64, 48), |_, _| 10);
+    let unread = || TiledImage {
+        compression: CompressionMethod::ZSTD,
+        ..sound()
+    };
+    let at = |file: &[u8], number| {
+        paged(file, number)
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    };
+    let refusal = |ifd: usize, input: &str| {
+        let build = if cfg!(windows) {
+            NEEDS_THE_ALL_BUILD
+        } else {
+            ""
+        };
+        Err(format!(
+            "unsupported master: IFD {ifd} is compressed with ZSTD, which is not read \u{2014} \
+            convert with: vips tiffsave \"in.tif[{input}]\" out.tif --tile --pyramid \
+            --compression deflate{build}"
+        ))
+    };
+    let first = file_of(&[unread(), sound()]);
+    assert_eq!(at(&first, 1), refusal(0, "fail_on=warning"));
+    assert_eq!(at(&first, 2), Ok(()));
+    let second = file_of(&[sound(), unread()]);
+    assert_eq!(at(&second, 1), Ok(()));
+    // The command names the image it is to copy.
+    assert_eq!(at(&second, 2), refusal(1, "fail_on=warning,page=1"));
+}
+
+#[test]
+fn a_refused_pages_commands_copy_that_page() {
+    let [first, level] = page((64, 48), 0, 100);
+    let [own, _] = page((96, 160), 1, 0);
+    // No level of the image before it, by its shape.
+    let odd = TiledImage::reduced((48, 16), 200);
+    let file = file_of(&[first, level, own, odd]);
+    let refusal = paged(&file, 2).err().expect("the page is refused");
+    assert!(
+        refusal.to_string().starts_with(
+            "unsupported master: IFD 3 is marked as a reduced version of the image before it, \
+            and is not one; "
+        ),
+        "{refusal}"
+    );
+    let pixels = read_by_vips(&file, 2);
+    let held = Held::Whole(&pixels);
+    remedied("a refused page", &file, &remedy_of(refusal), &held);
+}
+
+#[test]
+fn the_advice_on_a_page_copies_that_page() {
+    let sample = |x: u16, y: u16| sample_at(x.into(), y.into(), 1);
+    let file = file_of(&[
+        TiledImage::gray((64, 48), |_, _| 10),
+        TiledImage::gray((2001, 2000), sample),
+    ]);
+    let mut master = paged(&file, 2).expect("the page is served");
+    let advice = advice_of(master.as_ref());
+    let pixels = whole(master.as_mut());
+    let held = Held::Whole(&pixels);
+    remedied("a large page", &file, &advice.remedy, &held);
+}
+
+#[test]
+fn a_tile_refused_as_it_is_read_is_told_of_its_own_page() {
+    let lone = |file: &[u8]| {
+        let mut master = paged(file, 2).expect("no tile is read");
+        let (width, height) = master.dimensions();
+        let all = CropRect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        master
+            .decode_crop(all, (width, height))
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    };
+    let file = file_of(&[TiledImage::gray((16, 16), |_, _| 10), of_a_frame(0xCB, 8)]);
+    assert_eq!(
+        lone(&file),
+        Err(refusal_of_tiles(1, "lossless JPEG in arithmetic coding"))
+    );
+}
+
+/// A master in memory that fails to read a part of itself.
+struct Holed {
+    bytes: Cursor<Vec<u8>>,
+    hole: Range<u64>,
+}
+
+impl Read for Holed {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let start = self.bytes.position();
+        let read = self.bytes.read(buf)?;
+        if start < self.hole.end && self.bytes.position() > self.hole.start {
+            return Err(io::Error::other("a part that is not needed was read"));
+        }
+        Ok(read)
+    }
+}
+
+impl Seek for Holed {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.bytes.seek(pos)
+    }
+}
+
+#[test]
+fn a_page_is_opened_and_read_without_the_tiles_of_the_one_before() {
+    let file = file_of(&[
+        TiledImage::gray((64, 48), |_, _| 10),
+        TiledImage::gray((32, 32), |_, _| 20),
+    ]);
+    // The writer puts an image's tiles before its directory, after the eight
+    // bytes the file starts with. The first twelve tell the kind of the file.
+    let holed = Holed {
+        bytes: Cursor::new(file),
+        hole: 12..8 + 64 * 48,
+    };
+    let mut master = open_page(holed, nonzero(2)).expect("the page opens");
+    assert!(
+        whole(master.as_mut())
+            .data()
+            .iter()
+            .all(|sample| *sample == 20)
+    );
+}
+
+#[test]
+fn a_chain_that_leads_back_is_corrupt_and_its_first_page_is_served() {
+    let mut file = file_of(&[
+        TiledImage::gray((16, 16), |_, _| 10),
+        TiledImage::gray((32, 32), |_, _| 20),
+    ]);
+    let number = |bytes: &[u8]| u32::from_ne_bytes(*bytes.first_chunk().expect("four bytes"));
+    let start = |at: u32| usize::try_from(at).expect("an offset in the file");
+    let first = number(&file[4..]);
+    // A directory is a count, entries of 12 bytes, and the next one's place.
+    let end_of = |file: &[u8], at: usize| {
+        let entries = u16::from_ne_bytes(*file[at..].first_chunk().expect("a count"));
+        at + 2 + 12 * usize::from(entries)
+    };
+    let second = start(number(&file[end_of(&file, start(first))..]));
+    let last = end_of(&file, second);
+    file[last..last + 4].copy_from_slice(&first.to_ne_bytes());
+
+    let (width, _) = opened(file.clone()).expect("the first page is served");
+    assert_eq!(width, nonzero(16));
+    let counted = pages(&file).expect_err("the chain has no end");
+    assert!(counted.starts_with("corrupt master: "), "{counted}");
+    let past = paged(&file, 3).err().expect("the chain has no end");
+    assert!(
+        matches!(
+            past,
+            CodecError::Corrupt {
+                what: _,
+                remedy: None
+            }
+        ),
+        "{past}"
+    );
 }
 
 /// The layout a master states is that of what it decodes to.

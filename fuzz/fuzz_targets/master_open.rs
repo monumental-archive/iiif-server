@@ -8,13 +8,14 @@
 //! The input is a master, and its last eight bytes are also the request made
 //! of it. A TIFF, a JPEG, a PNG and a bare codestream are read the same with
 //! eight bytes after them; a JP2 file holds them in a `free` box at its end.
+//! Of a master of several pages, the byte before those is the page.
 #![no_main]
 
 use core::num::NonZero;
 use std::io;
 
 use iiif_core::{
-    codec::open_master,
+    codec::{CodecError, count_pages, open_master, open_page},
     eval::evaluate,
     grammar::{Format, ImageRequest, Quality, Region, Rotation, Size, SizeKind},
     info::Limits,
@@ -37,10 +38,22 @@ const MAX_PIXELS: u64 = 16_000_000;
 const MAX_SIDE: NonZero<u32> = NonZero::<u32>::MIN.saturating_add(255);
 
 fuzz_target!(|data: &[u8]| {
-    let Some(&[x, y, across, down, wide, high, resizing, output]) = data.last_chunk() else {
+    let Some(&[page, x, y, across, down, wide, high, resizing, output]) = data.last_chunk() else {
         return;
     };
-    let Ok(mut master) = open_master(io::Cursor::new(data.to_vec())) else {
+    let mut file = io::Cursor::new(data.to_vec());
+    let opened = match count_pages(&mut file) {
+        Ok(count) if count > NonZero::<u32>::MIN => {
+            let page = NonZero::<u32>::MIN.saturating_add(u32::from(page) % count);
+            open_page(file, page)
+        }
+        _ => open_master(file),
+    };
+    assert!(
+        !matches!(opened, Err(CodecError::NoSuchPage)),
+        "a page that was counted is not there"
+    );
+    let Ok(mut master) = opened else {
         return;
     };
     let (width, height) = master.dimensions();

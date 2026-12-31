@@ -173,6 +173,36 @@ One pattern in each source format.
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
+## `two_pages.tif`
+
+A TIFF of two pages, each a pyramid with two reduced levels: 384×256 in
+RGB, and 256×320 in gray. Its pages are images 0 and 3 of its
+six. libvips writes a file of several pages with their levels apart from
+the chain of images, so each page is written by itself and libtiff joins
+the two.
+
+- **Source:** `rgb_plain.png`, above.
+
+- **Tool:** libvips 8.19.0 and the `tiffcp` that comes with it
+  (`conda:libvips`), on macOS arm64, on 2026-12-31. A second run of
+  `tiffcp` wrote the same bytes.
+
+- **Commands:**
+
+  ```bash
+  vips crop rgb_plain.png $tmp/colour.v 0 0 384 256
+  vips crop rgb_plain.png $tmp/corner.v 200 60 256 320
+  vips extract_band $tmp/corner.v $tmp/gray.v 1
+  for page in colour gray; do
+    vips tiffsave $tmp/$page.v $tmp/$page.tif --tile --tile-width 128 \
+      --tile-height 128 --pyramid --compression deflate
+  done
+  tiffcp $tmp/colour.tif $tmp/gray.tif two_pages.tif
+  ```
+
+- **Licence:** this repository's own: the pattern is its own code's
+  output, and the file holds nothing else.
+
 ## `thin_gdal_pyramid.tif` and `thin_gdal_pyramid_levels.png`
 
 A picture one pixel high with the overviews GDAL gives it, 3000×1, 1500×1 and

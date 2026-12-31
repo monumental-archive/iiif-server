@@ -15,7 +15,7 @@ use core::{
     fmt::{self, Display},
     iter,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
-    num::NonZero,
+    num::{NonZero, NonZeroU32},
     ops::ControlFlow,
     str::FromStr,
     time::Duration,
@@ -25,7 +25,7 @@ use std::{
     env::VarError,
     ffi::OsString,
     fs,
-    io::{self, Write},
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     thread,
@@ -36,12 +36,13 @@ use hyper::{
     http::uri::{Authority, Scheme},
 };
 use iiif_core::{
-    codec::{Master, open_master},
+    codec::{CodecError, Master, count_pages, open_master, open_page},
     eval::evaluate,
     grammar::ImageRequest,
     ident::Identifier,
     info::Limits,
     pipeline::execute,
+    source::SourceError,
 };
 use iiif_sources::{
     BlockCache, ListError, LocalFile, ObjectEntry, ObjectRoot, StoreKind, store_kind,
@@ -74,8 +75,11 @@ A master in an object store is read by range, and the parts read last are
 kept in memory for the next request: 268435456 bytes of them, or as many as
 --source-cache gives. 0 keeps none.
 
+A TIFF of several pages is served a page at a time: scan.tif%2F2 is the second
+page of scan.tif, and scan.tif its first.
+
 `check` inspects the masters under each <root>, or the one it names, and prints
-serving advice. It opens no connection for a local path. A file whose name
+serving advice, for each page on a line of its own. It opens no connection for a local path. A file whose name
 starts with -- is written with its path: ./--name.
 
 `healthcheck` probes a running server's /healthz (default 127.0.0.1:6363) and
@@ -760,6 +764,11 @@ enum Place {
     Store(ObjectEntry, Arc<Store>),
 }
 
+/// What a decoder reads a master from.
+trait Stored: Read + Seek + Send {}
+
+impl<R> Stored for R where R: Read + Seek + Send {}
+
 /// The path, or the address, that a line of `check` starts with.
 impl Display for Place {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -824,18 +833,15 @@ impl Place {
         }
     }
 
-    /// Open the master here as the server does.
+    /// The file or the object here, found as the server finds it.
     ///
     /// # Errors
     ///
-    /// It cannot be opened as a regular file or found as an object, or is not
-    /// a servable master.
-    fn open(&self) -> Result<Box<dyn Master>, Box<dyn Error>> {
+    /// It cannot be opened as a regular file or found as an object.
+    fn reader(&self) -> Result<Box<dyn Stored>, SourceError> {
         Ok(match self {
-            Self::Disk(path) => open_master(LocalFile::open(path)?.into_std_file())?,
-            Self::Store(entry, store) => {
-                open_master(store.runtime.block_on(store.root.open(entry))?)?
-            }
+            Self::Disk(path) => Box::new(LocalFile::open(path)?.into_std_file()),
+            Self::Store(entry, store) => Box::new(store.runtime.block_on(store.root.open(entry))?),
         })
     }
 }
@@ -845,7 +851,8 @@ impl Place {
 struct Tally {
     /// Paths tried as masters.
     checked: u32,
-    /// Paths that are not servable masters, and unreadable directories.
+    /// Paths that are not servable masters, or have a page that is none, and
+    /// unreadable directories.
     failures: u32,
 }
 
@@ -859,14 +866,13 @@ impl Display for Tally {
     }
 }
 
-/// Open the master at `place`, and decode it where any request would decode it
-/// whole.
+/// Decode an `opened` master where any request would decode it whole.
 ///
 /// # Errors
 ///
-/// As [`Place::open`], or the image data does not decode.
-fn vet(place: &Place) -> Result<Box<dyn Master>, Box<dyn Error>> {
-    let mut master = place.open()?;
+/// It is not a servable master, or its image data does not decode.
+fn vet(opened: Result<Box<dyn Master>, CodecError>) -> Result<Box<dyn Master>, Box<dyn Error>> {
+    let mut master = opened?;
     // A master that describes no tiles is a plain JPEG or PNG, which any request
     // decodes whole: the smallest, one pixel, finds what every other would.
     if master.describe().tiles.is_empty() {
@@ -881,6 +887,76 @@ fn vet(place: &Place) -> Result<Box<dyn Master>, Box<dyn Error>> {
         execute(master.as_mut(), &plan)?;
     }
     Ok(master)
+}
+
+/// The file or the object at `place`, and how many pages it has.
+///
+/// # Errors
+///
+/// As [`Place::reader`], or its pages cannot be told apart.
+fn counted(place: &Place) -> Result<(Box<dyn Stored>, NonZeroU32), Box<dyn Error>> {
+    let mut reader = place.reader()?;
+    let count = count_pages(&mut reader)?;
+    Ok((reader, count))
+}
+
+/// Write a verdict on each of the `count` pages of the file at `place`, under
+/// the name it is asked for by. Gives whether every one is served.
+///
+/// # Errors
+///
+/// `out` refuses a line.
+fn judge_pages<O>(place: &Place, count: NonZeroU32, out: &mut O) -> io::Result<bool>
+where
+    O: Write,
+{
+    let mut is_served = true;
+    for page in NonZeroU32::MIN..=count {
+        let vetted = place
+            .reader()
+            .map_err(Into::into)
+            .and_then(|reader| vet(open_page(reader, page)));
+        is_served &= write_verdict(format_args!("{place}/{page}"), vetted, out)?;
+    }
+    Ok(is_served)
+}
+
+/// Write what was found of the master `name` to `out`, and the advice it
+/// carries. Gives whether it is served.
+///
+/// # Errors
+///
+/// `out` refuses a line.
+fn write_verdict<O>(
+    name: impl Display,
+    vetted: Result<Box<dyn Master>, Box<dyn Error>>,
+    out: &mut O,
+) -> io::Result<bool>
+where
+    O: Write,
+{
+    let master = match vetted {
+        Ok(master) => master,
+        Err(cause) => {
+            writeln!(out, "{name}: REJECTED — {}", in_one_line(cause))?;
+            return Ok(false);
+        }
+    };
+    let (width, height) = master.dimensions();
+    let structure = master.describe().tiles.first().map_or_else(
+        || "untiled".to_owned(),
+        |base| {
+            format!(
+                "{}px tiles, scale factors {:?}",
+                base.width, base.scale_factors
+            )
+        },
+    );
+    writeln!(out, "{name}: OK — {width}×{height}, {structure}")?;
+    for advisory in master.advisories() {
+        writeln!(out, "  advice: {advisory}")?;
+    }
+    Ok(true)
 }
 
 /// What to say of a directory that `cause` kept from being listed.
@@ -916,8 +992,8 @@ fn in_name_order(entries: impl Iterator<Item = io::Result<PathBuf>>) -> io::Resu
 }
 
 /// Inspect each of `places`, or every file under it, writing a verdict for
-/// each file to `out`, and then the tally. A directory that cannot be read is
-/// written to `err`.
+/// each file to `out`, or for each page of a file of several, and then the
+/// tally. A directory that cannot be read is written to `err`.
 ///
 /// One walk takes the places in the order given, on the disk or in a store.
 /// It is depth first and in name order below each, and follows links, so what
@@ -960,27 +1036,13 @@ where
             }
         }
         tally.checked += 1;
-        match identity.map_err(Into::into).and_then(|_| vet(&place)) {
-            Ok(master) => {
-                let (width, height) = master.dimensions();
-                let structure = master.describe().tiles.first().map_or_else(
-                    || "untiled".to_owned(),
-                    |base| {
-                        format!(
-                            "{}px tiles, scale factors {:?}",
-                            base.width, base.scale_factors
-                        )
-                    },
-                );
-                writeln!(out, "{place}: OK — {width}×{height}, {structure}")?;
-                for advisory in master.advisories() {
-                    writeln!(out, "  advice: {advisory}")?;
-                }
-            }
-            Err(cause) => {
-                writeln!(out, "{place}: REJECTED — {}", in_one_line(cause))?;
-                tally.failures += 1;
-            }
+        let is_served = match identity.map_err(Into::into).and_then(|_| counted(&place)) {
+            Ok((reader, NonZeroU32::MIN)) => write_verdict(&place, vet(open_master(reader)), out)?,
+            Ok((_, count)) => judge_pages(&place, count, out)?,
+            Err(cause) => write_verdict(&place, Err(cause), out)?,
+        };
+        if !is_served {
+            tally.failures += 1;
         }
     }
     writeln!(out, "{tally}")?;
@@ -989,10 +1051,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        io::Read as _,
-        net::{self, TcpListener},
-    };
+    use std::net::{self, TcpListener};
 
     use iiif_core::codec::Advice;
     use iiif_harness::{link, repository};
@@ -1012,9 +1071,9 @@ mod tests {
     ///
     /// # Errors
     ///
-    /// As [`Place::open`].
+    /// As [`Place::reader`], or it is not a servable master.
     fn open(path: &Path) -> Result<Box<dyn Master>, Box<dyn Error>> {
-        Place::Disk(path.to_path_buf()).open()
+        Ok(open_master(Place::Disk(path.to_path_buf()).reader()?)?)
     }
 
     /// The arguments of a literal command line.
@@ -2055,6 +2114,53 @@ mod tests {
                 String::new()
             )
         );
+    }
+
+    /// The lines of a copy of `two_pages.tif` at `path`.
+    fn two_pages(path: &Path) -> [String; 2] {
+        [
+            (1, "384×256, 128px tiles, scale factors [1, 2, 4]"),
+            (2, "256×320, 128px tiles, scale factors [1, 2, 4]"),
+        ]
+        .map(|(page, found)| format!("{}/{page}: OK — {found}", path.display()))
+    }
+
+    #[test]
+    fn each_page_of_a_file_has_a_line_of_its_own() {
+        let path = repository("tests/fixtures/two_pages.tif");
+        let [first, second] = two_pages(&path);
+        assert_eq!(
+            printed(&[&path]),
+            [first, second, "checked 1 file(s), 0 rejected".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_file_with_a_page_that_is_refused_is_rejected() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("scan.tif");
+        let mut bytes =
+            fs::read(repository("tests/fixtures/two_pages.tif")).expect("the fixture is read");
+        // The directory of the second page, where its compression is made one
+        // that nothing is known of: tag 259, one number of 16 bits.
+        let entry = [3, 1, 3, 0, 1, 0, 0, 0];
+        let at = (0x1D86..bytes.len())
+            .find(|start| bytes[*start..].starts_with(&entry))
+            .expect("the page says how it is compressed");
+        bytes[at + 8] = 0xFF;
+        fs::write(&path, bytes).expect("the copy is written");
+        let (end, out, err) = checked(&[&path]);
+        assert_eq!(end, ControlFlow::Break(ExitCode::FAILURE));
+        assert_eq!(err, "");
+        let lines: Vec<_> = out.lines().collect();
+        let [first, _] = two_pages(&path);
+        assert_eq!(lines.len(), 3, "{out}");
+        assert_eq!(lines[0], first);
+        assert!(
+            lines[1].starts_with(&format!("{}/2: REJECTED — ", path.display())),
+            "{out}"
+        );
+        assert_eq!(lines[2], "checked 1 file(s), 1 rejected");
     }
 
     #[test]

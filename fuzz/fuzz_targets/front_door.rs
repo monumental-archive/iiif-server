@@ -29,10 +29,14 @@ use tokio::{runtime::Runtime, sync::Semaphore};
 
 /// The harness's own choice: a sound master of each kind, by the identifier it
 /// is served under.
-const MASTERS: [(&str, &[u8]); 10] = [
+const MASTERS: [(&str, &[u8]); 11] = [
     (
         "rgb_pyramid.tif",
         include_bytes!("../../tests/fixtures/rgb_pyramid.tif"),
+    ),
+    (
+        "two_pages.tif",
+        include_bytes!("../../tests/fixtures/two_pages.tif"),
     ),
     (
         "layout_gray16.tif",

@@ -246,13 +246,13 @@ audit.
 - **The source-read seam is `Read + Seek`:** a master's bytes are read by its
   decoder, on demand and under a pool permit, from whatever holds it: the open
   file, or an object. Resolving an identifier reads none of them; for an object
-  it is one `head`. An object is read by range: a read takes the blocks it spans
-  from the source cache, and fetches those the cache lacks, from the first to
-  the last, in one request. Each answer names the version of the object it is
-  from. One that is not the version resolved ends the request in a 500, so no
-  request decodes bytes of two versions. (M0 defined an asynchronous byte-range
-  trait here. Every decoder is synchronous, nothing was ever read through it,
-  and it is deleted.)
+  it is one `head`, or two for a page by its number. An object is read by range:
+  a read takes the blocks it spans from the source cache, and fetches those the
+  cache lacks, from the first to the last, in one request. Each answer names the
+  version of the object it is from. One that is not the version resolved ends
+  the request in a 500, so no request decodes bytes of two versions. (M0 defined
+  an asynchronous byte-range trait here. Every decoder is synchronous, nothing
+  was ever read through it, and it is deleted.)
 - **No TLS in-process.** Terminate at the proxy/CDN; documented deployment
   recipe.
 - **No auth in the engine.** Access control = reverse proxy (`auth_request` /
@@ -267,7 +267,9 @@ audit.
   internal threads while a worker is free and runs serially when the pool is
   full. An info.json request takes a worker as an image does, since opening a
   JP2, a JPEG or a PNG reads the whole file, though it decodes no pixel. One
-  that `If-None-Match` answers with a 304 opens no master and takes none.
+  whose tag `If-None-Match` holds is a 304 that opens no master and takes none.
+  A `*` does the same, but for a page by its number: the master alone says
+  whether it has that page.
 - **Threat model, explicit:** source masters are operator-curated (semi-trusted;
   a malicious master is an availability problem, not RCE, because every decoder
   is memory-safe Rust) · request URLs are hostile (fuzzed grammar + identifier
@@ -313,6 +315,16 @@ audit.
   start. Credentials are the environment's, one set for each kind of store: two
   buckets of one account are one server's, and two S3 providers with different
   keys are two servers.
+- **A page has the name of its file, a slash and its number:** `scan.tif/2`,
+  which is `scan.tif%2F2` in a URI, is the second page of `scan.tif`. The number
+  counts from 1, in decimal, with no sign and no leading zero. Each page is a
+  master: it has an info.json and an `ETag` of its own, and the file's own
+  identifier is its first page. A real name always wins. The identifier as it is
+  written is looked for first, and only where it names nothing, and its last
+  segment is such a number, is what comes before it looked for. In a bucket both
+  keys can exist, and then the object is served and not the page. The second
+  look is one request to the store. A page past the last is a 404, and so is a
+  page's number on a master of one page: one picture has one identifier.
 - **ETag definition (M5):** hash of everything the bytes depend on. For every
   document: identifier, source version (store ETag or mtime, and size), binary
   version. For info.json also: API version, the media type chosen, the three
@@ -324,7 +336,9 @@ audit.
   as a directory is, folder by folder in name order, and only listed and read.
   For a local path it opens no connection. It opens each master, prints its
   size, tiles and scale factors, and rejects one that does not open; one outside
-  the source-format matrix is rejected with its remedy. A plain JPEG or PNG,
+  the source-format matrix is rejected with its remedy. Each page of a file of
+  several has a line of its own, under the name it is asked for by, and the file
+  is rejected where one of them is. A plain JPEG or PNG,
   which any request decodes whole, is decoded once, so one that is cut short is
   rejected too; a pyramid's tiles are not decoded. It
   advises on a master of more than 4,000,000 pixels that has no reduced level: a
@@ -354,13 +368,17 @@ components and a palette, in a JP2 file, in a JPH file or as a bare codestream o
 either coding, which holds no palette · plain JPEG in Huffman or in arithmetic
 coding, incl. CMYK/YCCK (zune-jpeg) · PNG of every colour type and depth.
 
-A TIFF pyramid is one picture and its reduced levels. A level is an image marked
+A TIFF holds one page or several, and each is a master. An image that is not
+marked reduced begins a page. A refused page keeps no other from being served,
+and its commands copy that page alone.
+
+A page is one picture and its reduced levels. A level is an image marked
 reduced (`NewSubfileType`), smaller than the one above it, of the same shape, and
-of the first image's kind, gray or RGB. Each side is smaller than the side above
+of the page's own kind, gray or RGB. Each side is smaller than the side above
 it, but that a side of one pixel stays one, and one side at least is smaller. How
 a level is stored is its own: its tiles, compression, predictor, planes and
-depth, and Y′CbCr or RGB. A TIFF with an image after the first that is no level
-is rejected.
+depth, and Y′CbCr or RGB. A page with an image that is marked reduced and is no
+level of it is rejected.
 
 Every master is served at 8 bits. A 16-bit TIFF or PNG sample is its high byte,
 so one image is served the same from either; the JPEG 2000 decoder rounds to the
@@ -375,9 +393,8 @@ levels stop before the first one it does that to, and a master it does it to at
 full size is rejected.
 
 **Rejected, cleanly, with `check`-time advice:** old-style JPEG-in-TIFF (tag 6)
-· a TIFF of several pages, whose images are not one picture's levels · a TIFF
-pyramid with levels of gray and of RGB · an untiled TIFF · a TIFF of 1-bit or
-CMYK samples, or with alpha · a JPEG whose height is not in its header but after
+· a TIFF page with levels of gray and of RGB · an untiled TIFF · a TIFF of 1-bit
+or CMYK samples, or with alpha · a JPEG whose height is not in its header but after
 its image data (DNL) · a lossless JPEG of three components that are not said to
 be RGB · a lossless JPEG in arithmetic coding · anything else outside the
 matrix. A tile of a TIFF that is a lossless JPEG in arithmetic coding, a JPEG of

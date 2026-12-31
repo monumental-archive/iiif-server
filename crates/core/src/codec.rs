@@ -24,12 +24,15 @@ use core::{
     num::{NonZeroU32, NonZeroU64},
     ops::{Range, RangeInclusive},
 };
-use std::io::{self, Read, Seek, SeekFrom};
+use std::{
+    collections::HashSet,
+    io::{self, Read, Seek, SeekFrom},
+};
 
 use num_traits::cast::ToPrimitive as _;
 use strum::VariantArray;
 use tiff::{
-    ColorType, TiffFormatError,
+    ColorType, Directory, TiffError, TiffFormatError,
     decoder::ChunkType,
     decoder::{Decoder, DecodingResult, Limits},
     tags::{
@@ -186,7 +189,80 @@ pub trait Master: Send {
     fn set_internal_parallelism(&mut self, allow: bool);
 }
 
-/// Sniff the container format and open the right decoder.
+/// Whether a file that starts so is a TIFF: classic in its two byte orders,
+/// then `BigTIFF` in the same two.
+fn is_a_tiff(magic: &[u8]) -> bool {
+    [b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"]
+        .iter()
+        .any(|signature| magic.starts_with(*signature))
+}
+
+/// The first bytes of a master, enough to tell its kind, and the reader back
+/// at its start.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] where the master cannot be read.
+fn magic_of<R>(reader: &mut R) -> Result<Vec<u8>, CodecError>
+where
+    R: Read + Seek,
+{
+    let mut magic = Vec::with_capacity(12);
+    Read::take(&mut *reader, 12)
+        .read_to_end(&mut magic)
+        .map_err(|err| CodecError::corrupt(format!("cannot read file header: {err}")))?;
+    reader
+        .seek(SeekFrom::Start(0))
+        .map_err(|err| CodecError::corrupt(format!("cannot rewind: {err}")))?;
+    Ok(magic)
+}
+
+/// How many pages a master has, and the reader back at its start. A TIFF has
+/// one for each image that is not marked as a reduced version of another; a
+/// master of any other kind has one.
+///
+/// Nothing is read of a page but its directory.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] where the master cannot be read, or its chain of
+/// directories is malformed. [`CodecError::Unsupported`] where its first
+/// image is of no kind the decoder knows.
+#[inline]
+pub fn count_pages<R>(reader: &mut R) -> Result<NonZeroU32, CodecError>
+where
+    R: Read + Seek,
+{
+    if !is_a_tiff(&magic_of(reader)?) {
+        return Ok(NonZeroU32::MIN);
+    }
+    let mut decoder = Decoder::new(&mut *reader)?;
+    let further = later_pages(&mut decoder, usize::MAX)?.len();
+    reader
+        .seek(SeekFrom::Start(0))
+        .map_err(|err| CodecError::corrupt(format!("cannot rewind: {err}")))?;
+    Ok(NonZeroU32::MIN.saturating_add(u32::try_from(further).unwrap_or(u32::MAX)))
+}
+
+/// Open one page of a master of several, by its number.
+///
+/// # Errors
+///
+/// [`CodecError::NoSuchPage`] where the master has fewer pages, or has one: a
+/// page is then named by its file alone. Otherwise as [`open_master`].
+#[inline]
+pub fn open_page<R>(mut reader: R, page: NonZeroU32) -> Result<Box<dyn Master>, CodecError>
+where
+    R: Read + Seek + Send + 'static,
+{
+    if !is_a_tiff(&magic_of(&mut reader)?) {
+        return Err(CodecError::NoSuchPage);
+    }
+    Ok(Box::new(TiffPyramid::open_page(reader, page)?))
+}
+
+/// Sniff the container format and open the right decoder. Of a master of
+/// several pages it is the first, and [`open_page`] opens any.
 ///
 /// A TIFF is read as it is decoded, only where a request needs it. A JP2, a
 /// JPEG or a PNG is read whole here, in one read: their decoders take
@@ -203,18 +279,8 @@ pub fn open_master<R>(mut reader: R) -> Result<Box<dyn Master>, CodecError>
 where
     R: Read + Seek + Send + 'static,
 {
-    let mut magic = Vec::with_capacity(12);
-    Read::take(&mut reader, 12)
-        .read_to_end(&mut magic)
-        .map_err(|err| CodecError::corrupt(format!("cannot read file header: {err}")))?;
-    reader
-        .seek(SeekFrom::Start(0))
-        .map_err(|err| CodecError::corrupt(format!("cannot rewind: {err}")))?;
-    // Classic TIFF in its two byte orders, then BigTIFF in the same two.
-    if [b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"]
-        .iter()
-        .any(|signature| magic.starts_with(*signature))
-    {
+    let magic = magic_of(&mut reader)?;
+    if is_a_tiff(&magic) {
         return Ok(Box::new(TiffPyramid::open(reader)?));
     }
     if magic.get(4..12) == Some(b"jP  \r\n\x87\n".as_slice())
@@ -308,6 +374,16 @@ impl Remedy {
     /// no test shows that commands alone keep the pixels of its kind.
     fn made_plain_first(input: &'static str) -> Self {
         Self::words_then_commands(MADE_PLAIN, Commands::direct(input))
+    }
+
+    /// This one, of the image numbered `ifd` in a TIFF. `vips` reads the first
+    /// unless it is told another, which it counts as the file does.
+    fn of_the_image(self, ifd: usize) -> Self {
+        let Self { first, commands } = self;
+        Self {
+            first,
+            commands: commands.map(|given| given.of_the_image(ifd)),
+        }
     }
 
     /// This one, of a JPEG `in_arithmetic_coding` where it is.
@@ -434,6 +510,23 @@ impl Commands {
                 WindowsBuild::Any
             },
             ..Self::new(input, steps, last, output)
+        }
+    }
+
+    /// These commands, on the image numbered `ifd` of the master they read.
+    fn of_the_image(self, ifd: usize) -> Self {
+        if ifd == 0 {
+            return self;
+        }
+        let first = strictly(self.input);
+        let other = format!("\"{}[fail_on=warning,page={ifd}]\"", self.input);
+        Self {
+            in_order: self
+                .in_order
+                .into_iter()
+                .map(|command| command.replace(&first, &other))
+                .collect(),
+            ..self
         }
     }
 
@@ -927,6 +1020,9 @@ pub enum CodecError {
         /// What makes a copy that stays under it.
         remedy: Remedy,
     },
+    /// The master has no page of the number asked for. It is the request that
+    /// names nothing, and nothing is wrong with the master.
+    NoSuchPage,
     /// Pixel bookkeeping failed (internal bug).
     Raster(RasterError),
 }
@@ -942,6 +1038,25 @@ impl CodecError {
         Self::Corrupt {
             what: what.into(),
             remedy: None,
+        }
+    }
+
+    /// This one, whose commands copy the image numbered `ifd` of a TIFF.
+    fn of_the_image(self, ifd: usize) -> Self {
+        match self {
+            Self::Unsupported { what, remedy } => Self::Unsupported {
+                what,
+                remedy: remedy.of_the_image(ifd),
+            },
+            Self::Corrupt { what, remedy } => Self::Corrupt {
+                what,
+                remedy: remedy.map(|told| told.of_the_image(ifd)),
+            },
+            Self::LimitExceeded { what, remedy } => Self::LimitExceeded {
+                what,
+                remedy: remedy.of_the_image(ifd),
+            },
+            other @ (Self::NoSuchPage | Self::Raster(_)) => other,
         }
     }
 }
@@ -961,6 +1076,7 @@ impl fmt::Display for CodecError {
             Self::LimitExceeded { what, remedy } => {
                 write!(f, "limit exceeded: {what} \u{2014} {remedy}")
             }
+            Self::NoSuchPage => f.write_str("the master has no such page"),
             Self::Raster(err) => write!(f, "pixel bookkeeping: {err}"),
         }
     }
@@ -975,7 +1091,7 @@ impl From<RasterError> for CodecError {
     }
 }
 
-impl From<tiff::TiffError> for CodecError {
+impl From<TiffError> for CodecError {
     #[inline]
     #[expect(
         clippy::wildcard_enum_match_arm,
@@ -984,16 +1100,14 @@ impl From<tiff::TiffError> for CodecError {
               gives `error[E0004]: non-exhaustive patterns: `_` not \
               covered`. The lint asks for something the compiler refuses."
     )]
-    fn from(err: tiff::TiffError) -> Self {
+    fn from(err: TiffError) -> Self {
         match err {
-            tiff::TiffError::UnsupportedError(inner) => outside_the_matrix(inner, TIFF_INPUT),
+            TiffError::UnsupportedError(inner) => outside_the_matrix(inner, TIFF_INPUT),
             // Old-style JPEG may have an image in neither.
-            tiff::TiffError::FormatError(TiffFormatError::StripTileTagConflict) => {
-                outside_the_matrix(
-                    "a TIFF whose image is not in strips alone or in tiles alone",
-                    TIFF_INPUT,
-                )
-            }
+            TiffError::FormatError(TiffFormatError::StripTileTagConflict) => outside_the_matrix(
+                "a TIFF whose image is not in strips alone or in tiles alone",
+                TIFF_INPUT,
+            ),
             other => Self::corrupt(other.to_string()),
         }
     }
@@ -1031,13 +1145,17 @@ pub struct TiffPyramid<R: Read + Seek> {
     decoder: Decoder<R>,
     /// What the reader is held to.
     limits: Limits,
-    /// The levels, each numbered as its IFD is.
+    /// The number of the IFD that holds the page's own image, which is the
+    /// first of the levels. Each level after it is in the IFD after.
+    first_ifd: usize,
+    /// The levels.
     ladder: Ladder,
     /// The layout of the pixels, the first image's: every level has it.
     layout: Layout,
     /// How each level is stored, in the ladder's order.
     tilings: Vec<Tiling>,
-    /// What makes a pyramid of the first image.
+    /// What makes a pyramid of the page's own image, worded as of the first
+    /// image of the file.
     remedy: Remedy,
     /// IFD index the decoder currently points at, to avoid useless seeks.
     current_ifd: usize,
@@ -1047,6 +1165,7 @@ impl<R: Read + Seek> fmt::Debug for TiffPyramid<R> {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TiffPyramid")
+            .field("first_ifd", &self.first_ifd)
             .field("ladder", &self.ladder)
             .field("layout", &self.layout)
             .field("tilings", &self.tilings)
@@ -1056,52 +1175,100 @@ impl<R: Read + Seek> fmt::Debug for TiffPyramid<R> {
 }
 
 impl<R: Read + Seek> TiffPyramid<R> {
-    /// Open a TIFF and state its levels, and how each is stored.
+    /// Open the first page of a TIFF: state its levels, and how each is stored.
+    ///
+    /// The pages after it are not read, beyond the mark that says the next one
+    /// begins.
     ///
     /// # Errors
     ///
     /// [`CodecError::Unsupported`] for masters outside the supported
     /// matrix (untiled, of other samples than 8-bit or 16-bit gray and RGB,
-    /// or holding an image that is not a level); [`CodecError::Corrupt`] for
-    /// malformed files.
+    /// or holding an image marked as a level that is none);
+    /// [`CodecError::Corrupt`] for malformed files.
     #[inline]
     pub fn open(reader: R) -> Result<Self, CodecError> {
+        Self::open_from(Decoder::new(reader)?, 0)
+    }
+
+    /// Open one page of a TIFF of several, by its number. Of the pages before
+    /// it, their directories are read.
+    ///
+    /// # Errors
+    ///
+    /// [`CodecError::NoSuchPage`] where the file has fewer pages, or has one;
+    /// otherwise as [`Self::open`].
+    #[inline]
+    pub fn open_page(reader: R, page: NonZeroU32) -> Result<Self, CodecError> {
+        let mut decoder = Decoder::new(reader)?;
+        let before = usize::try_from(page.get())
+            .unwrap_or(usize::MAX)
+            .saturating_sub(1);
+        // The second is looked for even for the first: it makes them several.
+        let later = later_pages(&mut decoder, before.max(1))?;
+        if later.is_empty() {
+            return Err(CodecError::NoSuchPage);
+        }
+        let first_ifd = iter::once(0)
+            .chain(later)
+            .nth(before)
+            .ok_or(CodecError::NoSuchPage)?;
+        decoder.seek_to_image(first_ifd)?;
+        Self::open_from(decoder, first_ifd)
+    }
+
+    /// Open the page whose own image is in the IFD numbered `first_ifd`, which
+    /// the decoder points at. A refusal's commands copy that image.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`].
+    fn open_from(decoder: Decoder<R>, first_ifd: usize) -> Result<Self, CodecError> {
+        Self::read_levels(decoder, first_ifd).map_err(|refusal| refusal.of_the_image(first_ifd))
+    }
+
+    /// [`Self::open_from`], whose refusals are worded as of the first image of
+    /// the file.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`].
+    fn read_levels(unlimited: Decoder<R>, first_ifd: usize) -> Result<Self, CodecError> {
         let limits = Limits::default();
-        let mut decoder = Decoder::new(reader)?.with_limits(limits.clone());
+        let mut decoder = unlimited.with_limits(limits.clone());
         let base = Stored::read(&mut decoder)?;
         let (width, height) = decoder.dimensions()?;
         let size = sides(width, height)?;
         let tile =
             (decoder.get_chunk_type() == ChunkType::Tile).then(|| decoder.chunk_dimensions());
         let remedy = base.remedy((width, height), tile);
-        let (layout, first) = tiling_of(&mut decoder, 0, &base, &remedy, &limits)?;
+        let (layout, first) = tiling_of(&mut decoder, first_ifd, &base, &remedy, &limits)?;
         let mut tilings = vec![first];
         let mut ladder = Ladder::new(size);
-        while decoder.more_images() {
+        let mut current_ifd = first_ifd;
+        while is_followed_by_a_level(&mut decoder)? {
             decoder.next_image()?;
-            let ifd = tilings.len();
+            current_ifd = current_ifd.saturating_add(1);
             let (level_width, level_height) = decoder.dimensions()?;
-            let Some(level) = is_marked_reduced(&mut decoder)?
-                .then(|| ladder.level_below(level_width, level_height))
-                .flatten()
-            else {
+            let Some(level) = ladder.level_below(level_width, level_height) else {
                 return Err(CodecError::Unsupported {
                     what: format!(
-                        "IFD {ifd} is not marked as a reduced version of the image before it, \
-                        or is not one; a pyramid holds one image and its reductions, and a copy \
-                        holds the first image alone"
+                        "IFD {current_ifd} is marked as a reduced version of the image before \
+                        it, and is not one; a page holds one image and its reductions, and a \
+                        copy holds the page's first image alone"
                     ),
                     remedy,
                 });
             };
             let stored = Stored::read(&mut decoder)?;
-            let (level_layout, tiling) = tiling_of(&mut decoder, ifd, &stored, &remedy, &limits)?;
+            let (level_layout, tiling) =
+                tiling_of(&mut decoder, current_ifd, &stored, &remedy, &limits)?;
             if level_layout != layout {
                 return Err(CodecError::Unsupported {
                     what: format!(
-                        "IFD {ifd} is marked as a reduced version of the image before it, and is \
-                        another kind of picture; the images of a pyramid are all gray or all RGB, \
-                        and a copy holds the first image alone"
+                        "IFD {current_ifd} is marked as a reduced version of the image before \
+                        it, and is another kind of picture; the images of a page are all gray or \
+                        all RGB, and a copy holds the page's first image alone"
                     ),
                     remedy,
                 });
@@ -1109,10 +1276,10 @@ impl<R: Read + Seek> TiffPyramid<R> {
             tilings.push(tiling);
             ladder.reduced.push(level);
         }
-        let current_ifd = ladder.reduced.len();
         Ok(Self {
             decoder,
             limits,
+            first_ifd,
             ladder,
             layout,
             tilings,
@@ -1132,7 +1299,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
     #[inline]
     pub fn decode_region(
         &mut self,
-        level_ifd: usize,
+        level_number: usize,
         x: u32,
         y: u32,
         width: NonZeroU32,
@@ -1140,15 +1307,16 @@ impl<R: Read + Seek> TiffPyramid<R> {
     ) -> Result<Raster, CodecError> {
         let (level, tiling) = self
             .ladder
-            .level(level_ifd)
-            .zip(self.tilings.get(level_ifd).cloned())
-            .ok_or_else(|| CodecError::corrupt(format!("no level with IFD {level_ifd}")))?;
+            .level(level_number)
+            .zip(self.tilings.get(level_number).cloned())
+            .ok_or_else(|| CodecError::corrupt(format!("no level {level_number}")))?;
         let (Some(right), Some(bottom)) = (
             edge_within(x, width, level.width),
             edge_within(y, height, level.height),
         ) else {
             return Err(CodecError::corrupt("region outside level bounds"));
         };
+        let level_ifd = self.first_ifd.saturating_add(level_number);
         if self.current_ifd != level_ifd {
             self.decoder.seek_to_image(level_ifd)?;
             self.current_ifd = level_ifd;
@@ -1209,7 +1377,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
         else {
             return Ok(());
         };
-        let jpeg = read_extent(self.decoder.inner(), *extent).map_err(tiff::TiffError::IoError)?;
+        let jpeg = read_extent(self.decoder.inner(), *extent).map_err(TiffError::IoError)?;
         match frame_header(&jpeg).and_then(fault_of_a_tiles_frame) {
             Some(fault) => Err(CodecError::Unsupported {
                 what: format!(
@@ -1824,19 +1992,69 @@ fn tile_sides((width, height): (u32, u32)) -> Result<(NonZeroU32, NonZeroU32), C
         .ok_or_else(|| CodecError::corrupt("level has empty tiles"))
 }
 
-/// Whether the file marks the image the decoder points at as a
-/// reduced-resolution version of another: bit 0 of `NewSubfileType`
-/// (TIFF 6.0, page 36).
+/// Whether `directory` marks its image as a reduced-resolution version of
+/// another: bit 0 of `NewSubfileType` (TIFF 6.0, page 36).
 ///
 /// # Errors
 ///
 /// [`CodecError::Corrupt`] when the tag does not hold a number.
-fn is_marked_reduced<R>(decoder: &mut Decoder<R>) -> Result<bool, CodecError>
+fn is_marked_reduced<R>(decoder: &mut Decoder<R>, directory: &Directory) -> Result<bool, CodecError>
 where
     R: Read + Seek,
 {
-    let kind: Option<u32> = decoder.find_tag_unsigned(Tag::NewSubfileType)?;
+    let kind: Option<u32> = decoder
+        .read_directory_tags(directory)
+        .find_tag_unsigned(Tag::NewSubfileType)?;
     Ok(kind.is_some_and(|bits| bits & 1 == 1))
+}
+
+/// Whether an image follows the one the decoder points at and is marked as a
+/// reduced version of it. One that is not marked begins another page.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] when the directory after it is malformed.
+fn is_followed_by_a_level<R>(decoder: &mut Decoder<R>) -> Result<bool, CodecError>
+where
+    R: Read + Seek,
+{
+    let Some(next) = decoder.image_ifd().directory().next() else {
+        return Ok(false);
+    };
+    let directory = decoder.read_directory(next)?;
+    is_marked_reduced(decoder, &directory)
+}
+
+/// The numbers of the IFDs that the pages of a TIFF after its first begin with,
+/// `most` of them at most: every image that is not marked as reduced. The
+/// decoder points at the first image.
+///
+/// Directories alone are read, so an image that this server does not serve
+/// keeps no other page from being found.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] when a directory is malformed, or leads back to one
+/// before it.
+fn later_pages<R>(decoder: &mut Decoder<R>, most: usize) -> Result<Vec<usize>, CodecError>
+where
+    R: Read + Seek,
+{
+    let mut begun = Vec::new();
+    let mut passed: HashSet<_> = decoder.ifd_pointer().into_iter().collect();
+    let mut next = decoder.image_ifd().directory().next();
+    while let Some(at) = next.filter(|_| begun.len() < most) {
+        let ifd = passed.len();
+        if !passed.insert(at) {
+            return Err(TiffError::from(TiffFormatError::CycleInOffsets).into());
+        }
+        let directory = decoder.read_directory(at)?;
+        if !is_marked_reduced(decoder, &directory)? {
+            begun.push(ifd);
+        }
+        next = directory.next();
+    }
+    Ok(begun)
 }
 
 /// The RGB of one Y′CbCr pixel: ITU-T T.871 (JFIF), full-range BT.601, by
@@ -1923,7 +2141,7 @@ impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
         vec![Advice {
             what: "large TIFF with one level: zoomed-out requests decode every tile they cover"
                 .to_owned(),
-            remedy: self.remedy.clone(),
+            remedy: self.remedy.clone().of_the_image(self.first_ifd),
         }]
     }
 
@@ -1957,8 +2175,9 @@ impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
         crop: CropRect,
         output: (NonZeroU32, NonZeroU32),
     ) -> Result<Raster, CodecError> {
-        let (ifd, region) = self.ladder.choose(crop, output);
-        self.decode_region(ifd, region.x, region.y, region.width, region.height)
+        let (level, region) = self.ladder.choose(crop, output);
+        self.decode_region(level, region.x, region.y, region.width, region.height)
+            .map_err(|refusal| refusal.of_the_image(self.first_ifd))
     }
 }
 
