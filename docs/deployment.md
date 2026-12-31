@@ -206,14 +206,15 @@ stores](#object-stores). The only other knobs:
 - `--drain-timeout`: set it below the time the platform allows a stop, which is
   10 seconds for Docker and 30 for Kubernetes unless they are told otherwise.
   Past that time the platform kills the server, and the requests with it.
-- `--max-decode-pixels`: a master of any kind but TIFF, JPEG 2000 and JPEG XL is
-  decoded whole, and one request holds all its pixels: three bytes of memory for
-  each in colour, and one in gray, before what the answer takes. That is about
-  800 MB in colour at the default, for each worker. While the colours of one are
-  converted it takes twice that, and up to about five times for a PNG of 16
-  bits. A pyramidal TIFF or a JP2 is decoded by region, and is not bounded by
-  it. A JPEG XL is decoded by region too, and what the decoder holds is bounded
-  by the three bytes for each of these pixels.
+- `--max-decode-pixels`: a master of any kind but TIFF, JPEG 2000 and JPEG XL
+  is decoded
+  whole, and one request holds all its pixels: three bytes of memory for each in
+  colour, and one in gray, before what the answer takes. That is about 800 MB in
+  colour at the default, for each worker. While the colours of one are converted
+  it takes twice that, and up to about five times for a PNG of 16 bits. A
+  pyramidal TIFF or a JP2 is decoded by region, and is not bounded by it.
+  A JPEG XL is decoded by region too, and what its decoder holds is bounded by
+  three bytes for each of these pixels.
 
 Each flag can be set by its environment variable instead, and a flag given on
 the command line holds over its variable. The image's own command gives
@@ -567,6 +568,7 @@ behind a note that it has no description.
 A name with a colon is not found on Windows, where it names a stream of a
 file and not a file.
 
-Some messages of `check` and of the server name a `vips` command. Of the libvips
-builds for Windows, `web` reads no JP2, BMP, PNM or JPEG XL, and no TIFF in
-ZSTD. The message says so where its command needs the `all` build.
+Some messages of `check` and of the server name a `vips` command. Of the
+libvips builds for Windows, `web` reads no JP2, BMP, PNM or JPEG XL,
+and no TIFF in ZSTD. The
+message says so where its command needs the `all` build.
