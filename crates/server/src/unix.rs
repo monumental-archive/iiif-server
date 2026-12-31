@@ -13,7 +13,7 @@ use crate::{arrival, log_to_output};
 /// Serve as `config` says until a signal stops the process, and return its
 /// exit code.
 pub(crate) fn run(config: &Config) -> ExitCode {
-    log_to_output();
+    log_to_output(config.log_format);
     crate::run(config, shutdown_signal(), || ())
 }
 
