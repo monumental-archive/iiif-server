@@ -324,9 +324,12 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::codec::{
-        open_master,
-        tests::{answered, nonzero, stating},
+    use crate::{
+        codec::{
+            open_master,
+            tests::{answered, nonzero, stating},
+        },
+        colour::Engine,
     };
 
     const WIDTH: NonZero<u32> = NonZero::new(100).expect("not zero");
@@ -394,7 +397,8 @@ mod tests {
     fn a_master_stored_turned_is_described_as_viewed() {
         const PYRAMID: &[u8] = include_bytes!("../../../tests/fixtures/rgb_pyramid.tif");
         let file = stating(PYRAMID, 6);
-        let master = open_master(Cursor::new(file.clone())).expect("the pyramid opens");
+        let master =
+            open_master(Cursor::new(file.clone()), &Engine::default()).expect("the pyramid opens");
         let unlimited = Limits::new(
             NonZero::<u32>::MAX,
             NonZero::<u32>::MAX,

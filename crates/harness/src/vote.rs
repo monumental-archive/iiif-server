@@ -30,6 +30,7 @@ use std::{
 
 use iiif_core::{
     codec::{MAX_RESIDENT_PIXELS, Master, MasterKind, jp2::codestream_of, open_master},
+    colour::Engine,
     eval::evaluate,
     grammar::ImageRequest,
     image::{Layout, Raster},
@@ -227,6 +228,7 @@ pub fn check(run: Run<'_>, root: &Path) -> Result<Findings, String> {
     let home = root
         .canonicalize()
         .map_err(|err| format!("{}: {err}", root.display()))?;
+    let engine = Engine::default();
     let mut tally = Tally::default();
     let (mut said, mut faults) = (Vec::new(), Vec::new());
     for path in tracked(run, &home)? {
@@ -240,7 +242,7 @@ pub fn check(run: Run<'_>, root: &Path) -> Result<Findings, String> {
             .join("/");
         let failed = |what: String| format!("{name}: {what}");
         let file = File::open(&path).map_err(|err| failed(err.to_string()))?;
-        let Ok(mut master) = open_master(file) else {
+        let Ok(mut master) = open_master(file, &engine) else {
             continue;
         };
         master.set_internal_parallelism(true);
@@ -839,7 +841,12 @@ impl<'run> Vips<'run> {
         } else if has_profile {
             *most = CONVERTED;
         }
-        if has_profile {
+        if has_profile && is_ink {
+            // A profile of inks is a table, and this server too takes them to
+            // sRGB by one table made of it.
+            let depth = if is_deep { "16" } else { "8" };
+            self.then("icc_transform", &["srgb", "--embedded", "--depth", depth])?;
+        } else if has_profile {
             self.convert(&["--embedded"], is_deep)?;
         }
         self.cut_to_8_bits(depth, if is_deep { u16::MAX } else { 255 })?;
@@ -876,13 +883,19 @@ impl<'run> Vips<'run> {
     /// Convert the picture to sRGB at its own depth, 16 bits where it `is_deep`
     /// and 8 where not, from the colours that `stated` tells `vips` of.
     ///
+    /// It is converted in two steps, by way of floats. In one, libvips takes the
+    /// colours of 16 bits from a table of a few, and is up to 15 of 255 off.
+    ///
     /// # Errors
     ///
     /// As [`Self::then`].
     fn convert(&mut self, stated: &[&str], is_deep: bool) -> Result<(), Stop> {
         let depth = if is_deep { "16" } else { "8" };
-        let options = [&["srgb", "--depth", depth], stated].concat();
-        self.then("icc_transform", &options)
+        self.then("icc_import", stated)?;
+        self.then(
+            "icc_export",
+            &["--output-profile", "srgb", "--depth", depth],
+        )
     }
 
     /// Bring samples of which the `largest` is white to 8 bits, by the rule
@@ -1244,7 +1257,9 @@ mod tests {
     fn facts(name: &str) -> (MasterKind, Facts) {
         let path = repository("tests/fixtures").join(name);
         let file = File::open(&path).expect("committed");
-        let kind = open_master(file).expect("it is a master").kind();
+        let kind = open_master(file, &Engine::default())
+            .expect("it is a master")
+            .kind();
         let master = fs::read(path).expect("committed");
         (kind, facts_of(kind, &master).expect("it is held"))
     }
@@ -1890,28 +1905,27 @@ mod tests {
     #[test]
     fn a_master_with_a_profile_is_judged_in_srgb() {
         let root = planted(|fixtures| {
-            run_well(
-                Command::new("vips")
-                    .args(["icc_transform"])
-                    .arg(repository("tests/fixtures/rgb_plain.png"))
-                    .arg(fixtures.join("wide.png"))
-                    .args(["p3", "--input-profile", "srgb"]),
-            )
+            for (name, depth) in [("wide.png", "8"), ("wide_and_deep.png", "16")] {
+                run_well(
+                    Command::new("vips")
+                        .args(["icc_transform"])
+                        .arg(repository("tests/fixtures/rgb_plain.png"))
+                        .arg(fixtures.join(name))
+                        .args(["p3", "--input-profile", "srgb", "--depth", depth]),
+                )?;
+            }
+            Ok(())
         })
         .expect("a repository");
         assert_eq!(
             check(&output, root.path()),
             Ok(Findings::new(
                 vec![
-                    "0 agreed, 1 findings, 0 without a verdict, 0 refused by their one reference, \
-                     0 without an opinion, 0 not decoded here; 1 PNG by 1"
+                    "2 agreed, 0 findings, 0 without a verdict, 0 refused by their one reference, \
+                     0 without an opinion, 0 not decoded here; 2 PNG by 1"
                         .to_owned()
                 ],
-                vec![
-                    "tests/fixtures/wide.png: the pixel at 19,0 is [16, 1, 0] here, [19, 0, 0] \
-                     vips"
-                        .to_owned()
-                ]
+                Vec::new()
             ))
         );
     }

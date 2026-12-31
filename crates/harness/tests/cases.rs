@@ -12,6 +12,7 @@ use std::fs::{self, File};
 
 use iiif_core::{
     codec::{MasterKind, open_master},
+    colour::Engine,
     grammar::ImageRequest,
     v2::FORMATS,
 };
@@ -30,7 +31,7 @@ fn masters() -> Result<BTreeMap<String, MasterKind>, Box<dyn Error>> {
     let mut found = BTreeMap::new();
     for entry in fs::read_dir(repository("tests/fixtures"))? {
         let fixture = entry?;
-        if let Ok(master) = open_master(File::open(fixture.path())?) {
+        if let Ok(master) = open_master(File::open(fixture.path())?, &Engine::default()) {
             let name = fixture
                 .file_name()
                 .into_string()

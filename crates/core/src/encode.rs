@@ -526,6 +526,8 @@ fn encode_png(picture: &Picture) -> Result<Vec<u8>, EncodeError> {
         encoder.set_color(color);
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_compression(png::Compression::Fast);
+        // Every master is converted to sRGB as it is decoded.
+        encoder.set_source_srgb(png::SrgbRenderingIntent::RelativeColorimetric);
         let mut writer = encoder
             .write_header()
             .map_err(|err| EncodeError::Internal(err.to_string()))?;

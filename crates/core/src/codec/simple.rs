@@ -8,12 +8,16 @@
 //! `check` advises converting large ones to pyramids; small images are fine
 //! here.
 
+extern crate alloc;
+
+use alloc::sync::Arc;
 use core::{fmt, num::NonZeroU32};
 use std::io;
 
 use super::{
-    Advice, CodecError, Commands, Ladder, Master, MasterKind, Preparation, Remedy, frame_header,
-    guard_resident_pixels, outside_the_matrix, sides,
+    Advice, CodecError, Commands, Ladder, Master, MasterKind, Orientation, Preparation, Remedy,
+    StatedOrientation, advice_on_orientation, frame_header, guard_resident_pixels,
+    outside_the_matrix, sides, unread_colour,
 };
 use zune_jpeg::{
     ImageInfo, JpegDecoder,
@@ -22,6 +26,7 @@ use zune_jpeg::{
 };
 
 use crate::{
+    colour::{Conversion, Depth, Engine, Model, Samples, Statement, is_adobe_rgb, read_exif},
     eval::CropRect,
     image::{AlphaRaster, CopyRect, Layout, Raster},
     info::ImageDescription,
@@ -44,6 +49,10 @@ pub struct SimpleMaster {
     /// The layout of the raster it decodes to, by its header: gray for a file
     /// of gray samples, and RGB for any other.
     layout: Layout,
+    /// How its samples become sRGB.
+    colour: Conversion,
+    /// What it says of the way up it is stored.
+    pub(super) orientation: StatedOrientation,
     /// What makes a pyramid of it.
     remedy: Remedy,
     /// The whole image, from the first crop on: these formats carry no
@@ -67,28 +76,36 @@ const JPEG_INPUT: &str = "in.jpg";
 const PNG_INPUT: &str = "in.png";
 
 impl Encoded {
-    /// Decode the whole image to `layout`, `width` × `height` pixels by its
-    /// header.
+    /// Decode the whole image to sRGB by `colour`, as `layout`: `width` ×
+    /// `height` pixels by its header.
     ///
     /// # Errors
     ///
     /// [`CodecError::Corrupt`] when the image data does not decode to that
     /// many pixels, or is cut short.
-    fn decode(&self, layout: Layout, width: u32, height: u32) -> Result<Raster, CodecError> {
+    fn decode(
+        &self,
+        colour: &Conversion,
+        layout: Layout,
+        (width, height): (u32, u32),
+    ) -> Result<Raster, CodecError> {
         match self {
             Self::Jpeg(bytes) => {
-                let pixels = decode_jpeg(bytes, layout).map_err(|err| undecoded_jpeg(&err))?;
+                let samples =
+                    decode_jpeg(bytes, colour.model()).map_err(|err| undecoded_jpeg(&err))?;
+                let pixels = colour.to_srgb(Samples::Eight(samples))?;
                 Ok(Raster::new(width, height, layout, pixels)?)
             }
-            Self::Png(bytes) => decode_png(bytes, layout, width, height),
+            Self::Png(bytes) => decode_png(bytes, colour, layout, (width, height)),
         }
     }
 }
 
 impl SimpleMaster {
     /// Open a plain JPEG master by its header: one of one component is gray,
-    /// and one of any other colour is RGB (incl. CMYK/YCCK, which zune-jpeg
-    /// converts).
+    /// and one of any other colour is RGB, CMYK and YCCK among them. `engine`
+    /// makes what converts it, by its profile, or by its EXIF block where that
+    /// says Adobe RGB.
     ///
     /// # Errors
     ///
@@ -98,7 +115,7 @@ impl SimpleMaster {
     /// that are not said to be RGB;
     /// [`CodecError::LimitExceeded`] when it declares too many pixels.
     #[inline]
-    pub fn from_jpeg(bytes: Vec<u8>) -> Result<Self, CodecError> {
+    pub fn from_jpeg(bytes: Vec<u8>, engine: &Engine) -> Result<Self, CodecError> {
         let frame = frame_header(&bytes);
         if let Some((marker, bits)) = frame {
             refuse_unread_arithmetic(marker, bits)?;
@@ -134,24 +151,44 @@ impl SimpleMaster {
                 remedy: Remedy::commands(Commands::direct(JPEG_INPUT)),
             });
         }
-        let remedy = if colour.is_some_and(is_kept_of_a_jpeg) {
+        let model = match colour {
+            Some(ColorSpace::Luma) => Model::Gray,
+            Some(ColorSpace::CMYK | ColorSpace::YCCK) => Model::Cmyk,
+            _ => Model::Rgb,
+        };
+        let profile = decoder
+            .icc_profile()
+            .map(|stated| Statement::Profile(stated.into()));
+        let by_exif = decoder
+            .exif()
+            .filter(|block| is_adobe_rgb(block))
+            .map(|_| Statement::AdobeRgbByExif);
+        let conversion = engine.conversion(profile.into_iter().chain(by_exif), model, Depth::Eight);
+        // No test shows that a copy of one in inks has the pixels it is served
+        // with.
+        let remedy = if model != Model::Cmyk && conversion.is_kept_by_vips() {
             Remedy::commands(Preparation::of(JPEG_INPUT).pyramid())
         } else {
             Remedy::made_plain_first(JPEG_INPUT)
         }
         .of_a_jpeg(is_arithmetic);
-        let layout = if colour == Some(ColorSpace::Luma) {
+        let layout = if model == Model::Gray {
             Layout::Gray8
         } else {
             Layout::Rgb8
         };
+        let orientation = orientation_in(decoder.exif().map(Vec::as_slice));
         let size = (info.width.into(), info.height.into());
-        Self::opened(size, Encoded::Jpeg(bytes), layout, remedy)
+        Ok(Self {
+            orientation,
+            ..Self::opened(size, Encoded::Jpeg(bytes), layout, conversion, remedy)?
+        })
     }
 
     /// Open a PNG master of any colour type and depth by its header: a
     /// palette is applied, a 16-bit sample is its high byte, and alpha is
-    /// composited over white.
+    /// composited over white. `engine` makes what converts it, by what its
+    /// chunks say of its colours.
     ///
     /// # Errors
     ///
@@ -159,9 +196,9 @@ impl SimpleMaster {
     /// malformed; [`CodecError::LimitExceeded`] when it declares too many
     /// pixels.
     #[inline]
-    pub fn from_png(bytes: Vec<u8>) -> Result<Self, CodecError> {
-        let (size, layout, preparation) = {
-            let reader = png_reader(&bytes)?;
+    pub fn from_png(bytes: Vec<u8>, engine: &Engine) -> Result<Self, CodecError> {
+        let (size, layout, conversion, orientation, remedy) = {
+            let reader = png_reader(&bytes, png::Transformations::normalize_to_color8())?;
             let info = reader.info();
             if info.color_type == png::ColorType::Indexed && info.palette.is_none() {
                 return Err(CodecError::corrupt(
@@ -169,14 +206,34 @@ impl SimpleMaster {
                 ));
             }
             let (color, _) = reader.output_color_type();
-            (info.size(), layout_of(color)?, preparation_of_a_png(info))
+            let (layout, model) = layout_of(color)?;
+            let depth = if info.bit_depth == png::BitDepth::Sixteen {
+                Depth::Sixteen
+            } else {
+                Depth::Eight
+            };
+            let conversion = engine.conversion(statements_of_a_png(info), model, depth);
+            // The commands lay alpha over white before the colours are
+            // converted, and the server after.
+            let is_opaque = matches!(model, Model::Gray | Model::Rgb);
+            let is_kept = conversion.is_kept_by_vips() && (is_opaque || !conversion.is_needed());
+            let remedy = if is_kept {
+                Remedy::commands(preparation_of_a_png(info).pyramid())
+            } else {
+                Remedy::made_plain_first(PNG_INPUT)
+            };
+            let orientation = orientation_in(info.exif_metadata.as_deref());
+            (info.size(), layout, conversion, orientation, remedy)
         };
-        let remedy = Remedy::commands(preparation.pyramid());
-        Self::opened(size, Encoded::Png(bytes), layout, remedy)
+        Ok(Self {
+            orientation,
+            ..Self::opened(size, Encoded::Png(bytes), layout, conversion, remedy)?
+        })
     }
 
     /// The master of a file whose header declares `width` × `height` pixels,
-    /// which decodes to `layout`, and which `remedy` makes a pyramid of.
+    /// which decodes to `layout` by `colour`, and which `remedy` makes a pyramid
+    /// of.
     ///
     /// # Errors
     ///
@@ -186,6 +243,7 @@ impl SimpleMaster {
         (width, height): (u32, u32),
         encoded: Encoded,
         layout: Layout,
+        colour: Conversion,
         remedy: Remedy,
     ) -> Result<Self, CodecError> {
         let size = sides(width, height)?;
@@ -194,21 +252,56 @@ impl SimpleMaster {
             ladder: Ladder::new(size),
             encoded,
             layout,
+            colour,
+            orientation: Ok(None),
             remedy,
             raster: None,
         })
     }
 }
 
-/// Whether a test shows that a pyramid libvips makes of a JPEG of this
-/// `colour` has the pixels it is served with.
+/// What a master's EXIF `block`, where it has one, says of the way up it is
+/// stored.
+fn orientation_in(block: Option<&[u8]>) -> StatedOrientation {
+    let Some(raw) = block else {
+        return Ok(None);
+    };
+    let exif = read_exif(raw).map_err(|err| err.to_string())?;
+    let Some(field) = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY) else {
+        return Ok(None);
+    };
+    let value = field.value.get_uint(0).ok_or("it is not a whole number")?;
+    Orientation::stated(value)
+}
+
+/// What a PNG says of its colours, what counts most first (PNG, third edition,
+/// 4.3).
 ///
-/// One of CMYK or YCCK stays CMYK.
-const fn is_kept_of_a_jpeg(colour: ColorSpace) -> bool {
-    matches!(
-        colour,
-        ColorSpace::Luma | ColorSpace::RGB | ColorSpace::YCbCr
-    )
+/// Chromaticities with no gamma beside them say nothing of the samples.
+fn statements_of_a_png(info: &png::Info<'_>) -> Vec<Statement> {
+    let code_points = info
+        .coding_independent_code_points
+        .map(|stated| Statement::CodePoints {
+            primaries: stated.color_primaries,
+            transfer: stated.transfer_function,
+            is_full_range: stated.is_video_full_range_image,
+        });
+    let profile = info
+        .icc_profile
+        .as_ref()
+        .map(|stated| Statement::Profile(Arc::from(stated.as_ref())));
+    let by_name = info.srgb.map(|_| Statement::Srgb);
+    let gamma = info.gama_chunk.map(|stated| Statement::Gamma {
+        gamma: stated.into_scaled(),
+        chromaticities: info.chrm_chunk.map(|held| {
+            [held.white, held.red, held.green, held.blue]
+                .map(|(x, y)| (x.into_scaled(), y.into_scaled()))
+        }),
+    });
+    [code_points, profile, by_name, gamma]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// What makes a PNG ready to be a pyramid.
@@ -229,15 +322,17 @@ fn preparation_of_a_png(info: &png::Info<'_>) -> Preparation {
     source.over_white(has_alpha || info.trns.is_some(), bits)
 }
 
-/// A PNG read up to its image data, whose samples decode to 8 bits, any
-/// palette applied.
+/// A PNG read up to its image data, whose samples decode by `transformations`.
 ///
 /// # Errors
 ///
 /// [`CodecError::Corrupt`] when what comes before the image data is malformed.
-fn png_reader(bytes: &[u8]) -> Result<png::Reader<io::Cursor<&[u8]>>, CodecError> {
+fn png_reader(
+    bytes: &[u8],
+    transformations: png::Transformations,
+) -> Result<png::Reader<io::Cursor<&[u8]>>, CodecError> {
     let mut decoder = png::Decoder::new(io::Cursor::new(bytes));
-    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    decoder.set_transformations(transformations);
     decoder.read_info().map_err(|err| png_refusal(&err))
 }
 
@@ -246,27 +341,44 @@ fn png_refusal(err: &png::DecodingError) -> CodecError {
     CodecError::corrupt(format!("PNG decode: {err}"))
 }
 
-/// The layout of a PNG's colour, once its samples are at 8 bits.
+/// The layout of a PNG's colour, and what its samples are, once any palette is
+/// applied.
 ///
 /// # Errors
 ///
 /// [`CodecError::Corrupt`] for a palette, which the decoder applies.
-fn layout_of(color: png::ColorType) -> Result<Layout, CodecError> {
+fn layout_of(color: png::ColorType) -> Result<(Layout, Model), CodecError> {
     match color {
-        png::ColorType::Grayscale | png::ColorType::GrayscaleAlpha => Ok(Layout::Gray8),
-        png::ColorType::Rgb | png::ColorType::Rgba => Ok(Layout::Rgb8),
+        png::ColorType::Grayscale => Ok((Layout::Gray8, Model::Gray)),
+        png::ColorType::GrayscaleAlpha => Ok((Layout::Gray8, Model::GrayAlpha)),
+        png::ColorType::Rgb => Ok((Layout::Rgb8, Model::Rgb)),
+        png::ColorType::Rgba => Ok((Layout::Rgb8, Model::RgbAlpha)),
         png::ColorType::Indexed => Err(CodecError::corrupt("PNG palette not applied")),
     }
 }
 
-/// Decode a whole PNG to `layout`, `width` × `height` pixels by its header.
+/// Decode a whole PNG to sRGB by `colour`, as `layout`: `width` × `height`
+/// pixels by its header.
+///
+/// The decoder cuts samples of 16 bits to 8, unless they are converted: that is
+/// done first.
 ///
 /// # Errors
 ///
 /// [`CodecError::Corrupt`] when the image data does not decode to that many
 /// pixels.
-fn decode_png(bytes: &[u8], layout: Layout, width: u32, height: u32) -> Result<Raster, CodecError> {
-    let mut reader = png_reader(bytes)?;
+fn decode_png(
+    bytes: &[u8],
+    colour: &Conversion,
+    layout: Layout,
+    (width, height): (u32, u32),
+) -> Result<Raster, CodecError> {
+    let transformations = if colour.is_needed() {
+        png::Transformations::EXPAND
+    } else {
+        png::Transformations::normalize_to_color8()
+    };
+    let mut reader = png_reader(bytes, transformations)?;
     let mut buf = vec![
         0_u8;
         reader
@@ -277,20 +389,24 @@ fn decode_png(bytes: &[u8], layout: Layout, width: u32, height: u32) -> Result<R
         .next_frame(&mut buf)
         .map_err(|err| png_refusal(&err))?;
     buf.truncate(info.buffer_size());
-    let has_alpha = matches!(
-        info.color_type,
-        png::ColorType::GrayscaleAlpha | png::ColorType::Rgba
-    );
+    let samples = if info.bit_depth == png::BitDepth::Sixteen {
+        let (pairs, _) = buf.as_chunks();
+        Samples::Sixteen(pairs.iter().copied().map(u16::from_be_bytes).collect())
+    } else {
+        Samples::Eight(buf)
+    };
+    let pixels = colour.to_srgb(samples)?;
+    let has_alpha = matches!(colour.model(), Model::GrayAlpha | Model::RgbAlpha);
     // IIIF output formats are opaque (jpg) or would just carry the
     // flattening anyway.
     Ok(if has_alpha {
-        AlphaRaster::new(width, height, layout, buf)?.flatten_over_white()
+        AlphaRaster::new(width, height, layout, pixels)?.flatten_over_white()
     } else {
-        Raster::new(width, height, layout, buf)?
+        Raster::new(width, height, layout, pixels)?
     })
 }
 
-/// Decode a whole JPEG to `layout`.
+/// Decode a whole JPEG to samples of a `model`.
 ///
 /// The decoder fills in what is missing from the image data, and says
 /// nothing, unless it is strict. A strict one also refuses stray bytes between
@@ -300,17 +416,26 @@ fn decode_png(bytes: &[u8], layout: Layout, width: u32, height: u32) -> Result<R
 /// # Errors
 ///
 /// What the decoder finds wrong, image data that ends early included.
-fn decode_jpeg(bytes: &[u8], layout: Layout) -> Result<Vec<u8>, DecodeErrors> {
-    let colour = match layout {
-        Layout::Gray8 => ColorSpace::Luma,
-        Layout::Rgb8 => ColorSpace::RGB,
+fn decode_jpeg(bytes: &[u8], model: Model) -> Result<Vec<u8>, DecodeErrors> {
+    let colour = match model {
+        Model::Gray | Model::GrayAlpha => ColorSpace::Luma,
+        Model::Rgb | Model::RgbAlpha => ColorSpace::RGB,
+        Model::Cmyk => ColorSpace::CMYK,
     };
     let options = DecoderOptions::default().jpeg_set_out_colorspace(colour);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
     decoder.decode_headers()?;
     let strict = decoder.options().set_strict_mode(true);
     decoder.set_options(strict);
-    decoder.decode()
+    let mut samples = decoder.decode()?;
+    if model == Model::Cmyk {
+        // Adobe stores the light that each ink leaves, and the decoder gives
+        // that as it is.
+        for sample in &mut samples {
+            *sample = u8::MAX.saturating_sub(*sample);
+        }
+    }
+    Ok(samples)
 }
 
 /// Why the image data of a JPEG does not decode.
@@ -440,14 +565,23 @@ impl Master for SimpleMaster {
 
     #[inline]
     fn advisories(&self) -> Vec<Advice> {
-        if !self.ladder.is_large_with_one_level() {
-            return Vec::new();
+        let mut advice: Vec<_> = unread_colour(&self.colour)
+            .into_iter()
+            .chain(advice_on_orientation(&self.orientation))
+            .collect();
+        if self.ladder.is_large_with_one_level() {
+            let (width, height) = self.dimensions();
+            advice.push(Advice {
+                what: format!("untiled {width}×{height} master decodes whole on every request"),
+                remedy: self.remedy.clone(),
+            });
         }
-        let (width, height) = self.dimensions();
-        vec![Advice {
-            what: format!("untiled {width}×{height} master decodes whole on every request"),
-            remedy: self.remedy.clone(),
-        }]
+        advice
+    }
+
+    #[inline]
+    fn colour(&self) -> Option<&str> {
+        self.colour.followed()
     }
 
     #[inline]
@@ -460,9 +594,9 @@ impl Master for SimpleMaster {
         let raster = match &self.raster {
             Some(raster) => raster,
             None => self.raster.insert(self.encoded.decode(
+                &self.colour,
                 self.layout,
-                width.get(),
-                height.get(),
+                (width.get(), height.get()),
             )?),
         };
         let mut out = raster.zeroed_like(crop.width.get(), crop.height.get())?;
