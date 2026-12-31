@@ -306,9 +306,9 @@ impl SimpleMaster {
         })
     }
 
-    /// Open a GIF master of at most `ceiling` pixels by its header and that of its
-    /// first frame, which is the picture. A palette is colour, whatever is in it. `engine` makes what
-    /// converts it, by its profile.
+    /// Open a GIF master of at most `ceiling` pixels by its header and that of
+    /// its first frame, which is the picture. A palette is colour, whatever is
+    /// in it. `engine` makes what converts it, by its profile.
     ///
     /// # Errors
     ///
@@ -352,10 +352,10 @@ impl SimpleMaster {
         )
     }
 
-    /// Open a WebP master of at most `ceiling` pixels, lossy or lossless, by its
-    /// header. The first frame of
-    /// an animation is the picture. `engine` makes what converts it, by its
-    /// profile, and its EXIF block says which way up it is stored.
+    /// Open a WebP master of at most `ceiling` pixels, lossy or lossless, by
+    /// its header. The first frame of an animation is the picture. `engine`
+    /// makes what converts it, by its profile, and its EXIF block says which
+    /// way up it is stored.
     ///
     /// # Errors
     ///
@@ -411,8 +411,8 @@ impl SimpleMaster {
         })
     }
 
-    /// Open a BMP master of at most `ceiling` pixels by its header. A palette is applied. `engine` makes
-    /// what converts it, by the profile in it.
+    /// Open a BMP master of at most `ceiling` pixels by its header. A palette
+    /// is applied. `engine` makes what converts it, by the profile in it.
     ///
     /// # Errors
     ///
@@ -458,9 +458,10 @@ impl SimpleMaster {
         )
     }
 
-    /// Open a binary PGM or PPM master of at most `ceiling` pixels by its header: a sample of more than 8
-    /// bits is its high byte, once the largest that the file may hold is white.
-    /// It has nothing that says what its colours are.
+    /// Open a binary PGM or PPM master of at most `ceiling` pixels by its
+    /// header: a sample of more than 8 bits is its high byte, once the largest
+    /// that the file may hold is white. It has nothing that says what its
+    /// colours are.
     ///
     /// # Errors
     ///
@@ -720,8 +721,9 @@ fn no_frame() -> CodecError {
 }
 
 /// Decode the first frame of a GIF to sRGB by `colour`, as `layout`, where it
-/// lies on the logical screen, `width` × `height` pixels by its header. What it does not cover is
-/// transparent, and so white, and what is outside is not seen.
+/// lies on the logical screen, `width` × `height` pixels by its header. What it
+/// does not cover is transparent, and so white, and what is outside is not
+/// seen.
 ///
 /// # Errors
 ///
