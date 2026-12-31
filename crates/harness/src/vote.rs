@@ -43,9 +43,13 @@ use crate::{Run, audit::Findings, bytes};
 /// Where the masters are: what the nightly search kept, and the fixtures.
 const MASTERS: [&str; 2] = ["fuzz/corpus/master_open", "tests/fixtures"];
 
-/// The furthest a sample may be from another decoder's where each converts the
-/// colour by the master's profile.
+/// The furthest a sample may be from libvips's where each converts the colour of
+/// gray or RGB of 8 bits by the master's profile: libvips is within 1 of exact
+/// arithmetic there, and so is this server.
 const CONVERTED: u8 = 2;
+
+/// The same of 16 bits, where libvips is within 2.
+const CONVERTED_DEEP: u8 = 3;
 
 /// The furthest it may be where the master is in inks.
 const CONVERTED_INKS: u8 = 6;
@@ -430,6 +434,27 @@ fn is_reversible(master: &[u8]) -> bool {
         .is_some_and(|transformation| *transformation == 1)
 }
 
+/// The furthest that a sample of gray or RGB may be from another decoder's where
+/// each converts it, from 16 bits where the master `is_deep`.
+const fn furthest_converted(is_deep: bool) -> u8 {
+    if is_deep { CONVERTED_DEEP } else { CONVERTED }
+}
+
+/// The components of a JPEG 2000 `master`: of each the depth of its samples less
+/// one, under a bit for their sign, and its sampling both ways (ITU-T T.800,
+/// Table A.9).
+fn components_of(master: &[u8]) -> &[[u8; 3]] {
+    let listed = codestream_of(master).and_then(|stream| main_segment(stream, 0x51)?.get(36..));
+    listed.unwrap_or(&[]).as_chunks().0
+}
+
+/// Whether a JPEG 2000 `master` has samples of more than 8 bits.
+fn is_a_deep_jp2(master: &[u8]) -> bool {
+    components_of(master)
+        .iter()
+        .any(|[depth, _, _]| depth & 0x7F > 7)
+}
+
 /// Whether a JPEG 2000 `master` is luma and chroma: its file says that it is
 /// sYCC, or a component is sampled unlike the first, which decoders take for
 /// the same. The transformation of a codestream's own is not that: the
@@ -438,17 +463,11 @@ fn is_a_jp2_of_luma_and_chroma(master: &[u8]) -> bool {
     let is_sycc = colour_box(master).is_some_and(|content| {
         content.first() == Some(&1) && content.get(3..7) == Some(&[0, 0, 0, 18])
     });
-    let is_subsampled = codestream_of(master)
-        .and_then(|stream| main_segment(stream, 0x51)?.get(36..))
-        .is_some_and(|components| {
-            let mut samplings = components
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|[_, across, down]| (across, down));
-            let first = samplings.next();
-            samplings.any(|each| Some(each) != first)
-        });
+    let mut samplings = components_of(master)
+        .iter()
+        .map(|[_, across, down]| (across, down));
+    let first = samplings.next();
+    let is_subsampled = samplings.any(|each| Some(each) != first);
     is_sycc || is_subsampled
 }
 
@@ -673,7 +692,7 @@ fn ask(run: Run<'_>, path: &Path, master: &[u8], facts: Facts) -> Result<Asked, 
         .transpose()
         .map_err(|err| format!("{}: {err}", icc.display()))?;
     if stated.is_some() {
-        most = CONVERTED;
+        most = furthest_converted(is_a_deep_jp2(master));
     }
     let shown = |written: &Path| whole(run, written, stated, facts.depth);
 
@@ -897,7 +916,7 @@ impl<'run> Vips<'run> {
         if is_ink {
             *most = CONVERTED_INKS;
         } else if has_profile {
-            *most = CONVERTED;
+            *most = furthest_converted(is_deep);
         }
         if has_profile && is_ink {
             self.convert_in_one(&["--embedded"], is_deep)?;
@@ -1636,14 +1655,14 @@ mod tests {
 
     #[test]
     fn a_jp2_with_a_profile_is_judged_in_srgb() {
-        for depth in ["8", "16"] {
-            judged_in_srgb(depth);
+        for (depth, most) in [("8", 2), ("16", 3)] {
+            judged_in_srgb(depth, most);
         }
     }
 
     /// Hold a JP2 of so many bits that has a profile to the same picture as a
     /// PNG that has it.
-    fn judged_in_srgb(depth: &str) {
+    fn judged_in_srgb(depth: &str, allowed: u8) {
         let scratch = TempDir::new().expect("a scratch directory");
         let at = |name: &str| scratch.path().join(name);
         let vips = |operation: &str, from: &Path, to: &str, options: &[&str]| {
@@ -1697,16 +1716,16 @@ mod tests {
         // libvips converts the PNG by the profile it holds.
         let (most_of_png, right) = one(&at("wide.png"), MasterKind::Png);
         let (most, picture) = one(&at("wide.jp2"), MasterKind::Jp2);
-        assert_eq!((most_of_png, most), (2, 2));
+        assert_eq!((most_of_png, most), (allowed, allowed));
         assert_eq!(
-            difference(("PNG", &right), ("JP2", &picture), 2),
+            difference(("PNG", &right), ("JP2", &picture), allowed),
             None,
             "{depth}"
         );
         // Without the conversion the two are far apart.
         let (exact, stored) = one(&at("plain.jp2"), MasterKind::Jp2);
         assert_eq!(exact, 0);
-        assert!(difference(("PNG", &right), ("stored", &stored), 2).is_some());
+        assert!(difference(("PNG", &right), ("stored", &stored), allowed).is_some());
     }
 
     #[test]

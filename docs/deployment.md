@@ -200,6 +200,7 @@ stores](#object-stores). The only other knobs:
 | `--cache-max-age` | `IIIF_SERVER_CACHE_MAX_AGE` | 3600 (1 hour) | seconds a cache may keep an image or an info.json before it asks again: the `max-age` of `Cache-Control`; 0 has it ask each time |
 | `--drain-timeout` | `IIIF_SERVER_DRAIN_TIMEOUT` | 8 | seconds a stop waits for the requests in flight before the process ends; 0 waits for none |
 | `--max-decode-pixels` | `IIIF_SERVER_MAX_DECODE_PIXELS` | 268435456 | pixels of the largest master that is served by decoding it whole, at least 1; one of more is a 403 that says how to make a pyramid of it |
+| `--log-format` | `IIIF_SERVER_LOG_FORMAT` | `text` | form of the log on the standard output: `text`, or `json` for one object a line; a [Windows service](#windows) logs to the Event Log whatever it says |
 
 - `--cache-max-age`: long where masters do not change, short where they are
   replaced in place, since a cache serves the old picture until then.
@@ -220,6 +221,20 @@ command is replaced; every other variable takes effect there.
 
 A value the server cannot run with is refused at start, by a message that
 names the flag or the variable it came from.
+
+A line of the log as `text`:
+
+```text
+2026-12-31T02:29:32.134532Z  INFO iiif_server: drained cleanly
+```
+
+The same line as `json`, for a platform that reads fields from its logs:
+
+```json
+{"timestamp":"2026-12-31T02:29:32.134532Z","level":"INFO","fields":{"message":"drained cleanly"},"target":"iiif_server"}
+```
+
+`RUST_LOG` chooses the levels in either form, `info` where it is not set.
 
 Endpoints: `/iiif/3/…` (Image API 3.0), `/iiif/2/…` (Image API 2.1),
 `/healthz`, `/metrics` (Prometheus text).

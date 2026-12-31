@@ -1541,11 +1541,11 @@ fn a_png_is_served_as_its_gamma_and_chromaticities_state(
     let mut opened = SimpleMaster::from_png(master, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
         .expect("the master opens");
     assert_eq!(opened.colour(), Some("a gamma of 2.20"));
-    let right = converted_by_vips(("in.png", &twin), model, is_deep);
-    assert_near("by its gamma", &whole(&mut opened), &right, 2);
+    let (right, most) = converted_by_vips(("in.png", &twin), model, is_deep);
+    assert_near("by its gamma", &whole(&mut opened), &right, most);
     let mut other = SimpleMaster::from_png(twin, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
         .expect("the master opens");
-    assert_near("by its profile", &whole(&mut other), &right, 2);
+    assert_near("by its profile", &whole(&mut other), &right, most);
 }
 
 /// What a PNG says first, by the order of the standard, is what is followed.
@@ -1662,12 +1662,12 @@ fn a_jpeg_is_adobe_rgb_where_its_exif_block_says_so() {
         .and_then(png::Encoder::write_header)
         .and_then(|mut writer| writer.write_image_data(plain.data()))
         .expect("the picture encodes");
-    let right = converted_by_vips(("in.png", &twin), Model::Rgb, false);
+    let (right, most) = converted_by_vips(("in.png", &twin), Model::Rgb, false);
     let mut master = jpeg(&with_exif(&file));
     assert_eq!(master.colour(), Some("Adobe RGB, by EXIF"));
     let made = whole(&mut master);
     assert_ne!(made, plain);
-    assert_near("by its EXIF block", &made, &right, 2);
+    assert_near("by its EXIF block", &made, &right, most);
 }
 
 #[test]
