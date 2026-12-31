@@ -10,7 +10,7 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::{convert::Infallible, future, ops::ControlFlow, pin::pin};
+use core::{convert::Infallible, future, ops::ControlFlow, pin::pin, time::Duration};
 use std::{
     env,
     io::{self, IsTerminal as _},
@@ -18,17 +18,19 @@ use std::{
     process::ExitCode,
 };
 
-use hyper::{server::conn::http1, service::service_fn};
+use http_body_util::BodyExt as _;
+use hyper::{Response, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use iiif_core::{colour::Engine, info::Limits};
 use iiif_server::{
     app::{App, SourceRoot},
+    body::InParts,
     cli::{self, Config, LogFormat},
     metrics::Metrics,
 };
 use iiif_sources::{BlockCache, LocalRoot, ObjectRoot, store_kind};
 use tokio::{
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     sync::{Semaphore, mpsc, watch},
     time::timeout,
 };
@@ -149,17 +151,58 @@ fn open_root(
     }
 }
 
+/// Answer the requests of the client on `stream` with `app`, until it leaves
+/// or makes no progress for `idle_timeout`. Once `stop` changes, the request
+/// in flight is the last.
+async fn converse(
+    stream: TcpStream,
+    app: Arc<App>,
+    idle_timeout: Duration,
+    mut stop: watch::Receiver<bool>,
+) {
+    let service = service_fn(move |req| {
+        let answering = Arc::clone(&app);
+        async move {
+            let (head, body) = answering.handle(req).await.into_parts();
+            let whole = body.collect().await?.to_bytes();
+            Ok::<_, Infallible>(Response::from_parts(head, InParts::new(whole)))
+        }
+    });
+    // The one limit covers a client that sends no request and one that takes
+    // no answer. Nothing limits the reads: hyper reads on while an answer is
+    // made, to notice a client that leaves.
+    let mut writes_limited = TimeoutStream::new(stream);
+    writes_limited.set_write_timeout(Some(idle_timeout));
+    let mut connection = pin!(
+        http1::Builder::new()
+            .timer(TokioTimer::new())
+            .header_read_timeout(idle_timeout)
+            .serve_connection(TokioIo::new(Box::pin(writes_limited)), service)
+    );
+    tokio::select! {
+        result = connection.as_mut() => {
+            if let Err(err) = result {
+                // Client disconnects are routine; log at debug level only.
+                tracing::debug!("connection ended: {err}");
+            }
+        },
+        _ = stop.changed() => {
+            // Finish the request in flight, refuse further ones on this
+            // keep-alive connection, then close.
+            connection.as_mut().graceful_shutdown();
+            if let Err(err) = connection.await {
+                tracing::debug!("connection ended during shutdown: {err}");
+            }
+        },
+    }
+}
+
 /// Bind, call `ready`, serve until `stop` resolves, and drain.
 ///
 /// # Errors
 ///
 /// A message describing whichever of bind, root resolution or the
 /// accept loop failed.
-#[expect(
-    clippy::shadow_reuse,
-    reason = "the rebindings are per-connection `Arc::clone`s that \
-              deliberately keep the name of what they clone."
-)]
 async fn serve(
     config: &Config,
     stop: impl Future<Output = ()>,
@@ -201,7 +244,6 @@ async fn serve(
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let (drain_tx, mut drain_rx) = mpsc::channel::<()>(1);
 
-    let idle_timeout = config.idle_timeout;
     let mut shutdown = pin!(stop);
     loop {
         let (stream, _peer) = tokio::select! {
@@ -210,47 +252,22 @@ async fn serve(
                 break;
             },
             accepted = listener.accept() => match accepted {
-                Ok(accepted) => accepted,
+                Ok(connected) => connected,
                 Err(err) => {
                     error!("accept: {err}");
                     continue;
                 },
             },
         };
-        let app = Arc::clone(&app);
-        let mut connection_shutdown = shutdown_rx.clone();
+        let ended = converse(
+            stream,
+            Arc::clone(&app),
+            config.idle_timeout,
+            shutdown_rx.clone(),
+        );
         let connection_drain = drain_tx.clone();
         tokio::spawn(async move {
-            let service = service_fn(move |req| {
-                let app = Arc::clone(&app);
-                async move { Ok::<_, Infallible>(app.handle(req).await) }
-            });
-            // The one limit covers a client that sends no request and one that
-            // takes no answer. Nothing limits the reads: hyper reads on while
-            // an answer is made, to notice a client that leaves.
-            let mut writes_limited = TimeoutStream::new(stream);
-            writes_limited.set_write_timeout(Some(idle_timeout));
-            let connection = http1::Builder::new()
-                .timer(TokioTimer::new())
-                .header_read_timeout(idle_timeout)
-                .serve_connection(TokioIo::new(Box::pin(writes_limited)), service);
-            tokio::pin!(connection);
-            tokio::select! {
-                result = connection.as_mut() => {
-                    if let Err(err) = result {
-                        // Client disconnects are routine; log at debug level only.
-                        tracing::debug!("connection ended: {err}");
-                    }
-                },
-                _ = connection_shutdown.changed() => {
-                    // Finish the request in flight, refuse further ones on this
-                    // keep-alive connection, then close.
-                    connection.as_mut().graceful_shutdown();
-                    if let Err(err) = connection.await {
-                        tracing::debug!("connection ended during shutdown: {err}");
-                    }
-                },
-            }
+            ended.await;
             drop(connection_drain);
         });
     }
