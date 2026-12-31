@@ -339,10 +339,12 @@ twin are read by `crates/core/tests/codec_masters.rs`, and
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
-## `layout_strips.tif`, `layout_fax.tif`, `layout_bits_*`, `layout_*_alpha.tif`, `layout_rgb_multiplied.tif` and `layout_webp.tif`
+## `layout_strips.tif` and the TIFF layouts beside it
 
-TIFF masters that are untiled, of 1-bit samples, with alpha or in WebP tiles.
-Read by `crates/core/tests/codec_masters.rs` and
+TIFF masters that are untiled, of 1-bit samples, with alpha or in WebP tiles:
+`layout_strips.tif`, `layout_fax.tif`, `layout_bits_white.tif` and its twin
+`layout_bits_twin.png`, `layout_*_alpha.tif`, `layout_rgb_multiplied.tif` and
+`layout_webp.tif`. Read by `crates/core/tests/codec_masters.rs` and
 `crates/core/tests/pixel_props.rs`.
 
 - **Source:** `rgb_plain.png` and `layout_gray_alpha.png`. The alpha of an RGB

@@ -447,7 +447,7 @@ where
     }
     if let Some(open) = simple::opener(&magic) {
         let master = open(read_whole(reader)?, engine)?;
-        let stated = master.orientation.clone();
+        let stated = master.stated_orientation().clone();
         return Ok(as_viewed(Box::new(master), &stated));
     }
     let supported: Vec<_> = MasterKind::VARIANTS
@@ -1273,7 +1273,7 @@ struct Tiling {
     /// Bytes in one row of a whole chunk, as the decoder writes it.
     row_bytes: usize,
     /// Where each chunk is in the file, as [`extents_of`] has it, where they
-    /// are JPEGs or WebPs: each is asked for its frame before it is decoded. Of
+    /// are JPEGs or `WebP`s: each is asked for its frame before it is decoded. Of
     /// chunks compressed otherwise it holds none.
     framed: Arc<[(u64, u64)]>,
 }
@@ -1560,7 +1560,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
                 interleaved(planes)?
             }
         };
-        let CopyRect { width, height, .. } = part;
+        let (width, height) = (part.width, part.height);
         let Some(alpha) = tiling.alpha else {
             let pixels = colour.to_srgb(samples)?;
             return Ok(Raster::new(width, height, layout, pixels)?);
@@ -1698,29 +1698,33 @@ impl Stored {
     /// decompress these samples, or `None` where it does.
     fn fault_of_the_compression(&self) -> Option<String> {
         let compression = self.compression;
-        let unless = |is_read: bool, what: &str| {
-            (!is_read).then(|| format!("is compressed with {compression:?}, which is {what}"))
-        };
-        match compression {
+        let is_plain = matches!(
+            compression,
             CompressionMethod::None
-            | CompressionMethod::LZW
-            | CompressionMethod::Deflate
-            | CompressionMethod::OldDeflate
-            | CompressionMethod::PackBits => None,
+                | CompressionMethod::LZW
+                | CompressionMethod::Deflate
+                | CompressionMethod::OldDeflate
+                | CompressionMethod::PackBits
+        );
+        let (is_read, what) = if compression == CompressionMethod::ModernJPEG {
             // No other decoder says that the alpha in a JPEG is right.
-            CompressionMethod::ModernJPEG => unless(
+            (
                 self.bits != 1 && self.alpha().is_none(),
                 "read of samples of 8 bits without alpha alone",
-            ),
-            CompressionMethod::Fax4 => unless(self.bits == 1, "read of 1-bit gray alone"),
-            CompressionMethod::WebP => unless(
+            )
+        } else if compression == CompressionMethod::Fax4 {
+            (self.bits == 1, "read of 1-bit gray alone")
+        } else if compression == CompressionMethod::WebP {
+            (
                 self.color == PhotometricInterpretation::RGB
                     && self.bits == 8
                     && self.planes == PlanarConfiguration::Chunky,
                 "read of 8-bit RGB with its samples together alone",
-            ),
-            _ => unless(false, "not read"),
-        }
+            )
+        } else {
+            (is_plain, "not read")
+        };
+        (!is_read).then(|| format!("is compressed with {compression:?}, which is {what}"))
     }
 
     /// How many of a pixel's samples are its colour.
@@ -2030,7 +2034,7 @@ where
     let held = entry
         .count()
         .to_usize()
-        .map_or(profile_limit(), |count| count.min(profile_limit()));
+        .map_or_else(profile_limit, |count| count.min(profile_limit()));
     let mut bytes = vec![0; held];
     let read = tags.find_tag_bytes(Tag::IccProfile, &mut bytes, 0);
     match read {
@@ -2079,7 +2083,7 @@ where
     }
     let alpha = stored.alpha();
     let has_planes = stored.planes == PlanarConfiguration::Planar;
-    let model = match (stored.format, decoder.colortype().ok(), alpha) {
+    let told = match (stored.format, decoder.colortype().ok(), alpha) {
         (SampleFormat::Uint, Some(ColorType::Gray(1 | 8 | 16)), None) => Some(Model::Gray),
         // The decoder does not invert gray whose zero is white beside alpha.
         (
@@ -2097,7 +2101,7 @@ where
         | (SampleFormat::Uint, Some(ColorType::CMYKA(8 | 16)), Some(_)) => Some(Model::Cmyk),
         _ => None,
     };
-    let Some(model) = model else {
+    let Some(model) = told else {
         return Err(refused(format_args!(
             "is {:?}, {}\u{d7}{}-bit ({:?}, {:?}), where gray of 1, 8 and 16 bits, and RGB and \
             CMYK of 8 and 16 bits, are served",
@@ -2135,11 +2139,7 @@ where
         .run_len(chunk.0.get())
         .saturating_mul(held)
         .saturating_mul(stored.bits.into());
-    let depth = if stored.bits > 8 {
-        Depth::Sixteen
-    } else {
-        Depth::Eight
-    };
+    let depth = Depth::holding(stored.bits);
     let tiling = Tiling {
         kind: decoder.get_chunk_type(),
         chunk,
@@ -2346,12 +2346,16 @@ where
     };
     // It counts the declared columns and rows of a fax in 16 bits, makes its
     // JPEG decoder with that one's own limit, and no WebP has longer sides.
-    let (longest, most) = match compression {
-        CompressionMethod::Fax4 => (tiling.chunk.0.max(tiling.chunk.1).get(), 65_535),
-        CompressionMethod::ModernJPEG | CompressionMethod::WebP => {
-            (tiling.chunk.0.get().max(height), 16_384)
-        }
-        _ => (0, 0),
+    let (longest, most) = if compression == CompressionMethod::Fax4 {
+        let declared = tiling.chunk.0.max(tiling.chunk.1);
+        (declared.get(), u32::from(u16::MAX))
+    } else if matches!(
+        compression,
+        CompressionMethod::ModernJPEG | CompressionMethod::WebP
+    ) {
+        (tiling.chunk.0.get().max(height), 1 << 14_u32)
+    } else {
+        (0, 0)
     };
     if longest > most {
         return Some(format!(
@@ -2390,8 +2394,10 @@ where
         .saturating_mul(tiling.row_bytes);
     let limit = limits.decoding_buffer_size;
     (bytes > limit).then(|| {
-        let chunks = chunks();
-        format!("has {chunks}, {bytes} bytes to decode, past the limit of {limit}")
+        format!(
+            "has {}, {bytes} bytes to decode, past the limit of {limit}",
+            chunks()
+        )
     })
 }
 
@@ -2528,7 +2534,10 @@ where
 
 /// The samples of `part` of a chunk so many pixels `wide`, each of whose rows is
 /// `row` samples.
-fn cut<S: Copy>(samples: Vec<S>, row: usize, wide: NonZeroU32, part: CopyRect) -> Vec<S> {
+fn cut<S>(samples: Vec<S>, row: usize, wide: NonZeroU32, part: CopyRect) -> Vec<S>
+where
+    S: Copy,
+{
     let of_a_pixel = NonZeroUsize::try_from(wide).map_or(1, |pixels| row / pixels);
     let samples_in = |pixels| Layout::Gray8.run_len(pixels).saturating_mul(of_a_pixel);
     let (left, across) = (samples_in(part.src_x), samples_in(part.width));
@@ -2556,7 +2565,7 @@ fn unpacked(bits: &[u8], row_bytes: usize, part: CopyRect) -> Vec<u8> {
     let mut pixels = Vec::with_capacity(across.saturating_mul(down));
     for row in bits.chunks(row_bytes).skip(top).take(down) {
         let grays = row.iter().skip(left / 8).flat_map(|byte| {
-            [7_u8, 6, 5, 4, 3, 2, 1, 0].map(|place| if byte >> place & 1 == 1 { 255 } else { 0 })
+            [7_u8, 6, 5, 4, 3, 2, 1, 0].map(|place| if (byte >> place) & 1 == 1 { 255 } else { 0 })
         });
         pixels.extend(grays.skip(left % 8).take(across));
     }
@@ -2577,8 +2586,8 @@ fn interleaved(planes: Vec<Samples>) -> Result<Samples, CodecError> {
         }
     }
     match (of_8_bits.as_slice(), of_16_bits.as_slice()) {
-        (planes, []) => Ok(Samples::Eight(woven(planes))),
-        ([], planes) => Ok(Samples::Sixteen(woven(planes))),
+        (eight, []) => Ok(Samples::Eight(woven(eight))),
+        ([], sixteen) => Ok(Samples::Sixteen(woven(sixteen))),
         _ => Err(CodecError::corrupt(OTHER_DEPTH)),
     }
 }
@@ -2591,8 +2600,8 @@ where
     let pixels = planes.iter().map(Vec::len).min().unwrap_or(0);
     let mut made = vec![S::default(); pixels.saturating_mul(planes.len())];
     for (place, plane) in planes.iter().enumerate() {
-        let places = made.iter_mut().skip(place).step_by(planes.len());
-        for (sample, stored) in places.zip(plane) {
+        let own = made.iter_mut().skip(place).step_by(planes.len());
+        for (sample, stored) in own.zip(plane) {
             *sample = *stored;
         }
     }

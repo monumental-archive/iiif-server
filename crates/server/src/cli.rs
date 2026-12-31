@@ -36,7 +36,7 @@ use hyper::{
     http::uri::{Authority, Scheme},
 };
 use iiif_core::{
-    codec::{Master, open_master},
+    codec::{Master, MasterKind, open_master},
     colour::Engine,
     eval::evaluate,
     grammar::ImageRequest,
@@ -869,9 +869,22 @@ impl Display for Tally {
 /// As [`Place::open`], or the image data does not decode.
 fn vet(place: &Place, engine: &Engine) -> Result<Box<dyn Master>, Box<dyn Error>> {
     let mut master = place.open(engine)?;
-    // A master that describes no tiles is of a kind that any request decodes
-    // whole: the smallest, one pixel, finds what every other would.
-    if master.describe().tiles.is_empty() {
+    let is_decoded_whole = match master.kind() {
+        MasterKind::Jpeg
+        | MasterKind::Png
+        | MasterKind::Gif
+        | MasterKind::Webp
+        | MasterKind::Bmp
+        | MasterKind::Pnm => true,
+        MasterKind::Tiff
+        | MasterKind::Jp2
+        | MasterKind::Jph
+        | MasterKind::Jpeg2000Codestream
+        | MasterKind::Htj2kCodestream => false,
+    };
+    // Any request decodes such a master whole: the smallest, one pixel, finds
+    // what every other would.
+    if is_decoded_whole {
         let request = ImageRequest::parse("0,0,1,1/max/0/default.png")?;
         let limits = Limits::new(
             NonZero::<u32>::MIN,
@@ -2244,17 +2257,24 @@ mod tests {
             printed(&[&path]),
             [
                 format!("{}: OK — 2001×2000, untiled", path.display()),
+                "  colour: sRGB".to_owned(),
                 format!("  advice: {advisory}"),
                 "checked 1 file(s), 0 rejected".to_owned(),
             ]
         );
     }
 
-    /// The JPEG of 1024×768 with an EXIF `block` before its other segments.
+    /// The JPEG of 1024×768 with this EXIF `block` for its own, which is its
+    /// first segment.
     fn jpeg_with_exif(block: &[u8]) -> Vec<u8> {
         let stored = fs::read(repository("tests/fixtures/rgb_plain.jpg")).expect("the fixture");
-        let (start, rest) = stored.split_at(2);
-        let length = u16::try_from(block.len() + 8).expect("it is short");
+        let (start, own) = stored.split_at(2);
+        let (&[_, marker, high, low], _) = own.split_first_chunk().expect("a segment");
+        assert_eq!(marker, 0xE1);
+        // A segment's length counts itself, and not its marker.
+        let whole = usize::from(u16::from_be_bytes([high, low])).saturating_add(2);
+        let (_, rest) = own.split_at(whole);
+        let length = u16::try_from(block.len().saturating_add(8)).expect("it is short");
         let segment = [b"\xFF\xE1", &length.to_be_bytes()[..], b"Exif\0\0", block].concat();
         [start, &segment, rest].concat()
     }
@@ -2358,6 +2378,24 @@ mod tests {
                  each strip is as wide as the image \u{2014} convert with: vips tiffsave \
                  \"in.tif[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
                     .to_owned(),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    /// Nor is a strip decoded: one that is not sound is found by the request that
+    /// needs it, as a tile is.
+    #[test]
+    fn check_reads_no_strip_of_an_untiled_tiff() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("cut.tif");
+        let mut cut = in_one_strip(16, (274, 1));
+        cut.truncate(1000);
+        fs::write(&path, cut).expect("the file is written");
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}: OK — 16×2000, untiled", path.display()),
                 "checked 1 file(s), 0 rejected".to_owned(),
             ]
         );

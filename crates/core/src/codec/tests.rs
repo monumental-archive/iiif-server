@@ -170,18 +170,19 @@ pub(super) fn assert_near(what: &str, made: &Raster, right: &Raster, most: u8) {
 /// in it, of samples of a `model`: converted at 16 bits where it `is_deep`, and
 /// cut to its high bytes, or at 8. A gray master's is gray. libvips reads it by its name, `input`.
 ///
-/// Light is converted in two steps, by way of floats. In one, libvips takes the
-/// colours of 16 bits from a table of a few, and is up to 15 of 255 off. Inks
-/// are converted in one: a profile of them is a table, and the engine too takes
+/// Gray and RGB of 16 bits are converted in two steps, by way of floats: in one,
+/// libvips takes them from a table of a few colours, and is up to 14 of 255 off.
+/// At 8 bits one step is the nearer to exact arithmetic. Inks are converted in
+/// one at either depth: a profile of them is a table, and the engine too takes
 /// them to sRGB by one table made of it.
 pub(super) fn converted_by_vips(
     (input, file): (&str, &[u8]),
     model: Model,
     is_deep: bool,
 ) -> Raster {
-    let depth = if is_deep { 16 } else { 8 };
-    let channels = if model == Model::Gray { 1 } else { 3 };
-    let convert = if model == Model::Cmyk {
+    let depth = if is_deep { "16" } else { "8" };
+    let channels = if model == Model::Gray { "1" } else { "3" };
+    let convert = if model == Model::Cmyk || !is_deep {
         format!("vips icc_transform {input} srgb.v srgb --embedded --depth {depth}")
     } else {
         format!(
@@ -863,8 +864,8 @@ fn a_pyramid_debugs_as_its_levels_and_not_its_file() {
         kind: ChunkType::Tile,
         chunk: (nonzero(256), nonzero(256)),
         packing: Packing::Pixels,
-        alpha: None,
         colour: Engine::default().conversion(None, Model::Rgb, Depth::Eight),
+        alpha: None,
         row_bytes: 768,
         framed: Arc::default(),
     });
@@ -3208,9 +3209,9 @@ fn unread_orientation(why: &str) -> String {
 #[case::in_exif(turned_png(9), "it is 9, and there are 1 to 8")]
 #[case::in_a_block_cut_short(
     png_with(exif_of(6).into_iter().take(20).collect()),
-    "Truncated"
+    "Truncated IFD"
 )]
-#[case::in_a_block_of_no_byte_order(png_with(b"no order".to_vec()), "Invalid")]
+#[case::in_a_block_of_no_byte_order(png_with(b"no order".to_vec()), "Invalid TIFF byte order")]
 #[case::in_exif_as_text(png_with(retagged_as_text(exif_of(6))), "it is not a whole number")]
 #[case::of_zero(turned_tiff(0), "it is 0, and there are 1 to 8")]
 #[case::that_is_text(
@@ -3418,10 +3419,10 @@ fn a_profile_that_cannot_be_read_is_none(
     assert_same(why, &served(master), &served(picture));
 }
 
-/// The picture in the PNG `file` as a TIFF of one tile, with the bytes `profile`
+/// The picture in a `png` as a TIFF of one tile, with the bytes `profile`
 /// for its profile, whatever they are: libvips writes none that it cannot read.
-fn labelled_as_it_is(file: &[u8], profile: &[u8]) -> Vec<u8> {
-    let picture = served(file.to_vec());
+fn labelled_as_it_is(png: &[u8], profile: &[u8]) -> Vec<u8> {
+    let picture = served(png.to_vec());
     let is_gray = picture.layout() == Layout::Gray8;
     let side = |length: u32| length.next_multiple_of(16);
     let mut tile = Raster::zeroed(
@@ -3438,7 +3439,7 @@ fn labelled_as_it_is(file: &[u8], profile: &[u8]) -> Vec<u8> {
     };
     tile.blit(&picture, all, 0, 0).expect("the tile holds it");
     let mut file = Cursor::new(Vec::new());
-    let mut write = || {
+    let mut write = || -> TiffResult<()> {
         let mut encoder = TiffEncoder::new(&mut file)?;
         let mut directory = encoder.image_directory()?;
         let offset = u32::try_from(directory.write_data(tile.data())?)?;
@@ -3461,7 +3462,7 @@ fn labelled_as_it_is(file: &[u8], profile: &[u8]) -> Vec<u8> {
         directory.write_tag(Tag::IccProfile, profile)?;
         directory.finish()
     };
-    write().map(|()| ()).expect("the TIFF encodes");
+    write().expect("the TIFF encodes");
     file.into_inner()
 }
 
@@ -3743,11 +3744,13 @@ fn a_tiffs_alpha_is_laid_over_white(
     #[values(ALPHA, MULTIPLIED)] alpha: u16,
     #[values("deflate", "deflate --tile", "lzw", "none --tile")] how: &str,
 ) {
-    let mut how = how.to_owned();
-    if alpha == MULTIPLIED {
-        how.push_str(" --premultiply");
-    }
-    let file = saved(&Strip::varied(color, 8, &[ALPHA]), &how);
+    let multiplied = if alpha == MULTIPLIED {
+        " --premultiply"
+    } else {
+        ""
+    };
+    let options = format!("{how}{multiplied}");
+    let file = saved(&Strip::varied(color, 8, &[ALPHA]), &options);
     let flattened = read_by_vips(
         &file,
         &[
@@ -3757,8 +3760,8 @@ fn a_tiffs_alpha_is_laid_over_white(
             "cast IN OUT uchar",
         ],
     );
-    assert_served(&how, &file, &flattened, 0);
-    assert_regions(&how, &file);
+    assert_served(&options, &file, &flattened, 0);
+    assert_regions(&options, &file);
 }
 
 /// Each colour, and the alpha, has tiles of its own.
@@ -4035,20 +4038,18 @@ fn a_tile_whose_frame_is_not_of_its_sides_is_never_served(
     #[values((32, 16), (8, 16), (16, 32), (16, 8))] own: (u16, u16),
     #[values(false, true)] is_webp: bool,
 ) {
-    let (name, coded): (_, fn((u16, u16)) -> Vec<u8>) = if is_webp {
-        ("WebP", a_webp)
+    let name = if is_webp { "WebP" } else { "JPEG" };
+    let coded = if is_webp { a_webp } else { a_jpeg };
+    let (compression, color, samples) = if is_webp {
+        (CompressionMethod::WebP, RGB, 3)
     } else {
-        ("JPEG", a_jpeg)
+        (CompressionMethod::ModernJPEG, BlackIsZero, 1)
     };
     let image = TiledImage {
         size: (32, 16),
-        compression: if is_webp {
-            CompressionMethod::WebP
-        } else {
-            CompressionMethod::ModernJPEG
-        },
-        color: if is_webp { RGB } else { BlackIsZero },
-        samples: if is_webp { 3 } else { 1 },
+        color,
+        samples,
+        compression,
         tiles: vec![coded((16, 16)), coded(own)],
         ..TiledImage::gray((16, 16), |_, _| 0)
     };
@@ -4148,8 +4149,8 @@ fn a_webp_tile_wider_than_any_webp_is_refused_when_opened() {
 
 /// The longest side that each decoder reads is read.
 #[rstest]
-#[case::jpeg(16_384, 8, "jpeg --tile-height 16")]
-#[case::fax(65_535, 1, "ccittfax4 --bitdepth 1 --tile-height 16")]
+#[case::jpeg(0x4000, 8, "jpeg --tile-height 16")]
+#[case::fax(u16::MAX, 1, "ccittfax4 --bitdepth 1 --tile-height 16")]
 fn a_side_at_the_limit_of_its_decoder_is_served(
     #[case] width: u16,
     #[case] bits: u16,
@@ -4158,8 +4159,8 @@ fn a_side_at_the_limit_of_its_decoder_is_served(
     let size = (width, 16);
     let row = usize::from(width).saturating_mul(bits.into()).div_ceil(8);
     let strip = Strip {
-        size,
         bits,
+        size,
         data: (0..=250).cycle().take(row.saturating_mul(16)).collect(),
         ..Strip::of(BlackIsZero, 8, &[0], &[])
     };

@@ -22,7 +22,7 @@ moxcms = { version = "=0.8.1", default-features = false, features = [
   "lut",
   "options",
 ] }
-kamadak-exif = "=0.6.1"
+exif = { package = "kamadak-exif", version = "=0.6.1" }
 gif = { version = "0.14", default-features = false, features = [
   "std",
   "raii_no_panic",
