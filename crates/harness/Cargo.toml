@@ -50,12 +50,14 @@ required-features = ["vote"]
 # decoders among them. A program of
 # the release's smoke tests is built without it, and so without the decoder:
 # a slow runner compiles that for more than half an hour.
-vote = ["dep:iiif-core"]
+vote = ["dep:iiif-core", "dep:sha2"]
 
 [dependencies]
 iiif-core = { workspace = true, optional = true }
 serde.workspace = true
 serde_json = { workspace = true }
+# Holds a fetched file to the hash that this repository names it by.
+sha2 = { version = "0.11", default-features = false, optional = true }
 tempfile.workspace = true
 # Reads speed.toml.
 toml = { version = "1", default-features = false, features = [
