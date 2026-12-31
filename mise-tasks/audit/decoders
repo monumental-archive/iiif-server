@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
-#MISE description="Other decoders make of every tracked master what this server makes of it — runs OpenJPEG, JasPer and libvips, never the gate"
+#MISE description="Other decoders make of every tracked master what this server makes of it — runs OpenJPEG, JasPer, libvips and the JPEG reference software, never the gate"
 #MISE mise_env="rust"
 #
 # audit:*, not lint:*: it decodes the whole corpus several times over. The

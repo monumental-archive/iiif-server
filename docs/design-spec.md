@@ -382,23 +382,23 @@ the steady state is a handful of interventions a year, mostly auto-merged. That
 matrix is stated and closed:
 
 **Supported:** TIFF, in tiles or in strips, with a pyramid or without —
-none/deflate/LZW/PackBits/ModernJPEG(tag 7) compression, shared `JPEGTables` (the
-JPEG path delegates to the zune-jpeg we ship anyway — zero added deps), 8-bit and
-16-bit gray, RGB and CMYK, chunky and planar, with alpha or without, chunky 8-bit
-YCbCr incl. subsampled; a tile or a strip in JPEG may be sequential or
-progressive, in Huffman or in arithmetic coding, or lossless in Huffman coding,
-of one component, or of the three of RGB at full resolution in one scan; 1-bit gray,
-of either zero, in the same but JPEG, and in CCITT Group 4; and chunky 8-bit RGB,
-with alpha or without, in WebP · BigTIFF: supported, as TIFF is ·
-JP2 and HTJ2K via `j2k`, one or three channels, incl. 16-bit, subsampled
+none/deflate/LZW/PackBits/ModernJPEG(tag 7) compression, shared `JPEGTables`
+(the JPEG path delegates to the zune-jpeg we ship anyway — zero added deps),
+8-bit and 16-bit gray, RGB and CMYK, chunky and planar, with alpha or without,
+chunky 8-bit YCbCr incl. subsampled; a tile or a strip in JPEG may be sequential
+or progressive, in Huffman or in arithmetic coding, or lossless in Huffman
+coding, of one component, or of the three of RGB at full resolution in one scan;
+1-bit gray, of either zero, in the same but JPEG, and in CCITT Group 4; and
+chunky 8-bit RGB, with alpha or without, in WebP · BigTIFF: supported, as TIFF
+is · JP2 and HTJ2K via `j2k`, one or three channels, incl. 16-bit, subsampled
 components, a palette and a colour profile, in a JP2 file, in a JPH file or as a
 bare codestream of either coding, which holds no palette · plain JPEG in Huffman
-or in arithmetic coding, incl. CMYK/YCCK (zune-jpeg) · PNG of every colour type
-and depth · GIF, its first frame on the logical screen · WebP, lossy and
-lossless, the first frame of an animation · BMP of 1, 4, 8, 16, 24 and 32 bits
-to a pixel and in run lengths · PNM, which is binary PGM and PPM (P5 and P6), of
-8 or 16 bits · JPEG XL, lossy and lossless, as a bare codestream or in boxes, the
-first frame of an animation.
+or in arithmetic coding, with loss or without, incl. CMYK/YCCK (zune-jpeg) · PNG
+of every colour type and depth · GIF, its first frame on the logical screen ·
+WebP, lossy and lossless, the first frame of an animation · BMP of 1, 4, 8, 16,
+24 and 32 bits to a pixel and in run lengths · PNM, which is binary PGM and PPM
+(P5 and P6), of 8 or 16 bits · JPEG XL, lossy and lossless, as a bare codestream
+or in boxes, the first frame of an animation.
 
 A TIFF holds one page or several, and each is a master. An image that is not
 marked reduced begins a page. A refused page keeps no other from being served,
@@ -465,56 +465,58 @@ full size is rejected.
 
 **Rejected, cleanly, with `check`-time advice:** old-style JPEG-in-TIFF (tag 6)
 · a TIFF page with levels of gray, of RGB and of CMYK · a TIFF in CCITT Group 3
-or in
-ZSTD, whose one decoder for the `tiff` crate is a C library · a TIFF of CIELab
-colours, of a palette, or of 2-bit or 4-bit gray · a TIFF with alpha after CMYK
-in JPEG, whose five samples to a pixel the decoder does not read, beside gray
-whose zero is white, or beside another sample after gray · a TIFF whose alpha is
-not the one sample after its colour that is said to be alpha, and the first · a
-JPEG whose height is not in its header but after its image data (DNL) · a
-lossless JPEG of three components that are not said to be RGB · a lossless JPEG
-in arithmetic coding · a BMP of 1 or 4 bits to a pixel whose rows end in
-padding, and not in run lengths · a BMP of 8 bits, or in run lengths, without a
-palette · anything else outside the matrix. A tile or a strip of a TIFF that is
-a lossless JPEG in arithmetic coding, or in Huffman coding of luma and chroma,
-of two components or four, of subsampled ones, of ones in a scan each, of
-several samples of each to a unit, or of more than the ten to a unit that a scan
-may have, a JPEG of more than 8 bits a sample or a hierarchical one, or a JPEG
-or a WebP of other sides than its own (but that the last strip may be a JPEG as
-high as any other, whose rows past the image are dropped), is rejected when it
-is read, as said below. A master's layout, every level's, is settled when it is
-opened: one outside the matrix fails `check` and has no info.json. A rejected
-master produces one error message, never a wrong image. The message says what
-the master is and how to make a servable copy. It names commands alone only for
-a kind of file whose copy the tests make by those commands and compare with the
-right pixels, every one. For any other it says to make the image 8-bit gray or
-sRGB first, and for a TIFF in tiles that libvips does not read, to store it anew
-first. The same rule holds for a master that decodes whole and is served but
-large, or is past the whole-decode ceiling. These are told to be made plain
-first: a JPEG in CMYK or YCCK, a GIF whose frame does not cover its screen or
-whose profile is followed, an animated WebP that says it has no alpha, a BMP of
-16 bits to a pixel or with masks for its colours, and a PNM whose white is
-neither 255 nor 65535. A command that lays alpha over white rounds to the
-nearest, as the server does. A TIFF that libvips makes has a master's profile,
-bar a GIF's, and nothing else that says what the colours are, so a PNG converted
-by its gamma or a JPEG by its EXIF block is told to be made plain first; so is a
-master with a profile whose alpha a command would lay over white before the
-colours are converted. Where a command changes the colour, as from Lab, the
-right pixels are what libvips makes of the same colours stored at the greatest
-depth a TIFF gives them. So Lab is named in 32-bit floats and as 8-bit ICCLab,
-and CIELab of 8 or 16 bits is told to be made plain first. The commands have
-libvips read the master strictly, so that a part it cannot decode ends them in
-failure and not in a black copy. On Windows a message whose command has libvips
-read a JP2, a BMP, a PNM, a JPEG XL, or a TIFF in ZSTD, adds that the command
-needs libvips' `all` build: the `web` build, which its install page names there,
-reads none of them. Neither build reads a JPEG in arithmetic coding, so there
-the message for a plain one says to save it again without that before the
-command. No tag of a TIFF says how its JPEG tiles are coded, so the message for
-one of compression 7 says the same as a condition. `vips` does not read the DNL
-JPEG either, nor a lossless JPEG in arithmetic coding, so the message of each
-says to export it again from its source. `zune-jpeg` reads the second, but
-neither libjpeg-turbo nor `vips` does, so no other decoder can say that its
-pixels are right.
+or in ZSTD, whose one decoder for the `tiff` crate is a C library · a TIFF of
+CIELab colours, of a palette, or of 2-bit or 4-bit gray · a TIFF with alpha
+after CMYK in JPEG, whose five samples to a pixel the decoder does not read,
+beside gray whose zero is white, or beside another sample after gray · a TIFF
+whose alpha is not the one sample after its colour that is said to be alpha, and
+the first · a JPEG whose height is not in its header but after its image data
+(DNL) · a lossless JPEG of three components that are not said to be RGB · a JPEG
+of 12 bits a sample · a hierarchical JPEG · a BMP of 1 or 4 bits to a pixel
+whose rows end in padding, and not in run lengths · a BMP of 8 bits, or in run
+lengths, without a palette · anything else outside the matrix. A tile or a strip
+of a TIFF that is a lossless JPEG in arithmetic coding, or in Huffman coding of
+luma and chroma, of two components or four, of subsampled ones, of ones in a
+scan each, of several samples of each to a unit, or of more than the ten to a
+unit that a scan may have, a JPEG of more than 8 bits a sample or a hierarchical
+one, or a JPEG or a WebP of other sides than its own (but that the last strip
+may be a JPEG as high as any other, whose rows past the image are dropped), is
+rejected when it is read, as said below. A master's layout, every level's, is
+settled when it is opened: one outside the matrix fails `check` and has no
+info.json. A rejected master produces one error message, never a wrong image.
+The message says what the master is and how to make a servable copy. It names
+commands alone only for a kind of file whose copy the tests make by those
+commands and compare with the right pixels, every one. For any other it says to
+make the image 8-bit gray or sRGB first, and for a TIFF in tiles that libvips
+does not read, to store it anew first. The same rule holds for a master that
+decodes whole and is served but large, or is past the whole-decode ceiling.
+These are told to be made plain first: a JPEG in CMYK or YCCK, a GIF whose frame
+does not cover its screen or whose profile is followed, an animated WebP that
+says it has no alpha, a BMP of 16 bits to a pixel or with masks for its colours,
+and a PNM whose white is neither 255 nor 65535. A command that lays alpha over
+white rounds to the nearest, as the server does. A TIFF that libvips makes has a
+master's profile, bar a GIF's, and nothing else that says what the colours are,
+so a PNG converted by its gamma or a JPEG by its EXIF block is told to be made
+plain first; so is a master with a profile whose alpha a command would lay over
+white before the colours are converted. Where a command changes the colour, as
+from Lab, the right pixels are what libvips makes of the same colours stored at
+the greatest depth a TIFF gives them. So Lab is named in 32-bit floats and as
+8-bit ICCLab, and CIELab of 8 or 16 bits is told to be made plain first. The
+commands have libvips read the master strictly, so that a part it cannot decode
+ends them in failure and not in a black copy. On Windows a message whose command
+has libvips read a JP2, a BMP, a PNM, a JPEG XL, or a TIFF in ZSTD, adds that
+the command needs libvips' `all` build: the `web` build, which its install page
+names there, reads none of them. Neither build reads a JPEG in arithmetic
+coding, so there the message for a plain one says to save it again without that
+before the command. No tag of a TIFF says how its JPEG tiles are coded, so the
+message for one of compression 7 says the same as a condition. `vips` does not
+read the DNL JPEG either, nor a lossless JPEG in arithmetic coding, and no test
+converts a JPEG of 12 bits a sample or a hierarchical one, so where one of these
+is refused or is too large, its message says to export it again from its source.
+The reference software of ISO/IEC 10918 reads the lossless one in arithmetic
+coding, and the tests hold this server to pictures which that software wrote. In
+a tile of a TIFF it is rejected: the judge of a TIFF is libvips, which does not
+read it.
 
 Where a lossless JPEG has no marker for its colour, `zune-jpeg` takes its three
 components for luma and chroma, and libjpeg-turbo takes them for RGB. The decoder
@@ -618,9 +620,13 @@ more does not open, and a request that does is refused, with the remedy that
   week `mise run audit:decoders` puts every tracked master to a vote, those the
   nightly fuzz run kept included. Classic JPEG 2000 has three decoders that
   share no code: `j2k`, OpenJPEG and JasPer. HTJ2K has two opinions, `j2k` and
-  OpenJPEG, whose HTJ2K decoder is by the author of OpenJPH. Every other kind
-  has two, this server's decoder and libvips. A master is judged whole, as the
-  picture this document says is served.
+  OpenJPEG, whose HTJ2K decoder is by the author of OpenJPH. JPEG has three
+  decoders: `zune-jpeg`, libvips, which reads it by libjpeg-turbo, and the
+  reference software of ISO/IEC 10918, from the hash-locked project in
+  `tools/jpeg-reference`. libvips reads no lossless JPEG in arithmetic coding, so
+  the reference software judges one alone. Every other kind has two, this
+  server's decoder and libvips. A master is judged whole, as the picture this
+  document says is served.
   - Two pictures are equal at every sample where the master's coding is lossless
     and its samples are not luma and chroma, within 1 otherwise. Where a colour
     is converted they are within 2 for samples of 8 bits, 3 for those of 16, and
@@ -628,9 +634,25 @@ more does not open, and a request that does is refused, with the remedy that
     the 1 that this server is. The vote says how that is read from a file of
     each kind, and does not compile with one left out. A TIFF in a compression
     it does not hold fails the audit.
-  - The audit fails on a picture the references do not make, and on a master that
-    both references of classic JPEG 2000 refuse and this server serves. Where
-    those two differ from each other there is no verdict, and it says so.
+  - The reference software of JPEG judges the components of a master as they are
+    decoded, before a colour is converted, chroma is enlarged or the picture is
+    turned. So one measure holds for every JPEG, whatever its colours are: each
+    component stored at full size is within 1 at every sample, what ITU-T T.83
+    allows a decoder, and equal where the coding is lossless. One that is
+    subsampled is not held to it: how it is enlarged is each decoder's choice.
+    libvips judges the picture that is served, as above. The two answer
+    different questions, and are not held to each other.
+  - The audit fails on a picture the references do not make, and on a master
+    that both references of classic JPEG 2000 refuse and this server serves.
+    Where those two differ from each other there is no verdict, and it says so.
+  - A JPEG has another rule, for its two judges are asked different questions.
+    The audit fails where either differs from this server, and where neither
+    agrees with it. Where one agrees and the other has no opinion, they agree.
+    Where one agrees and the other refuses the file, there is no verdict. One
+    has no opinion only of a kind of file that the vote names before it asks:
+    libvips of a lossless JPEG in arithmetic coding, and of colours it takes for
+    sRGB. A judge that did not judge a master is named, with its reason or its
+    words.
   - A reference has no opinion of a master that it reads and its tool gives no
     right picture of: JasPer writes no subsampled JP2, and libvips reads a PNG's
     colour from an ICC profile alone. The other then judges alone, or the audit
