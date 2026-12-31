@@ -2211,7 +2211,7 @@ mod tests {
     }
 
     #[test]
-    fn either_reference_of_a_jpeg_may_find_a_fault_and_one_that_reads_it_is_enough() {
+    fn either_reference_of_a_jpeg_may_find_a_fault() {
         let said = str::to_owned;
         let finding = |words| Verdict::Finding(said(words));
         let refused = || Err(Stop::Failed(said("too odd")));
@@ -2275,7 +2275,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_of_the_reference_software_is_told_from_a_failure_to_ask_it() {
+    fn a_refusal_is_told_from_a_failure_to_ask() {
         let read =
             |name: &str| fs::read(repository("tests/fixtures").join(name)).expect("committed");
         let whole = read("gray_plain.jpg");
