@@ -46,15 +46,15 @@ fn answer_of((width, height): (u16, u16), samples: &[u8], format: Format) -> Vec
 }
 
 #[rstest]
-#[case::png(|size, samples| answer_of(size, samples, Format::Png), SimpleMaster::from_png, "in.png")]
+#[case::png(|size, samples: &[u8]| answer_of(size, samples, Format::Png), SimpleMaster::from_png, "in.png")]
 #[case::jpeg(
-    |size, samples| answer_of(size, samples, Format::Jpg),
+    |size, samples: &[u8]| answer_of(size, samples, Format::Jpg),
     SimpleMaster::from_jpeg,
     "in.jpg"
 )]
-#[case::gif(|size, samples| answer_of(size, samples, Format::Gif), SimpleMaster::from_gif, "in.gif")]
+#[case::gif(|size, samples: &[u8]| answer_of(size, samples, Format::Gif), SimpleMaster::from_gif, "in.gif")]
 #[case::webp(
-    |size, samples| answer_of(size, samples, Format::Webp),
+    |size, samples: &[u8]| answer_of(size, samples, Format::Webp),
     SimpleMaster::from_webp,
     "in.webp"
 )]
@@ -1324,7 +1324,7 @@ fn a_header_past_the_ceiling_is_refused(
 fn a_long_side_is_no_reason_to_refuse(#[case] file: Vec<u8>) {
     let pixels = attempted(&file).expect("it is served");
     let (width, height) = (pixels.width(), pixels.height());
-    assert_eq!(width.max(height), LONG_SIDE.into());
+    assert_eq!(width.max(height), u32::from(LONG_SIDE));
     assert!(pixels.data() == samples((width, height), 3), "its samples");
 }
 
