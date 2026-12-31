@@ -23,6 +23,7 @@ use tiff::{
 };
 
 use super::*;
+use crate::{eval::evaluate, grammar::ImageRequest, info::Limits as Ceilings, pipeline::execute};
 use Lossless::{Plain, Predicted};
 
 #[path = "../../tests/support/tiled_tiff.rs"]
@@ -2572,5 +2573,253 @@ fn a_length_there_is_no_memory_for_is_an_error() {
             allocator returned an error"
                 .to_owned()
         )
+    );
+}
+
+/// `tiff`, a little-endian one that is not a `BigTIFF`, whose first image
+/// states the `orientation`. Its directory is written again at the end of the
+/// file, with that entry in its place.
+pub(crate) fn stating(tiff: &[u8], orientation: u16) -> Vec<u8> {
+    let (signature, rest) = tiff.split_first_chunk::<4>().expect("a signature");
+    assert_eq!(signature, b"II*\0");
+    let (place, _) = rest.split_first_chunk().expect("the directory's place");
+    let first = u32::from_le_bytes(*place).to_usize().expect("it fits");
+    let directory = tiff.get(first..).expect("it is in the file");
+    let (count, rest) = directory.split_first_chunk().expect("a count");
+    let length = usize::from(u16::from_le_bytes(*count)).wrapping_mul(12);
+    let (held, rest) = rest.split_at(length);
+    let (next, _) = rest.split_first_chunk::<4>().expect("the next one's place");
+    let [low, high] = orientation.to_le_bytes();
+    let mut entries = held.as_chunks::<12>().0.to_vec();
+    // Tag 274, one number of 16 bits.
+    entries.push([0x12, 1, 3, 0, 1, 0, 0, 0, low, high, 0, 0]);
+    entries.sort_unstable_by_key(|&[tag_low, tag_high, ..]| [tag_high, tag_low]);
+    let mut file = tiff.to_vec();
+    // A directory starts at an even place.
+    file.resize(file.len().next_multiple_of(2), 0);
+    let start = u32::try_from(file.len()).expect("the file is small");
+    let entries_now = u16::try_from(entries.len()).expect("there are few");
+    file.splice(4..8, start.to_le_bytes());
+    file.extend(entries_now.to_le_bytes());
+    file.extend(entries.into_flattened());
+    file.extend(next);
+    file
+}
+
+/// A gray TIFF of 50×35 pixels in 16 px tiles, no two rows or columns of which
+/// are alike, that states the `orientation`.
+fn turned_tiff(orientation: u16) -> Vec<u8> {
+    let image = TiledImage::gray((50, 35), |x, y| sample_at(x.into(), y.into(), 0));
+    stating(&file_of(&[image]), orientation)
+}
+
+/// What `request` makes of `file`, served as PNG.
+pub(crate) fn answered(file: &[u8], request: &str) -> Raster {
+    let mut master = open_master(Cursor::new(file.to_vec())).expect("the master is served");
+    let (width, height) = master.dimensions();
+    let asked = ImageRequest::parse(request).expect("a valid request");
+    let limits = Ceilings::new(NonZeroU32::MAX, NonZeroU32::MAX, NonZeroU64::MAX);
+    let plan = evaluate(&asked, width, height, master.layout(), limits).expect("it is in bounds");
+    served(execute(master.as_mut(), &plan).expect("the master decodes"))
+}
+
+/// What `vips autorot` makes of `file`, which it reads by the name `input`.
+fn autorotated((input, file): (&str, &[u8])) -> Raster {
+    let command = format!("vips autorot {} upright.png", strictly(input));
+    served(run((input, file), &[command], "upright.png").expect("libvips turns it"))
+}
+
+/// The picture is libvips's, which applies the same tag.
+#[rstest]
+#[case::a_tiff(TIFF_INPUT, turned_tiff)]
+fn a_master_stored_turned_is_served_as_viewed(
+    #[case] input: &str,
+    #[case] stored: fn(u16) -> Vec<u8>,
+    #[values(1, 2, 3, 4, 5, 6, 7, 8)] orientation: u16,
+) {
+    let file = stored(orientation);
+    assert_same(
+        input,
+        &answered(&file, "full/max/0/default.png"),
+        &autorotated((input, &file)),
+    );
+}
+
+#[rstest]
+fn a_region_of_a_turned_master_is_cut_from_its_whole_picture(
+    #[values(1, 2, 3, 4, 5, 6, 7, 8)] orientation: u16,
+) {
+    let file = turned_tiff(orientation);
+    let picture = answered(&file, "full/max/0/default.png");
+    for (x, y, width, height) in [(0, 0, 9, 5), (3, 7, 20, 11), (17, 2, 1, 30), (30, 31, 5, 4)] {
+        let mut cut = picture.zeroed_like(width, height).expect("it is small");
+        let rect = CopyRect {
+            src_x: x,
+            src_y: y,
+            width,
+            height,
+        };
+        cut.blit(&picture, rect, 0, 0).expect("it is inside");
+        let region = format!("{x},{y},{width},{height}");
+        assert_same(
+            &region,
+            &answered(&file, &format!("{region}/max/0/default.png")),
+            &cut,
+        );
+    }
+}
+
+/// Each size a turned pyramid lists is one of its levels, and is decoded from
+/// that level alone.
+#[test]
+fn a_turned_pyramid_is_drawn_from_its_levels() {
+    let mut master = open_master(Cursor::new(stating(PYRAMID, 6))).expect("the pyramid opens");
+    let (width, height) = master.dimensions();
+    let whole_crop = CropRect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    let sizes = [(192, 256), (384, 512), (768, 1024)];
+    let listed = master.describe().sizes;
+    assert_eq!(
+        listed
+            .iter()
+            .map(|size| (size.width, size.height))
+            .collect::<Vec<_>>(),
+        sizes
+    );
+    for (across, down) in sizes {
+        let level = master
+            .decode_crop(whole_crop, (nonzero(across), nonzero(down)))
+            .expect("the level decodes");
+        assert_eq!((level.width(), level.height()), (across, down));
+    }
+}
+
+#[rstest]
+#[case::by_a_half(3, (16, Some(32)))]
+#[case::by_a_quarter(8, (32, Some(16)))]
+fn the_sides_of_a_tile_turn_with_the_picture(
+    #[case] orientation: u16,
+    #[case] sides: (u32, Option<u32>),
+) {
+    let image = TiledImage {
+        tile: (16, 32),
+        tiles: vec![vec![0; 512]],
+        ..TiledImage::gray((16, 32), |_, _| 0)
+    };
+    let file = stating(&file_of(&[image]), orientation);
+    let master = open_master(Cursor::new(file)).expect("the master is served");
+    let tiles = master.describe().tiles;
+    assert_eq!(
+        tiles
+            .iter()
+            .map(|tile| (tile.width, tile.height))
+            .collect::<Vec<_>>(),
+        [sides]
+    );
+}
+
+/// A master of one gray pixel that notes what it is told.
+struct Told(mpsc::Sender<bool>);
+
+impl Master for Told {
+    fn kind(&self) -> MasterKind {
+        MasterKind::Png
+    }
+
+    fn dimensions(&self) -> (NonZeroU32, NonZeroU32) {
+        (NonZeroU32::MIN, NonZeroU32::MIN)
+    }
+
+    fn layout(&self) -> Layout {
+        Layout::Gray8
+    }
+
+    fn describe(&self) -> ImageDescription {
+        Ladder::new(self.dimensions()).describe(None)
+    }
+
+    fn decode_crop(
+        &mut self,
+        _crop: CropRect,
+        _output: (NonZeroU32, NonZeroU32),
+    ) -> Result<Raster, CodecError> {
+        Err(CodecError::corrupt("it has no picture"))
+    }
+
+    fn advisories(&self) -> Vec<Advice> {
+        vec![advice_on_orientation(&Err("so it is".to_owned())).expect("there is advice")]
+    }
+
+    fn set_internal_parallelism(&mut self, allow: bool) {
+        self.0.send(allow).expect("the test listens");
+    }
+}
+
+/// What does not turn with the picture is the stored master's.
+#[test]
+fn a_turned_master_is_otherwise_the_one_that_is_stored() {
+    let (tell, told) = mpsc::channel();
+    let stored = Told(tell);
+    let advice = stored.advisories();
+    assert_eq!(stored.orientation(), None);
+    let mut turned = as_viewed(Box::new(stored), &Orientation::stated(6));
+    assert_eq!(turned.orientation().map(Orientation::value), Some(6));
+    assert_eq!(turned.kind(), MasterKind::Png);
+    assert_eq!(turned.layout(), Layout::Gray8);
+    assert_eq!(turned.advisories(), advice);
+    turned.set_internal_parallelism(true);
+    turned.set_internal_parallelism(false);
+    assert_eq!(told.try_iter().collect::<Vec<_>>(), [true, false]);
+}
+
+/// The advice on a master whose orientation cannot be read, for this reason.
+fn unread_orientation(why: &str) -> String {
+    format!(
+        "its orientation cannot be read, so it is served as stored: {why} \u{2014} if it is shown \
+        turned, write its orientation tag again, from 1 to 8"
+    )
+}
+
+#[rstest]
+#[case::of_no_such_number(turned_tiff(9), "it is 9, and there are 1 to 8")]
+#[case::of_zero(turned_tiff(0), "it is 0, and there are 1 to 8")]
+#[case::that_is_text(
+    retagged_as_text(turned_tiff(6)),
+    "format error: image contains invalid tag"
+)]
+fn an_orientation_that_is_not_read_is_advised_on(#[case] file: Vec<u8>, #[case] why: &str) {
+    let master = open_master(Cursor::new(file.clone())).expect("the master is served");
+    assert_eq!(master.orientation(), None);
+    assert_eq!(
+        advice_of(master.as_ref()).to_string(),
+        unread_orientation(why)
+    );
+    assert_same("as stored", &served(file), &served(turned_tiff(1)));
+}
+
+/// `file` with its orientation said to be text.
+fn retagged_as_text(mut file: Vec<u8>) -> Vec<u8> {
+    let entry = file
+        .windows(4)
+        .rposition(|bytes| bytes == [0x12, 1, 3, 0])
+        .expect("the file has the tag");
+    file.splice(entry..entry.saturating_add(4), [0x12, 1, 2, 0]);
+    file
+}
+
+/// The copy states the orientation too, so it is viewed as the master is.
+#[test]
+fn a_refusals_command_keeps_the_way_up() {
+    let strip = Strip::varied(RGB, 8, &[]);
+    let file = stating(&strip.file(), 6);
+    let copy = copied("a turned TIFF", &file, &remedy_of(refused(&file)));
+    assert_same(
+        "a turned TIFF",
+        &served(copy.file),
+        &autorotated((TIFF_INPUT, &file)),
     );
 }

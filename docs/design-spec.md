@@ -323,8 +323,9 @@ audit.
   or the address of an object store that `serve` would take. A store is walked
   as a directory is, folder by folder in name order, and only listed and read.
   For a local path it opens no connection. It opens each master, prints its
-  size, tiles and scale factors, and rejects one that does not open; one outside
-  the source-format matrix is rejected with its remedy. A plain JPEG or PNG,
+  size, tiles and scale factors as they are served, and the orientation of one
+  that is stored turned, and rejects one that does not open; one outside the
+  source-format matrix is rejected with its remedy. A plain JPEG or PNG,
   which any request decodes whole, is decoded once, so one that is cut short is
   rejected too; a pyramid's tiles are not decoded. It
   advises on a master of more than 4,000,000 pixels that has no reduced level: a
@@ -367,6 +368,14 @@ so one image is served the same from either; the JPEG 2000 decoder rounds to the
 nearest. Alpha, which only a PNG may have, is flattened over white. A JP2 with a
 palette is served from its full size alone, because a reduced level averages the
 palette's indices, which are not colours.
+
+A master is the picture its file says it is. Where the file states an
+orientation from 2 to 8, it is stored mirrored, turned or both, and all that the
+server says and serves is of the picture as viewed: the width and height, sizes
+and tiles of info.json, the coordinates of a region, and the pixels. A TIFF
+states it in tag 274 of its first image, and a JPEG or a PNG in its EXIF block.
+Nothing reads one from a JPEG 2000 file, which is served as stored. So is a
+master whose orientation cannot be read, and `check` advises on it.
 
 A JP2 is read where it lies on its reference grid, at any corner and sampling.
 Where one component is subsampled more than another and the image's corner is

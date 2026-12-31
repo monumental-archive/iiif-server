@@ -34,7 +34,6 @@ says where it stands. None has a date.
 ### What a master's file says about it
 
 - Convert every master to sRGB by the colour its file states ([#45])
-- Serve a master the way up its orientation tag says ([#459])
 
 ### More kinds of master
 
@@ -95,7 +94,6 @@ expected to move. If this document and `MAINTENANCE.md` ever disagree,
 [#381]: https://github.com/monumental-archive/iiif-server/issues/381
 [#423]: https://github.com/monumental-archive/iiif-server/issues/423
 [#424]: https://github.com/monumental-archive/iiif-server/issues/424
-[#459]: https://github.com/monumental-archive/iiif-server/issues/459
 [#460]: https://github.com/monumental-archive/iiif-server/issues/460
 [#461]: https://github.com/monumental-archive/iiif-server/issues/461
 [#462]: https://github.com/monumental-archive/iiif-server/issues/462
