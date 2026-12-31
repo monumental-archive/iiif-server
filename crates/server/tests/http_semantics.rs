@@ -8,10 +8,14 @@
 extern crate alloc;
 
 use alloc::{collections::BTreeSet, sync::Arc};
-use core::{convert::Infallible, error::Error, num::NonZero, pin::pin, str, time::Duration};
+use core::{
+    convert::Infallible, error::Error, num::NonZero, ops::ControlFlow, pin::pin, str,
+    time::Duration,
+};
 #[cfg(unix)]
 use std::os::unix::net::UnixListener;
 use std::{
+    env::VarError,
     fs::{self, File},
     io,
     path::Path,
@@ -32,13 +36,13 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use iiif_core::{
-    codec::{Master as _, simple::SimpleMaster},
+    codec::{DEFAULT_MAX_DECODE_PIXELS, Master as _, simple::SimpleMaster},
     info::Limits,
 };
 use iiif_harness::{link, output, repository};
 use iiif_server::{
     app::{App, Roots, SourceRoot},
-    cli::PublicBase,
+    cli::{self, PublicBase},
     metrics::Metrics,
     pool::Pool,
 };
@@ -91,6 +95,8 @@ fn unshared_app() -> io::Result<App> {
     Ok(App {
         roots: Roots::One(fixture_root()?),
         limits: limits(8192).ok_or_else(|| io::Error::other("a limit is zero"))?,
+        max_decode_pixels: DEFAULT_MAX_DECODE_PIXELS,
+        cache_max_age: Duration::from_secs(3600),
         public_base: Some(
             PublicBase::new("--public-base", "https://images.example.org")
                 .map_err(io::Error::other)?,
@@ -107,6 +113,33 @@ fn unshared_app() -> io::Result<App> {
 /// The fixture directory is missing.
 fn app() -> io::Result<Arc<App>> {
     unshared_app().map(Arc::new)
+}
+
+/// The application of a server that was started with `flags`, as far as they
+/// set its cache lifetime and its ceiling on a master decoded whole.
+///
+/// # Errors
+///
+/// The fixture directory is missing, or the flags are refused.
+fn app_told(flags: &[&str]) -> io::Result<Arc<App>> {
+    let args: Vec<String> = [&["serve", "masters"], flags]
+        .concat()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let mut refusal = Vec::new();
+    let unset = |_: &str| Err(VarError::NotPresent);
+    let ControlFlow::Continue(config) = cli::run(&args, unset, |_| false, io::sink(), &mut refusal)
+    else {
+        return Err(io::Error::other(
+            String::from_utf8_lossy(&refusal).into_owned(),
+        ));
+    };
+    Ok(Arc::new(App {
+        cache_max_age: config.cache_max_age,
+        max_decode_pixels: config.max_decode_pixels,
+        ..unshared_app()?
+    }))
 }
 
 /// Answer a request that has no body. As one of HTTP/1.1 it needs a `Host`,
@@ -724,8 +757,8 @@ async fn a_box_larger_than_the_image_returns_it_at_its_own_size() {
     .await
     .expect("a valid request");
     assert_eq!(response.status(), StatusCode::OK);
-    let image =
-        SimpleMaster::from_jpeg(body_of(response).await.into()).expect("the body is a JPEG");
+    let image = SimpleMaster::from_jpeg(body_of(response).await.into(), DEFAULT_MAX_DECODE_PIXELS)
+        .expect("the body is a JPEG");
     let (width, height) = image.dimensions();
     assert_eq!((width.get(), height.get()), (1024, 768));
 }
@@ -1006,6 +1039,24 @@ async fn resident_pixel_ceiling_refusal_is_a_403_not_a_500() {
     );
 }
 
+/// The fixture is 512×384, which is 196,608 pixels.
+#[tokio::test]
+async fn the_ceiling_on_a_master_decoded_whole_is_the_one_asked_for() {
+    for (ceiling, status) in [
+        ("196608", StatusCode::OK),
+        ("196607", StatusCode::FORBIDDEN),
+    ] {
+        let app = app_told(&["--max-decode-pixels", ceiling]).expect("the flag is taken");
+        for path in [
+            "/iiif/3/rgb_plain.png/info.json",
+            "/iiif/3/rgb_plain.png/full/64,/0/default.jpg",
+        ] {
+            let response = get(&app, path).await.expect("a valid request");
+            assert_eq!(response.status(), status, "{ceiling}: {path}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_file_that_declares_far_more_than_it_holds_is_answered_at_once() {
     // 130 bytes that declare 65536×32768 pixels in 1,024 tiles, and hold one
@@ -1128,14 +1179,11 @@ async fn the_largest_output_the_limits_allow_is_made_in_every_format() {
 #[tokio::test]
 async fn saturated_queue_returns_503_with_retry_after() {
     let app = Arc::new(App {
-        roots: Roots::One(fixture_root().expect("the fixture root opens")),
-        limits: limits(8192).expect("no limit is zero"),
-        public_base: None,
         // Zero admission permits: every request for an image is over capacity.
         admission: Arc::new(Semaphore::new(0)),
         decode_permits: Arc::new(Semaphore::new(1)),
         pool: pool(1, 0).expect("one worker"),
-        metrics: Arc::new(Metrics::default()),
+        ..unshared_app().expect("the fixture root opens")
     });
     let response = get(&app, "/iiif/3/rgb_pyramid.tif/full/max/0/default.jpg")
         .await
@@ -1334,6 +1382,24 @@ async fn etag_and_conditional_requests() {
     .await
     .expect("a valid request");
     assert_eq!(wildcard.status(), StatusCode::NOT_MODIFIED);
+}
+
+#[tokio::test]
+async fn the_cache_lifetime_is_the_one_asked_for() {
+    for (flags, value) in [
+        (&["--cache-max-age", "60"][..], "public, max-age=60"),
+        (&[], "public, max-age=3600"),
+    ] {
+        let app = app_told(flags).expect("the flags are taken");
+        for path in [
+            "/iiif/3/rgb_pyramid.tif/info.json",
+            "/iiif/3/rgb_pyramid.tif/full/64,/0/default.jpg",
+        ] {
+            let response = get(&app, path).await.expect("a valid request");
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(header(&response, "cache-control"), Some(value), "{path}");
+        }
+    }
 }
 
 #[tokio::test]
