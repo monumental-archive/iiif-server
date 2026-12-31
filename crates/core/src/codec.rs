@@ -2561,7 +2561,7 @@ impl Frame {
         stated: PhotometricInterpretation,
     ) -> Option<Fault> {
         let (name, own, or_as_high) = match self {
-            // The decoder reads one, but neither libjpeg-turbo nor libvips does:
+            // The decoder reads one, but libvips, the judge of a TIFF, does not:
             // nothing says that its pixels are right.
             Self::Jpeg(0xCB, ..) => {
                 return Some(Fault::unread("lossless JPEG in arithmetic coding"));

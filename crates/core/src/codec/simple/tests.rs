@@ -336,6 +336,8 @@ const WITHOUT_LOSS: u8 = 0xC3;
 const ARITHMETIC_IN_ORDER: u8 = 0xC9;
 /// See [`BASELINE`].
 const ARITHMETIC_BY_STEPS: u8 = 0xCA;
+/// See [`BASELINE`].
+const ARITHMETIC_WITHOUT_LOSS: u8 = 0xCB;
 
 /// The segment that says that the three components of a JPEG are RGB: Adobe's,
 /// its transform 0.
@@ -596,36 +598,80 @@ fn what_the_decoder_will_not_decode_is_refused_when_opened() {
     assert_eq!(opened(LOSSLESS), Err(refusal));
 }
 
-/// The frame header and the first scan of gray samples of 8 bits and of 16, and
-/// of RGB. Each sample is predicted from the one before it.
+/// A 384×384 lossless JPEG of one component in arithmetic coding.
+const GRAY_LOSSLESS_ARITHMETIC: &[u8] =
+    include_bytes!("../../../../../tests/fixtures/gray_lossless_arithmetic.jpg");
+
+/// A 128×96 lossless JPEG in arithmetic coding, which an Adobe segment says is
+/// RGB.
+const RGB_LOSSLESS_ARITHMETIC: &[u8] =
+    include_bytes!("../../../../../tests/fixtures/rgb_lossless_arithmetic.jpg");
+
+/// A 128×96 sequential JPEG of 12-bit samples.
+const TWELVE_BIT: &[u8] = include_bytes!("../../../../../tests/fixtures/gray_12_bit.jpg");
+
+/// A 128×96 hierarchical JPEG, its first frame at half size.
+const HIERARCHICAL: &[u8] = include_bytes!("../../../../../tests/fixtures/gray_hierarchical.jpg");
+
+/// The refusal of a JPEG for `what` it is, where libvips does not read it.
+fn exported_again(what: &str) -> String {
+    format!("unsupported master: {what} \u{2014} export it again from its source")
+}
+
+#[test]
+fn a_large_lossless_jpeg_in_arithmetic_coding_is_told_no_command() {
+    for file in [GRAY_LOSSLESS_ARITHMETIC, RGB_LOSSLESS_ARITHMETIC] {
+        let remedy = told(jpeg(file));
+        assert_eq!(remedy, Remedy::words("export it again from its source"));
+    }
+}
+
+#[test]
+fn a_lossless_jpeg_in_arithmetic_coding_that_names_no_colour_is_refused_in_words() {
+    let segments = RGB_LOSSLESS_ARITHMETIC
+        .strip_prefix(b"\xFF\xD8")
+        .and_then(|marked| marked.strip_prefix(ADOBE_RGB))
+        .expect("an Adobe segment comes first");
+    assert_eq!(
+        opened(&[b"\xFF\xD8", segments].concat()),
+        Err(exported_again(
+            "a lossless JPEG whose three components are not said to be RGB, which the JPEG \
+            decoder takes for luma and chroma"
+        ))
+    );
+}
+
+/// The frame header and the first scan: samples of 16 bits, two components, and
+/// three of which the scan holds one. Each sample is predicted from the one
+/// before it.
 #[rstest]
 #[case(
-    b"\xFF\xCB\0\x0B\x08\0\x10\0\x10\x01\x01\x11\0",
-    b"\xFF\xDA\0\x08\x01\x01\0\x01\0\0"
-)]
-#[case(
+    "a JPEG of 16-bit samples",
     b"\xFF\xCB\0\x0B\x10\0\x10\0\x10\x01\x01\x11\0",
     b"\xFF\xDA\0\x08\x01\x01\0\x01\0\0"
 )]
 #[case(
-    b"\xFF\xCB\0\x11\x08\0\x10\0\x10\x03R\x11\0G\x11\0B\x11\0",
-    b"\xFF\xDA\0\x0C\x03R\0G\0B\0\x01\0\0"
+    "a JPEG of 2 components",
+    b"\xFF\xCB\0\x0E\x08\0\x10\0\x10\x02\x01\x11\0\x02\x11\0",
+    b"\xFF\xDA\0\x0A\x02\x01\0\x02\0\x01\0\0"
 )]
-fn a_lossless_jpeg_in_arithmetic_coding_is_refused(#[case] frame: &[u8], #[case] scan: &[u8]) {
-    assert_eq!(
-        opened(&header(frame, scan)),
-        Err(
-            "unsupported master: a lossless JPEG in arithmetic coding \u{2014} export it again \
-            from its source"
-                .to_owned()
-        )
-    );
+#[case(
+    "a JPEG that is not read: Lossless arithmetic JPEG requires the arith feature and 8-bit \
+        grayscale or full-resolution interleaved YCbCr/RGB",
+    b"\xFF\xCB\0\x11\x08\0\x10\0\x10\x03R\x11\0G\x11\0B\x11\0",
+    b"\xFF\xDA\0\x08\x01R\0\x01\0\0"
+)]
+fn a_lossless_jpeg_in_arithmetic_coding_that_is_not_read_is_refused_in_words(
+    #[case] what: &str,
+    #[case] frame: &[u8],
+    #[case] scan: &[u8],
+) {
+    assert_eq!(opened(&header(frame, scan)), Err(exported_again(what)));
 }
 
 #[test]
-fn what_follows_a_jpeg_says_nothing_of_its_coding() {
-    let lossless = [0xFF, 0xCB, 0, 0x0B, 8, 0, 0x10, 0, 0x10, 1, 1, 0x11, 0];
-    let followed = [JPEG, &header(&lossless, b"")].concat();
+fn what_follows_a_jpeg_says_nothing_of_its_kind() {
+    let followed = [JPEG, HIERARCHICAL].concat();
     assert_eq!(opened(&followed), Ok((nonzero(1024), nonzero(768))));
 }
 
@@ -636,15 +682,44 @@ fn of_depth(before: &[u8], coding: u8, bits: u8) -> Vec<u8> {
     header(&[before, &frame].concat(), GRAY_SCAN)
 }
 
+#[test]
+fn a_twelve_bit_jpeg_is_refused() {
+    let refusal = exported_again("a JPEG of 12-bit samples");
+    assert_eq!(opened(TWELVE_BIT), Err(refusal));
+}
+
 /// Bytes that fill up the space before a marker, and stray ones, are read past.
 #[rstest]
 fn a_jpeg_of_12_bit_samples_is_refused_as_that_in_each_coding(
-    #[values(EXTENDED, BY_STEPS, ARITHMETIC_IN_ORDER, ARITHMETIC_BY_STEPS)] coding: u8,
+    #[values(
+        EXTENDED,
+        BY_STEPS,
+        WITHOUT_LOSS,
+        ARITHMETIC_IN_ORDER,
+        ARITHMETIC_BY_STEPS,
+        ARITHMETIC_WITHOUT_LOSS
+    )]
+    coding: u8,
     #[values(b"", b"\xFF", b"\xFF\xFF", b"\0\0\0")] before: &[u8],
 ) {
-    let is_arithmetic = matches!(coding, ARITHMETIC_IN_ORDER | ARITHMETIC_BY_STEPS);
-    let refusal = outside_as_a_jpeg("a JPEG of 12-bit samples", is_arithmetic).to_string();
+    let refusal = exported_again("a JPEG of 12-bit samples");
     assert_eq!(opened(&of_depth(before, coding, 12)), Err(refusal));
+}
+
+#[test]
+fn a_hierarchical_jpeg_is_refused() {
+    let refusal = exported_again("a hierarchical JPEG");
+    assert_eq!(opened(HIERARCHICAL), Err(refusal));
+}
+
+/// The header of all its frames, and that of a frame which adds to another, in
+/// each coding (ITU-T T.81, Table B.1).
+#[rstest]
+fn a_jpeg_with_a_frame_of_a_hierarchy_is_refused_as_hierarchical(
+    #[values(0xC5, 0xC6, 0xC7, 0xCD, 0xCE, 0xCF, 0xDE)] frame: u8,
+) {
+    let refusal = exported_again("a hierarchical JPEG");
+    assert_eq!(opened(&of_depth(b"", frame, 8)), Err(refusal));
 }
 
 #[rstest]
@@ -846,6 +921,8 @@ fn a_jpeg_cut_short_is_an_error_and_never_a_picture() {
         (PROGRESSIVE, 3_894),
         (ARITHMETIC, 5_685),
         (ARITHMETIC_PROGRESSIVE, 2_744),
+        (GRAY_LOSSLESS_ARITHMETIC, 6_128),
+        (RGB_LOSSLESS_ARITHMETIC, 3_970),
     ] {
         let cut = whole.get(..kept).expect("the fixture is longer");
         assert_eq!(
@@ -858,7 +935,14 @@ fn a_jpeg_cut_short_is_an_error_and_never_a_picture() {
 
 #[test]
 fn a_jpeg_without_its_end_marker_is_refused_like_a_cut_one() {
-    for file in [JPEG, PROGRESSIVE, ARITHMETIC, ARITHMETIC_PROGRESSIVE] {
+    for file in [
+        JPEG,
+        PROGRESSIVE,
+        ARITHMETIC,
+        ARITHMETIC_PROGRESSIVE,
+        GRAY_LOSSLESS_ARITHMETIC,
+        RGB_LOSSLESS_ARITHMETIC,
+    ] {
         let endless = file.strip_suffix(b"\xFF\xD9").expect("an end marker");
         assert_eq!(decoded(jpeg(endless)), Err(CUT_SHORT.to_owned()));
     }

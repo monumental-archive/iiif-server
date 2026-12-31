@@ -90,7 +90,9 @@ in this repository's toolchain as `MISE_ENV=rust mise x -- cargo …`.
   release's server, both built and timed here (cron); a case more than
   1.25 times as slow is red
 - `mise run audit:decoders` — every tracked master, decoded here and by
-  OpenJPEG, JasPer or libvips (cron); a picture they do not make is red
+  OpenJPEG, JasPer, libvips or the reference software of JPEG, which is
+  the locked project in `tools/jpeg-reference/` (cron); a picture they do
+  not make is red
 - `mise run audit:formats` — one picture in every output format (cron);
   one more than 4 times as slow as JPEG is red
 - `mise run audit:load` — more clients than the server admits (cron);

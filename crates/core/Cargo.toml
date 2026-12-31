@@ -49,7 +49,8 @@ strum = { version = "0.28.0", default-features = false, features = ["derive"] }
 
 [dev-dependencies]
 divan = "=0.1.21"
-iiif-harness.workspace = true
+# Its feature `vote` asks the reference software of JPEG.
+iiif-harness = { workspace = true, features = ["vote"] }
 proptest.workspace = true
 rstest.workspace = true
 tempfile.workspace = true

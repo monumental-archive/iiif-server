@@ -1,0 +1,13 @@
+# The reference software of ISO/IEC 10918, as a decoder: the published
+# Python package of thorfdbg/libjpeg. This file names its version;
+# `uv.lock` beside it pins it, and numpy, by hash.
+# `uv lock --upgrade` moves numpy.
+[project]
+name = "jpeg-reference-locked"
+version = "0"
+requires-python = ">=3.15"
+dependencies = ["pylibjpeg-libjpeg==2.5.0"]
+
+[tool.uv]
+package = false
+exclude-newer = "7 days"
