@@ -13,7 +13,7 @@ pub mod png_image;
 pub mod serving;
 
 use core::error::Error;
-use std::io::{self, Read as _};
+use std::io;
 
 use color_quant::NeuQuant;
 use gif::{ColorOutput, DecodeOptions};
@@ -30,7 +30,7 @@ use zune_jpeg::JpegDecoder;
 use crate::{
     pattern::{assert_every_pixel, expected_pixel, pixel_at},
     png_image::decode_png,
-    serving::{fixture, serve},
+    serving::serve,
 };
 
 const MASTER: &str = "rgb_pyramid.tif";
@@ -347,17 +347,12 @@ fn the_largest_lossless_outputs_hold_the_pixels_of_the_png() {
 fn a_jpeg_answer_is_the_same_bytes_on_every_platform() {
     // The encoder takes another path on an x86-64 processor with AVX2. The
     // pattern's edges fall inside a block, and neither side is whole blocks.
-    for (quality, name) in [
-        ("default", "jpeg_answer_rgb.jpg"),
-        ("gray", "jpeg_answer_gray.jpg"),
-    ] {
+    let rgb: &[u8] = include_bytes!("../../../tests/fixtures/jpeg_answer_rgb.jpg");
+    let gray: &[u8] = include_bytes!("../../../tests/fixtures/jpeg_answer_gray.jpg");
+    for (quality, recorded) in [("default", rgb), ("gray", gray)] {
         let answer = serve(MASTER, &format!("203,205,123,117/max/0/{quality}.jpg"))
             .expect("the region is served");
-        let mut recorded = Vec::new();
-        fixture(name)
-            .and_then(|mut file| file.read_to_end(&mut recorded))
-            .expect("the fixture is committed");
-        assert!(answer == recorded, "{name}: the answer is other bytes");
+        assert!(answer == recorded, "{quality}: the answer is other bytes");
     }
 }
 
