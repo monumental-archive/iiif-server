@@ -173,6 +173,37 @@ One pattern in each source format.
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
+## `tiff_p3.tif` and `tiff_cmyk.tif`
+
+`rgb_plain.png` as a pyramid in the colours of another device: 16-bit RGB in
+Display P3, and 8-bit CMYK. Two cases of [speed.toml](../../speed.toml) time a
+tile of each, whose colours the server converts.
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`), once, on 2026-12-31. The lengths
+  are those of an earlier run, on 2026-12-26: 416,804 and 2,100,648 bytes.
+
+- **Commands:**
+
+  ```bash
+  vips icc_export rgb_plain.png \
+    'tiff_p3.tif[tile,tile_width=256,tile_height=256,pyramid,compression=deflate]' \
+    --output-profile p3 --depth 16
+  vips icc_export rgb_plain.png \
+    'tiff_cmyk.tif[tile,tile_width=256,tile_height=256,pyramid,compression=deflate]' \
+    --output-profile cmyk
+  ```
+
+- **Licence:** the picture is this repository's own. Each file holds, in each of
+  its two directories, a colour profile that libvips carries and that is
+  another's work:
+
+  | file | the profile's description | its copyright tag |
+  | --- | --- | --- |
+  | `tiff_p3.tif` | `sP3C` | `CC0` |
+  | `tiff_cmyk.tif` | `Chemical proof` | `Created by Graeme W. Gill. Released into the public domain. No Warranty, Use at your own risk.` |
+
+  [REUSE.toml](../../REUSE.toml) says so of each.
+
 ## `thin_gdal_pyramid.tif` and `thin_gdal_pyramid_levels.png`
 
 A picture one pixel high with the overviews GDAL gives it, 3000×1, 1500×1 and
@@ -822,20 +853,18 @@ the pixels of each copy are compared with the right ones. They run with the
 tools `mise.toml` pins: libvips 8.19.0 (`conda:libvips`) and OpenJPEG 2.5.4
 (`conda:openjpeg`).
 
-A copy whose colour the commands change is compared with what the same libvips
-makes of the same colours at the greatest depth a TIFF gives them. For that
-depth itself the pixels are the fixtures below.
+A copy whose colour the commands change, as from Lab, is compared with what the
+same libvips makes of the same colours at the greatest depth a TIFF gives them.
+For that depth itself the pixels are the fixture below.
 
-## `remedy_cmyk16_srgb.png` and `remedy_lab_float_srgb.png`
+## `remedy_lab_float_srgb.png`
 
-What libvips makes, as sRGB, of 256×256 CMYK pixels of 16 bits and of as many
-Lab pixels of 32-bit floats, whose samples are varied. Read by
-`crates/core/src/codec/tests.rs`, which makes a TIFF of each image. Where
-another version of libvips makes other colours, the tests fail until these are
-made again.
+What libvips makes, as sRGB, of 256×256 Lab pixels of 32-bit floats, whose
+samples are varied. Read by `crates/core/src/codec/tests.rs`, which makes a TIFF
+of the image. Where another version of libvips makes other colours, the tests
+fail until this is made again.
 
-- **Source:** the two images, written to `$tmp/cmyk16.raw` and
-  `$tmp/lab.raw` by:
+- **Source:** the image, written to `$tmp/lab.raw` by:
 
   ```python
   import array
@@ -847,15 +876,13 @@ made again.
   def sample(x, y, channel):
       return high(x, y, channel) * 256 + high(y, x, channel)
 
-  inks, lab = array.array("H"), array.array("f")
+  lab = array.array("f")
   for y in range(256):
       for x in range(256):
-          inks.extend(sample(x, y, channel) for channel in range(4))
           lab.append(sample(x, y, 0) * 100 / 65535)
           lab.extend(sample(x, y, channel) / 256 - 128 for channel in (1, 2))
-  for name, samples in (("cmyk16", inks), ("lab", lab)):
-      with open(f"{sys.argv[1]}/{name}.raw", "wb") as file:
-          samples.tofile(file)
+  with open(f"{sys.argv[1]}/lab.raw", "wb") as file:
+      lab.tofile(file)
   ```
 
 - **Tool:** libvips 8.19.0 (`conda:libvips`), on macOS arm64, on 2026-12-26.
@@ -864,11 +891,8 @@ made again.
 
   ```bash
   python3 varied.py $tmp
-  vips rawload $tmp/cmyk16.raw $tmp/cmyk16.v 256 256 4 \
-    --format ushort --interpretation cmyk
   vips rawload $tmp/lab.raw $tmp/lab.v 256 256 3 \
     --format float --interpretation lab
-  vips colourspace $tmp/cmyk16.v remedy_cmyk16_srgb.png srgb
   vips colourspace $tmp/lab.v remedy_lab_float_srgb.png srgb
   ```
 

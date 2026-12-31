@@ -17,7 +17,7 @@ use core::{num::NonZero, str::from_utf8, time::Duration};
 use std::{env, fs, process, sync::LazyLock};
 
 use hyper::Request;
-use iiif_core::{codec::DEFAULT_MAX_DECODE_PIXELS, info::Limits};
+use iiif_core::{codec::DEFAULT_MAX_DECODE_PIXELS, colour::Engine, info::Limits};
 use iiif_server::{
     app::{App, Roots, SourceRoot},
     metrics::Metrics,
@@ -102,6 +102,7 @@ static SERVER: LazyLock<(Runtime, Arc<App>)> = LazyLock::new(|| {
         decode_permits: Arc::new(Semaphore::new(pool.workers())),
         pool,
         metrics: Arc::new(Metrics::default()),
+        colours: Arc::new(Engine::default()),
     };
     let runtime = pool.runtime().expect("the runtime starts");
     (runtime, Arc::new(app))

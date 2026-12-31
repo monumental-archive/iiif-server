@@ -34,6 +34,7 @@ use hyper::{
 };
 use iiif_core::{
     codec::{CodecError, Master, open_master},
+    colour::Engine,
     encode::EncodeError,
     eval::{EvalError, evaluate},
     grammar::{ImageRequest, ParseError},
@@ -638,16 +639,17 @@ impl Resolved {
     }
 
     /// Open the master with the decoder its content asks for, under the
-    /// `ceiling` of [`App::max_decode_pixels`]. It reads the master, so it runs
+    /// `ceiling` of [`App::max_decode_pixels`], its colours converted by
+    /// `engine`. It reads the master, so it runs
     /// [on a worker](App::on_a_worker).
     ///
     /// # Errors
     ///
     /// Whatever [`open_master`] refuses.
-    fn open(self, ceiling: NonZero<u64>) -> Result<Box<dyn Master>, CodecError> {
+    fn open(self, ceiling: NonZero<u64>, engine: &Engine) -> Result<Box<dyn Master>, CodecError> {
         match self {
-            Self::Local(file) => open_master(file.into_std_file(), ceiling),
-            Self::Object(master) => open_master(master, ceiling),
+            Self::Local(file) => open_master(file.into_std_file(), ceiling, engine),
+            Self::Object(master) => open_master(master, ceiling, engine),
         }
     }
 }
@@ -692,6 +694,8 @@ pub struct App {
     pub pool: Pool,
     /// The metric set (design spec, Observability).
     pub metrics: Arc<Metrics>,
+    /// What converts the colours of every master to sRGB.
+    pub colours: Arc<Engine>,
 }
 
 impl App {
@@ -839,8 +843,9 @@ impl App {
         }
         let limits = self.limits;
         let ceiling = self.max_decode_pixels;
+        let colours = Arc::clone(&self.colours);
         self.on_a_worker(move |_| {
-            let description = match source.open(ceiling) {
+            let description = match source.open(ceiling, &colours) {
                 Ok(master) => master.describe(),
                 Err(err) => return codec_error(&err),
             };
@@ -920,8 +925,9 @@ impl App {
         let max_age = self.cache_max_age;
         let source_version = source.source_version();
         let candidates = list_of(req, &IF_NONE_MATCH);
+        let colours = Arc::clone(&self.colours);
         let answer = move |spare_worker| {
-            let mut master = source.open(ceiling)?;
+            let mut master = source.open(ceiling, &colours)?;
             master.set_internal_parallelism(spare_worker);
             let (full_w, full_h) = master.dimensions();
             let plan = evaluate(&request, full_w, full_h, master.layout(), limits)

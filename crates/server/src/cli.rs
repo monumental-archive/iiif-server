@@ -37,6 +37,7 @@ use hyper::{
 };
 use iiif_core::{
     codec::{DEFAULT_MAX_DECODE_PIXELS, Master, open_master},
+    colour::Engine,
     eval::evaluate,
     grammar::ImageRequest,
     ident::Identifier,
@@ -928,18 +929,26 @@ impl Place {
     }
 
     /// Open the master here as the server does, under this `ceiling` on the
-    /// pixels of one that is decoded whole.
+    /// pixels of one that is decoded whole, its colours converted by `engine`.
     ///
     /// # Errors
     ///
     /// It cannot be opened as a regular file or found as an object, or is not
     /// a servable master.
-    fn open(&self, ceiling: NonZero<u64>) -> Result<Box<dyn Master>, Box<dyn Error>> {
+    fn open(
+        &self,
+        ceiling: NonZero<u64>,
+        engine: &Engine,
+    ) -> Result<Box<dyn Master>, Box<dyn Error>> {
         Ok(match self {
-            Self::Disk(path) => open_master(LocalFile::open(path)?.into_std_file(), ceiling)?,
-            Self::Store(entry, store) => {
-                open_master(store.runtime.block_on(store.root.open(entry))?, ceiling)?
+            Self::Disk(path) => {
+                open_master(LocalFile::open(path)?.into_std_file(), ceiling, engine)?
             }
+            Self::Store(entry, store) => open_master(
+                store.runtime.block_on(store.root.open(entry))?,
+                ceiling,
+                engine,
+            )?,
         })
     }
 }
@@ -963,14 +972,18 @@ impl Display for Tally {
     }
 }
 
-/// Open the master at `place` under `ceiling`, and decode it where any request
-/// would decode it whole.
+/// Open the master at `place` under `ceiling`, its colours converted by
+/// `engine`, and decode it where any request would decode it whole.
 ///
 /// # Errors
 ///
 /// As [`Place::open`], or the image data does not decode.
-fn vet(place: &Place, ceiling: NonZero<u64>) -> Result<Box<dyn Master>, Box<dyn Error>> {
-    let mut master = place.open(ceiling)?;
+fn vet(
+    place: &Place,
+    ceiling: NonZero<u64>,
+    engine: &Engine,
+) -> Result<Box<dyn Master>, Box<dyn Error>> {
+    let mut master = place.open(ceiling, engine)?;
     // A master that describes no tiles is a plain JPEG or PNG, which any request
     // decodes whole: the smallest, one pixel, finds what every other would.
     if master.describe().tiles.is_empty() {
@@ -1045,6 +1058,7 @@ where
     O: Write,
     E: Write,
 {
+    let engine = Engine::default();
     let mut tally = Tally::default();
     let mut taken = HashSet::new();
     // The last one is the next one walked.
@@ -1071,7 +1085,7 @@ where
         tally.checked += 1;
         match identity
             .map_err(Into::into)
-            .and_then(|_| vet(&place, ceiling))
+            .and_then(|_| vet(&place, ceiling, &engine))
         {
             Ok(master) => {
                 let (width, height) = master.dimensions();
@@ -1085,6 +1099,9 @@ where
                     },
                 );
                 writeln!(out, "{place}: OK — {width}×{height}, {structure}")?;
+                if let Some(name) = master.colour() {
+                    writeln!(out, "  colour: {name}")?;
+                }
                 for advisory in master.advisories() {
                     writeln!(out, "  advice: {advisory}")?;
                 }
@@ -1126,7 +1143,7 @@ mod tests {
     ///
     /// As [`Place::open`].
     fn open(path: &Path) -> Result<Box<dyn Master>, Box<dyn Error>> {
-        Place::Disk(path.to_path_buf()).open(DEFAULT_MAX_DECODE_PIXELS)
+        Place::Disk(path.to_path_buf()).open(DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
     }
 
     /// The arguments of a literal command line.
@@ -1424,7 +1441,7 @@ mod tests {
             )
         );
         let why = Place::Disk(path.clone())
-            .open(NonZero::new(196_607).expect("not zero"))
+            .open(NonZero::new(196_607).expect("not zero"), &Engine::default())
             .err()
             .expect("it is past the ceiling");
         assert_eq!(
@@ -2470,10 +2487,30 @@ mod tests {
             printed(&[&path]),
             [
                 format!("{}: OK — 2001×2000, untiled", path.display()),
+                "  colour: sRGB".to_owned(),
                 format!("  advice: {advisory}"),
                 "checked 1 file(s), 0 rejected".to_owned(),
             ]
         );
+    }
+
+    /// What a file says its colours are is named, by the profile's own name.
+    #[test]
+    fn check_names_the_colours_it_follows() {
+        for (name, colour) in [("tiff_p3.tif", "sP3C"), ("tiff_cmyk.tif", "Chemical proof")] {
+            let path = repository("tests/fixtures").join(name);
+            assert_eq!(
+                printed(&[&path]),
+                [
+                    format!(
+                        "{}: OK — 512×384, 256px tiles, scale factors [1, 2]",
+                        path.display()
+                    ),
+                    format!("  colour: {colour}"),
+                    "checked 1 file(s), 0 rejected".to_owned(),
+                ]
+            );
+        }
     }
 
     /// With two links the paths double at every step, so a walk that took

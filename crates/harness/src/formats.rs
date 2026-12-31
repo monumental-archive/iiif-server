@@ -177,6 +177,7 @@ mod tests {
 
     use iiif_core::{
         codec::{DEFAULT_MAX_DECODE_PIXELS, open_master},
+        colour::Engine,
         info::Limits,
         v2::info_json,
     };
@@ -190,7 +191,8 @@ mod tests {
     /// The document as this tree's server writes it.
     fn document() -> String {
         let file = File::open(repository("tests/fixtures/rgb_pyramid.tif")).expect("a fixture");
-        let master = open_master(file, DEFAULT_MAX_DECODE_PIXELS).expect("the fixture opens");
+        let master = open_master(file, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+            .expect("the fixture opens");
         let limits = Limits::new(
             NonZero::<u32>::MAX,
             NonZero::<u32>::MAX,

@@ -18,7 +18,10 @@ pub mod serving;
 use core::{error::Error, num::NonZeroU32};
 use std::{fs::File, io};
 
-use iiif_core::codec::{Master as _, TiffPyramid};
+use iiif_core::{
+    codec::{Master as _, TiffPyramid},
+    colour::Engine,
+};
 use rstest::rstest;
 
 use crate::{
@@ -49,7 +52,7 @@ struct Region {
 /// The master is missing, or is not a pyramid.
 fn open_variant(variant: &str) -> Result<TiffPyramid<File>, Box<dyn Error>> {
     let file = File::open(fixture_path(&format!("jpeg_tiff_{variant}.tif")))?;
-    Ok(TiffPyramid::open(file)?)
+    Ok(TiffPyramid::open(file, &Engine::default())?)
 }
 
 /// Decode two regions of a master and compare each with its golden.

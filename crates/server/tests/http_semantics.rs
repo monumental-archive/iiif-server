@@ -37,6 +37,7 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use iiif_core::{
     codec::{DEFAULT_MAX_DECODE_PIXELS, Master as _, simple::SimpleMaster},
+    colour::Engine,
     info::Limits,
 };
 use iiif_harness::{link, output, repository};
@@ -105,6 +106,7 @@ fn unshared_app() -> io::Result<App> {
         decode_permits: Arc::new(Semaphore::new(4)),
         pool: pool(4, 4).ok_or_else(|| io::Error::other("no such pool"))?,
         metrics: Arc::new(Metrics::default()),
+        colours: Arc::new(Engine::default()),
     })
 }
 
@@ -757,8 +759,12 @@ async fn a_box_larger_than_the_image_returns_it_at_its_own_size() {
     .await
     .expect("a valid request");
     assert_eq!(response.status(), StatusCode::OK);
-    let image = SimpleMaster::from_jpeg(body_of(response).await.into(), DEFAULT_MAX_DECODE_PIXELS)
-        .expect("the body is a JPEG");
+    let image = SimpleMaster::from_jpeg(
+        body_of(response).await.into(),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("the body is a JPEG");
     let (width, height) = image.dimensions();
     assert_eq!((width.get(), height.get()), (1024, 768));
 }

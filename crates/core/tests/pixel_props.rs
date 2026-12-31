@@ -24,6 +24,7 @@ use std::io;
 
 use iiif_core::{
     codec::{DEFAULT_MAX_DECODE_PIXELS, Master, MasterKind, open_master},
+    colour::Engine,
     eval::{EvalError, evaluate},
     grammar::{ImageRequest, Region, Rotation, Size, SizeKind},
     info::Limits,
@@ -44,8 +45,10 @@ use crate::{
 
 /// A master of each kind that keeps every sample, and a pyramid one pixel
 /// high.
-const LOSSLESS: [&str; 18] = [
+const LOSSLESS: [&str; 20] = [
     "rgb_pyramid.tif",
+    "tiff_p3.tif",
+    "tiff_cmyk.tif",
     "layout_lzw.tif",
     "layout_packbits.tif",
     "layout_planar.tif",
@@ -102,10 +105,15 @@ impl Sound {
     /// The file does not open as a master.
     fn opened(&self) -> Result<Box<dyn Master>, Box<dyn Error>> {
         Ok(match self {
-            Self::Fixture(name) => open_master(fixture(name)?, DEFAULT_MAX_DECODE_PIXELS)?,
+            Self::Fixture(name) => open_master(
+                fixture(name)?,
+                DEFAULT_MAX_DECODE_PIXELS,
+                &Engine::default(),
+            )?,
             Self::Built(master) => open_master(
                 io::Cursor::new(master.file.clone()),
                 DEFAULT_MAX_DECODE_PIXELS,
+                &Engine::default(),
             )?,
         })
     }

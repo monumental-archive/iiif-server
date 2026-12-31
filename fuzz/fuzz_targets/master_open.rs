@@ -15,6 +15,7 @@ use std::io;
 
 use iiif_core::{
     codec::{DEFAULT_MAX_DECODE_PIXELS, open_master},
+    colour::Engine,
     eval::evaluate,
     grammar::{Format, ImageRequest, Quality, Region, Rotation, Size, SizeKind},
     info::Limits,
@@ -40,8 +41,11 @@ fuzz_target!(|data: &[u8]| {
     let Some(&[x, y, across, down, wide, high, resizing, output]) = data.last_chunk() else {
         return;
     };
-    let Ok(mut master) = open_master(io::Cursor::new(data.to_vec()), DEFAULT_MAX_DECODE_PIXELS)
-    else {
+    let Ok(mut master) = open_master(
+        io::Cursor::new(data.to_vec()),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    ) else {
         return;
     };
     let (width, height) = master.dimensions();

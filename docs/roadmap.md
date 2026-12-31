@@ -33,7 +33,6 @@ says where it stands. None has a date.
 
 ### What a master's file says about it
 
-- Convert every master to sRGB by the colour its file states ([#45])
 - Serve a master the way up its orientation tag says ([#459])
 
 ### More kinds of master
@@ -88,7 +87,6 @@ in an issue of its own. The "will do" list tracks the issue tracker and is
 expected to move. If this document and `MAINTENANCE.md` ever disagree,
 `MAINTENANCE.md` wins.
 
-[#45]: https://github.com/monumental-archive/iiif-server/issues/45
 [#48]: https://github.com/monumental-archive/iiif-server/issues/48
 [#220]: https://github.com/monumental-archive/iiif-server/issues/220
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351

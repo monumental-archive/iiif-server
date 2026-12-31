@@ -71,7 +71,8 @@ from what the binary actually does, identical for every image.
 | Rotation: 90° steps, mirroring, arbitrary angles | complete (transparent corners on PNG/WebP) |
 | Qualities: `default`, `color`, `gray`, `bitonal` | complete |
 | Outputs: `jpg png tif gif jp2 pdf webp` | complete (webp lossless-only — the one asterisk¹) |
-| Sources: pyramidal/tiled TIFF (incl. JPEG-in-TIFF), JP2, JPH (HTJ2K), a bare codestream of either coding, plain JPEG/PNG | complete |
+| Sources: pyramidal/tiled TIFF (incl. JPEG-in-TIFF and CMYK), JP2, JPH (HTJ2K), a bare codestream of either coding, plain JPEG/PNG | complete |
+| Colour: every master converted to sRGB by the profile, the PNG chunks or the EXIF block that says what its colours are | complete |
 | Local filesystem, S3-compatible object stores, Google Cloud Storage, Azure Blob Storage | complete |
 | ETags, conditionals, CORS, content negotiation, canonical links | complete |
 | Bounded decode pool with honest backpressure (503 + Retry-After) | complete |
@@ -97,7 +98,7 @@ Everything else, such as which masters are served, is decided on its
 merits. `MAINTENANCE.md` holds both lists, under
 [What is fixed, and what is not](MAINTENANCE.md#what-is-fixed-and-what-is-not).
 
-The work that never ends is an eight-crate tracked dependency class, all
+The work that never ends is a tracked dependency class of ten crates, all
 pure Rust, handled as routine bumps. The response window for advisories is
 in [MAINTENANCE.md](MAINTENANCE.md) too.
 
@@ -191,9 +192,8 @@ Deployment recipes (CDN caching, forward-auth, systemd):
 ## Status
 
 The founding spec's engineering milestones are built and continuously
-verified, with one exception recorded honestly: ICC colour management (M2,
-via `moxcms`) is not implemented
-([#45](https://github.com/monumental-archive/iiif-server/issues/45)).
+verified, except what the roadmap lists under
+[Will do](docs/roadmap.md#will-do).
 
 Releases are signed and published through the organisation's release
 path: a versioned, multi-architecture image, proved against the bytes
