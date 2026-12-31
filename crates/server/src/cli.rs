@@ -303,7 +303,8 @@ has. A master of any kind but TIFF, JPEG 2000 and JPEG XL is decoded whole, and
 one of more than {max_decode_pixels} pixels, or --max-decode-pixels, is refused. So is a
 request that would take more memory of a JPEG XL than such a master does.
 
-The log is lines of text, or with --log-format json one JSON object a line.
+The log is lines of text, or one JSON object a line, as --log-format gives text
+or json. The default is {log_format}.
 
 A connection is closed when its client sends no whole request for {idle_timeout} seconds,
 or takes nothing of an answer for as long. --idle-timeout gives another limit,
@@ -332,6 +333,7 @@ flag holds over its variable, for `check` too, whose flags are --endpoint,
         cache_max_age = Flag::CacheMaxAge.default_value(),
         drain_timeout = Flag::DrainTimeout.default_value(),
         max_decode_pixels = Flag::MaxDecodePixels.default_value(),
+        log_format = Flag::LogFormat.default_value(),
         idle_timeout = Flag::IdleTimeout.default_value(),
         jpeg_quality = Flag::JpegQuality.default_value(),
         variables = variables(),
@@ -2697,6 +2699,7 @@ mod tests {
             (Flag::CacheMaxAge, "may keep an answer for ", " seconds"),
             (Flag::DrainTimeout, "waits up to ", " seconds"),
             (Flag::MaxDecodePixels, "one of more than ", " pixels"),
+            (Flag::LogFormat, "gives text or json. The default is ", "."),
             (Flag::IdleTimeout, "no whole request for ", " seconds"),
             (Flag::JpegQuality, "encoded at quality ", ","),
         ] {
