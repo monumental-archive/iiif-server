@@ -1,0 +1,2 @@
+GET /iiif/3/two_pages.tif%2F22/full/64,/0/default.jpg
+host: localhost
