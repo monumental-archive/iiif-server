@@ -920,7 +920,7 @@ fn a_pyramid_debugs_as_its_levels_and_not_its_file() {
         TiffPyramid::open(Cursor::new(PYRAMID), &Engine::default()).expect("the pyramid opens");
     let ladder = ladder((1024, 768), &[(512, 384), (256, 192)]).expect("each is a level");
     let tilings = [(); 3].map(|()| Tiling {
-        kind: tiff::decoder::ChunkType::Tile,
+        kind: super::ChunkType::Tile,
         chunk: (nonzero(256), nonzero(256)),
         packing: Packing::Pixels,
         colour: Engine::default().conversion(None, Model::Rgb, Depth::Eight),
