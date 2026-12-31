@@ -373,6 +373,14 @@ fn facts_of(kind: MasterKind, master: &[u8]) -> Result<Facts, String> {
                 is_unread: is_a_png_of_unread_colour(master),
             },
         },
+        MasterKind::JpegXl => Facts {
+            // Its header says, and nothing here reads one. A lossless file is
+            // held to its pixels by the tests of the codec.
+            is_lossless: false,
+            is_luma_and_chroma: false,
+            depth: Depth::HighByte,
+            references: Decoders::Libvips { is_unread: false },
+        },
     })
 }
 
@@ -1283,6 +1291,7 @@ mod tests {
                 false,
             ),
             ("htj2k_lossless.jph", MasterKind::Jph, true, false),
+            ("rgb_plain.jxl", MasterKind::JpegXl, false, false),
         ] {
             let (found, held) = facts(name);
             assert_eq!(
@@ -1303,6 +1312,7 @@ mod tests {
             ("j2k_lossless.j2c", Depth::Nearest),
             ("htj2k_lossless.jhc", Depth::Nearest),
             ("htj2k_lossless.jph", Depth::Nearest),
+            ("rgb_plain.jxl", Depth::HighByte),
         ] {
             let (_, held) = facts(name);
             assert_eq!(held.depth, depth, "{name}");

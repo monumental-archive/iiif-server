@@ -4,7 +4,13 @@
 //! The ladder every codec states its levels in, and what the codecs do
 //! with a master no fixture is.
 
-use std::{fs, io::Cursor, process::Command, sync::mpsc};
+use std::{
+    fs,
+    io::Cursor,
+    process::Command,
+    sync::{Barrier, mpsc},
+    thread,
+};
 
 use rstest::rstest;
 use tempfile::TempDir;
@@ -2573,4 +2579,251 @@ fn a_length_there_is_no_memory_for_is_an_error() {
                 .to_owned()
         )
     );
+}
+
+/// The image of `strip` as libvips saves it in JPEG XL, with these `options`.
+fn as_jpeg_xl(strip: &Strip, options: &str) -> Vec<u8> {
+    let command = format!("vips jxlsave in.tif out.jxl {options}");
+    run(("in.tif", &strip.file()), &[command], "out.jxl").expect("libvips saves the image")
+}
+
+#[rstest]
+fn a_lossless_jpeg_xl_is_served_as_its_picture(
+    #[values(BlackIsZero, RGB)] color: PhotometricInterpretation,
+    #[values(8, 16)] bits: u16,
+) {
+    let file = as_jpeg_xl(&Strip::varied(color, bits, &[]), "--lossless");
+    let picture = laid_over_white(color, bits, &[]);
+    assert_same("the master", &served(file), &picture);
+}
+
+#[test]
+fn a_jpeg_xl_with_alpha_is_laid_over_white() {
+    let file = as_jpeg_xl(&Strip::varied(RGB, 8, &[ALPHA]), "--lossless");
+    let picture = laid_over_white(RGB, 8, &[ALPHA]);
+    assert_same("the master", &served(file), &picture);
+}
+
+#[test]
+fn a_region_of_a_jpeg_xl_is_cut_from_the_whole() {
+    let file = as_jpeg_xl(&Strip::varied(RGB, 8, &[]), "--lossless");
+    let mut master = open_master(Cursor::new(file)).expect("the master is served");
+    let all = whole(master.as_mut());
+    let region = CropRect {
+        x: 5,
+        y: 3,
+        width: nonzero(7),
+        height: nonzero(9),
+    };
+    let mut cut = all.zeroed_like(7, 9).expect("the region is small");
+    let rect = CopyRect {
+        src_x: 5,
+        src_y: 3,
+        width: 7,
+        height: 9,
+    };
+    cut.blit(&all, rect, 0, 0).expect("the region is inside");
+    let decoded = master
+        .decode_crop(region, (region.width, region.height))
+        .expect("the region decodes");
+    assert_same("the region", &decoded, &cut);
+}
+
+#[test]
+fn a_jpeg_xl_cut_in_half_is_refused_when_it_is_opened() {
+    let mut file = as_jpeg_xl(&Strip::varied(RGB, 8, &[]), "--lossless");
+    file.truncate(file.len() / 2);
+    assert_eq!(
+        refused(&file).to_string(),
+        "corrupt master: JPEG XL: the file ends before its picture does"
+    );
+}
+
+/// A lossy JPEG XL of 2048 by 2048 pixels.
+fn large_lossy_jpeg_xl() -> Vec<u8> {
+    let commands = [
+        "vips resize in.png large.v 4".to_owned(),
+        "vips extract_area large.v square.v 0 0 2048 1536".to_owned(),
+        "vips embed square.v whole.v 0 0 2048 2048 --extend mirror".to_owned(),
+        "vips jxlsave whole.v out.jxl --effort 3".to_owned(),
+    ];
+    let picture = include_bytes!("../../../../tests/fixtures/rgb_plain.png");
+    run(("in.png", picture), &commands, "out.jxl").expect("libvips saves the image")
+}
+
+/// The first 512 by 512 pixels.
+const CORNER: CropRect = CropRect {
+    x: 0,
+    y: 0,
+    width: NonZeroU32::new(512).expect("it is not zero"),
+    height: NonZeroU32::new(512).expect("it is not zero"),
+};
+
+#[test]
+fn a_jpeg_xl_decode_is_held_to_the_ceiling() {
+    let file = large_lossy_jpeg_xl();
+    // 48 MiB: the corner takes 24, and the whole 97.
+    let ceiling = 16 << 20_i32;
+    let mut master = jxl::JxlMaster::new(file.clone(), ceiling).expect("the master opens");
+    let all = CropRect {
+        x: 0,
+        y: 0,
+        width: nonzero(2048),
+        height: nonzero(2048),
+    };
+    let err = master
+        .decode_crop(all, (all.width, all.height))
+        .expect_err("the whole takes too much");
+    assert_eq!(
+        err.to_string(),
+        "limit exceeded: decoding this JPEG XL takes more memory than the whole-decode ceiling of \
+        16777216 pixels stands for; masters this large must be pyramidal \u{2014} make a pyramid \
+        from its source"
+    );
+    let size = (CORNER.width, CORNER.height);
+    let corner = master.decode_crop(CORNER, size).expect("the corner fits");
+
+    let mut by_default = open_master(Cursor::new(file)).expect("the master opens");
+    let same = by_default.decode_crop(CORNER, size).expect("it is served");
+    assert_same("the corner", &corner, &same);
+    assert_eq!(whole(by_default.as_mut()).width(), 2048);
+}
+
+#[rstest]
+#[case(BlackIsZero, 8, &[])]
+#[case(RGB, 8, &[])]
+#[case(RGB, 16, &[])]
+#[case(RGB, 8, &[ALPHA])]
+#[case(RGB, 16, &[ALPHA])]
+fn the_command_for_a_jpeg_xl_keeps_its_pixels(
+    #[case] color: PhotometricInterpretation,
+    #[case] bits: u16,
+    #[case] extra: &[u16],
+) {
+    let small = as_jpeg_xl(&Strip::varied(color, bits, extra), "--lossless");
+    let enlarge = [
+        "vips replicate in.jxl large.v 8 8".to_owned(),
+        "vips jxlsave large.v out.jxl --lossless --effort 1".to_owned(),
+    ];
+    let file = run(("in.jxl", &small), &enlarge, "out.jxl").expect("libvips saves the image");
+    let mut master = open_master(Cursor::new(file.clone())).expect("the master is served");
+    let advice = advice_of(master.as_ref());
+    let pixels = whole(master.as_mut());
+    remedied("the master", &file, &advice.remedy, &Held::Whole(&pixels));
+}
+
+#[test]
+fn two_decodes_of_one_jpeg_xl_do_not_share_a_limit() {
+    let file = large_lossy_jpeg_xl();
+    // 120 MiB: the whole takes 97.
+    let ceiling = 40 << 20_i32;
+    let together = Barrier::new(2);
+    thread::scope(|threads| {
+        for _ in 0..2_i32 {
+            threads.spawn(|| {
+                let mut master =
+                    jxl::JxlMaster::new(file.clone(), ceiling).expect("the master opens");
+                together.wait();
+                assert_eq!(whole(&mut master).width(), 2048);
+            });
+        }
+    });
+}
+
+/// Numbers, each in so many bits, the first in the lowest.
+fn in_bits(numbers: &[(u128, u32)]) -> Vec<u8> {
+    let (bits, length) = numbers
+        .iter()
+        .fold((0, 0_u32), |(bits, length), &(number, width)| {
+            (bits | number << length, length.wrapping_add(width))
+        });
+    bits.to_le_bytes()
+        .into_iter()
+        .take(length.div_ceil(8).to_usize().expect("it is under 16"))
+        .collect()
+}
+
+/// A black lossless JPEG XL of 1024 by 1024 pixels in RGB, with `extra`
+/// channels of depth beside its colours: none, or 2 to 17. libvips writes no
+/// more than one.
+fn black_with_channels(extra: u8) -> Vec<u8> {
+    let each = |fields: &[(u128, u32)]| fields.repeat(extra.into());
+    let count = match extra.checked_sub(2) {
+        None => vec![(0, 2)],
+        Some(past_two) => vec![(2, 2), (past_two.into(), 4)],
+    };
+    let image = [
+        // The height, and a width by the ratio 1:1.
+        vec![(0, 1), (1, 2), (1023, 13), (1, 3)],
+        // Samples of 8 bits, in buffers of 16.
+        vec![(0, 1), (0, 1), (0, 1), (0, 2), (1, 1)],
+        count,
+        // Each is of depth, at 8 bits and full size, and has no name.
+        each(&[(0, 1), (1, 2), (0, 1), (0, 2), (0, 2), (0, 2)]),
+        // Not in XYB, and sRGB.
+        vec![(0, 1), (1, 1), (0, 2), (1, 1)],
+    ]
+    .concat();
+    let frame = [
+        // A frame in the lossless coding, no channel of it reduced.
+        vec![(0, 1), (0, 2), (1, 1), (0, 2), (0, 1), (0, 2)],
+        each(&[(0, 2)]),
+        // In one group of 1024 pixels and one pass, over the whole image.
+        vec![(3, 2), (0, 2), (0, 1), (0, 2)],
+        each(&[(0, 2)]),
+        // The last, with no name and no filter.
+        vec![(1, 1), (0, 2), (0, 1), (0, 1), (0, 2), (0, 2), (0, 2)],
+        // Its sections are in their order.
+        vec![(0, 1)],
+    ]
+    .concat();
+    // A code of one symbol, which takes no bits.
+    let code = [(1, 1), (0, 4), (0, 1)];
+    let samples = in_bits(
+        &[
+            &[(1, 1), (0, 1), (0, 1), (1, 1), (0, 2)][..],
+            // The tree is a leaf that says zero, and so is every sample.
+            &[(0, 1), (1, 1), (0, 2)],
+            &code,
+            &[(0, 1)],
+            &code,
+        ]
+        .concat(),
+    );
+    let length = u128::try_from(samples.len()).expect("it is a few bytes");
+    [
+        b"\xFF\x0A".to_vec(),
+        in_bits(&image),
+        in_bits(&frame),
+        in_bits(&[(0, 2), (length, 10)]),
+        samples,
+    ]
+    .concat()
+}
+
+#[test]
+fn a_jpeg_xl_is_held_to_the_ceiling_by_what_its_extra_channels_take() {
+    // 15 MiB: the colours take 12, and eight more channels 32 beside them.
+    let ceiling = 5 << 20_i32;
+    let mut plain = jxl::JxlMaster::new(black_with_channels(0), ceiling).expect("it opens");
+    let black = whole(&mut plain);
+    assert!(
+        black.data().iter().all(|&sample| sample == 0),
+        "it is black"
+    );
+
+    let file = black_with_channels(8);
+    let mut master = jxl::JxlMaster::new(file.clone(), ceiling).expect("it opens");
+    let size = master.dimensions();
+    let all = CropRect {
+        x: 0,
+        y: 0,
+        width: size.0,
+        height: size.1,
+    };
+    let err = master
+        .decode_crop(all, size)
+        .expect_err("its channels take too much");
+    assert!(matches!(err, CodecError::LimitExceeded { .. }), "{err}");
+    assert_same("by default", &served(file), &black);
 }

@@ -9,10 +9,11 @@
 //! property). Decoders are synchronous; the async source seam bridges at
 //! the call boundary (see `iiif-sources`).
 //!
-//! Formats: pyramidal/tiled TIFF (this file), JP2/HTJ2K ([`jp2`]), plain
-//! JPEG and PNG ([`simple`]).
+//! Formats: pyramidal/tiled TIFF (this file), JP2/HTJ2K ([`jp2`]), JPEG XL
+//! ([`jxl`]), plain JPEG and PNG ([`simple`]).
 
 pub mod jp2;
+pub mod jxl;
 pub mod simple;
 
 extern crate alloc;
@@ -132,6 +133,9 @@ pub enum MasterKind {
     Jpeg,
     /// A PNG.
     Png,
+    /// A JPEG XL, a bare codestream or in boxes.
+    #[strum(to_string = "JPEG XL")]
+    JpegXl,
 }
 
 impl MasterKind {
@@ -231,6 +235,13 @@ where
         return Ok(Box::new(simple::SimpleMaster::from_png(read_whole(
             reader,
         )?)?));
+    }
+    // A bare codestream, then the box that a file in boxes starts with.
+    if magic.starts_with(b"\xFF\x0A") || magic.starts_with(b"\0\0\0\x0CJXL \r\n\x87\n") {
+        return Ok(Box::new(jxl::JxlMaster::new(
+            read_whole(reader)?,
+            MAX_RESIDENT_PIXELS,
+        )?));
     }
     let supported: Vec<_> = MasterKind::VARIANTS
         .iter()
