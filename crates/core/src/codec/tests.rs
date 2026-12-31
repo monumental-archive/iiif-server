@@ -27,7 +27,7 @@ use Lossless::{Plain, Predicted};
 use moxcms::ColorProfile;
 use png::chunk::ChunkType;
 
-use crate::colour::tests::encoded;
+use crate::colour::{description, tests::encoded};
 
 #[path = "../../tests/support/tiled_tiff.rs"]
 mod tiled_tiff;
@@ -2855,6 +2855,8 @@ fn a_tiff_is_converted_by_the_profile_in_it(
     #[case] model: Model,
 ) {
     let master = labelled(&picture(), &encoded(&profile));
+    let name = description(&profile);
+    assert_eq!(said_of(&master), (Some(name), Vec::new()));
     let (right, most) = converted_by_vips(("in.tif", &master), model, false);
     assert_ne!(
         served(picture()).data(),
