@@ -3590,16 +3590,14 @@ fn a_webp_and_a_bmp_are_served_in_the_colours_their_profile_states(
     );
 }
 
-/// `vips` does not read the profile of a GIF: it is told of it.
+/// `vips` does not read the profile of a GIF: it is put in what `vips` decodes
+/// of the frame.
 #[test]
 fn a_gif_is_served_in_the_colours_its_profile_states() {
     let file = in_p3("magicksave --format gif", "out.gif");
-    let commands = [
-        "vips icc_import out.gif lab.v --input-profile p3".to_owned(),
-        "vips icc_export lab.v srgb.v --output-profile srgb --depth 8".to_owned(),
-        "vips copy srgb.v \"srgb.png[keep=none]\"".to_owned(),
-    ];
-    let right = served(run(("out.gif", &file), &commands, "srgb.png").expect("it is converted"));
+    let label = "vips pngsave out.gif frame.png --profile p3".to_owned();
+    let frame = run(("out.gif", &file), &[label], "frame.png").expect("libvips labels it");
+    let right = converted_by_vips(("frame.png", &frame), Model::Rgb, false);
     assert_near("a GIF", &served(file.clone()), &right, 2);
     assert_eq!(said_of(&file), (Some("sP3C".to_owned()), Vec::new()));
 }
