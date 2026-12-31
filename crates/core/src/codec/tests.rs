@@ -2255,6 +2255,48 @@ fn a_refused_tile_behind_another_first_tile_is_not_served(
     );
 }
 
+/// A file that says it is a TiB long, and whose tile, right after its header,
+/// is not to be read.
+struct Vast(Cursor<Vec<u8>>);
+
+impl Read for Vast {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.0.position() == 8 {
+            return Err(io::Error::other("the tile is read"));
+        }
+        self.0.read(buf)
+    }
+}
+
+impl Seek for Vast {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        if pos == SeekFrom::End(0) {
+            return Ok(1 << 40_i32);
+        }
+        self.0.seek(pos)
+    }
+}
+
+#[rstest]
+#[case::at_the_limit(0, "the tile is read")]
+#[case::past_it(1, "decoder limits exceeded")]
+fn a_tile_past_the_readers_limit_is_refused_unread(#[case] past: usize, #[case] refusal: &str) {
+    let limit = Limits::default().intermediate_buffer_size;
+    let length = u32::try_from(limit.saturating_add(past)).expect("a TIFF can state it");
+    let file = retagged(
+        file_of(&[of_a_frame(0xCB, 8)]),
+        Tag::TileByteCounts,
+        &[15, 0, 0, 0],
+        &length.to_le_bytes(),
+    );
+    let mut tiff = TiffPyramid::open(Vast(Cursor::new(file))).expect("no tile is read");
+    let answer = tiff.decode_region(0, 0, 0, NonZeroU32::MIN, NonZeroU32::MIN);
+    assert_eq!(
+        answer.map_err(|err| err.to_string()),
+        Err(format!("corrupt master: {refusal}"))
+    );
+}
+
 /// It is advised where the image is large.
 #[rstest]
 #[case::sequential(include_bytes!("../../../../tests/fixtures/jpeg_tiff_arithmetic.tif"))]

@@ -1026,6 +1026,8 @@ struct Tiling {
 pub struct TiffPyramid<R: Read + Seek> {
     /// The open TIFF reader, positioned at `current_ifd`.
     decoder: Decoder<R>,
+    /// What the reader is held to.
+    limits: Limits,
     /// The levels, each numbered as its IFD is.
     ladder: Ladder,
     /// The layout of the pixels, the first image's: every level has it.
@@ -1107,6 +1109,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
         let current_ifd = ladder.reduced.len();
         Ok(Self {
             decoder,
+            limits,
             ladder,
             layout,
             tilings,
@@ -1187,14 +1190,20 @@ impl<R: Read + Seek> TiffPyramid<R> {
     ///
     /// No tag says what kind of JPEG a tile is, and the TIFF reader compares no
     /// tile with another. One that ends before it has the header is damaged,
-    /// which the decoder says of it.
+    /// which the decoder says of it. One longer than the reader's limit is not
+    /// read here, for the reader refuses it unread.
     ///
     /// # Errors
     ///
     /// [`CodecError::Unsupported`] when no tile may have such a frame.
     /// [`CodecError::Corrupt`] when the file cannot be read.
     fn refuse_unread_jpeg(&mut self, jpegs: &[(u64, u64)], index: u32) -> Result<(), CodecError> {
-        let Some(extent) = index.to_usize().and_then(|at| jpegs.get(at)) else {
+        let limit = self.limits.intermediate_buffer_size;
+        let Some(extent) = index
+            .to_usize()
+            .and_then(|at| jpegs.get(at))
+            .filter(|(_, length)| length.to_usize().is_some_and(|bytes| bytes <= limit))
+        else {
             return Ok(());
         };
         let jpeg = read_extent(self.decoder.inner(), *extent).map_err(tiff::TiffError::IoError)?;
