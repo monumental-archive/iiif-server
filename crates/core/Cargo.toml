@@ -10,22 +10,40 @@ publish.workspace = true
 serde.workspace = true
 serde_json = { workspace = true }
 # Tracked class (parses semi-trusted master bytes; security watch forever)
-tiff = "0.11"
+tiff = { version = "0.11", features = ["webp"] }
 zune-jpeg = { version = "0.5", features = ["arith"] }
 png = "0.18"
 # 0.15.1 floor: the first release that opens a JP2 of more than 32
 # quality layers, which 0.15.0 calls malformed (issue #487).
 j2k = "0.15.1"
-# Pin-forever class (pure compute, no hostile bytes)
-num-traits = "0.2"
-fast_image_resize = "6"
-jpeg-encoder = "0.7"
+# The version `j2k` pins, so one colour engine reads every profile. No SIMD
+# feature: without them the crate forbids unsafe code.
+moxcms = { version = "=0.8.1", default-features = false, features = [
+  "lut",
+  "options",
+] }
+exif = { package = "kamadak-exif", version = "=0.6.1" }
+# Without its `moxcms` feature, which would turn on the SIMD paths of the one
+# engine there is.
+jxl-oxide = { version = "0.12.6", default-features = false }
+# The type of the error where a decode of JPEG XL would pass its limit, which
+# `jxl-oxide` takes from this crate and does not export.
+jxl-grid = "0.6.2"
 gif = { version = "0.14", default-features = false, features = [
   "std",
   "raii_no_panic",
 ] }
-color_quant = "2.0"
+# Decodes a WebP, and the WebP tiles of a TIFF through `tiff`, and encodes one.
 image-webp = "0.2"
+zune-bmp = "0.5.3"
+zune-ppm = "0.5.2"
+# Pin-forever class (pure compute, no hostile bytes)
+num-traits = "0.2"
+fast_image_resize = "6"
+jpeg-encoder = "0.7"
+color_quant = "2.0"
+# Which colour conversion to forget.
+lru.workspace = true
 # The list of the kinds of master, which the compiler makes of the enum.
 strum = { version = "0.28.0", default-features = false, features = ["derive"] }
 

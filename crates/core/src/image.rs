@@ -119,8 +119,8 @@ pub struct Raster {
 /// tightly packed, row-major. Its buffer holds every pixel it declares and
 /// nothing else.
 ///
-/// It has two producers. A PNG master may carry alpha, and is flattened
-/// over white as it is decoded. Arbitrary rotation leaves the corners of its
+/// It has two producers. A master may carry alpha, and is flattened over
+/// white as it is decoded. Arbitrary rotation leaves the corners of its
 /// canvas transparent, per the spec's recommendation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlphaRaster {
@@ -692,12 +692,27 @@ impl AlphaRaster {
     #[must_use]
     #[inline]
     pub fn flatten_over_white(&self) -> Raster {
+        self.flattened(composite_channel)
+    }
+
+    /// [`Self::flatten_over_white`] of a picture whose colours are already
+    /// multiplied by their alpha. One that is more than its alpha, which no
+    /// colour so multiplied is, comes out white.
+    #[must_use]
+    #[inline]
+    pub fn flatten_multiplied_over_white(&self) -> Raster {
+        self.flattened(|value, alpha| value.saturating_add(u8::MAX.saturating_sub(alpha)))
+    }
+
+    /// This picture without its alpha, each sample of a colour being what
+    /// `composite` makes of it and that.
+    fn flattened(&self, composite: impl Fn(u8, u8) -> u8) -> Raster {
         let data = match self.layout {
             Layout::Gray8 => {
                 let (pixels, _) = self.data.as_chunks::<2>();
                 pixels
                     .iter()
-                    .map(|&[gray, alpha]| composite_channel(gray, alpha))
+                    .map(|&[gray, alpha]| composite(gray, alpha))
                     .collect()
             }
             Layout::Rgb8 => {
@@ -705,7 +720,7 @@ impl AlphaRaster {
                 pixels
                     .iter()
                     .flat_map(|&[red, green, blue, alpha]| {
-                        [red, green, blue].map(|value| composite_channel(value, alpha))
+                        [red, green, blue].map(|value| composite(value, alpha))
                     })
                     .collect()
             }

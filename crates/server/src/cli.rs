@@ -15,7 +15,7 @@ use core::{
     fmt::{self, Display},
     iter,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
-    num::NonZero,
+    num::{NonZero, NonZeroU32},
     ops::ControlFlow,
     str::FromStr,
     time::Duration,
@@ -25,7 +25,7 @@ use std::{
     env::VarError,
     ffi::OsString,
     fs,
-    io::{self, Write},
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     thread,
@@ -36,12 +36,17 @@ use hyper::{
     http::uri::{Authority, Scheme},
 };
 use iiif_core::{
-    codec::{DEFAULT_MAX_DECODE_PIXELS, Master, open_master},
+    codec::{
+        CodecError, DEFAULT_MAX_DECODE_PIXELS, Master, MasterKind, count_pages, open_master,
+        open_page,
+    },
+    colour::Engine,
     eval::evaluate,
     grammar::ImageRequest,
     ident::Identifier,
     info::Limits,
     pipeline::execute,
+    source::SourceError,
 };
 use iiif_sources::{
     BlockCache, ListError, LocalFile, ObjectEntry, ObjectRoot, StoreKind, store_kind,
@@ -79,10 +84,14 @@ kept in memory for the next request: 268435456 bytes of them, or as many as
 answered within 30 seconds, tries included, or within --store-timeout, which is
 1 or more.
 
+A TIFF of several pages is served a page at a time: scan.tif%2F2 is the second
+page of scan.tif, and scan.tif its first.
+
 A cache may keep an answer for 3600 seconds, or for --cache-max-age. A server
 that is stopped waits up to 8 seconds, or --drain-timeout, for the requests it
-has. A plain JPEG or PNG is decoded whole, and one of more than 268435456
-pixels, or --max-decode-pixels, is refused.
+has. A master of any kind but TIFF, JPEG 2000 and JPEG XL is decoded whole, and
+one of more than 268435456 pixels, or --max-decode-pixels, is refused. So is a
+request that would take more memory of a JPEG XL than such a master does.
 
 The log is lines of text, or with --log-format json one JSON object a line.
 
@@ -91,7 +100,7 @@ or takes nothing of an answer for as long. --idle-timeout gives another limit,
 of 1 second or more.
 
 `check` inspects the masters under each <root>, or the one it names, and prints
-serving advice. It opens no connection for a local path. A file whose name
+serving advice, for each page on a line of its own. It opens no connection for a local path. A file whose name
 starts with -- is written with its path: ./--name.
 
 `healthcheck` probes a running server's /healthz (default 127.0.0.1:6363) and
@@ -243,7 +252,8 @@ pub struct Config {
     /// How long a stop waits for the requests in flight. A client can take an
     /// answer as slowly as it likes, so there is always a limit.
     pub drain_timeout: Duration,
-    /// The most pixels of a master that is decoded whole.
+    /// The most pixels of a master that is decoded whole, whose memory is also
+    /// the most that a decode of a JPEG XL takes.
     pub max_decode_pixels: NonZero<u64>,
     /// The form of the log on the standard output.
     pub log_format: LogFormat,
@@ -940,6 +950,11 @@ enum Place {
     Store(ObjectEntry, Arc<Store>),
 }
 
+/// What a decoder reads a master from.
+trait Stored: Read + Seek + Send {}
+
+impl<R> Stored for R where R: Read + Seek + Send {}
+
 /// The path, or the address, that a line of `check` starts with.
 impl Display for Place {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1004,19 +1019,15 @@ impl Place {
         }
     }
 
-    /// Open the master here as the server does, under this `ceiling` on the
-    /// pixels of one that is decoded whole.
+    /// The file or the object here, found as the server finds it.
     ///
     /// # Errors
     ///
-    /// It cannot be opened as a regular file or found as an object, or is not
-    /// a servable master.
-    fn open(&self, ceiling: NonZero<u64>) -> Result<Box<dyn Master>, Box<dyn Error>> {
+    /// It cannot be opened as a regular file or found as an object.
+    fn reader(&self) -> Result<Box<dyn Stored>, SourceError> {
         Ok(match self {
-            Self::Disk(path) => open_master(LocalFile::open(path)?.into_std_file(), ceiling)?,
-            Self::Store(entry, store) => {
-                open_master(store.runtime.block_on(store.root.open(entry))?, ceiling)?
-            }
+            Self::Disk(path) => Box::new(LocalFile::open(path)?.into_std_file()),
+            Self::Store(entry, store) => Box::new(store.runtime.block_on(store.root.open(entry))?),
         })
     }
 }
@@ -1026,7 +1037,8 @@ impl Place {
 struct Tally {
     /// Paths tried as masters.
     checked: u32,
-    /// Paths that are not servable masters, and unreadable directories.
+    /// Paths that are not servable masters, or have a page that is none, and
+    /// unreadable directories.
     failures: u32,
 }
 
@@ -1040,18 +1052,33 @@ impl Display for Tally {
     }
 }
 
-/// Open the master at `place` under `ceiling`, and decode it where any request
-/// would decode it whole.
+/// Decode an `opened` master where any request would decode it whole.
 ///
 /// # Errors
 ///
-/// As [`Place::open`], or the image data does not decode.
-fn vet(place: &Place, ceiling: NonZero<u64>) -> Result<Box<dyn Master>, Box<dyn Error>> {
-    let mut master = place.open(ceiling)?;
-    // A master that describes no tiles is a plain JPEG or PNG, which any request
-    // decodes whole: the smallest, one pixel, finds what every other would.
-    if master.describe().tiles.is_empty() {
-        let request = ImageRequest::parse("0,0,1,1/max/0/default.png")?;
+/// It is not a servable master, or its image data does not decode.
+fn vet(opened: Result<Box<dyn Master>, CodecError>) -> Result<Box<dyn Master>, Box<dyn Error>> {
+    let mut master = opened?;
+    let region = match master.kind() {
+        // Any request decodes such a master whole: the smallest, one pixel,
+        // finds what every other would.
+        MasterKind::Jpeg
+        | MasterKind::Png
+        | MasterKind::Gif
+        | MasterKind::Webp
+        | MasterKind::Bmp
+        | MasterKind::Pnm => Some("0,0,1,1"),
+        // A request decodes its own region, and the whole may take more than a
+        // decode may hold.
+        MasterKind::JpegXl => Some("full"),
+        MasterKind::Tiff
+        | MasterKind::Jp2
+        | MasterKind::Jph
+        | MasterKind::Jpeg2000Codestream
+        | MasterKind::Htj2kCodestream => None,
+    };
+    if let Some(asked) = region {
+        let request = ImageRequest::parse(&format!("{asked}/max/0/default.png"))?;
         let limits = Limits::new(
             NonZero::<u32>::MIN,
             NonZero::<u32>::MIN,
@@ -1062,6 +1089,87 @@ fn vet(place: &Place, ceiling: NonZero<u64>) -> Result<Box<dyn Master>, Box<dyn 
         execute(master.as_mut(), &plan)?;
     }
     Ok(master)
+}
+
+/// The file or the object at `place`, and how many pages it has.
+///
+/// # Errors
+///
+/// As [`Place::reader`], or its pages cannot be told apart.
+fn counted(place: &Place) -> Result<(Box<dyn Stored>, NonZeroU32), Box<dyn Error>> {
+    let mut reader = place.reader()?;
+    let count = count_pages(&mut reader)?;
+    Ok((reader, count))
+}
+
+/// Write a verdict on each of the `count` pages of the file at `place`, its
+/// colours converted by `engine`, under the name it is asked for by. Gives whether every one is served.
+///
+/// # Errors
+///
+/// `out` refuses a line.
+fn judge_pages<O>(
+    place: &Place,
+    count: NonZeroU32,
+    engine: &Engine,
+    out: &mut O,
+) -> io::Result<bool>
+where
+    O: Write,
+{
+    let mut is_served = true;
+    for page in NonZeroU32::MIN..=count {
+        let vetted = place
+            .reader()
+            .map_err(Into::into)
+            .and_then(|reader| vet(open_page(reader, page, engine)));
+        is_served &= write_verdict(format_args!("{place}/{page}"), vetted, out)?;
+    }
+    Ok(is_served)
+}
+
+/// Write what was found of the master `name` to `out`, and the advice it
+/// carries. Gives whether it is served.
+///
+/// # Errors
+///
+/// `out` refuses a line.
+fn write_verdict<O>(
+    name: impl Display,
+    vetted: Result<Box<dyn Master>, Box<dyn Error>>,
+    out: &mut O,
+) -> io::Result<bool>
+where
+    O: Write,
+{
+    let master = match vetted {
+        Ok(master) => master,
+        Err(cause) => {
+            writeln!(out, "{name}: REJECTED — {}", in_one_line(cause))?;
+            return Ok(false);
+        }
+    };
+    let (width, height) = master.dimensions();
+    let structure = master.describe().tiles.first().map_or_else(
+        || "untiled".to_owned(),
+        |base| {
+            format!(
+                "{}px tiles, scale factors {:?}",
+                base.width, base.scale_factors
+            )
+        },
+    );
+    writeln!(out, "{name}: OK — {width}×{height}, {structure}")?;
+    if let Some(stated) = master.orientation() {
+        writeln!(out, "  orientation: {}, stored turned", stated.value())?;
+    }
+    if let Some(followed) = master.colour() {
+        writeln!(out, "  colour: {followed}")?;
+    }
+    for advisory in master.advisories() {
+        writeln!(out, "  advice: {advisory}")?;
+    }
+    Ok(true)
 }
 
 /// What to say of a directory that `cause` kept from being listed.
@@ -1097,8 +1205,9 @@ fn in_name_order(entries: impl Iterator<Item = io::Result<PathBuf>>) -> io::Resu
 }
 
 /// Inspect each of `places`, or every file under it, writing a verdict for
-/// each file, opened under `ceiling`, to `out`, and then the tally. A directory
-/// that cannot be read is written to `err`.
+/// each file, opened under `ceiling`, to `out`, or for each page of a file of
+/// several, and then the tally. A directory that cannot be read is written to
+/// `err`.
 ///
 /// One walk takes the places in the order given, on the disk or in a store.
 /// It is depth first and in name order below each, and follows links, so what
@@ -1122,6 +1231,7 @@ where
     O: Write,
     E: Write,
 {
+    let engine = Engine::default();
     let mut tally = Tally::default();
     let mut taken = HashSet::new();
     // The last one is the next one walked.
@@ -1146,30 +1256,15 @@ where
             }
         }
         tally.checked += 1;
-        match identity
-            .map_err(Into::into)
-            .and_then(|_| vet(&place, ceiling))
-        {
-            Ok(master) => {
-                let (width, height) = master.dimensions();
-                let structure = master.describe().tiles.first().map_or_else(
-                    || "untiled".to_owned(),
-                    |base| {
-                        format!(
-                            "{}px tiles, scale factors {:?}",
-                            base.width, base.scale_factors
-                        )
-                    },
-                );
-                writeln!(out, "{place}: OK — {width}×{height}, {structure}")?;
-                for advisory in master.advisories() {
-                    writeln!(out, "  advice: {advisory}")?;
-                }
+        let is_served = match identity.map_err(Into::into).and_then(|_| counted(&place)) {
+            Ok((reader, NonZeroU32::MIN)) => {
+                write_verdict(&place, vet(open_master(reader, ceiling, &engine)), out)?
             }
-            Err(cause) => {
-                writeln!(out, "{place}: REJECTED — {}", in_one_line(cause))?;
-                tally.failures += 1;
-            }
+            Ok((_, count)) => judge_pages(&place, count, &engine, out)?,
+            Err(cause) => write_verdict(&place, Err(cause), out)?,
+        };
+        if !is_served {
+            tally.failures += 1;
         }
     }
     writeln!(out, "{tally}")?;
@@ -1179,8 +1274,8 @@ where
 #[cfg(test)]
 mod tests {
     use std::{
-        io::Read as _,
         net::{self, TcpListener},
+        process,
     };
 
     use iiif_core::codec::Advice;
@@ -1201,9 +1296,19 @@ mod tests {
     ///
     /// # Errors
     ///
-    /// As [`Place::open`].
+    /// As [`Place::reader`], or it is not a servable master.
     fn open(path: &Path) -> Result<Box<dyn Master>, Box<dyn Error>> {
-        Place::Disk(path.to_path_buf()).open(DEFAULT_MAX_DECODE_PIXELS)
+        open_under(path, DEFAULT_MAX_DECODE_PIXELS)
+    }
+
+    /// [`open`], under this `ceiling`.
+    ///
+    /// # Errors
+    ///
+    /// As [`open`].
+    fn open_under(path: &Path, ceiling: NonZero<u64>) -> Result<Box<dyn Master>, Box<dyn Error>> {
+        let reader = Place::Disk(path.to_path_buf()).reader()?;
+        Ok(open_master(reader, ceiling, &Engine::default())?)
     }
 
     /// The arguments of a literal command line.
@@ -1539,8 +1644,7 @@ mod tests {
                 String::new()
             )
         );
-        let why = Place::Disk(path.clone())
-            .open(NonZero::new(196_607).expect("not zero"))
+        let why = open_under(&path, NonZero::new(196_607).expect("not zero"))
             .err()
             .expect("it is past the ceiling");
         assert_eq!(
@@ -1550,6 +1654,46 @@ mod tests {
                 format!("{}\nchecked 1 file(s), 1 rejected\n", rejected(&path, why)),
                 String::new()
             )
+        );
+    }
+
+    /// A small request of it would be served, and one for the whole would not.
+    #[test]
+    fn check_rejects_a_jpeg_xl_whose_whole_picture_passes_the_ceiling() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("large.jxl");
+        let vips = |operation: &str, input: &Path, output: &Path, option: &str| {
+            let ran = process::Command::new("vips")
+                .arg(operation)
+                .args([input, output])
+                .arg(option)
+                .status()
+                .expect("vips runs");
+            assert!(ran.success(), "{operation}: {ran}");
+        };
+        let large = root.path().join("large.v");
+        vips(
+            "resize",
+            &repository("tests/fixtures/rgb_plain.png"),
+            &large,
+            "4",
+        );
+        vips("jxlsave", &large, &path, "--effort=3");
+        let master = path.to_str().expect("a UTF-8 path");
+        let under = |ceiling| ran(&["check", master, "--max-decode-pixels", ceiling]).1;
+        assert_eq!(
+            under("16777216"),
+            format!(
+                "{master}: REJECTED — limit exceeded: decoding this JPEG XL takes more memory \
+                 than the whole-decode ceiling of 16777216 pixels stands for; masters this large \
+                 must be pyramidal \u{2014} make a pyramid from its source\n\
+                 checked 1 file(s), 1 rejected\n"
+            )
+        );
+        let accepted = under("268435456");
+        assert!(
+            accepted.ends_with("checked 1 file(s), 0 rejected\n"),
+            "{accepted}"
         );
     }
 
@@ -2515,6 +2659,53 @@ mod tests {
         );
     }
 
+    /// The lines of a copy of `two_pages.tif` at `path`.
+    fn two_pages(path: &Path) -> [String; 2] {
+        [
+            (1, "384×256, 128px tiles, scale factors [1, 2, 4]"),
+            (2, "256×320, 128px tiles, scale factors [1, 2, 4]"),
+        ]
+        .map(|(page, found)| format!("{}/{page}: OK — {found}", path.display()))
+    }
+
+    #[test]
+    fn each_page_of_a_file_has_a_line_of_its_own() {
+        let path = repository("tests/fixtures/two_pages.tif");
+        let [first, second] = two_pages(&path);
+        assert_eq!(
+            printed(&[&path]),
+            [first, second, "checked 1 file(s), 0 rejected".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_file_with_a_page_that_is_refused_is_rejected() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("scan.tif");
+        let mut bytes =
+            fs::read(repository("tests/fixtures/two_pages.tif")).expect("the fixture is read");
+        // Tag 259, one number of 16 bits: how an image is compressed. The
+        // second page's own is the fourth, and is made one that is unknown.
+        let entry = [3, 1, 3, 0, 1, 0, 0, 0];
+        let (at, _) = bytes
+            .windows(entry.len())
+            .enumerate()
+            .filter(|(_, window)| *window == entry)
+            .nth(3)
+            .expect("the page says how it is compressed");
+        let compression = bytes.iter_mut().skip(at).nth(entry.len());
+        *compression.expect("a number follows") = 0xFF;
+        fs::write(&path, bytes).expect("the copy is written");
+        let (end, out, err) = checked(&[&path]);
+        assert_eq!(end, ControlFlow::Break(ExitCode::FAILURE));
+        assert_eq!(err, "");
+        let [first, _] = two_pages(&path);
+        let start = format!("{first}\n{}/2: REJECTED — ", path.display());
+        let why = out.strip_prefix(&start).expect("the second is rejected");
+        assert_eq!(why.lines().count(), 2, "{out}");
+        assert!(why.ends_with("\nchecked 1 file(s), 1 rejected\n"), "{out}");
+    }
+
     #[test]
     fn a_master_given_twice_is_checked_once() {
         let root = TempDir::new().expect("a scratch directory");
@@ -2557,6 +2748,12 @@ mod tests {
             ("rgb_arithmetic.jpg", 512_u32, 384_u32),
             ("rgb_arithmetic_progressive.jpg", 512_u32, 384_u32),
             ("rgb_plain.png", 512_u32, 384_u32),
+            ("rgb_plain.gif", 512_u32, 384_u32),
+            ("rgb_plain.webp", 512_u32, 384_u32),
+            ("rgb_plain.bmp", 512_u32, 384_u32),
+            ("rgb_plain.ppm", 512_u32, 384_u32),
+            ("rgb_plain.jxl", 512_u32, 384_u32),
+            ("layout_strips.tif", 512_u32, 384_u32),
         ] {
             let path = repository("tests/fixtures").join(name);
             assert_eq!(
@@ -2593,6 +2790,80 @@ mod tests {
                     rejected(&path, why),
                     "checked 1 file(s), 1 rejected".to_owned(),
                 ]
+            );
+        }
+    }
+
+    /// The first half of each opens but that of a WebP, which states its length,
+    /// and that of a JPEG XL, whose decoder finds that it is cut.
+    #[test]
+    fn check_rejects_half_a_master_that_is_decoded_whole() {
+        let root = TempDir::new().expect("a scratch directory");
+        for (name, why) in [
+            ("rgb_plain.gif", "GIF decode: "),
+            (
+                "rgb_plain.webp",
+                "the WebP ends before the length it states",
+            ),
+            ("rgb_plain.bmp", "BMP decode: "),
+            ("rgb_plain.ppm", "PNM decode: "),
+            (
+                "rgb_plain.jxl",
+                "JPEG XL: the file ends before its picture does",
+            ),
+        ] {
+            let whole = fs::read(repository("tests/fixtures").join(name)).expect("it is read");
+            let (half, _) = whole.split_at(whole.len() / 2);
+            let path = root.path().join(name);
+            fs::write(&path, half).expect("the file is written");
+            let said = printed(&[&path]);
+            let start = format!("{}: REJECTED — corrupt master: {why}", path.display());
+            assert!(
+                matches!(&*said, [first, tally] if first.starts_with(&start)
+                    && tally == "checked 1 file(s), 1 rejected"),
+                "{said:?}"
+            );
+        }
+    }
+
+    /// A BMP of 33×21 pixels, all of the first of two colours, in so many `bits`
+    /// each. Its rows end in padding.
+    fn padded_bmp(bits: u16) -> Vec<u8> {
+        let row = u32::from(bits)
+            .saturating_mul(33)
+            .div_ceil(32)
+            .saturating_mul(4);
+        let pixels = usize::try_from(row.saturating_mul(21)).expect("they are few");
+        [
+            // The pixels start after the two headers and the palette.
+            b"BM\0\0\0\0\0\0\0\0\x3E\0\0\0".as_slice(),
+            b"\x28\0\0\0\x21\0\0\0\x15\0\0\0\x01\0",
+            &bits.to_le_bytes(),
+            // No compression, and two colours.
+            &[0; 16],
+            b"\x02\0\0\0\0\0\0\0",
+            b"\0\0\0\0\xFF\xFF\xFF\0",
+            &vec![0; pixels],
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn check_rejects_a_bmp_whose_padding_is_read_as_pixels() {
+        let root = TempDir::new().expect("a scratch directory");
+        for (bits, row) in [(1, "5"), (4, "17")] {
+            let path = root.path().join(format!("{bits}.bmp"));
+            fs::write(&path, padded_bmp(bits)).expect("the file is written");
+            let said = printed(&[&path]);
+            let start = format!(
+                "{}: REJECTED — unsupported master: a BMP of {bits} bits to a pixel in rows of \
+                {row} bytes",
+                path.display()
+            );
+            assert!(
+                matches!(&*said, [first, tally] if first.starts_with(&start)
+                    && tally == "checked 1 file(s), 1 rejected"),
+                "{said:?}"
             );
         }
     }
@@ -2658,10 +2929,174 @@ mod tests {
             printed(&[&path]),
             [
                 format!("{}: OK — 2001×2000, untiled", path.display()),
+                "  colour: sRGB".to_owned(),
                 format!("  advice: {advisory}"),
                 "checked 1 file(s), 0 rejected".to_owned(),
             ]
         );
+    }
+
+    /// The JPEG of 1024×768 with this EXIF `block` for its own, which is its
+    /// first segment.
+    fn jpeg_with_exif(block: &[u8]) -> Vec<u8> {
+        let stored = fs::read(repository("tests/fixtures/rgb_plain.jpg")).expect("the fixture");
+        let (start, own) = stored.split_at(2);
+        let (&[_, marker, high, low], _) = own.split_first_chunk().expect("a segment");
+        assert_eq!(marker, 0xE1);
+        // A segment's length counts itself, and not its marker.
+        let whole = usize::from(u16::from_be_bytes([high, low])).saturating_add(2);
+        let (_, rest) = own.split_at(whole);
+        let length = u16::try_from(block.len().saturating_add(8)).expect("it is short");
+        let segment = [b"\xFF\xE1", &length.to_be_bytes()[..], b"Exif\0\0", block].concat();
+        [start, &segment, rest].concat()
+    }
+
+    /// An EXIF block of one entry: an orientation of 6.
+    const TURNED: &[u8] = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+
+    #[test]
+    fn check_prints_a_turned_master_as_it_is_served() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("turned.jpg");
+        fs::write(&path, jpeg_with_exif(TURNED)).expect("the file is written");
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}: OK — 768×1024, untiled", path.display()),
+                "  orientation: 6, stored turned".to_owned(),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn check_advises_on_an_orientation_that_cannot_be_read() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("unread.jpg");
+        let (cut, _) = TURNED.split_at(20);
+        fs::write(&path, jpeg_with_exif(cut)).expect("the file is written");
+        let master = open(&path).expect("the JPEG is a master");
+        let [advisory] = <[Advice; 1]>::try_from(master.advisories()).expect("one advisory");
+        assert!(advisory.what.starts_with("its orientation cannot be read"));
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}: OK — 1024×768, untiled", path.display()),
+                format!("  advice: {advisory}"),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    /// What a file says its colours are is named, by the profile's own name.
+    #[test]
+    fn check_names_the_colours_it_follows() {
+        for (name, colour) in [("tiff_p3.tif", "sP3C"), ("tiff_cmyk.tif", "Chemical proof")] {
+            let path = repository("tests/fixtures").join(name);
+            assert_eq!(
+                printed(&[&path]),
+                [
+                    format!(
+                        "{}: OK — 512×384, 256px tiles, scale factors [1, 2]",
+                        path.display()
+                    ),
+                    format!("  colour: {colour}"),
+                    "checked 1 file(s), 0 rejected".to_owned(),
+                ]
+            );
+        }
+    }
+
+    /// A TIFF of `width` by 2,000 pixels of 8-bit black in one strip, and a last
+    /// tag, one number of 16 bits.
+    fn in_one_strip(width: u16, (tag, value): (u16, u16)) -> Vec<u8> {
+        let pixels = u32::from(width).saturating_mul(2000);
+        // Width, height, bits, colour (0 as black), the strip's place and
+        // length, then the last. The strip follows the directory.
+        let mut entries = vec![
+            (256, width.into()),
+            (257, 2000),
+            (258, 8),
+            (262, 1),
+            (273, 122),
+            (279, pixels),
+        ];
+        entries.push((tag, value.into()));
+        entries.sort_unstable();
+        entries.push((339, 1));
+        let mut file = b"II*\0\x08\0\0\0\x08\0".to_vec();
+        for (name, number) in entries {
+            file.extend(u16::to_le_bytes(name));
+            // One number of 32 bits.
+            file.extend([4, 0, 1, 0, 0, 0]);
+            file.extend(u32::to_le_bytes(number));
+        }
+        file.extend([0; 16]);
+        file.resize(pixels.saturating_add(122).try_into().expect("a file"), 0);
+        file
+    }
+
+    #[test]
+    fn a_large_untiled_tiff_is_accepted_with_advice() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("large.tif");
+        // An orientation of 1: it is stored as it is viewed.
+        fs::write(&path, in_one_strip(2001, (274, 1))).expect("the file is written");
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}: OK — 2001×2000, untiled", path.display()),
+                "  advice: large untiled TIFF: each request decodes every strip it touches, and \
+                 each strip is as wide as the image \u{2014} convert with: vips tiffsave \
+                 \"in.tif[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
+                    .to_owned(),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    /// Nor is a strip decoded: one that is not sound is found by the request that
+    /// needs it, as a tile is.
+    #[test]
+    fn check_reads_no_strip_of_an_untiled_tiff() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("cut.tif");
+        let mut cut = in_one_strip(16, (274, 1));
+        cut.truncate(1000);
+        fs::write(&path, cut).expect("the file is written");
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}: OK — 16×2000, untiled", path.display()),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tiff_the_decoder_reads_wrong_is_rejected() {
+        for (tag, what) in [
+            (266, "states a FillOrder of 2, which is not read"),
+            (
+                317,
+                "states a Predictor of 2 and is compressed with None, which has none",
+            ),
+        ] {
+            let root = TempDir::new().expect("a scratch directory");
+            let path = root.path().join("wrong.tif");
+            fs::write(&path, in_one_strip(16, (tag, 2))).expect("the file is written");
+            let why = format!(
+                "unsupported master: IFD 0 {what} \u{2014} convert with: vips tiffsave \
+                 \"in.tif[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
+            );
+            assert_eq!(
+                printed(&[&path]),
+                [
+                    rejected(&path, why),
+                    "checked 1 file(s), 1 rejected".to_owned(),
+                ]
+            );
+        }
     }
 
     /// With two links the paths double at every step, so a walk that took

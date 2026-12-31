@@ -36,7 +36,8 @@ part of it.
 **Source masters are semi-trusted.** An operator curates what is in the
 image root or the bucket. A hostile master is therefore an availability
 problem rather than a code-execution problem — but only because every
-decoder is memory-safe Rust. The `master_open` fuzz target covers this
+decoder is Rust that meets the bar in
+[the design spec](design-spec.md). The `master_open` fuzz target covers this
 path, with the image request drawn from the same input. If a decoder here
 were C, this row would be the most serious in the table instead of the
 least.
@@ -146,12 +147,12 @@ are true.
 
 | Weakness class | Countermeasure | Evidence |
 | --- | --- | --- |
-| Memory corruption (CWE-119 family) | `unsafe_code = "forbid"` workspace-wide; every decoder is pure Rust including JPEG 2000/HTJ2K | `Cargo.toml`; the dependency doctrine in design-spec.md |
+| Memory corruption (CWE-119 family) | `unsafe_code = "forbid"` workspace-wide; every decoder is pure Rust including JPEG 2000/HTJ2K and JPEG XL, and one that holds `unsafe` code is maintained and has a seed in the nightly fuzz run under AddressSanitizer | `Cargo.toml`; the dependency doctrine in design-spec.md |
 | Crash, hang or panic on hostile input | The `cargo-fuzz` targets `url_grammar`, `v2_grammar`, `identifier`, `master_open` and `front_door` compile in the gate on every commit (`lint:fuzz-build`, `--locked`) and run under AddressSanitizer on the nightly deep-tests run (`audit:fuzz`) | `fuzz/fuzz_targets/`, `mise.toml`, `mise.rust.toml`, `mise.fuzz.toml`, `ci.yml`, `deep-tests.yml` |
 | Parser differentials between the two API versions | One grammar, one typed request; v2.1 translates rather than re-parses; property tests over round-trip and canonicalization | `grammar.rs`, `v2.rs` |
 | Spec-conformance drift presenting as a security bug | Official IIIF validators (3.0 and 2.1, every level), from a hash-locked project, run in the gate against the server built from every pull request, and on the Monday own-audits run against the published image of the current release (`audit:iiif-validate`); a run passes only when the tests that fail are exactly those listed as broken in the validator itself; they do not run in the publish path | `crates/server/tests/conformance.rs`, `crates/harness/src/validator.rs`, `tools/iiif-validator/uv.lock`, `mise.rust.toml`, `own-audits.yml` |
 | Path traversal / identifier confusion | Dedicated resolution layer with its own fuzz target | `ident.rs`, `fuzz/fuzz_targets/identifier.rs` |
-| Decompression bombs and unbounded work | Published `maxWidth`/`maxHeight`/`maxArea`, bomb guards, bounded decode pool with 503 + `Retry-After` | `info.rs`, `app.rs` |
+| Decompression bombs and unbounded work | Published `maxWidth`/`maxHeight`/`maxArea`, bomb guards, a limit on the memory of each JPEG XL decode, bounded decode pool with 503 + `Retry-After` | `info.rs`, `app.rs` |
 | Known-vulnerable dependencies | cargo-deny against the RustSec advisory feed weekly on the Monday dependencies run (`audit:deny`); dependency review on every PR; Renovate for updates; Trivy scans the published image for vulnerabilities, report-only, in the publish path | the organisation's `mise/deny-org.toml`, `dependencies.yml`, `dependency-review.yml`, `publish.yml` |
 | Permissive-licence and dependency-substitution risk | cargo-deny licence, bans and sources checks; one committed lockfile for the workspace, the fuzz harness included; gated `--locked` | the organisation's `mise/deny-org.toml`, `deny.toml`, `Cargo.lock` |
 | Undetected code-level defects | clippy at every group including restriction, `-D warnings`, in the gate (`lint:rust`); the one form of exception is `#[expect]` with a written reason, which fails the gate once the lint it excuses stops firing, and `#[allow]` is itself refused; CodeQL default setup for `rust` and `actions` | `Cargo.toml` lint table, `ci.yml`, CodeQL default setup |

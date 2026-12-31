@@ -319,10 +319,18 @@ impl Info {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
+
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::codec::tests::nonzero;
+    use crate::{
+        codec::{
+            DEFAULT_MAX_DECODE_PIXELS, open_master,
+            tests::{answered, nonzero, stating},
+        },
+        colour::Engine,
+    };
 
     const WIDTH: NonZero<u32> = NonZero::new(100).expect("not zero");
     const HEIGHT: NonZero<u32> = NonZero::new(80).expect("not zero");
@@ -381,6 +389,52 @@ mod tests {
         let [.., past_width] = tiles;
         let untiled = document(Vec::new(), vec![past_width]);
         assert_eq!(untiled.get("tiles"), None);
+    }
+
+    /// The document of a 1024×768 pyramid that is stored a quarter turn from
+    /// how it is viewed, and each size and tile it lists, asked for.
+    #[test]
+    fn a_master_stored_turned_is_described_as_viewed() {
+        const PYRAMID: &[u8] = include_bytes!("../../../tests/fixtures/rgb_pyramid.tif");
+        let file = stating(PYRAMID, 6);
+        let master = open_master(
+            Cursor::new(file.clone()),
+            DEFAULT_MAX_DECODE_PIXELS,
+            &Engine::default(),
+        )
+        .expect("the pyramid opens");
+        let unlimited = Limits::new(
+            NonZero::<u32>::MAX,
+            NonZero::<u32>::MAX,
+            NonZero::<u64>::MAX,
+        );
+        let info = Info::new("https://x/a".to_owned(), &master.describe(), unlimited);
+        let told: Value = serde_json::from_str(&info.to_json()).expect("info.json is JSON");
+        assert_eq!(
+            ["width", "height", "sizes", "tiles"].map(|name| told.get(name)),
+            [
+                Some(&json!(768_i32)),
+                Some(&json!(1024_i32)),
+                Some(&json!([
+                    { "width": 192_i32, "height": 256_i32 },
+                    { "width": 384_i32, "height": 512_i32 },
+                    { "width": 768_i32, "height": 1024_i32 },
+                ])),
+                Some(&json!([{ "width": 256_i32, "scaleFactors": [1_i32, 2_i32, 4_i32] }])),
+            ]
+        );
+        for (request, size) in [
+            ("full/192,256/0/default.png", (192, 256)),
+            ("full/384,512/0/default.png", (384, 512)),
+            ("full/768,1024/0/default.png", (768, 1024)),
+            // The last tile of each scale factor, which the edge cuts.
+            ("512,768,256,256/256,256/0/default.png", (256, 256)),
+            ("512,512,256,512/128,256/0/default.png", (128, 256)),
+            ("0,0,768,1024/192,256/0/default.png", (192, 256)),
+        ] {
+            let picture = answered(&file, request);
+            assert_eq!((picture.width(), picture.height()), size, "{request}");
+        }
     }
 
     /// The features of <https://iiif.io/api/image/3/level2.json>, as fetched

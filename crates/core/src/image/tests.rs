@@ -229,6 +229,30 @@ fn bitonal_keeps_alpha() {
     assert_eq!(source.into_bitonal(), bitonal);
 }
 
+/// A colour as it is, and the same one multiplied by its alpha: the third is
+/// 200 at an alpha of 100, 78.4 of 255, which over white is 233.4.
+#[test]
+fn a_picture_is_laid_over_white_whether_its_alpha_is_in_its_colours_or_not() {
+    let plain = [10, 255, 90, 0, 200, 100, 255, 100];
+    let multiplied = [10, 255, 0, 0, 78, 100, 100, 100];
+    let white = raster(4, 1, Layout::Gray8, vec![10, 255, 233, 255]);
+    let of = |samples: [u8; 8]| alpha_raster(4, 1, Layout::Gray8, samples.to_vec());
+    assert_eq!(of(plain).flatten_over_white(), white);
+    assert_eq!(of(multiplied).flatten_multiplied_over_white(), white);
+
+    let colours = alpha_raster(1, 1, Layout::Rgb8, vec![78, 0, 100, 100]);
+    assert_eq!(
+        colours.flatten_multiplied_over_white(),
+        raster(1, 1, Layout::Rgb8, vec![233, 155, 255])
+    );
+}
+
+#[test]
+fn a_colour_that_is_more_than_its_alpha_is_white() {
+    let picture = alpha_raster(1, 1, Layout::Gray8, vec![200, 100]);
+    assert_eq!(picture.flatten_multiplied_over_white().data(), [255]);
+}
+
 #[test]
 fn bitonal_is_the_gray_at_its_threshold() {
     // Luma 29 and 150.

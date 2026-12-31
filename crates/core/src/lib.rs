@@ -30,6 +30,7 @@
 #![doc(test(attr(deny(warnings))))]
 
 pub mod codec;
+pub mod colour;
 pub mod encode;
 pub mod eval;
 pub mod grammar;

@@ -13,10 +13,14 @@ use alloc::{collections::BTreeMap, sync::Arc};
 use core::{
     fmt::{self, Display},
     hash::{Hash as _, Hasher as _},
-    num::NonZero,
+    num::{NonZero, NonZeroU32},
     time::Duration,
 };
-use std::{collections::hash_map::DefaultHasher, time::Instant};
+use std::{
+    collections::hash_map::DefaultHasher,
+    io::{Read, Seek},
+    time::Instant,
+};
 
 use bytes::Bytes;
 use http_body_util::Full;
@@ -33,7 +37,8 @@ use hyper::{
     },
 };
 use iiif_core::{
-    codec::{CodecError, Master, open_master},
+    codec::{CodecError, Master, open_master, open_page},
+    colour::Engine,
     encode::EncodeError,
     eval::{EvalError, evaluate},
     grammar::{ImageRequest, ParseError},
@@ -605,25 +610,56 @@ pub enum SourceRoot {
     Object(ObjectRoot),
 }
 
-/// One resolved master, of which nothing is read yet.
-enum Resolved {
+/// A file or an object that an identifier names, of which nothing is read yet.
+enum Stored {
     /// A file on disk.
     Local(LocalFile),
     /// An object, fetched by range as it is read.
     Object(ObjectMaster),
 }
 
+/// One resolved master, of which nothing is read yet.
+struct Resolved {
+    /// What holds it.
+    stored: Stored,
+    /// Which page of that it is, where the identifier ends in a page's number.
+    /// Whether there is such a page is known once the master is opened.
+    page: Option<NonZeroU32>,
+}
+
 impl SourceRoot {
     /// Resolve an identifier against this root, whichever backend it is.
+    ///
+    /// What the identifier names as it is written always wins. Only where that
+    /// is nothing, and its last segment is a page's number, is what comes
+    /// before it looked for.
     ///
     /// # Errors
     ///
     /// [`SourceError::NotFound`] when the identifier resolves to nothing,
     /// and [`SourceError::Io`] for anything the backend could not read.
     async fn resolve(&self, id: &Identifier) -> Result<Resolved, SourceError> {
+        match (self.find(id).await, id.split_page()) {
+            (Err(SourceError::NotFound), Some((file, page))) => Ok(Resolved {
+                stored: self.find(&file).await?,
+                page: Some(page),
+            }),
+            (as_written, _) => Ok(Resolved {
+                stored: as_written?,
+                page: None,
+            }),
+        }
+    }
+
+    /// The file or the object whose name is the whole of `id`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::resolve`].
+    async fn find(&self, id: &Identifier) -> Result<Stored, SourceError> {
         match self {
-            Self::Local(root) => root.resolve(id).map(Resolved::Local),
-            Self::Object(root) => root.resolve(id).await.map(Resolved::Object),
+            Self::Local(root) => root.resolve(id).map(Stored::Local),
+            Self::Object(root) => root.resolve(id).await.map(Stored::Object),
         }
     }
 }
@@ -631,24 +667,46 @@ impl SourceRoot {
 impl Resolved {
     /// The source-version pair the `ETag` hashes.
     fn source_version(&self) -> (u64, u64) {
-        match self {
-            Self::Local(file) => file.source_version(),
-            Self::Object(master) => master.source_version(),
+        match &self.stored {
+            Stored::Local(file) => file.source_version(),
+            Stored::Object(master) => master.source_version(),
         }
     }
 
     /// Open the master with the decoder its content asks for, under the
-    /// `ceiling` of [`App::max_decode_pixels`]. It reads the master, so it runs
+    /// `ceiling` of [`App::max_decode_pixels`], its colours converted by
+    /// `engine`. It reads the master, so it runs
     /// [on a worker](App::on_a_worker).
     ///
     /// # Errors
     ///
-    /// Whatever [`open_master`] refuses.
-    fn open(self, ceiling: NonZero<u64>) -> Result<Box<dyn Master>, CodecError> {
-        match self {
-            Self::Local(file) => open_master(file.into_std_file(), ceiling),
-            Self::Object(master) => open_master(master, ceiling),
+    /// Whatever [`open_master`] refuses, or [`open_page`] of a page.
+    fn open(self, ceiling: NonZero<u64>, engine: &Engine) -> Result<Box<dyn Master>, CodecError> {
+        match self.stored {
+            Stored::Local(file) => opened(file.into_std_file(), self.page, ceiling, engine),
+            Stored::Object(master) => opened(master, self.page, ceiling, engine),
         }
+    }
+}
+
+/// Open the `page` of a master, or the master where no page is named: under
+/// this `ceiling` where its kind is decoded whole, which none with pages is.
+///
+/// # Errors
+///
+/// As [`Resolved::open`].
+fn opened<R>(
+    reader: R,
+    page: Option<NonZeroU32>,
+    ceiling: NonZero<u64>,
+    engine: &Engine,
+) -> Result<Box<dyn Master>, CodecError>
+where
+    R: Read + Seek + Send + 'static,
+{
+    match page {
+        Some(number) => open_page(reader, number, engine),
+        None => open_master(reader, ceiling, engine),
     }
 }
 
@@ -692,6 +750,8 @@ pub struct App {
     pub pool: Pool,
     /// The metric set (design spec, Observability).
     pub metrics: Arc<Metrics>,
+    /// What converts the colours of every master to sRGB.
+    pub colours: Arc<Engine>,
 }
 
 impl App {
@@ -820,7 +880,9 @@ impl App {
             Ok(base) => base,
             Err(message) => return error(StatusCode::BAD_REQUEST, &message),
         };
-        // Validators first: a revalidation hit never opens the master.
+        // Validators first: a revalidation hit never opens the master, but for
+        // a `*` on a page. A tag was given with the page, and `*` with nothing:
+        // whether the page is there, the master alone says.
         let document = Document::Info(InfoInputs {
             identifier: id.as_path(),
             source_version: source.source_version(),
@@ -834,16 +896,22 @@ impl App {
             self.cache_max_age,
             Some(base.read_from.unwrap_or(NEGOTIATED)),
         );
-        if validators.named_by(&list_of(req, &IF_NONE_MATCH)) {
+        let candidates = list_of(req, &IF_NONE_MATCH);
+        let is_held = validators.named_by(&candidates);
+        if is_held && (source.page.is_none() || candidates != "*") {
             return validators.not_modified();
         }
         let limits = self.limits;
         let ceiling = self.max_decode_pixels;
+        let colours = Arc::clone(&self.colours);
         self.on_a_worker(move |_| {
-            let description = match source.open(ceiling) {
+            let description = match source.open(ceiling, &colours) {
                 Ok(master) => master.describe(),
                 Err(err) => return codec_error(&err),
             };
+            if is_held {
+                return validators.not_modified();
+            }
             let document_id = base.uri_of(version, &id);
             let body = match version {
                 Version::V3 => Info::new(document_id, &description, limits).to_json(),
@@ -920,8 +988,9 @@ impl App {
         let max_age = self.cache_max_age;
         let source_version = source.source_version();
         let candidates = list_of(req, &IF_NONE_MATCH);
+        let colours = Arc::clone(&self.colours);
         let answer = move |spare_worker| {
-            let mut master = source.open(ceiling)?;
+            let mut master = source.open(ceiling, &colours)?;
             master.set_internal_parallelism(spare_worker);
             let (full_w, full_h) = master.dimensions();
             let plan = evaluate(&request, full_w, full_h, master.layout(), limits)
@@ -1194,6 +1263,8 @@ fn codec_error(err: &CodecError) -> Response<Full<Bytes>> {
         CodecError::LimitExceeded { what: _, remedy: _ } => {
             error(StatusCode::FORBIDDEN, &err.to_string())
         }
+        // The identifier names nothing, which only the open master could say.
+        CodecError::NoSuchPage => source_error(&SourceError::NotFound),
         // Raster failures and any future variant are both "the pipeline
         // could not produce an image", which is a 500 either way.
         CodecError::Raster(_) | _ => error(StatusCode::INTERNAL_SERVER_ERROR, "pipeline failure"),
