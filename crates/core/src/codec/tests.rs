@@ -28,7 +28,10 @@ use moxcms::ColorProfile;
 use png::chunk::ChunkType;
 
 use crate::{
-    colour::tests::encoded, eval::evaluate, grammar::ImageRequest, info::Limits as Ceilings,
+    colour::{description, tests::encoded},
+    eval::evaluate,
+    grammar::ImageRequest,
+    info::Limits as Ceilings,
     pipeline::execute,
 };
 
@@ -3113,6 +3116,8 @@ fn a_tiff_is_converted_by_the_profile_in_it(
     #[case] model: Model,
 ) {
     let master = labelled(&picture(), &encoded(&profile));
+    let name = description(&profile);
+    assert_eq!(said_of(&master), (Some(name), Vec::new()));
     let (right, most) = converted_by_vips(("in.tif", &master), model, false);
     assert_ne!(
         served(picture()).data(),
