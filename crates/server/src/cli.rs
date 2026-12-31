@@ -983,8 +983,8 @@ fn in_name_order(entries: impl Iterator<Item = io::Result<PathBuf>>) -> io::Resu
 }
 
 /// Inspect each of `places`, or every file under it, writing a verdict for
-/// each file, opened under `ceiling`, to `out`, and then the tally. A directory that cannot be read is
-/// written to `err`.
+/// each file, opened under `ceiling`, to `out`, and then the tally. A directory
+/// that cannot be read is written to `err`.
 ///
 /// One walk takes the places in the order given, on the disk or in a store.
 /// It is depth first and in name order below each, and follows links, so what
