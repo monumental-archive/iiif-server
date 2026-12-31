@@ -45,7 +45,7 @@ use crate::{
 
 /// A master of each kind that keeps every sample, and a pyramid one pixel
 /// high.
-const LOSSLESS: [&str; 28] = [
+const LOSSLESS: [&str; 31] = [
     "rgb_pyramid.tif",
     "tiff_p3.tif",
     "tiff_cmyk.tif",
@@ -66,6 +66,9 @@ const LOSSLESS: [&str; 28] = [
     "rgb_plain.png",
     "layout_palette.png",
     "layout_gray_alpha.png",
+    "rgb_plain.webp",
+    "rgb_plain.bmp",
+    "rgb_plain.ppm",
     "lossless_rgb.jpg",
     "rgb_exact.jp2",
     "rgb_pyramid.jp2",
@@ -77,7 +80,7 @@ const LOSSLESS: [&str; 28] = [
 ];
 
 /// A master of each kind that keeps an approximation.
-const LOSSY: [&str; 10] = [
+const LOSSY: [&str; 11] = [
     "rgb_plain.jpg",
     "rgb_progressive.jpg",
     "rgb_arithmetic.jpg",
@@ -88,6 +91,7 @@ const LOSSY: [&str; 10] = [
     "layout_jpeg_rgb_alpha.tif",
     "layout_jpeg_rgb_multiplied.tif",
     "jp2_subsampled.jp2",
+    "rgb_plain.gif",
 ];
 
 /// The side of the largest output these tests ask for, in pixels: their own

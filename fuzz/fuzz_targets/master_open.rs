@@ -6,8 +6,8 @@
 //! mirror → rotate → quality → encode).
 //!
 //! The input is a master, and its last eight bytes are also the request made
-//! of it. A TIFF, a JPEG, a PNG and a bare codestream are read the same with
-//! eight bytes after them; a JP2 file holds them in a `free` box at its end.
+//! of it. A JP2 file holds them in a `free` box at its end; a master of any
+//! other kind is read the same with eight bytes after it.
 #![no_main]
 
 use core::num::NonZero;

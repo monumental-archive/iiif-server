@@ -1023,7 +1023,9 @@ dependencies = [
  "strum",
  "tempfile",
  "tiff",
+ "zune-bmp",
  "zune-jpeg",
+ "zune-ppm",
 ]
 
 [[package]]
@@ -3488,6 +3490,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
+name = "zune-bmp"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "588df8856bbdd54accdddf1981b53c314ca2771bde6aa585dd4f115bc504c559"
+dependencies = [
+ "zune-core",
+]
+
+[[package]]
 name = "zune-core"
 version = "0.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3498,6 +3509,15 @@ name = "zune-jpeg"
 version = "0.5.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e39092388c778273591853da532df6a144145767ed5e4f7ab7c909e1bd59ca15"
+dependencies = [
+ "zune-core",
+]
+
+[[package]]
+name = "zune-ppm"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "524a6396608b3a2a112aeebb7f6134f371c0824a114b4f74bd4d6ebcaddba64f"
 dependencies = [
  "zune-core",
 ]

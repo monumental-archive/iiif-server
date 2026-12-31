@@ -119,9 +119,9 @@ pub struct Raster {
 /// tightly packed, row-major. Its buffer holds every pixel it declares and
 /// nothing else.
 ///
-/// It has two producers. A PNG or a TIFF master may carry alpha, and is
-/// flattened over white as it is decoded. Arbitrary rotation leaves the
-/// corners of its canvas transparent, per the spec's recommendation.
+/// It has two producers. A master may carry alpha, and is flattened over
+/// white as it is decoded. Arbitrary rotation leaves the corners of its
+/// canvas transparent, per the spec's recommendation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlphaRaster {
     /// Width in pixels.

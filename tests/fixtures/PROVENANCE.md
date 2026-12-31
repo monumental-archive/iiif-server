@@ -130,7 +130,9 @@ Large tiled JPEG 2000 pyramids, and OpenJPEG's decodes of them. Read by
 
 ## `rgb_pyramid.*`, `rgb_exact.jp2` and `rgb_plain.*`
 
-One pattern in each source format.
+One pattern in each source format. The WebP, the BMP and the PPM hold every
+sample of `rgb_plain.png`, and the GIF is no more than 27 of 255 from it, which
+its palette costs.
 
 - **Source:** a 1024×768 pattern in which every pixel encodes its own
   position, so that a test can assert an exact value anywhere, written to
@@ -153,7 +155,10 @@ One pattern in each source format.
   libvips 8.18.4 for the two `rgb_plain` files, and for
   `rgb_pyramid.tif` the newest libvips conda-forge served that day, whose
   version was not recorded. On 2026-12-22 libvips 8.19.0 and OpenJPEG
-  2.5.4 wrote all five again, byte for byte.
+  2.5.4 wrote all five again, byte for byte. libvips 8.19.0
+  (`conda:libvips`) wrote the last four on 2026-12-31, on macOS arm64. A
+  second run wrote the same bytes, except the time that `vips ppmsave` puts
+  in a comment in the header of `rgb_plain.ppm`.
 
 - **Commands:** the 512 px tiles of `rgb_pyramid.jp2` do not divide 768,
   so its bottom row of tiles is partial: the common shape of a real scan,
@@ -169,6 +174,10 @@ One pattern in each source format.
   | `rgb_exact.jp2` | `opj_compress -i $tmp/pattern.ppm -o rgb_exact.jp2 -t 256,256 -n 4` |
   | `rgb_plain.jpg` | `vips jpegsave $tmp/pattern.ppm rgb_plain.jpg --Q 92` |
   | `rgb_plain.png` | `vips crop $tmp/pattern.ppm $tmp/pattern_small.v 0 0 512 384`, then `vips pngsave $tmp/pattern_small.v rgb_plain.png` |
+  | `rgb_plain.gif` | `vips gifsave rgb_plain.png rgb_plain.gif` |
+  | `rgb_plain.webp` | `vips webpsave rgb_plain.png rgb_plain.webp --lossless` |
+  | `rgb_plain.bmp` | `vips magicksave rgb_plain.png rgb_plain.bmp --format bmp` |
+  | `rgb_plain.ppm` | `vips ppmsave rgb_plain.png rgb_plain.ppm` |
 
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.

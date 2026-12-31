@@ -71,9 +71,9 @@ from what the binary actually does, identical for every image.
 | Rotation: 90° steps, mirroring, arbitrary angles | complete (transparent corners on PNG/WebP) |
 | Qualities: `default`, `color`, `gray`, `bitonal` | complete |
 | Outputs: `jpg png tif gif jp2 pdf webp` | complete (webp lossless-only — the one asterisk¹) |
-| Sources: TIFF, tiled or untiled (incl. JPEG-in-TIFF, WebP tiles, CMYK, alpha and 1-bit scans), JP2, JPH (HTJ2K), a bare codestream of either coding, plain JPEG/PNG | complete |
+| Sources: TIFF, tiled or untiled (incl. JPEG-in-TIFF, WebP tiles, CMYK, alpha and 1-bit scans), JP2, JPH (HTJ2K), a bare codestream of either coding, plain JPEG/PNG, GIF, WebP, BMP, PNM (binary PGM/PPM) | complete |
 | Colour: every master converted to sRGB by the profile, the PNG chunks or the EXIF block that says what its colours are | complete |
-| Orientation: a TIFF, JPEG or PNG stored turned or mirrored served as its orientation tag says it is viewed | complete |
+| Orientation: a TIFF, JPEG, PNG or WebP stored turned or mirrored served as its orientation tag says it is viewed | complete |
 | Local filesystem, S3-compatible object stores, Google Cloud Storage, Azure Blob Storage | complete |
 | ETags, conditionals, CORS, content negotiation, canonical links | complete |
 | Bounded decode pool with honest backpressure (503 + Retry-After) | complete |
@@ -99,7 +99,7 @@ Everything else, such as which masters are served, is decided on its
 merits. `MAINTENANCE.md` holds both lists, under
 [What is fixed, and what is not](MAINTENANCE.md#what-is-fixed-and-what-is-not).
 
-The work that never ends is a tracked dependency class of eleven crates, all
+The work that never ends is a tracked dependency class of fourteen crates, all
 pure Rust, handled as routine bumps. The response window for advisories is
 in [MAINTENANCE.md](MAINTENANCE.md) too.
 

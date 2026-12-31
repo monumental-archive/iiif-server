@@ -79,8 +79,8 @@ kept in memory for the next request: 268435456 bytes of them, or as many as
 
 A cache may keep an answer for 3600 seconds, or for --cache-max-age. A server
 that is stopped waits up to 8 seconds, or --drain-timeout, for the requests it
-has. A plain JPEG or PNG is decoded whole, and one of more than 268435456
-pixels, or --max-decode-pixels, is refused.
+has. A master of any kind but TIFF and JPEG 2000 is decoded whole, and one of
+more than 268435456 pixels, or --max-decode-pixels, is refused.
 
 The log is lines of text, or with --log-format json one JSON object a line.
 
@@ -984,9 +984,22 @@ fn vet(
     engine: &Engine,
 ) -> Result<Box<dyn Master>, Box<dyn Error>> {
     let mut master = place.open(ceiling, engine)?;
-    // A plain JPEG or PNG is decoded whole by any request: the smallest, one
-    // pixel, finds what every other would.
-    if matches!(master.kind(), MasterKind::Jpeg | MasterKind::Png) {
+    let is_decoded_whole = match master.kind() {
+        MasterKind::Jpeg
+        | MasterKind::Png
+        | MasterKind::Gif
+        | MasterKind::Webp
+        | MasterKind::Bmp
+        | MasterKind::Pnm => true,
+        MasterKind::Tiff
+        | MasterKind::Jp2
+        | MasterKind::Jph
+        | MasterKind::Jpeg2000Codestream
+        | MasterKind::Htj2kCodestream => false,
+    };
+    // Any request decodes such a master whole: the smallest, one pixel, finds
+    // what every other would.
+    if is_decoded_whole {
         let request = ImageRequest::parse("0,0,1,1/max/0/default.png")?;
         let limits = Limits::new(
             NonZero::<u32>::MIN,
@@ -2389,6 +2402,10 @@ mod tests {
             ("rgb_arithmetic.jpg", 512_u32, 384_u32),
             ("rgb_arithmetic_progressive.jpg", 512_u32, 384_u32),
             ("rgb_plain.png", 512_u32, 384_u32),
+            ("rgb_plain.gif", 512_u32, 384_u32),
+            ("rgb_plain.webp", 512_u32, 384_u32),
+            ("rgb_plain.bmp", 512_u32, 384_u32),
+            ("rgb_plain.ppm", 512_u32, 384_u32),
             ("layout_strips.tif", 512_u32, 384_u32),
         ] {
             let path = repository("tests/fixtures").join(name);
@@ -2426,6 +2443,77 @@ mod tests {
                     rejected(&path, why),
                     "checked 1 file(s), 1 rejected".to_owned(),
                 ]
+            );
+        }
+    }
+
+    /// The first half of each opens but that of a WebP, which states its length.
+    #[test]
+    fn check_rejects_half_a_master_that_is_decoded_whole() {
+        let root = TempDir::new().expect("a scratch directory");
+        for (name, why) in [
+            ("rgb_plain.gif", "GIF decode: "),
+            (
+                "rgb_plain.webp",
+                "the WebP ends before the length it states",
+            ),
+            ("rgb_plain.bmp", "BMP decode: "),
+            ("rgb_plain.ppm", "PNM decode: "),
+        ] {
+            let whole = fs::read(repository("tests/fixtures").join(name)).expect("it is read");
+            let (half, _) = whole.split_at(whole.len() / 2);
+            let path = root.path().join(name);
+            fs::write(&path, half).expect("the file is written");
+            let said = printed(&[&path]);
+            let start = format!("{}: REJECTED — corrupt master: {why}", path.display());
+            assert!(
+                matches!(&*said, [first, tally] if first.starts_with(&start)
+                    && tally == "checked 1 file(s), 1 rejected"),
+                "{said:?}"
+            );
+        }
+    }
+
+    /// A BMP of 33×21 pixels, all of the first of two colours, in so many `bits`
+    /// each. Its rows end in padding.
+    fn padded_bmp(bits: u16) -> Vec<u8> {
+        let row = u32::from(bits)
+            .saturating_mul(33)
+            .div_ceil(32)
+            .saturating_mul(4);
+        let pixels = row.saturating_mul(21);
+        [
+            b"BM".as_slice(),
+            &pixels.saturating_add(62).to_le_bytes(),
+            // The pixels start after the two headers and the palette.
+            b"\0\0\0\0\x3E\0\0\0",
+            b"\x28\0\0\0\x21\0\0\0\x15\0\0\0\x01\0",
+            &bits.to_le_bytes(),
+            // No compression, and two colours.
+            &[0; 16],
+            b"\x02\0\0\0\0\0\0\0",
+            b"\0\0\0\0\xFF\xFF\xFF\0",
+            &vec![0; usize::try_from(pixels).expect("they are few")],
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn check_rejects_a_bmp_whose_padding_is_read_as_pixels() {
+        let root = TempDir::new().expect("a scratch directory");
+        for (bits, row) in [(1, "5"), (4, "17")] {
+            let path = root.path().join(format!("{bits}.bmp"));
+            fs::write(&path, padded_bmp(bits)).expect("the file is written");
+            let said = printed(&[&path]);
+            let start = format!(
+                "{}: REJECTED — unsupported master: a BMP of {bits} bits to a pixel in rows of \
+                {row} bytes",
+                path.display()
+            );
+            assert!(
+                matches!(&*said, [first, tally] if first.starts_with(&start)
+                    && tally == "checked 1 file(s), 1 rejected"),
+                "{said:?}"
             );
         }
     }

@@ -199,7 +199,7 @@ stores](#object-stores). The only other knobs:
 | `--source-cache` | `IIIF_SERVER_SOURCE_CACHE` | 268435456 (256 MiB) | bytes of masters in object stores kept in memory, for all such roots together; 0 keeps none; needs an object-store root |
 | `--cache-max-age` | `IIIF_SERVER_CACHE_MAX_AGE` | 3600 (1 hour) | seconds a cache may keep an image or an info.json before it asks again: the `max-age` of `Cache-Control`; 0 has it ask each time |
 | `--drain-timeout` | `IIIF_SERVER_DRAIN_TIMEOUT` | 8 | seconds a stop waits for the requests in flight before the process ends; 0 waits for none |
-| `--max-decode-pixels` | `IIIF_SERVER_MAX_DECODE_PIXELS` | 268435456 | pixels of the largest plain JPEG or PNG that is served, at least 1; one of more is a 403 that says how to make a pyramid of it |
+| `--max-decode-pixels` | `IIIF_SERVER_MAX_DECODE_PIXELS` | 268435456 | pixels of the largest master that is served by decoding it whole, at least 1; one of more is a 403 that says how to make a pyramid of it |
 | `--log-format` | `IIIF_SERVER_LOG_FORMAT` | `text` | form of the log on the standard output: `text`, or `json` for one object a line; a [Windows service](#windows) logs to the Event Log whatever it says |
 
 - `--cache-max-age`: long where masters do not change, short where they are
@@ -207,12 +207,12 @@ stores](#object-stores). The only other knobs:
 - `--drain-timeout`: set it below the time the platform allows a stop, which is
   10 seconds for Docker and 30 for Kubernetes unless they are told otherwise.
   Past that time the platform kills the server, and the requests with it.
-- `--max-decode-pixels`: a plain JPEG or PNG is decoded whole, and one request
-  holds all its pixels: three bytes of memory for each in colour, and one in
-  gray, before what the answer takes. That is about 800 MB in colour at the
-  default, for each worker. While the colours of one are converted it takes
-  twice that, and up to about five times for a PNG of 16 bits. A pyramidal TIFF
-  or a JP2 is decoded by region, and is not bounded by it.
+- `--max-decode-pixels`: a master of any kind but TIFF and JPEG 2000 is decoded
+  whole, and one request holds all its pixels: three bytes of memory for each in
+  colour, and one in gray, before what the answer takes. That is about 800 MB in
+  colour at the default, for each worker. While the colours of one are converted
+  it takes twice that, and up to about five times for a PNG of 16 bits. A
+  pyramidal TIFF or a JP2 is decoded by region, and is not bounded by it.
 
 Each flag can be set by its environment variable instead, and a flag given on
 the command line holds over its variable. The image's own command gives
@@ -352,7 +352,7 @@ two take a custom endpoint from their own variables: `GOOGLE_BASE_URL`, and
 
 A master is read by range, in blocks of 65,536 bytes, and only where a request
 needs it. A TIFF is read at its directories and at the tiles or strips a request
-covers. A JP2, a JPEG or a PNG is read whole. A master is not downloaded ahead
+covers. A master of any other kind is read whole. A master is not downloaded ahead
 of its turn: only a request that has a worker reads one.
 
 The blocks read last are kept for the next request, up to `--source-cache`
@@ -368,12 +368,12 @@ holds it, and every request for it downloads it again.
 ## Orientation
 
 A camera stores a picture as its sensor lies, and says in an orientation tag how
-to turn it. A TIFF, a JPEG or a PNG with such a tag is served as it is viewed:
-the width, height, sizes and tiles of its info.json, the regions asked of it and
-the pixels are all those of the turned picture. No copy with the pixels turned
-is needed. `check` prints the size as served, and the tag's value where it turns
-the picture. It advises where the tag cannot be read: such a master is served as
-it is stored.
+to turn it. A TIFF, a JPEG, a PNG or a WebP with such a tag is served as it is
+viewed: the width, height, sizes and tiles of its info.json, the regions asked
+of it and the pixels are all those of the turned picture. No copy with the
+pixels turned is needed. `check` prints the size as served, and the tag's value
+where it turns the picture. It advises where the tag cannot be read: such a
+master is served as it is stored.
 
 ## Colour
 
@@ -381,9 +381,10 @@ Every image is served in sRGB. A master whose file says that its colours are
 others is converted as it is decoded: by its ICC profile, by a PNG's `cICP`, or
 its `gAMA` and `cHRM`, or as Adobe RGB where a JPEG's EXIF block says so. So a
 master scanned to CMYK, or photographed in Display P3 or ProPhoto, needs no copy
-made for the web. A file that says nothing is taken for sRGB. `check` prints
-what it follows, by the profile's own name, and advises where a profile cannot
-be read: such a master is served as if it had none.
+made for the web. A file that says nothing is taken for sRGB, and so is a BMP
+whose header states primaries and a gamma of its own and holds no profile.
+`check` prints what it follows, by the profile's own name, and advises where a
+profile cannot be read: such a master is served as if it had none.
 
 ```text
 masters/scan.tif: OK — 512×384, 256px tiles, scale factors [1, 2]

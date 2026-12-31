@@ -34,7 +34,6 @@ says where it stands. None has a date.
 ### More kinds of master
 
 - TIFF of several pages ([#462])
-- GIF, WebP, BMP and PNM ([#463])
 - JPEG XL ([#464])
 
 ### Outputs and speed
@@ -90,7 +89,6 @@ expected to move. If this document and `MAINTENANCE.md` ever disagree,
 [#424]: https://github.com/monumental-archive/iiif-server/issues/424
 [#460]: https://github.com/monumental-archive/iiif-server/issues/460
 [#462]: https://github.com/monumental-archive/iiif-server/issues/462
-[#463]: https://github.com/monumental-archive/iiif-server/issues/463
 [#464]: https://github.com/monumental-archive/iiif-server/issues/464
 [#474]: https://github.com/monumental-archive/iiif-server/issues/474
 [#475]: https://github.com/monumental-archive/iiif-server/issues/475
