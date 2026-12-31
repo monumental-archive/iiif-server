@@ -785,7 +785,8 @@ changed. Read by `crates/core/src/codec/tests.rs`.
 
 ## `rgb_progressive.jpg`
 
-A 512×384 progressive JPEG. Read by `crates/core/src/codec/simple/tests.rs`.
+A 512×384 progressive JPEG. Read by `crates/core/src/codec/simple/tests.rs` and
+`crates/harness/src/vote.rs`.
 
 - **Source:** `rgb_plain.png`.
 
@@ -834,7 +835,7 @@ progressive with it at half, and libjpeg's decode of each. Read by
 A 203×149 JPEG of one component, baseline and progressive, and libjpeg's decode
 of it, which is the same for both. Neither side is a multiple of 8, so the last
 blocks are cut. Read by `crates/core/tests/codec_masters.rs`, and the baseline
-one also by `crates/core/src/codec/tests.rs` and
+one also by `crates/core/src/codec/tests.rs`, `crates/harness/src/vote.rs` and
 `crates/server/tests/http_semantics.rs`.
 
 - **Source:** the first channel of the crop of `rgb_plain.png` where four of its
@@ -862,7 +863,8 @@ one also by `crates/core/src/codec/tests.rs` and
 A 384×384 lossless JPEG of one component and a 128×96 one of RGB, which an Adobe
 segment says it is, both in arithmetic coding. libjpeg-turbo and libvips read
 neither. Read by `crates/core/tests/codec_masters.rs`, which holds each to its
-source at every sample, and by `crates/core/src/codec/simple/tests.rs`.
+source at every sample, by `crates/core/src/codec/simple/tests.rs` and by
+`crates/harness/src/vote.rs`.
 
 - **Source:** `layout_flat_twin.png` and `jp2_openjpeg_subsampled.ppm`.
 
