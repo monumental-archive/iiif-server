@@ -18,7 +18,7 @@ use std::io;
 use color_quant::NeuQuant;
 use gif::{ColorOutput, DecodeOptions};
 use iiif_core::{
-    encode::{EncodeError, encode},
+    encode::{EncodeError, JpegQuality, encode},
     grammar::Format,
     image::{AlphaRaster, Layout, Picture, Raster},
 };
@@ -128,7 +128,7 @@ fn decode_gif(encoded: &[u8]) -> Result<Gif, Box<dyn Error>> {
 ///
 /// It does not encode, or what it encodes to does not decode.
 fn through_gif(raster: Raster) -> Result<Vec<u8>, Box<dyn Error>> {
-    let encoded = encode(&Picture::Opaque(raster), Format::Gif)?;
+    let encoded = encode(&Picture::Opaque(raster), Format::Gif, JpegQuality::DEFAULT)?;
     Ok(decode_gif(&encoded)?
         .samples()
         .ok_or("an index is past the palette")?)
@@ -256,7 +256,8 @@ fn a_gif_of_one_colour_more_than_a_palette_holds_learns_its_palette() {
         .collect();
     let picture = Raster::new(257, 1, Layout::Rgb8, colours).expect("the raster is whole");
     let expected = learned_from_every_pixel(&picture);
-    let encoded = encode(&Picture::Opaque(picture), Format::Gif).expect("the raster encodes");
+    let encoded = encode(&Picture::Opaque(picture), Format::Gif, JpegQuality::DEFAULT)
+        .expect("the raster encodes");
     let gif = decode_gif(&encoded).expect("the answer is a GIF");
     assert!(gif.palette.len() <= 256, "{} entries", gif.palette.len());
     assert_eq!(gif.samples(), Some(expected));
@@ -267,7 +268,8 @@ fn a_gif_lists_its_colours_in_the_order_the_picture_first_shows_them() {
     let [red, blue, green] = [[255, 0, 0], [0, 0, 255], [0, 255, 0]];
     let pixels = [red, blue, red, green, blue, red].concat();
     let raster = Raster::new(3, 2, Layout::Rgb8, pixels).expect("the raster is whole");
-    let encoded = encode(&Picture::Opaque(raster), Format::Gif).expect("the raster encodes");
+    let encoded = encode(&Picture::Opaque(raster), Format::Gif, JpegQuality::DEFAULT)
+        .expect("the raster encodes");
     let gif = decode_gif(&encoded).expect("the answer is a GIF");
     assert_eq!(gif.palette.get(..3), Some([red, blue, green].as_slice()));
     assert_eq!(gif.indices, [0, 1, 0, 2, 1, 0]);
@@ -291,8 +293,12 @@ fn a_gif_of_a_larger_picture_is_closer_to_it_than_one_learned_from_every_pixel()
     let picture =
         raster("iiif_validator_reference.tif", "full/^2000,").expect("the picture is served");
     let whole = learned_from_every_pixel(&picture);
-    let encoded =
-        encode(&Picture::Opaque(picture.clone()), Format::Gif).expect("the raster encodes");
+    let encoded = encode(
+        &Picture::Opaque(picture.clone()),
+        Format::Gif,
+        JpegQuality::DEFAULT,
+    )
+    .expect("the raster encodes");
     let gif = decode_gif(&encoded).expect("the answer is a GIF");
     assert_eq!(gif.size, (2000, 2000));
     assert!(gif.palette.len() <= 256, "{} entries", gif.palette.len());
@@ -358,6 +364,61 @@ fn a_jpeg_answer_is_the_same_bytes_on_every_platform() {
 }
 
 #[test]
+fn a_lower_quality_is_a_smaller_jpeg() {
+    let picture =
+        Picture::Opaque(raster(MASTER, "203,205,123,117/max").expect("the region is served"));
+    let lower = JpegQuality::new(60).expect("the encoder has it");
+    let of_today: &[u8] = include_bytes!("../../../tests/fixtures/jpeg_answer_rgb.jpg");
+    let [at_60, at_85] = [lower, JpegQuality::DEFAULT]
+        .map(|quality| encode(&picture, Format::Jpg, quality).expect("the raster encodes"));
+    assert!(at_85 == of_today, "the default is other bytes");
+    assert!(
+        at_60.len() < at_85.len(),
+        "{} bytes against {}",
+        at_60.len(),
+        at_85.len()
+    );
+    // A PDF holds the JPEG of the same quality.
+    let pdf = encode(&picture, Format::Pdf, lower).expect("the raster encodes");
+    assert!(
+        pdf.windows(at_60.len()).any(|held| held == at_60),
+        "the PDF holds another JPEG"
+    );
+}
+
+#[test]
+fn a_jpeg_quality_is_a_whole_number_from_1_to_100() {
+    for (text, number) in [("1", 1), ("100", 100)] {
+        let parsed = text.parse::<JpegQuality>();
+        assert_eq!(parsed.ok(), JpegQuality::new(number), "{text}");
+        assert!(parsed.is_ok(), "{text}");
+    }
+    for text in ["0", "101", "256", "-1", "8.5", "high", ""] {
+        assert_eq!(
+            text.parse::<JpegQuality>(),
+            Err("not a whole number from 1 to 100"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_quality_applies_to_the_formats_that_hold_a_jpeg() {
+    let quality = JpegQuality::DEFAULT;
+    for (format, applied) in [
+        (Format::Jpg, Some(quality)),
+        (Format::Pdf, Some(quality)),
+        (Format::Png, None),
+        (Format::Tif, None),
+        (Format::Gif, None),
+        (Format::Webp, None),
+        (Format::Jp2, None),
+    ] {
+        assert_eq!(quality.applied_to(format), applied, "{format}");
+    }
+}
+
+#[test]
 fn pdf_output_embeds_the_jpeg() {
     let bytes = serve(MASTER, &format!("{REGION}.pdf")).expect("the region is served");
     assert!(bytes.starts_with(b"%PDF-1.4"));
@@ -391,7 +452,11 @@ fn alpha_survives_webp_and_flattens_elsewhere() {
 ///
 /// The raster does not encode, or what it encodes to is not a TIFF.
 fn through_tiff(picture: &Picture) -> Result<Tiff, Box<dyn Error>> {
-    Ok(decode_tiff(&encode(picture, Format::Tif)?)?)
+    Ok(decode_tiff(&encode(
+        picture,
+        Format::Tif,
+        JpegQuality::DEFAULT,
+    )?)?)
 }
 
 #[test]
@@ -454,7 +519,7 @@ fn a_gray_raster_stays_gray_in_every_opaque_format() {
         Raster::new(2, 1, Layout::Gray8, vec![9, 200]).expect("the raster is whole"),
     );
 
-    let jp2 = encode(&gray, Format::Jp2).expect("the raster encodes");
+    let jp2 = encode(&gray, Format::Jp2, JpegQuality::DEFAULT).expect("the raster encodes");
     let mut jp2_decoder = J2kDecoder::new(&jp2).expect("the answer is a JP2");
     assert_eq!(jp2_decoder.info().components, 1);
     let mut samples = vec![0; 2];
@@ -463,7 +528,7 @@ fn a_gray_raster_stays_gray_in_every_opaque_format() {
         .expect("the image decodes");
     assert_eq!(samples, [9, 200]);
 
-    let gif = encode(&gray, Format::Gif).expect("the raster encodes");
+    let gif = encode(&gray, Format::Gif, JpegQuality::DEFAULT).expect("the raster encodes");
     let mut options = DecodeOptions::new();
     options.set_color_output(ColorOutput::RGBA);
     let mut gif_decoder = options
@@ -476,12 +541,12 @@ fn a_gray_raster_stays_gray_in_every_opaque_format() {
     // Two colours fit a palette: exact.
     assert_eq!(*frame.buffer, [9, 9, 9, 255, 200, 200, 200, 255]);
 
-    let jpeg = encode(&gray, Format::Jpg).expect("the raster encodes");
+    let jpeg = encode(&gray, Format::Jpg, JpegQuality::DEFAULT).expect("the raster encodes");
     let mut jpeg_decoder = JpegDecoder::new(io::Cursor::new(&jpeg));
     jpeg_decoder.decode_headers().expect("the answer is a JPEG");
     assert_eq!(jpeg_decoder.info().map(|info| info.components), Some(1));
 
-    let pdf = encode(&gray, Format::Pdf).expect("the raster encodes");
+    let pdf = encode(&gray, Format::Pdf, JpegQuality::DEFAULT).expect("the raster encodes");
     assert!(String::from_utf8_lossy(&pdf).contains("/ColorSpace /DeviceGray"));
 }
 
@@ -499,7 +564,7 @@ fn a_side_past_sixteen_bits_is_refused_by_the_formats_that_store_it_in_them() {
             (Format::Pdf, "jpg"),
         ] {
             assert_eq!(
-                encode(&raster, format).map_err(|err| err.to_string()),
+                encode(&raster, format, JpegQuality::DEFAULT).map_err(|err| err.to_string()),
                 Err(format!(
                     "{width}×{height} exceeds what {name} can represent"
                 )),
@@ -511,7 +576,10 @@ fn a_side_past_sixteen_bits_is_refused_by_the_formats_that_store_it_in_them() {
         Raster::new(0xFFFF, 1, Layout::Gray8, vec![0; 0xFFFF]).expect("the raster is whole"),
     );
     for format in [Format::Jpg, Format::Gif, Format::Pdf] {
-        assert!(encode(&widest, format).is_ok(), "{format:?}");
+        assert!(
+            encode(&widest, format, JpegQuality::DEFAULT).is_ok(),
+            "{format:?}"
+        );
     }
 }
 

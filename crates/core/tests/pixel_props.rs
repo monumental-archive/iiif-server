@@ -24,6 +24,7 @@ use std::io;
 
 use iiif_core::{
     codec::{Master, MasterKind, open_master},
+    encode::JpegQuality,
     eval::{EvalError, evaluate},
     grammar::{ImageRequest, Region, Rotation, Size, SizeKind},
     info::Limits,
@@ -239,6 +240,7 @@ proptest! {
     fn a_request_is_refused_by_name_or_served(
         master in any_sound_master().expect("the masters are built"),
         request in request_strategy(1024),
+        jpeg_quality in (1_u8..=100).prop_filter_map("the encoder has it", JpegQuality::new),
     ) {
         let name = master.name();
         let mut opened = master.opened().expect("a sound master opens");
@@ -247,7 +249,7 @@ proptest! {
         let limits = Limits::new(side, side, NonZero::<u64>::MAX);
         match evaluate(&request, width, height, opened.layout(), limits) {
             Ok(plan) => {
-                let answer = execute(opened.as_mut(), &plan);
+                let answer = execute(opened.as_mut(), &plan, jpeg_quality);
                 prop_assert!(answer.is_ok(), "{name}/{request}: {:?}", answer.err());
             }
             Err(reason) => prop_assert!(

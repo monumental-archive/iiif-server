@@ -12,7 +12,7 @@ use rstest::rstest;
 use super::*;
 use crate::{
     codec::tests::{Held, advice_of, nonzero, remedied, run, whole},
-    encode::encode,
+    encode::{JpegQuality, encode},
     grammar::Format,
     image::Picture,
 };
@@ -261,7 +261,12 @@ fn a_component_starts_late_where_a_pixel_comes_before_its_first_sample() {
 #[test]
 fn a_gray_master_decodes_to_gray() {
     let gray = Raster::new(2, 1, Layout::Gray8, vec![9, 200]).expect("the raster is whole");
-    let bytes = encode(&Picture::Opaque(gray.clone()), Format::Jp2).expect("the raster encodes");
+    let bytes = encode(
+        &Picture::Opaque(gray.clone()),
+        Format::Jp2,
+        JpegQuality::DEFAULT,
+    )
+    .expect("the raster encodes");
     let mut master = Jp2Master::new(bytes).expect("the master opens");
     let whole = CropRect {
         x: 0,

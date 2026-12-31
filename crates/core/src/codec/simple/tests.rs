@@ -23,7 +23,7 @@ use crate::{
     codec::tests::{
         Held, advice_of, after_the_words, nonzero, remedied, remedy_of, run, sample_at, whole,
     },
-    encode::encode,
+    encode::{JpegQuality, encode},
     grammar::Format,
     image::Picture,
 };
@@ -41,7 +41,8 @@ fn a_large_master_is_advised_to_become_a_pyramid(
 ) {
     let samples = samples((2001, 2000), 3);
     let raster = Raster::new(2001, 2000, Layout::Rgb8, samples).expect("it is whole");
-    let bytes = encode(&Picture::Opaque(raster), format).expect("the raster encodes");
+    let bytes =
+        encode(&Picture::Opaque(raster), format, JpegQuality::DEFAULT).expect("the raster encodes");
     let mut master = open(bytes.clone()).expect("the master opens");
     let advice = advice_of(&master);
     assert_eq!(

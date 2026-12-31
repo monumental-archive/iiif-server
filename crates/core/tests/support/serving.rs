@@ -8,6 +8,7 @@ use std::{fs::File, io, path::Path};
 
 use iiif_core::{
     codec::{Master, open_master},
+    encode::JpegQuality,
     eval::evaluate,
     grammar::ImageRequest,
     info::Limits,
@@ -58,5 +59,5 @@ pub(crate) fn serve_from(master: &mut dyn Master, path: &str) -> Result<Vec<u8>,
         master.layout(),
         within,
     )?;
-    Ok(pipeline::execute(master, &plan)?)
+    Ok(pipeline::execute(master, &plan, JpegQuality::DEFAULT)?)
 }

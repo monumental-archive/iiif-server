@@ -70,7 +70,7 @@ the spec and compliance documents as pulled 2026-07-26.
 | Size | `max`, `w,`, `,h`, `pct:n`, `w,h`, `!w,h` and **all `^` upscaling forms** | Upscaling supported ⇒ spec requires `maxWidth`/`maxArea` published — we always publish limits anyway (DoS posture) |
 | Rotation | Arbitrary floating-point degrees + mirroring (`!n`) | 90° steps and mirroring came with the core milestones, arbitrary rotation with the completionist sweep (M6): pure computation, zero new deps |
 | Quality | `default`, `color`, `gray`, `bitonal` | Complete |
-| Output formats | `jpg`, `png` (core, the L2 requirement), then `tif`, `jp2`, `gif`, `pdf`, `webp` in M6 | tif: `tiff` crate already present · jp2: `j2k` encode path, lossless in 1024 px tiles · gif: a small pure-Rust crate, its palette from `color_quant` · pdf: hand-rolled single-image wrapper · **webp: lossless-only via `image-webp`** — the single asterisk: valid `image/webp`, larger files, documented in one README sentence. No lossy webp because that requires C libwebp |
+| Output formats | `jpg`, `png` (core, the L2 requirement), then `tif`, `jp2`, `gif`, `pdf`, `webp` in M6 | tif: `tiff` crate already present · jp2: `j2k` encode path, lossless in 1024 px tiles · gif: a small pure-Rust crate, its palette from `color_quant` · pdf: hand-rolled single-image wrapper · **webp: lossless-only via `image-webp`** — the single asterisk: valid `image/webp`, larger files, documented in one README sentence. No lossy webp because the lossy encoder of `image-webp` 0.2.5, the version in the lock, writes wrong pictures ([#626]) |
 | Source formats | Pyramidal/tiled TIFF, JP2, JPH (HTJ2K), a bare codestream of either coding, plain JPEG, PNG | What real collections hold; working JP2 is the differentiator vs incumbents — and HTJ2K arrives free with `j2k`, a capability no OpenJPEG-based incumbent has. Full matrix in "Source-format matrix" below |
 | HTTP (required at L2) | CORS + OPTIONS preflight · JSON-LD content negotiation for info.json (with `Vary`) · base-URI → info.json redirect | Conformance items, not polish — they belong to M1 |
 | HTTP (optional) | HEAD · canonical `Link rel="canonical"` · profile `Link` header · float-formatting canonicalization rules | All cheap, all shipped |
@@ -318,7 +318,8 @@ audit.
   version. For info.json also: API version, the media type chosen, the three
   limits, and the base URI its `id` is built from. For an image also: the
   canonical path, and the output width and height the plan resolved, which the
-  path of `max` does not hold. Cheap, correct, no state.
+  path of `max` does not hold. For a JPEG or a PDF also: the JPEG quality.
+  Cheap, correct, no state.
 - **`<binary> check` subcommand:** master inspection, of a file, a directory,
   or the address of an object store that `serve` would take. A store is walked
   as a directory is, folder by folder in name order, and only listed and read.
@@ -644,3 +645,4 @@ rest on these versions: `j2k`/`j2k-native` 0.7.5 · `hayro-jpeg2000` 0.4.0
 [#45]: https://github.com/monumental-archive/iiif-server/issues/45
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
 [#424]: https://github.com/monumental-archive/iiif-server/issues/424
+[#626]: https://github.com/monumental-archive/iiif-server/issues/626

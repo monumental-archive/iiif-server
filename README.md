@@ -56,9 +56,10 @@ Recipes, including a hardened compose file,
 are in [docs/deployment.md](docs/deployment.md).
 
 That is the whole configuration story: one root or several named ones,
-numeric limits, pool sizing. No properties file, and no switch for a part
-of the IIIF surface — capability is baked in and info.json is generated
-from what the binary actually does, identical for every image.
+numeric limits, JPEG quality, pool sizing. No properties file, and no
+switch for a part of the IIIF surface — capability is baked in and
+info.json is generated from what the binary actually does, identical for
+every image.
 
 ## What ships
 
@@ -78,8 +79,10 @@ from what the binary actually does, identical for every image.
 | `/healthz`, Prometheus `/metrics` | complete |
 | `iiif-server check` — inspection of masters, on disk or in a bucket, with copy-paste fixes | complete |
 
-¹ Lossy webp requires C libwebp; valid `image/webp` is served losslessly
-instead, at larger byte sizes.
+¹ The lossy encoder of `image-webp` 0.2.5, the version in the lock, writes
+wrong pictures, so valid `image/webp` is served losslessly, at larger byte
+sizes, until a release corrects it:
+[#626](https://github.com/monumental-archive/iiif-server/issues/626).
 
 ² Four of the validator's tests are themselves broken and are expected to
 fail, by name:

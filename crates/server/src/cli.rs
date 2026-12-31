@@ -37,6 +37,7 @@ use hyper::{
 };
 use iiif_core::{
     codec::{Master, open_master},
+    encode::JpegQuality,
     eval::evaluate,
     grammar::ImageRequest,
     ident::Identifier,
@@ -57,8 +58,8 @@ use crate::{REVISION, app::Roots, pool::Pool};
 
 /// The `--help` text, also printed beside a flag error.
 const USAGE: &str = "usage: iiif-server serve <root> | <name>=<root>... [--bind ADDR] \
-[--max-width N] [--max-height N] [--max-area N] [--workers N] [--queue-depth N] \
-[--public-base URL] [--endpoint URL] [--source-cache BYTES]
+[--max-width N] [--max-height N] [--max-area N] [--jpeg-quality N] [--workers N] \
+[--queue-depth N] [--public-base URL] [--endpoint URL] [--source-cache BYTES]
     iiif-server check <root>... [--endpoint URL]
     iiif-server healthcheck [ADDR]
     iiif-server --version | --help
@@ -74,6 +75,9 @@ A master in an object store is read by range, and the parts read last are
 kept in memory for the next request: 268435456 bytes of them, or as many as
 --source-cache gives. 0 keeps none.
 
+A JPEG, and the one in a PDF, is encoded at quality 85, or at the one that
+--jpeg-quality gives: 1 is the fewest bytes, and 100 the closest picture.
+
 `check` inspects the masters under each <root>, or the one it names, and prints
 serving advice. It opens no connection for a local path. A file whose name
 starts with -- is written with its path: ./--name.
@@ -84,18 +88,19 @@ holds nothing but this binary, can still declare a HEALTHCHECK.
 
 Each flag of `serve` can be set by an environment variable instead:
 IIIF_SERVER_BIND, IIIF_SERVER_MAX_WIDTH, IIIF_SERVER_MAX_HEIGHT,
-IIIF_SERVER_MAX_AREA, IIIF_SERVER_WORKERS, IIIF_SERVER_QUEUE_DEPTH,
-IIIF_SERVER_PUBLIC_BASE, IIIF_SERVER_ENDPOINT, IIIF_SERVER_SOURCE_CACHE. A
-flag holds over its variable, for `check` too, whose one flag is --endpoint.
-The container image's command gives --bind, so IIIF_SERVER_BIND does nothing
-there unless that command is replaced.";
+IIIF_SERVER_MAX_AREA, IIIF_SERVER_JPEG_QUALITY, IIIF_SERVER_WORKERS,
+IIIF_SERVER_QUEUE_DEPTH, IIIF_SERVER_PUBLIC_BASE, IIIF_SERVER_ENDPOINT,
+IIIF_SERVER_SOURCE_CACHE. A flag holds over its variable, for `check` too,
+whose one flag is --endpoint. The container image's command gives --bind, so
+IIIF_SERVER_BIND does nothing there unless that command is replaced.";
 
 /// The flags of `serve`. Each has a variable, which [`variable_of`] names.
-const FLAGS: [&str; 9] = [
+const FLAGS: [&str; 10] = [
     "--bind",
     "--max-width",
     "--max-height",
     "--max-area",
+    "--jpeg-quality",
     "--workers",
     "--queue-depth",
     "--public-base",
@@ -174,6 +179,8 @@ pub struct Config {
     pub max_height: NonZero<u32>,
     /// Published and enforced maximum output area.
     pub max_area: NonZero<u64>,
+    /// The quality of every JPEG, the one in a PDF included.
+    pub jpeg_quality: JpegQuality,
     /// The decode pool: its workers, and the requests that wait for them.
     pub pool: Pool,
     /// What `id`/`@id` start with, whatever a request says of the address it
@@ -510,6 +517,7 @@ fn parse_serve<'args>(
     let mut max_width = DEFAULT_EDGE;
     let mut max_height = DEFAULT_EDGE;
     let mut max_area = DEFAULT_AREA;
+    let mut jpeg_quality = JpegQuality::DEFAULT;
     let mut workers = (
         thread::available_parallelism().map_or(4, NonZero::get),
         "--workers".to_owned(),
@@ -529,6 +537,7 @@ fn parse_serve<'args>(
             "--max-width" => max_width = parse_value(&name, &value)?,
             "--max-height" => max_height = parse_value(&name, &value)?,
             "--max-area" => max_area = parse_value(&name, &value)?,
+            "--jpeg-quality" => jpeg_quality = parse_value(&name, &value)?,
             "--workers" => workers = (parse_value(&name, &value)?, name),
             "--queue-depth" => queue_depth = (parse_value(&name, &value)?, name),
             "--public-base" => public_base = Some(PublicBase::new(&name, &value)?),
@@ -562,6 +571,7 @@ fn parse_serve<'args>(
         max_width,
         max_height,
         max_area,
+        jpeg_quality,
         pool: Pool::new((some_workers, &workers_name), (waiting, &queue_depth_name))?,
         public_base,
         endpoint: endpoint.map(|(url, _)| url),
@@ -878,7 +888,7 @@ fn vet(place: &Place) -> Result<Box<dyn Master>, Box<dyn Error>> {
         );
         let (width, height) = master.dimensions();
         let plan = evaluate(&request, width, height, master.layout(), limits)?;
-        execute(master.as_mut(), &plan)?;
+        execute(master.as_mut(), &plan, JpegQuality::DEFAULT)?;
     }
     Ok(master)
 }
@@ -1102,6 +1112,7 @@ mod tests {
             max_width: NonZero::new(8192).expect("not zero"),
             max_height: NonZero::new(8192).expect("not zero"),
             max_area: NonZero::new(32 * 1024 * 1024).expect("not zero"),
+            jpeg_quality: JpegQuality::new(85).expect("the encoder has it"),
             pool: pool(default_workers(), 64),
             public_base: None,
             endpoint: None,
@@ -1446,6 +1457,13 @@ mod tests {
                 },
             ),
             (
+                ["--jpeg-quality", "60"],
+                Config {
+                    jpeg_quality: JpegQuality::new(60).expect("the encoder has it"),
+                    ..defaults("images")
+                },
+            ),
+            (
                 ["--workers", "1"],
                 Config {
                     pool: pool(1, 64),
@@ -1577,6 +1595,7 @@ mod tests {
             ("IIIF_SERVER_MAX_WIDTH", "--max-width", "100"),
             ("IIIF_SERVER_MAX_HEIGHT", "--max-height", "200"),
             ("IIIF_SERVER_MAX_AREA", "--max-area", "5000000000"),
+            ("IIIF_SERVER_JPEG_QUALITY", "--jpeg-quality", "60"),
             ("IIIF_SERVER_WORKERS", "--workers", "1"),
             ("IIIF_SERVER_QUEUE_DEPTH", "--queue-depth", "0"),
             (
@@ -1606,10 +1625,20 @@ mod tests {
     fn a_flag_holds_over_its_variable() {
         assert_eq!(
             parse_with(
-                &["serve", "images", "--max-width", "100", "--workers", "2"],
+                &[
+                    "serve",
+                    "images",
+                    "--max-width",
+                    "100",
+                    "--jpeg-quality",
+                    "60",
+                    "--workers",
+                    "2",
+                ],
                 &[
                     ("IIIF_SERVER_MAX_WIDTH", "300"),
                     ("IIIF_SERVER_MAX_HEIGHT", "200"),
+                    ("IIIF_SERVER_JPEG_QUALITY", "90"),
                     // Judged as the first of a repeated flag is.
                     ("IIIF_SERVER_WORKERS", "0"),
                 ],
@@ -1617,6 +1646,7 @@ mod tests {
             Ok(Command::Serve(Config {
                 max_width: NonZero::new(100).expect("not zero"),
                 max_height: NonZero::new(200).expect("not zero"),
+                jpeg_quality: JpegQuality::new(60).expect("the encoder has it"),
                 pool: pool(2, 64),
                 ..defaults("images")
             }))
@@ -1704,16 +1734,20 @@ mod tests {
     #[test]
     fn a_value_that_does_not_parse_is_refused_by_its_flag() {
         let number = "invalid digit found in string";
-        for (flag, reason) in [
-            ("--bind", "invalid socket address syntax"),
-            ("--max-width", number),
-            ("--max-height", number),
-            ("--max-area", number),
-            ("--workers", number),
-            ("--queue-depth", number),
+        let quality = "not a whole number from 1 to 100";
+        for (flag, value, reason) in [
+            ("--bind", "x", "invalid socket address syntax"),
+            ("--max-width", "x", number),
+            ("--max-height", "x", number),
+            ("--max-area", "x", number),
+            ("--jpeg-quality", "x", quality),
+            ("--jpeg-quality", "0", quality),
+            ("--jpeg-quality", "101", quality),
+            ("--workers", "x", number),
+            ("--queue-depth", "x", number),
         ] {
             assert_eq!(
-                parse(&["serve", "images", flag, "x"]),
+                parse(&["serve", "images", flag, value]),
                 Err(format!("{flag}: {reason}"))
             );
         }
@@ -2165,7 +2199,7 @@ mod tests {
         let plan =
             evaluate(&tile, width, height, master.layout(), limits).expect("within the limits");
         assert!(
-            execute(master.as_mut(), &plan).is_err(),
+            execute(master.as_mut(), &plan, JpegQuality::DEFAULT).is_err(),
             "the tile is damaged"
         );
     }
@@ -2192,7 +2226,8 @@ mod tests {
             ),
         )
         .expect("the size is within the limits");
-        let large = execute(small.as_mut(), &plan).expect("the fixture is enlarged");
+        let large =
+            execute(small.as_mut(), &plan, JpegQuality::DEFAULT).expect("the fixture is enlarged");
         fs::write(&path, large).expect("the file is written");
         let master = open(&path).expect("the PNG is a master");
         let [advisory] = <[Advice; 1]>::try_from(master.advisories()).expect("one advisory");
