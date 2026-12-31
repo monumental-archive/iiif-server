@@ -48,10 +48,11 @@ Presentation API manifests, your catalogue and your discovery layer keep
 whatever licences they already have, proprietary included.
 
 The architecture makes this concrete rather than merely arguable. This
-engine is a pixel-serving box and nothing else: pre-refusals in
-[MAINTENANCE.md](../MAINTENANCE.md) rule out auth, the Presentation API,
-manifests and viewers permanently. Your application sends a IIIF URL and
-receives an image. That is the entire coupling.
+engine is a pixel-serving box and nothing else: access control, the
+Presentation API, manifests and viewers are each refused by name in
+[MAINTENANCE.md](../MAINTENANCE.md#what-is-fixed-and-what-is-not).
+Your application sends a IIIF URL and receives an image. That is the
+entire coupling.
 
 ## We want to ship it inside a product
 
@@ -84,11 +85,11 @@ burden of explanation sits with us.
   GPL alone does not achieve that, because deploying a service is not
   distributing software. The network clause is the part that closes it.
 - **The relicensing grant is what lets alternative terms fund maintenance
-  of deliberately scope-frozen software.** The commitment in
-  [MAINTENANCE.md](../MAINTENANCE.md) is security and correctness fixes
-  forever, which is a real cost with no feature roadmap to sell against. A
-  permissive licence forecloses that funding route, and forecloses it
-  permanently.
+  of software whose scope is deliberately fixed.** The security upkeep
+  that [MAINTENANCE.md](../MAINTENANCE.md) commits to has no end, which is
+  a real cost, and the fixed scope leaves no more of IIIF to sell against
+  it. A permissive licence forecloses that funding route, and forecloses
+  it permanently.
 
 ## Our institution has a blanket AGPL policy
 

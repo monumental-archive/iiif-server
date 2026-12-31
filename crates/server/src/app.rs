@@ -681,7 +681,7 @@ pub struct App {
     pub decode_permits: Arc<Semaphore>,
     /// The size of the decode pool, kept for the gauges.
     pub pool: Pool,
-    /// The frozen metric set (design spec, Observability).
+    /// The metric set (design spec, Observability).
     pub metrics: Arc<Metrics>,
 }
 

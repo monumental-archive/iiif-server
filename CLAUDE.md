@@ -5,19 +5,18 @@ with code in this repository.
 
 ## What this is
 
-A complete, scope-frozen implementation of the IIIF Image API (3.0 + 2.1,
-level 2 plus all optional features) as one static Rust binary. Pure Rust
-including JPEG 2000/HTJ2K decode; zero C parses untrusted input anywhere
-in the product. The C it does ship is trusted compute, in two
-dependencies: the allocator (`mimalloc`) and the TLS crypto provider
-(`ring`). AGPL-3.0-only; contributions are signed off under the DCO, and
-there is no contributor agreement.
+A complete implementation of the IIIF Image API (3.0 + 2.1, level 2 plus
+all optional features) as one static Rust binary. Pure Rust including
+JPEG 2000/HTJ2K decode; zero C parses untrusted input anywhere in the
+product. The C it does ship is trusted compute, in two dependencies: the
+allocator (`mimalloc`) and the TLS crypto provider (`ring`).
+AGPL-3.0-only; contributions are signed off under the DCO, and there is
+no contributor agreement.
 
-The feature surface is deliberately finished:
-[docs/design-spec.md](docs/design-spec.md) lists pre-refusals (AVIF/JXL,
-auth, Presentation API, per-image metadata) that are declined in advance.
-Do not add features; correctness, security, docs, and test coverage are
-the welcome categories.
+The IIIF scope and the refusals listed in `MAINTENANCE.md`, under
+[What is fixed, and what is not](MAINTENANCE.md#what-is-fixed-and-what-is-not),
+are fixed, and everything else is decided on its merits, in an issue. The
+design and its reasons are in [docs/design-spec.md](docs/design-spec.md).
 
 ## Governance: this repository conforms, it does not decide
 

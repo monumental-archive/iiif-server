@@ -42,15 +42,15 @@ the build.
 A complete, correct, boring implementation of the IIIF Image API — **3.0 level 2
 and 2.1 level 2, each with the entire optional feature table** — as a single
 static binary with a maintenance floor that is low, honest, and precisely
-characterized. The engine delivers the spec, nothing more. **Zero C code parses
-untrusted input, anywhere in the product.**
+characterized. The engine serves the Image API, and no other API. **Zero C code
+parses untrusted input, anywhere in the product.**
 
 The structural bet, stated precisely: **the spec surface is frozen** — Image API
 3.0 unchanged since 2020, 2.1 since 2016, image codecs are frozen file formats.
 The dependency surface is *not* frozen and we do not pretend it is; instead it
 is split into two classes (below) so that forced change is confined to a small,
-named set. Therefore "finished" is a reachable state, not an aspiration — this
-server can genuinely be *done* in a way almost no software can.
+named set. Therefore a *complete* implementation is a reachable state, not an
+aspiration, and one that stays complete once reached.
 
 Contrast exhibit: Cantaloupe's 6.0 milestone — 36 issues of pure platform debt
 (Spring Boot replatform, dead-dependency escapes like JAI, codec-interaction
@@ -194,10 +194,9 @@ by deployment.
     is reachable from there. The claim is *zero C parses untrusted input*. It
     must not be shortened to say that no C touches untrusted bytes.
 - **Observability:** `tracing` logs · `/healthz` · minimal hand-rolled
-  Prometheus text `/metrics` (fixed set: request counts by family, responses by
-  status class, latency histogram, decodes in flight and queued, 503 count,
-  build identity; zero new deps, frozen surface). Decided at the start because
-  scope-freeze makes it permanent either way.
+  Prometheus text `/metrics` (request counts by family, responses by status
+  class, latency histogram, decodes in flight and queued, 503 count, build
+  identity; zero new deps).
 - **Workspace:** three product crates: `core` (pure library: grammar, pipeline,
   info.json, codec trait — the grammar layer does no I/O), `server` (library and
   binary), `sources` (local and object-store backends). Two members are test
@@ -503,39 +502,24 @@ the image's.
   [bench/libvips-gate.md](bench/libvips-gate.md). The M0 allocator bench came
   first so that the comparison measured our pipeline, not musl's malloc.
 
-## Maintenance policy — scope-freeze, stated loudly
+## Maintenance policy
 
-At 1.0 the feature set is **complete by design and frozen**: security and
-correctness fixes only, forever. This is the respected "finished software"
-posture (TeX, qmail, the Go-1 compatibility promise, SQLite's 2050 pledge) —
-uniquely legitimate here because the upstream spec is itself frozen.
+The IIIF scope is fixed, and so is a list of things refused in advance, each by
+name. Everything else is decided on its merits, in an issue.
+Both lists are kept in one place, `MAINTENANCE.md`, under
+[What is fixed, and what is not](../MAINTENANCE.md#what-is-fixed-and-what-is-not).
+The scope can be fixed because the upstream spec is itself frozen.
 
-Not claimed: literal code-freeze. A network server parsing untrusted bytes
-always needs security response and dependency bumps. The honest residual is the
-tracked class above — advisories demoted by memory safety from
-RCE-class to mostly DoS-class, handled as Renovate bumps with occasional 0.x API
+Not claimed: that the code stands still. A network server parsing untrusted
+bytes always needs security response and dependency bumps. The honest residual
+is the tracked class above — advisories demoted by memory safety from RCE-class
+to mostly DoS-class, handled as Renovate bumps with occasional 0.x API
 absorption.
 
-**Finished must not look abandoned.** `MAINTENANCE.md` declares:
-feature-complete by design; security/correctness releases only; advisory
-response within a stated window. The visible heartbeat — merged Renovate PRs,
-signed patch releases, green scheduled CI — is what tells adoption committees
-the stillness is intentional.
-
-**Pre-refusals, written down now so future refusals are quotes, not debates**
-(`MAINTENANCE.md` carries them too):
-
-- **AVIF / JPEG-XL output:** refused in advance. Spec-legal via `extraFormats`,
-  and exactly how scope-frozen projects die. We ship the spec's enumerated
-  table; modern-format transcoding is the CDN layer's business.
-- **Auth in the engine:** refused. Forward-auth recipe covers it; the seam
-  exists if reality overrules.
-- **Presentation API, manifests, viewers:** refused. Layering (below).
-- **`rights`/attribution in info.json:** refused. Per-image metadata requires
-  per-image config, violating both zero-config and
-  identical-info.json-for-every-image; rights statements belong to the
-  Presentation manifest owned by the application. Documented rationale ships
-  with the refusal.
+**A quiet repository must not look abandoned.** `MAINTENANCE.md` states the window
+within which an advisory is answered. The visible heartbeat — merged Renovate
+PRs, signed patch releases, green scheduled CI — is what tells adoption
+committees the project is looked after.
 
 > **AMENDED 2026-08-21 — the contributor agreement is withdrawn.** The
 > repository was imported into the `monumental-archive` organisation
@@ -601,14 +585,10 @@ the stillness is intentional.
   (proxy auth, CDN, TLS); **OSS-Fuzz enrollment under the real name**. First
   public announcement happens here and not before.
 
-## Non-goals (permanent unless reality overrules)
+## Non-goals
 
-Presentation API · viewers (embed Mirador/OpenSeadragon/UV; never build) ·
-manifest generation · video or PDF *sources* (page extraction is the ingesting
-application's job, done once at ingest — never live in the serving path) ·
-embedded scripting of any kind · derivative caches · in-process TLS · auth logic
-· lossy webp (would require C libwebp) · AVIF/JPEG-XL outputs (pre-refused
-above) · per-image metadata in info.json · Image API v1 · feature toggles.
+What this server refuses is the first list of
+[What is fixed, and what is not](../MAINTENANCE.md#what-is-fixed-and-what-is-not).
 
 **Layer discipline reminder:** IIIF is a family. This engine is the Image API
 box only — the pixel layer. Manifests (Presentation API) come from the
