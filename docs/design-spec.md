@@ -133,7 +133,7 @@ by deployment.
     Actively maintained, `forbid(unsafe_code)` when built without SIMD feature
     flags, as it is here. `qcms` rejected: dormant on crates.io since early
     2024, 103 raw unsafe sites. `kamadak-exif` reads the EXIF block, in which a
-    camera names Adobe RGB.
+    camera names Adobe RGB and says which way up it was held.
 - **JP2/HTJ2K: `j2k` — pure Rust, DECIDED as primary (source-verified
   2026-07-26).** The engine crate `j2k-native` is `#![forbid(unsafe_code)]`
   *including* its SIMD (via `fearless_simd`); MIT OR Apache-2.0. Its API is the
@@ -327,21 +327,22 @@ audit.
   or the address of an object store that `serve` would take. A store is walked
   as a directory is, folder by folder in name order, and only listed and read.
   For a local path it opens no connection. It opens each master, prints its
-  size, tiles and scale factors, and what its file says its colours are, and
-  rejects one that does not open; one outside the source-format matrix is
-  rejected with its remedy. A plain JPEG, a PNG, a GIF, a WebP, a BMP or a PNM,
-  which any request decodes whole, is decoded once, so one that is cut short is
-  rejected too; a pyramid's tiles are not decoded. It advises on a master of
-  more than 4,000,000 pixels that has no reduced level: one of a kind that
-  decodes whole, a tiled TIFF without a pyramid, and a JP2 with a single
-  resolution level or served from its full size alone. It also advises an HTJ2K
-  copy of a lossless classic JP2 past that size. Of a master of any size it says
-  where the colour profile cannot be read. It names the command for such a copy,
-  there and for one resolution level, only for a kind of lossless file whose
-  copy the tests show to hold the same pixels. One of another kind, or lossy, is
-  told with one level to be encoded again from its source, and so is one whose
-  half level the decoder reads wrong. One of a kind that decodes whole is told a
-  command by its kind, as a rejected master is.
+  size, tiles and scale factors as they are served, its orientation where it is
+  stored turned, and what its file says its colours are, and rejects one that
+  does not open; one outside the source-format matrix is rejected with its
+  remedy. A plain JPEG, a PNG, a GIF, a WebP, a BMP or a PNM, which any request
+  decodes whole, is decoded once, so one that is cut short is rejected too; a
+  pyramid's tiles are not decoded. It advises on a master of more than 4,000,000
+  pixels that has no reduced level: one of a kind that decodes whole, a tiled
+  TIFF without a pyramid, and a JP2 with a single resolution level or served
+  from its full size alone. It also advises an HTJ2K copy of a lossless classic
+  JP2 past that size. Of a master of any size it says where the colour profile
+  cannot be read. It names the command for such a copy, there and for one
+  resolution level, only for a kind of lossless file whose copy the tests show
+  to hold the same pixels. One of another kind, or lossy, is told with one level
+  to be encoded again from its source, and so is one whose half level the
+  decoder reads wrong. One of a kind that decodes whole is told a command by its
+  kind, as a rejected master is.
   Converts the incumbent's #1 support burden into setup-time advice. Operator
   tooling, not spec surface.
 
@@ -395,6 +396,16 @@ which a PNG, a GIF, a WebP and a BMP may have, is flattened over white, and so i
 what the frame of a GIF or of an animated WebP leaves bare. A JP2 with a
 palette is served from its full size alone, because a reduced level averages the
 palette's indices, which are not colours.
+
+A master is the picture its file says it is. Where the file states an
+orientation from 2 to 8, it is stored mirrored, turned or both, and all that the
+server says and serves is of the picture as viewed: the width and height, sizes
+and tiles of info.json, the coordinates of a region, and the pixels. A TIFF
+states it in tag 274 of its first image, and a JPEG, a PNG or a WebP in its EXIF
+block, which in a PNG counts, as it does for libvips, where it is before the
+image data. Nothing reads one from a JPEG 2000 file, and a GIF, a BMP and a PNM
+have none: they are served as stored. So is a master whose orientation cannot be
+read, and `check` advises on it.
 
 A JP2 is read where it lies on its reference grid, at any corner and sampling.
 Where one component is subsampled more than another and the image's corner is

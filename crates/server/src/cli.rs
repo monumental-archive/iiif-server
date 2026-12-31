@@ -979,6 +979,9 @@ where
                     },
                 );
                 writeln!(out, "{place}: OK — {width}×{height}, {structure}")?;
+                if let Some(stated) = master.orientation() {
+                    writeln!(out, "  orientation: {}, stored turned", stated.value())?;
+                }
                 if let Some(name) = master.colour() {
                     writeln!(out, "  colour: {name}")?;
                 }
@@ -2240,6 +2243,52 @@ mod tests {
             printed(&[&path]),
             [
                 format!("{}: OK — 2001×2000, untiled", path.display()),
+                format!("  advice: {advisory}"),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    /// The JPEG of 1024×768 with an EXIF `block` before its other segments.
+    fn jpeg_with_exif(block: &[u8]) -> Vec<u8> {
+        let stored = fs::read(repository("tests/fixtures/rgb_plain.jpg")).expect("the fixture");
+        let (start, rest) = stored.split_at(2);
+        let length = u16::try_from(block.len() + 8).expect("it is short");
+        let segment = [b"\xFF\xE1", &length.to_be_bytes()[..], b"Exif\0\0", block].concat();
+        [start, &segment, rest].concat()
+    }
+
+    /// An EXIF block of one entry: an orientation of 6.
+    const TURNED: &[u8] = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+
+    #[test]
+    fn check_prints_a_turned_master_as_it_is_served() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("turned.jpg");
+        fs::write(&path, jpeg_with_exif(TURNED)).expect("the file is written");
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}: OK — 768×1024, untiled", path.display()),
+                "  orientation: 6, stored turned".to_owned(),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn check_advises_on_an_orientation_that_cannot_be_read() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("unread.jpg");
+        let (cut, _) = TURNED.split_at(20);
+        fs::write(&path, jpeg_with_exif(cut)).expect("the file is written");
+        let master = open(&path).expect("the JPEG is a master");
+        let [advisory] = <[Advice; 1]>::try_from(master.advisories()).expect("one advisory");
+        assert!(advisory.what.starts_with("its orientation cannot be read"));
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}: OK — 1024×768, untiled", path.display()),
                 format!("  advice: {advisory}"),
                 "checked 1 file(s), 0 rejected".to_owned(),
             ]

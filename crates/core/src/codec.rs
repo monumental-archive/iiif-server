@@ -199,9 +199,212 @@ pub trait Master: Send {
     /// idle 39 ms vs 66 ms serial; saturated 68 ops/s parallel vs 81 ops/s
     /// serial. A codec without an internal pool has nothing to set.
     fn set_internal_parallelism(&mut self, allow: bool);
+
+    /// How the stored picture is turned to be the one this master is, where
+    /// the file says that it is stored turned. None where it is stored as it
+    /// is viewed, or the file does not say.
+    #[inline]
+    fn orientation(&self) -> Option<Orientation> {
+        None
+    }
 }
 
-/// Sniff the container format and open the right decoder.
+/// How a picture that is stored turned or mirrored is brought to the way it
+/// is viewed: mirrored left to right where it is mirrored at all, and then
+/// turned clockwise by quarters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Orientation {
+    /// The number the file gives it.
+    value: u32,
+    /// Whether it is mirrored.
+    is_mirrored: bool,
+    /// The quarter turns after that.
+    quarters: u8,
+}
+
+/// What a file says of the way up it is stored: how it is turned, nothing
+/// where it is stored as it is viewed, or why that cannot be read.
+type StatedOrientation = Result<Option<Orientation>, String>;
+
+impl Orientation {
+    /// What the `value` of an orientation tag says (TIFF 6.0, page 36, which
+    /// EXIF takes over).
+    ///
+    /// # Errors
+    ///
+    /// It is none of the eight there are.
+    fn stated(value: u32) -> StatedOrientation {
+        let (is_mirrored, quarters) = match value {
+            1 => return Ok(None),
+            2 => (true, 0),
+            3 => (false, 2),
+            4 => (true, 2),
+            5 => (true, 3),
+            6 => (false, 1),
+            7 => (true, 1),
+            8 => (false, 3),
+            _ => return Err(format!("it is {value}, and there are 1 to 8")),
+        };
+        Ok(Some(Self {
+            value,
+            is_mirrored,
+            quarters,
+        }))
+    }
+
+    /// The number the file gives it, from 2 to 8.
+    #[inline]
+    #[must_use]
+    pub const fn value(self) -> u32 {
+        self.value
+    }
+
+    /// `(across, down)` of the stored picture, as they are of the viewed one,
+    /// or the other way round: a quarter turn exchanges them.
+    const fn exchanged<T>(self, (across, down): (T, T)) -> (T, T)
+    where
+        T: Copy,
+    {
+        if matches!(self.quarters, 1 | 3) {
+            (down, across)
+        } else {
+            (across, down)
+        }
+    }
+
+    /// The region of the stored picture, of this `size`, that is `crop` of the
+    /// viewed one.
+    fn stored(self, crop: CropRect, size: (NonZeroU32, NonZeroU32)) -> CropRect {
+        let (x, y) = self.exchanged((crop.x, crop.y));
+        let (width, height) = self.exchanged((crop.width, crop.height));
+        // Counted from the far edge, where the stored side runs the other way.
+        let far = |start: u32, length: NonZeroU32, side: NonZeroU32| {
+            side.get()
+                .saturating_sub(length.get())
+                .saturating_sub(start)
+        };
+        let runs_left = matches!(self.quarters, 2 | 3) != self.is_mirrored;
+        let runs_up = matches!(self.quarters, 1 | 2);
+        CropRect {
+            x: if runs_left { far(x, width, size.0) } else { x },
+            y: if runs_up { far(y, height, size.1) } else { y },
+            width,
+            height,
+        }
+    }
+
+    /// A region of the stored picture, `raster`, as it is viewed.
+    fn viewed(self, raster: Raster) -> Raster {
+        let unmirrored = if self.is_mirrored {
+            raster.mirror()
+        } else {
+            raster
+        };
+        unmirrored.rotate_quarters(self.quarters)
+    }
+}
+
+/// A master whose file says that it is stored turned, as it is viewed.
+struct Viewed {
+    /// The picture as it is stored.
+    stored: Box<dyn Master>,
+    /// How that is turned to be viewed.
+    orientation: Orientation,
+}
+
+impl Master for Viewed {
+    #[inline]
+    fn kind(&self) -> MasterKind {
+        self.stored.kind()
+    }
+
+    #[inline]
+    fn dimensions(&self) -> (NonZeroU32, NonZeroU32) {
+        self.orientation.exchanged(self.stored.dimensions())
+    }
+
+    #[inline]
+    fn layout(&self) -> Layout {
+        self.stored.layout()
+    }
+
+    #[inline]
+    fn describe(&self) -> ImageDescription {
+        let mut description = self.stored.describe();
+        (description.width, description.height) = self
+            .orientation
+            .exchanged((description.width, description.height));
+        for size in &mut description.sizes {
+            (size.width, size.height) = self.orientation.exchanged((size.width, size.height));
+        }
+        for tile in &mut description.tiles {
+            // A tile that states no height is square.
+            if let Some(height) = &mut tile.height {
+                (tile.width, *height) = self.orientation.exchanged((tile.width, *height));
+            }
+        }
+        description
+    }
+
+    #[inline]
+    fn decode_crop(
+        &mut self,
+        crop: CropRect,
+        output: (NonZeroU32, NonZeroU32),
+    ) -> Result<Raster, CodecError> {
+        let region = self.orientation.stored(crop, self.stored.dimensions());
+        let raster = self
+            .stored
+            .decode_crop(region, self.orientation.exchanged(output))?;
+        Ok(self.orientation.viewed(raster))
+    }
+
+    #[inline]
+    fn advisories(&self) -> Vec<Advice> {
+        self.stored.advisories()
+    }
+
+    #[inline]
+    fn colour(&self) -> Option<&str> {
+        self.stored.colour()
+    }
+
+    #[inline]
+    fn set_internal_parallelism(&mut self, allow: bool) {
+        self.stored.set_internal_parallelism(allow);
+    }
+
+    #[inline]
+    fn orientation(&self) -> Option<Orientation> {
+        Some(self.orientation)
+    }
+}
+
+/// The master `stored`, as it is viewed by what its file has `stated`.
+fn as_viewed(stored: Box<dyn Master>, stated: &StatedOrientation) -> Box<dyn Master> {
+    match *stated {
+        Ok(Some(orientation)) => Box::new(Viewed {
+            stored,
+            orientation,
+        }),
+        Ok(None) | Err(_) => stored,
+    }
+}
+
+/// The advice on a master whose file has `stated` an orientation that cannot
+/// be read, where it has.
+fn advice_on_orientation(stated: &StatedOrientation) -> Option<Advice> {
+    let why = stated.as_ref().err()?;
+    Some(Advice {
+        what: format!("its orientation cannot be read, so it is served as stored: {why}"),
+        remedy: Remedy::words(
+            "if it is shown turned, write its orientation tag again, from 1 to 8",
+        ),
+    })
+}
+
+/// Sniff the container format and open the right decoder. Where the file says
+/// that its picture is stored turned, the master is the picture as viewed.
 ///
 /// A TIFF is read as it is decoded, only where a request needs it. A master of
 /// any other kind is read whole here, in one read: their decoders are given
@@ -233,7 +436,9 @@ where
         .iter()
         .any(|signature| magic.starts_with(*signature))
     {
-        return Ok(Box::new(TiffPyramid::open(reader, engine)?));
+        let pyramid = TiffPyramid::open(reader, engine)?;
+        let stated = pyramid.orientation.clone();
+        return Ok(as_viewed(Box::new(pyramid), &stated));
     }
     if magic.get(4..12) == Some(b"jP  \r\n\x87\n".as_slice())
         || magic.starts_with(b"\xFF\x4F\xFF\x51")
@@ -241,7 +446,9 @@ where
         return Ok(Box::new(jp2::Jp2Master::new(read_whole(reader)?, engine)?));
     }
     if let Some(open) = simple::opener(&magic) {
-        return Ok(Box::new(open(read_whole(reader)?, engine)?));
+        let master = open(read_whole(reader)?, engine)?;
+        let stated = master.orientation.clone();
+        return Ok(as_viewed(Box::new(master), &stated));
     }
     let supported: Vec<_> = MasterKind::VARIANTS
         .iter()
@@ -1067,6 +1274,9 @@ pub struct TiffPyramid<R: Read + Seek> {
     tilings: Vec<Tiling>,
     /// What makes a pyramid of the first image.
     remedy: Remedy,
+    /// What the first image says of the way up it is stored. Every level is
+    /// the same picture, so none is asked.
+    orientation: StatedOrientation,
     /// IFD index the decoder currently points at, to avoid useless seeks.
     current_ifd: usize,
 }
@@ -1099,6 +1309,10 @@ impl<R: Read + Seek> TiffPyramid<R> {
         let limits = Limits::default();
         let mut decoder = Decoder::new(reader)?.with_limits(limits.clone());
         let base = Stored::read(&mut decoder)?;
+        let orientation = decoder
+            .find_tag_unsigned(Tag::Orientation)
+            .map_err(|err| err.to_string())
+            .and_then(|value| value.map_or(Ok(None), Orientation::stated));
         let (width, height) = decoder.dimensions()?;
         let size = sides(width, height)?;
         let tile =
@@ -1150,6 +1364,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
             layout: layout_of(model),
             tilings,
             remedy,
+            orientation,
             current_ifd,
         })
     }
@@ -2032,6 +2247,7 @@ impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
         let mut advice: Vec<_> = base
             .and_then(|tiling| unread_colour(&tiling.colour))
             .into_iter()
+            .chain(advice_on_orientation(&self.orientation))
             .collect();
         if self.ladder.is_large_with_one_level() {
             advice.push(Advice {

@@ -333,15 +333,26 @@ worker one master of a kind that is read whole, held once, with one block and
 one chunk of an answer as it arrives. A budget smaller than such a master never
 holds it, and every request for it downloads it again.
 
+## Orientation
+
+A camera stores a picture as its sensor lies, and says in an orientation tag how
+to turn it. A TIFF, a JPEG, a PNG or a WebP with such a tag is served as it is
+viewed: the width, height, sizes and tiles of its info.json, the regions asked
+of it and the pixels are all those of the turned picture. No copy with the
+pixels turned is needed. `check` prints the size as served, and the tag's value
+where it turns the picture. It advises where the tag cannot be read: such a
+master is served as it is stored.
+
 ## Colour
 
 Every image is served in sRGB. A master whose file says that its colours are
 others is converted as it is decoded: by its ICC profile, by a PNG's `cICP`, or
 its `gAMA` and `cHRM`, or as Adobe RGB where a JPEG's EXIF block says so. So a
 master scanned to CMYK, or photographed in Display P3 or ProPhoto, needs no copy
-made for the web. A file that says nothing is taken for sRGB. `check` prints
-what it follows, by the profile's own name, and advises where a profile cannot
-be read: such a master is served as if it had none.
+made for the web. A file that says nothing is taken for sRGB, and so is a BMP
+whose header states primaries and a gamma of its own and holds no profile.
+`check` prints what it follows, by the profile's own name, and advises where a
+profile cannot be read: such a master is served as if it had none.
 
 ```text
 masters/scan.tif: OK — 512×384, 256px tiles, scale factors [1, 2]
