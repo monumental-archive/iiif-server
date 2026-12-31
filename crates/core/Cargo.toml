@@ -22,7 +22,7 @@ moxcms = { version = "=0.8.1", default-features = false, features = [
   "lut",
   "options",
 ] }
-kamadak-exif = "=0.6.1"
+exif = { package = "kamadak-exif", version = "=0.6.1" }
 # Decodes the WebP tiles of a TIFF, through `tiff`, and encodes WebP.
 image-webp = "0.2"
 # Pin-forever class (pure compute, no hostile bytes)

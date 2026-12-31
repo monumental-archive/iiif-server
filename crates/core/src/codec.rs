@@ -438,12 +438,12 @@ where
     }
     if magic.starts_with(b"\xFF\xD8") {
         let jpeg = simple::SimpleMaster::from_jpeg(read_whole(reader)?, engine)?;
-        let stated = jpeg.orientation.clone();
+        let stated = jpeg.stated_orientation().clone();
         return Ok(as_viewed(Box::new(jpeg), &stated));
     }
     if magic.starts_with(b"\x89PNG") {
         let png = simple::SimpleMaster::from_png(read_whole(reader)?, engine)?;
-        let stated = png.orientation.clone();
+        let stated = png.stated_orientation().clone();
         return Ok(as_viewed(Box::new(png), &stated));
     }
     let supported: Vec<_> = MasterKind::VARIANTS
@@ -2030,7 +2030,7 @@ where
     let held = entry
         .count()
         .to_usize()
-        .map_or(profile_limit(), |count| count.min(profile_limit()));
+        .map_or_else(profile_limit, |count| count.min(profile_limit()));
     let mut bytes = vec![0; held];
     let read = tags.find_tag_bytes(Tag::IccProfile, &mut bytes, 0);
     match read {
@@ -2079,7 +2079,7 @@ where
     }
     let alpha = stored.alpha();
     let has_planes = stored.planes == PlanarConfiguration::Planar;
-    let model = match (stored.format, decoder.colortype().ok(), alpha) {
+    let told = match (stored.format, decoder.colortype().ok(), alpha) {
         (SampleFormat::Uint, Some(ColorType::Gray(1 | 8 | 16)), None) => Some(Model::Gray),
         // The decoder does not invert gray whose zero is white beside alpha.
         (
@@ -2097,7 +2097,7 @@ where
         | (SampleFormat::Uint, Some(ColorType::CMYKA(8 | 16)), Some(_)) => Some(Model::Cmyk),
         _ => None,
     };
-    let Some(model) = model else {
+    let Some(model) = told else {
         return Err(refused(format_args!(
             "is {:?}, {}\u{d7}{}-bit ({:?}, {:?}), where gray of 1, 8 and 16 bits, and RGB and \
             CMYK of 8 and 16 bits, are served",
@@ -2135,11 +2135,7 @@ where
         .run_len(chunk.0.get())
         .saturating_mul(held)
         .saturating_mul(stored.bits.into());
-    let depth = if stored.bits > 8 {
-        Depth::Sixteen
-    } else {
-        Depth::Eight
-    };
+    let depth = Depth::holding(stored.bits);
     let tiling = Tiling {
         kind: decoder.get_chunk_type(),
         chunk,
@@ -2586,8 +2582,8 @@ fn interleaved(planes: Vec<Samples>) -> Result<Samples, CodecError> {
         }
     }
     match (of_8_bits.as_slice(), of_16_bits.as_slice()) {
-        (planes, []) => Ok(Samples::Eight(woven(planes))),
-        ([], planes) => Ok(Samples::Sixteen(woven(planes))),
+        (eight, []) => Ok(Samples::Eight(woven(eight))),
+        ([], sixteen) => Ok(Samples::Sixteen(woven(sixteen))),
         _ => Err(CodecError::corrupt(OTHER_DEPTH)),
     }
 }
@@ -2600,8 +2596,8 @@ where
     let pixels = planes.iter().map(Vec::len).min().unwrap_or(0);
     let mut made = vec![S::default(); pixels.saturating_mul(planes.len())];
     for (place, plane) in planes.iter().enumerate() {
-        let places = made.iter_mut().skip(place).step_by(planes.len());
-        for (sample, stored) in places.zip(plane) {
+        let own = made.iter_mut().skip(place).step_by(planes.len());
+        for (sample, stored) in own.zip(plane) {
             *sample = *stored;
         }
     }
