@@ -400,7 +400,12 @@ first frame of an animation.
 
 A TIFF holds one page or several, and each is a master. An image that is not
 marked reduced begins a page. A refused page keeps no other from being served,
-and its commands copy that page alone.
+and its commands copy that page alone. There is one exception, the first image
+of the file, which is read whichever page is asked for. Where that image is in
+neither strips nor tiles, as an old-style JPEG may be, is of a colour model that
+is not known, or has samples of unequal depth, the server serves no page of the
+file, and `check` rejects the file on one line, not page by page. Split such a
+file into one for each page.
 
 A page is one picture and its reduced levels. A level is an image marked
 reduced (`NewSubfileType`), smaller than the one above it, of the same shape,

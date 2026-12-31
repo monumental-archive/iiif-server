@@ -93,8 +93,8 @@ request that would take more memory of a JPEG XL than such a master does.
 The log is lines of text, or with --log-format json one JSON object a line.
 
 `check` inspects the masters under each <root>, or the one it names, and prints
-serving advice, for each page on a line of its own. It opens no connection for a local path. A file whose name
-starts with -- is written with its path: ./--name.
+serving advice, for each page on a line of its own. It opens no connection for a
+local path. A file whose name starts with -- is written with its path: ./--name.
 
 `healthcheck` probes a running server's /healthz (default 127.0.0.1:6363) and
 exits 0 when it answers 200 \u{2014} it exists so the container image, which
@@ -1026,7 +1026,8 @@ fn counted(place: &Place) -> Result<(Box<dyn Stored>, NonZeroU32), Box<dyn Error
 }
 
 /// Write a verdict on each of the `count` pages of the file at `place`, its
-/// colours converted by `engine`, under the name it is asked for by. Gives whether every one is served.
+/// colours converted by `engine`, under the name it is asked for by. Gives
+/// whether every one is served.
 ///
 /// # Errors
 ///
