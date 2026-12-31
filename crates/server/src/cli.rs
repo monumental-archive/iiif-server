@@ -1481,9 +1481,10 @@ mod tests {
     fn check_rejects_a_jpeg_xl_whose_whole_picture_passes_the_ceiling() {
         let root = TempDir::new().expect("a scratch directory");
         let path = root.path().join("large.jxl");
+        // One thread, as every JPEG XL of a test is saved.
         let vips = |operation: &str, input: &Path, output: &Path, option: &str| {
             let ran = process::Command::new("vips")
-                .arg(operation)
+                .args([operation, "--vips-concurrency=1"])
                 .args([input, output])
                 .arg(option)
                 .status()
