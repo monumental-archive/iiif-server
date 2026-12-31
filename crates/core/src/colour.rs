@@ -215,14 +215,7 @@ impl Statement {
 ///
 /// It does not parse, or is of samples of another kind.
 fn read_profile(bytes: &[u8], model: Model) -> Result<(ColorProfile, String), String> {
-    let options = ParsingOptions::default();
-    // The engine refuses a longer one, and is asked before it is copied.
-    let bounded = if bytes.len() < options.max_profile_size {
-        with_one_text_a_tag(bytes)?
-    } else {
-        return Err(CmsError::InvalidProfile.to_string());
-    };
-    let mut profile = ColorProfile::new_from_slice_with_options(&bounded, options)
+    let mut profile = ColorProfile::new_from_slice(&with_one_text_a_tag(bytes)?)
         .map_err(|err| err.to_string())?;
     if profile.color_space != model.space() {
         return Err(format!(
@@ -277,7 +270,7 @@ fn with_one_text_a_tag(bytes: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// What a `profile` calls itself, fit for a line of a terminal.
-fn description(profile: &ColorProfile) -> String {
+pub(crate) fn description(profile: &ColorProfile) -> String {
     let words = match &profile.description {
         Some(ProfileText::PlainString(text)) => text.as_str(),
         Some(ProfileText::Localizable(texts)) => {
@@ -649,8 +642,8 @@ impl Conversion {
     }
 
     /// Whether a TIFF that libvips makes of the master, its samples as they
-    /// are, is served in the same colours. libvips hands a profile on, and
-    /// nothing else that says what the colours are.
+    /// are, is served in the same colours. libvips hands a profile on to one,
+    /// and nothing else that says what the colours are.
     pub(crate) const fn is_kept_by_vips(&self) -> bool {
         match self.said {
             Said::Nothing => true,
@@ -902,6 +895,79 @@ pub(crate) mod tests {
         assert_eq!(made.unread(), Some("its chromaticities are of no colours"));
     }
 
+    /// The number that a PNG has for each is 100,000 times it.
+    #[test]
+    fn the_chromaticities_of_a_png_are_its_primaries() {
+        let stated = Statement::Gamma {
+            gamma: 45_455,
+            chromaticities: Some([
+                (31_270, 32_900),
+                (64_000, 33_000),
+                (21_000, 71_000),
+                (15_000, 6000),
+            ]),
+        };
+        let (profile, _) = stated.profile(Model::Rgb).expect("they are of colours");
+        let [made, right] =
+            [profile, ColorProfile::new_adobe_rgb()].map(|each| each.colorant_matrix().v);
+        for (own, other) in made.iter().flatten().zip(right.iter().flatten()) {
+            assert!((own - other).abs() < 0.001_f64, "{made:?}, {right:?}");
+        }
+    }
+
+    /// What no other setting of the engine gives: whole numbers in its steps are
+    /// 1.4 from the exact blue of the first, and the ink is 2 off by any other
+    /// way through its table than libvips's.
+    #[test]
+    fn a_conversion_is_within_one_of_the_right_colour() {
+        let light = conversion(
+            of_profile(&encoded(&ColorProfile::new_display_p3())),
+            Model::Rgb,
+            Depth::Eight,
+        );
+        let ink = conversion(of_profile(&profile_of_inks()), Model::Cmyk, Depth::Eight);
+        for (made, stored, right) in [
+            // By arithmetic in 64-bit floats.
+            (light, vec![205, 245, 80], [194.4_f64, 246.5_f64, 13.6_f64]),
+            // By libvips 8.19.0.
+            (ink, vec![210, 60, 90, 51], [19.0_f64, 119.0_f64, 132.0_f64]),
+        ] {
+            let converted = made
+                .to_srgb(Samples::Eight(stored))
+                .expect("it is a whole pixel");
+            let mut apart = converted.iter().zip(right);
+            assert!(
+                apart.all(|(sample, exact)| (f64::from(*sample) - exact).abs() <= 1.0_f64),
+                "{converted:?}, {right:?}"
+            );
+        }
+    }
+
+    /// Of statements that cannot be read, it is the first that is told of.
+    #[test]
+    fn the_first_statement_that_is_not_read_is_told_of() {
+        let narrow = Statement::CodePoints {
+            primaries: 1,
+            transfer: 13,
+            is_full_range: false,
+        };
+        let made = Engine::default().conversion(
+            [narrow, of_profile(b"no profile")],
+            Model::Rgb,
+            Depth::Eight,
+        );
+        assert_eq!(made.unread(), Some("its samples are of the narrow range"));
+    }
+
+    #[test]
+    fn what_converts_debugs_as_the_depth_it_is_of() {
+        assert_eq!(format!("{:?}", Engine::default()), "Engine { .. }");
+        for (depth, name) in [(Depth::Eight, "Eight"), (Depth::Sixteen, "Sixteen")] {
+            let made = conversion(Statement::AdobeRgbByExif, Model::Rgb, depth);
+            assert_eq!(format!("{:?}", made.transform), format!("Some({name})"));
+        }
+    }
+
     /// What cannot be read is no statement: the next one is followed.
     #[test]
     fn the_first_statement_that_is_read_is_followed() {
@@ -1011,18 +1077,23 @@ pub(crate) mod tests {
         assert!(!Arc::ptr_eq(&first, &of(30_000)), "and no more");
     }
 
-    /// A profile may have the table of the perceptual intent alone, which then
-    /// stands for every other.
-    #[test]
-    fn a_profile_with_one_table_is_followed_by_it() {
+    /// The profile of the committed CMYK master.
+    fn profile_of_inks() -> Vec<u8> {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/fixtures/tiff_cmyk.tif"
         );
         let file = File::open(path).expect("the fixture opens");
-        let profile = Decoder::new(file)
+        Decoder::new(file)
             .and_then(|mut decoder| decoder.get_tag_u8_vec(TiffTag::IccProfile))
-            .expect("the fixture has a profile");
+            .expect("the fixture has a profile")
+    }
+
+    /// A profile may have the table of the perceptual intent alone, which then
+    /// stands for every other.
+    #[test]
+    fn a_profile_with_one_table_is_followed_by_it() {
+        let profile = profile_of_inks();
         let mut alone = profile.clone();
         let entry = alone
             .windows(4)
