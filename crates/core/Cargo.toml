@@ -10,12 +10,14 @@ publish.workspace = true
 serde.workspace = true
 serde_json = { workspace = true }
 # Tracked class (parses semi-trusted master bytes; security watch forever)
-tiff = "0.11"
+tiff = { version = "0.11", features = ["webp"] }
 zune-jpeg = { version = "0.5", features = ["arith"] }
 png = "0.18"
 # 0.15.1 floor: the first release that opens a JP2 of more than 32
 # quality layers, which 0.15.0 calls malformed (issue #487).
 j2k = "0.15.1"
+# Decodes the WebP tiles of a TIFF, through `tiff`, and encodes WebP.
+image-webp = "0.2"
 # Pin-forever class (pure compute, no hostile bytes)
 num-traits = "0.2"
 fast_image_resize = "6"
@@ -25,7 +27,6 @@ gif = { version = "0.14", default-features = false, features = [
   "raii_no_panic",
 ] }
 color_quant = "2.0"
-image-webp = "0.2"
 # The list of the kinds of master, which the compiler makes of the enum.
 strum = { version = "0.28.0", default-features = false, features = ["derive"] }
 

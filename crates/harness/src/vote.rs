@@ -343,10 +343,13 @@ fn facts_of(kind: MasterKind, master: &[u8]) -> Result<Facts, String> {
         MasterKind::Jph | MasterKind::Htj2kCodestream => of_jpeg_2000(Decoders::OpenJpeg),
         MasterKind::Tiff => Facts {
             is_lossless: match tag(master, 259) {
-                // None, LZW, deflate by its two numbers, and PackBits.
-                None | Some(1 | 5 | 8 | 0x80B2 | 0x8005) => true,
+                // None, CCITT Group 4, LZW, deflate by its two numbers, and
+                // PackBits.
+                None | Some(1 | 4 | 5 | 8 | 0x80B2 | 0x8005) => true,
                 // JPEG.
                 Some(7) => false,
+                // WebP.
+                Some(0xC351) => is_a_tiff_of_lossless_webp(master),
                 Some(other) => {
                     return Err(format!(
                         "the vote holds nothing of a TIFF of compression {other}"
@@ -495,6 +498,16 @@ fn segments(stream: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
 fn tag(file: &[u8], wanted: usize) -> Option<usize> {
     let tiff = Tiff(file);
     tiff.number(tiff.field(tiff.first()?, wanted)?, 2)
+}
+
+/// Whether every WebP in the TIFF `file` is lossless: the first chunk of one
+/// names its coding, right after the name of the format.
+fn is_a_tiff_of_lossless_webp(file: &[u8]) -> bool {
+    let mut codings = file
+        .windows(8)
+        .filter_map(|run| run.strip_prefix(b"WEBP"))
+        .peekable();
+    codings.peek().is_some() && codings.all(|coding| coding == b"VP8L")
 }
 
 /// Whether a JPEG says by EXIF that it is Adobe RGB, and has no profile: its
@@ -1311,12 +1324,31 @@ mod tests {
 
     #[test]
     fn a_tiff_in_a_compression_nothing_is_held_of_is_an_error_that_names_it() {
-        // WebP's.
-        let webp = b"MM\0\x2A\0\0\0\x08\0\x01\x01\x03\0\x03\0\0\0\x01\xC3\x51\0\0";
+        // Zstandard's.
+        let zstd = b"MM\0\x2A\0\0\0\x08\0\x01\x01\x03\0\x03\0\0\0\x01\xC3\x50\0\0";
         assert_eq!(
-            facts_of(MasterKind::Tiff, webp),
-            Err("the vote holds nothing of a TIFF of compression 50001".to_owned())
+            facts_of(MasterKind::Tiff, zstd),
+            Err("the vote holds nothing of a TIFF of compression 50000".to_owned())
         );
+    }
+
+    #[test]
+    fn a_tiff_of_webp_is_lossless_where_each_of_its_tiles_is() {
+        for (codings, is_lossless) in [
+            (&[b"VP8L"][..], true),
+            (&[b"VP8L", b"VP8L"], true),
+            (&[b"VP8 "], false),
+            (&[b"VP8L", b"VP8 "], false),
+            (&[], false),
+        ] {
+            let mut file = b"MM\0\x2A\0\0\0\x08\0\x01\x01\x03\0\x03\0\0\0\x01\xC3\x51\0\0".to_vec();
+            for coding in codings {
+                file.extend(b"RIFF\x08\0\0\0WEBP");
+                file.extend(*coding);
+            }
+            let facts = facts_of(MasterKind::Tiff, &file).expect("it is held");
+            assert_eq!(facts.is_lossless, is_lossless, "{codings:?}");
+        }
     }
 
     #[test]
