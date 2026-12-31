@@ -533,6 +533,34 @@ one empty tile. No tile is missing, so it opens, and the fuzz target
 
 - **Licence:** that file's, MIT or Apache-2.0.
 
+## `fuzz/corpus/master_open/request_*_turned_*`
+
+A TIFF, a JPEG and a PNG of 50×38 pixels that state the orientation their
+names end with, each followed by the eight bytes of its request. Read by the
+fuzz target `master_open`, `mise run audit:decoders` and the tests of
+`crates/harness/src/vote.rs`.
+
+- **Source:** `rgb_plain.png`.
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`), on 2026-12-31.
+
+- **Commands:**
+
+  ```bash
+  vips thumbnail rgb_plain.png $tmp/small.png 50 --height 38
+  vips copy $tmp/small.png "$tmp/plain.png[keep=none]"
+  vips copy $tmp/small.png "$tmp/plain.jpg[keep=none]"
+  tiles=tile,tile_width=16,tile_height=16,pyramid,compression=deflate
+  vips copy $tmp/small.png "$tmp/plain.tif[keep=none,$tiles]"
+  ```
+
+- **The orientation:** the TIFF's first directory is written again at the end
+  of the file with tag 274 in it. The other two are given an EXIF block that
+  holds that tag alone: the JPEG as its first segment, and the PNG as an
+  `eXIf` chunk after `IHDR`.
+
+- **Licence:** this repository's own.
+
 ## `rgb_rotated_*.png`
 
 Expected outputs of the rotation sampler. Read by

@@ -246,7 +246,10 @@ impl Orientation {
 
     /// `(across, down)` of the stored picture, as they are of the viewed one,
     /// or the other way round: a quarter turn exchanges them.
-    const fn exchanged<T: Copy>(self, (across, down): (T, T)) -> (T, T) {
+    const fn exchanged<T>(self, (across, down): (T, T)) -> (T, T)
+    where
+        T: Copy,
+    {
         if matches!(self.quarters, 1 | 3) {
             (down, across)
         } else {

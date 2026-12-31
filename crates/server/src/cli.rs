@@ -972,10 +972,9 @@ where
                         )
                     },
                 );
-                let turned = master
-                    .orientation()
-                    .map(|stated| format!(", stored turned (orientation {})", stated.value()))
-                    .unwrap_or_default();
+                let turned = master.orientation().map_or_default(|stated| {
+                    format!(", stored turned (orientation {})", stated.value())
+                });
                 writeln!(out, "{place}: OK — {width}×{height}, {structure}{turned}")?;
                 for advisory in master.advisories() {
                     writeln!(out, "  advice: {advisory}")?;

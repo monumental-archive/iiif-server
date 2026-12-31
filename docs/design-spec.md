@@ -373,9 +373,10 @@ A master is the picture its file says it is. Where the file states an
 orientation from 2 to 8, it is stored mirrored, turned or both, and all that the
 server says and serves is of the picture as viewed: the width and height, sizes
 and tiles of info.json, the coordinates of a region, and the pixels. A TIFF
-states it in tag 274 of its first image, and a JPEG or a PNG in its EXIF block.
-Nothing reads one from a JPEG 2000 file, which is served as stored. So is a
-master whose orientation cannot be read, and `check` advises on it.
+states it in tag 274 of its first image, and a JPEG or a PNG in its EXIF block,
+which in a PNG counts, as it does for libvips, where it is before the image
+data. Nothing reads one from a JPEG 2000 file, which is served as stored. So is
+a master whose orientation cannot be read, and `check` advises on it.
 
 A JP2 is read where it lies on its reference grid, at any corner and sampling.
 Where one component is subsampled more than another and the image's corner is

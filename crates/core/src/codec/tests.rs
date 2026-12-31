@@ -2580,15 +2580,15 @@ fn a_length_there_is_no_memory_for_is_an_error() {
 /// states the `orientation`. Its directory is written again at the end of the
 /// file, with that entry in its place.
 pub(crate) fn stating(tiff: &[u8], orientation: u16) -> Vec<u8> {
-    let (signature, rest) = tiff.split_first_chunk::<4>().expect("a signature");
+    let (signature, after) = tiff.split_first_chunk::<4>().expect("a signature");
     assert_eq!(signature, b"II*\0");
-    let (place, _) = rest.split_first_chunk().expect("the directory's place");
+    let (place, _) = after.split_first_chunk().expect("the directory's place");
     let first = u32::from_le_bytes(*place).to_usize().expect("it fits");
     let directory = tiff.get(first..).expect("it is in the file");
-    let (count, rest) = directory.split_first_chunk().expect("a count");
+    let (count, listed) = directory.split_first_chunk().expect("a count");
     let length = usize::from(u16::from_le_bytes(*count)).wrapping_mul(12);
-    let (held, rest) = rest.split_at(length);
-    let (next, _) = rest.split_first_chunk::<4>().expect("the next one's place");
+    let (held, end) = listed.split_at(length);
+    let (next, _) = end.split_first_chunk::<4>().expect("the next one's place");
     let [low, high] = orientation.to_le_bytes();
     let mut entries = held.as_chunks::<12>().0.to_vec();
     // Tag 274, one number of 16 bits.
