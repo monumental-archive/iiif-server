@@ -183,7 +183,7 @@ impl Jp2Master {
     /// [`CodecError::Unsupported`] for a file outside the matrix: neither
     /// gray nor RGB, or of a kind the decoder does not read, or reads wrong.
     #[inline]
-    pub fn new(bytes: Vec<u8>, engine: &Engine) -> Result<Self, CodecError> {
+    pub fn new(mut bytes: Vec<u8>, engine: &Engine) -> Result<Self, CodecError> {
         let view = J2kView::parse(&bytes).map_err(|err| refusal(&err, "parse"))?;
         // No input reaches this refusal: `j2k` 0.15.1 inspects every file it
         // opens, and has its `Option` for its callers alone.
@@ -211,47 +211,25 @@ impl Jp2Master {
         let is_classic_lossless =
             support.transfer_syntax == CompressedTransferSyntax::Jpeg2000Lossless;
         let is_kept_by_htj2k = is_kept_by_htj2k(support);
-        let is_deep = support.components.iter().any(|each| each.bit_depth > 8);
-        let profile =
-            support
-                .file_metadata
-                .as_ref()
-                .and_then(|file| match file.primary_color_spec() {
-                    Some(J2kColorSpec::IccProfile { profile }) => {
-                        Some(Statement::Profile(profile.as_slice().into()))
-                    }
-                    _ => None,
-                });
-        let (model, layout) = match channels {
-            1 => (Model::Gray, Layout::Gray8),
-            3 => (Model::Rgb, Layout::Rgb8),
-            _ => {
-                return Err(outside_the_matrix(
-                    format_args!("a JP2 of {channels} channels, not gray or RGB"),
-                    INPUT,
-                ));
-            }
-        };
-        let depth = if is_deep {
-            Depth::Sixteen
+        let deepest = support.components.iter().map(|each| each.bit_depth).max();
+        let depth = Depth::holding(deepest.unwrap_or(8).into());
+        let profile = support
+            .file_metadata
+            .as_ref()
+            .and_then(J2kFileMetadata::icc_profile)
+            .map(|stated| Statement::Profile(stated.into()));
+        let (model, layout) = model_of(channels)?;
+        let parsed = if profile.is_some() {
+            drop(view);
+            replace_profile(&mut bytes, model);
+            J2kDecoder::new(&bytes)
         } else {
-            Depth::Eight
+            J2kDecoder::from_view(view)
         };
-        let restated = profile.is_some().then(|| with_no_profile(&bytes, model));
-        let mut decoder = match &restated {
-            Some(plain) => J2kDecoder::new(plain),
-            None => J2kDecoder::from_view(view),
-        }
-        .map_err(|err| refusal(&err, "parse"))?;
+        let mut decoder = parsed.map_err(|err| refusal(&err, "parse"))?;
         let grid = decoder.reference_grid();
         let colour = engine.conversion(profile, model, depth);
-        // Samples that are not converted are rounded to 8 bits by the decoder.
-        let output = match (model, is_deep && colour.is_needed()) {
-            (Model::Gray, true) => PixelFormat::Gray16,
-            (Model::Gray, false) => PixelFormat::Gray8,
-            (_, true) => PixelFormat::Rgb16,
-            (_, false) => PixelFormat::Rgb8,
-        };
+        let output = format_of(model, depth, &colour);
         // The channels may be another colour's than their number says.
         decoder
             .region_decode_plan(output, Rect::full(grid.image_size), 0)
@@ -297,7 +275,7 @@ impl Jp2Master {
         let (tile_width, tile_height) = grid.tile_size;
         let kind = kind_of(&bytes);
         Ok(Self {
-            bytes: restated.unwrap_or(bytes),
+            bytes,
             kind,
             ladder,
             output: (output, layout),
@@ -333,6 +311,36 @@ fn kind_of(file: &[u8]) -> MasterKind {
 fn is_high_throughput(codestream: &[u8]) -> bool {
     // The start, the segment's marker and its length are two bytes each.
     codestream.get(6).is_some_and(|high| high & 0x40 != 0)
+}
+
+/// What the samples of so many `channels` are, and the layout they are served
+/// in.
+///
+/// # Errors
+///
+/// [`CodecError::Unsupported`] when they are neither gray nor RGB.
+fn model_of(channels: usize) -> Result<(Model, Layout), CodecError> {
+    match channels {
+        1 => Ok((Model::Gray, Layout::Gray8)),
+        3 => Ok((Model::Rgb, Layout::Rgb8)),
+        _ => Err(outside_the_matrix(
+            format_args!("a JP2 of {channels} channels, not gray or RGB"),
+            INPUT,
+        )),
+    }
+}
+
+/// The decoder's format for samples of a `model`: of 16 bits where they are
+/// converted by `colour` from that `depth`, and otherwise of 8, to which the
+/// decoder rounds them.
+const fn format_of(model: Model, depth: Depth, colour: &Conversion) -> PixelFormat {
+    let is_deep = matches!(depth, Depth::Sixteen) && colour.is_needed();
+    match (model, is_deep) {
+        (Model::Gray | Model::GrayAlpha, true) => PixelFormat::Gray16,
+        (Model::Gray | Model::GrayAlpha, false) => PixelFormat::Gray8,
+        (Model::Rgb | Model::RgbAlpha | Model::Cmyk, true) => PixelFormat::Rgb16,
+        (Model::Rgb | Model::RgbAlpha | Model::Cmyk, false) => PixelFormat::Rgb8,
+    }
 }
 
 /// How many channels a palette and a component mapping make of the codestream's
@@ -470,28 +478,30 @@ fn place_of(
     .filter_map(move |(name, contents)| (name == kind).then_some(contents))
 }
 
-/// The JP2 `file`, of samples of a `model`, with every profile in it replaced by
-/// the number of sRGB, or of gray on its curve: the decoder then gives the
-/// samples as they are stored, whatever the profile is.
+/// Replace the profile in the JP2 `file`, of samples of a `model`, by the number
+/// of sRGB, or of gray on its curve. The decoder then gives the samples as they
+/// are stored.
 ///
-/// A colour specification box starts with its method, which is 2 or 3 for a
-/// profile and 1 for a number, and two bytes that say nothing here. The number
-/// has four bytes, and what follows it in the box is not read (I.5.3.3).
-fn with_no_profile(file: &[u8], model: Model) -> Vec<u8> {
-    let number = if model == Model::Gray { 17 } else { 16 };
-    let boxes: Vec<_> = place_of(file, 0..file.len(), *b"jp2h")
+/// `j2k` 0.15.1 has no other way to give those of a region at a reduced level
+/// whatever the profile is
+/// (<https://github.com/monumental-archive/iiif-server/issues/460>). This goes
+/// when a release has one.
+///
+/// The first colour specification box is the one that is applied. It starts
+/// with its method, which is 2 or 3 for a profile and 1 for a number, and two
+/// bytes that say nothing here. The number has four bytes, and what follows it
+/// in the box is not read (ISO/IEC 15444-1, I.5.3.3).
+fn replace_profile(file: &mut [u8], model: Model) {
+    let number: u32 = if model == Model::Gray { 17 } else { 16 };
+    let colour = place_of(file, 0..file.len(), *b"jp2h")
         .flat_map(|header| place_of(file, header, *b"colr"))
-        .collect();
-    let mut plain = file.to_vec();
-    for contents in boxes {
-        if let Some([method @ (2 | 3), _, _, stated @ ..]) = plain.get_mut(contents)
-            && let Some(first) = stated.first_chunk_mut()
-        {
-            *method = 1;
-            *first = u32::to_be_bytes(number);
-        }
+        .next();
+    if let Some([method, _, _, stated @ ..]) = colour.and_then(|place| file.get_mut(place))
+        && let Some(first) = stated.first_chunk_mut()
+    {
+        *method = 1;
+        *first = number.to_be_bytes();
     }
-    plain
 }
 
 /// What follows the marker `header` starts with, and its segment. `None` where
