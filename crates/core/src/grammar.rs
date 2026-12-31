@@ -15,6 +15,8 @@
 
 use core::{error::Error, fmt};
 
+use strum::VariantArray;
+
 use crate::{eval::EvalError, ident::decode_segment};
 
 /// The image region to extract, per §4.1.
@@ -91,7 +93,10 @@ pub struct Rotation {
 }
 
 /// The quality parameter, per §4.4.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// What a request may name and what an info.json lists are both read from
+/// [`Quality::VARIANTS`], so a quality is added here and nowhere else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::VariantArray)]
 #[non_exhaustive]
 pub enum Quality {
     /// `default` — the image as stored, no colorspace change.
@@ -104,24 +109,27 @@ pub enum Quality {
     Bitonal,
 }
 
-/// The format parameter, per §4.5. All spec-enumerated formats parse; which
-/// ones the server can *encode* is a capability question answered
-/// elsewhere (unsupported-but-well-formed → 400 per spec).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// The format parameter, per §4.5: every one the specification names, all of
+/// which are encoded.
+///
+/// What a request may name and what an info.json lists, in this order, are
+/// both read from [`Format::VARIANTS`], so a format is added here and nowhere
+/// else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::VariantArray)]
 #[non_exhaustive]
 pub enum Format {
-    /// `jpg` — JPEG.
-    Jpg,
-    /// `tif` — TIFF.
-    Tif,
-    /// `png` — PNG.
-    Png,
     /// `gif` — GIF.
     Gif,
     /// `jp2` — JPEG 2000.
     Jp2,
+    /// `jpg` — JPEG.
+    Jpg,
     /// `pdf` — single-page PDF wrapping the raster.
     Pdf,
+    /// `png` — PNG.
+    Png,
+    /// `tif` — TIFF.
+    Tif,
     /// `webp` — WebP.
     Webp,
 }
@@ -145,7 +153,12 @@ pub struct ImageRequest {
 
 /// Which request component failed to parse. Every variant maps to a 400.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the server names the refusal of each in a `match` with no \
+              wildcard arm, so that one added here does not compile there \
+              without a refusal of its own. No crate here is published."
+)]
 pub enum Component {
     /// The region segment failed to parse.
     Region,
@@ -498,19 +511,20 @@ impl fmt::Display for Rotation {
 }
 
 impl Quality {
+    /// Every quality there is.
+    pub const VARIANTS: &[Self] = <Self as VariantArray>::VARIANTS;
+
     /// # Errors
     ///
     /// Returns a [`ParseError`] (HTTP 400) when the input is not one of
     /// the four v3 quality names.
     #[inline]
     pub fn parse(input: &str) -> Result<Self, ParseError> {
-        match input {
-            "default" => Ok(Self::Default),
-            "color" => Ok(Self::Color),
-            "gray" => Ok(Self::Gray),
-            "bitonal" => Ok(Self::Bitonal),
-            _ => Err(ParseError::malformed(Component::Quality, input)),
-        }
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .find(|quality| quality.as_str() == input)
+            .ok_or_else(|| ParseError::malformed(Component::Quality, input))
     }
 
     /// The spec's lowercase parameter spelling.
@@ -534,22 +548,20 @@ impl fmt::Display for Quality {
 }
 
 impl Format {
+    /// Every format there is.
+    pub const VARIANTS: &[Self] = <Self as VariantArray>::VARIANTS;
+
     /// # Errors
     ///
     /// Returns a [`ParseError`] (HTTP 400) when the input is not one of
     /// the seven spec-enumerated format names.
     #[inline]
     pub fn parse(input: &str) -> Result<Self, ParseError> {
-        match input {
-            "jpg" => Ok(Self::Jpg),
-            "tif" => Ok(Self::Tif),
-            "png" => Ok(Self::Png),
-            "gif" => Ok(Self::Gif),
-            "jp2" => Ok(Self::Jp2),
-            "pdf" => Ok(Self::Pdf),
-            "webp" => Ok(Self::Webp),
-            _ => Err(ParseError::malformed(Component::Format, input)),
-        }
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .find(|format| format.as_str() == input)
+            .ok_or_else(|| ParseError::malformed(Component::Format, input))
     }
 
     /// The spec's lowercase extension spelling.

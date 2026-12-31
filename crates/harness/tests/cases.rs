@@ -14,7 +14,7 @@ use iiif_core::{
     codec::{DEFAULT_MAX_DECODE_PIXELS, MasterKind, open_master},
     colour::Engine,
     grammar::ImageRequest,
-    v2::FORMATS,
+    v2::capabilities,
 };
 use iiif_harness::{
     cases::{Case, read},
@@ -90,7 +90,10 @@ fn untimed(
 fn every_kind_of_master_and_every_format_has_a_case() {
     let cases = cases().expect("the cases are read");
     let masters = masters().expect("the fixtures are read");
-    assert_eq!(untimed(&cases, &masters, FORMATS), Vec::<String>::new());
+    assert_eq!(
+        untimed(&cases, &masters, &capabilities().formats),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -127,7 +130,7 @@ fn a_kind_without_a_master_is_named() {
 fn a_format_without_a_case_is_named() {
     let cases = cases().expect("the cases are read");
     let masters = masters().expect("the fixtures are read");
-    let formats = [FORMATS, &["avif"]].concat();
+    let formats = [&*capabilities().formats, &["avif"]].concat();
     assert_eq!(
         untimed(&cases, &masters, &formats),
         ["no case asks for avif output"]

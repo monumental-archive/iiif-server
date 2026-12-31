@@ -128,6 +128,37 @@ each [own-audits run][scoreboard], and
 
 [scoreboard]: https://github.com/monumental-archive/iiif-server/actions/workflows/own-audits.yml
 
+## Stability
+
+What a release promises is in
+[surface.snapshot.txt](surface.snapshot.txt), a line for each thing:
+
+- each command, and each flag of `serve` and `check` with its variable and
+  its default;
+- each route, by its method and the pattern of its path;
+- each kind of refusal, and the status it is answered with;
+- each version of the Image API, its compliance level, and the formats,
+  qualities and features its info.json lists;
+- each metric of `/metrics`, by its name and its type;
+- each kind of master that is served.
+
+A test writes that file from the code and holds the code to it. A release
+that changes or loses a line is a major version, or a minor one before
+1.0.0. A line that is added breaks nothing.
+
+What is not promised, and may change in any release:
+
+- the bytes of an image, which change when a decoder or an encoder is
+  corrected;
+- the info.json of any one master beyond what is listed above, such as its
+  sizes and its tiles;
+- the words of an error, or of what `check` prints;
+- a line of the log.
+
+A kind of master that is refused today has no line, so a later release may
+serve it. [MAINTENANCE.md](MAINTENANCE.md#what-a-version-number-promises)
+says what else a version number covers, the container image among it.
+
 ## Building and developing
 
 Toolchain is pinned with [mise](https://mise.jdx.dev): build with the

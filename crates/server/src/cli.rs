@@ -122,31 +122,195 @@ flag holds over its variable, for `check` too, whose flags are --endpoint,
 --max-decode-pixels and --store-timeout. The container image's command gives
 --bind, so IIIF_SERVER_BIND does nothing there unless that command is replaced.";
 
-/// The flags of `serve`. Each has a variable, which [`variable_of`] names.
-const FLAGS: [&str; 16] = [
-    "--bind",
-    "--max-width",
-    "--max-height",
-    "--max-area",
-    "--jpeg-quality",
-    "--workers",
-    "--queue-depth",
-    "--public-base",
-    "--endpoint",
-    "--source-cache",
-    "--cache-max-age",
-    "--drain-timeout",
-    "--max-decode-pixels",
-    "--log-format",
-    "--idle-timeout",
-    "--store-timeout",
-];
+/// A command, by the word a command line starts with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Verb {
+    /// Run the server.
+    Serve,
+    /// Inspect masters.
+    Check,
+    /// Probe a running server.
+    Healthcheck,
+    /// Print the version.
+    Version,
+    /// Print the usage.
+    Help,
+}
 
-/// The flags of `check`. Each is one of [`FLAGS`], and means the same.
-const CHECK_FLAGS: [&str; 3] = ["--endpoint", "--max-decode-pixels", "--store-timeout"];
+impl Verb {
+    /// Every command there is. One that is not here is not read.
+    pub const ALL: [Self; 5] = [
+        Self::Serve,
+        Self::Check,
+        Self::Healthcheck,
+        Self::Version,
+        Self::Help,
+    ];
+
+    /// The words that name it.
+    #[must_use]
+    #[inline]
+    pub const fn names(self) -> &'static [&'static str] {
+        match self {
+            Self::Serve => &["serve"],
+            Self::Check => &["check"],
+            Self::Healthcheck => &["healthcheck"],
+            Self::Version => &["--version", "-V"],
+            Self::Help => &["--help", "-h"],
+        }
+    }
+
+    /// The flags it takes. One that several commands take means the same to
+    /// each.
+    #[must_use]
+    #[inline]
+    pub const fn flags(self) -> &'static [Flag] {
+        match self {
+            Self::Serve => &Flag::ALL,
+            Self::Check => &[Flag::Endpoint, Flag::MaxDecodePixels, Flag::StoreTimeout],
+            Self::Healthcheck | Self::Version | Self::Help => &[],
+        }
+    }
+
+    /// The command that `word` names.
+    fn named(word: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|verb| verb.names().contains(&word))
+    }
+
+    /// The flag that `word` is, where this command takes it.
+    fn flag(self, word: &str) -> Option<Flag> {
+        self.flags()
+            .iter()
+            .copied()
+            .find(|flag| flag.name() == word)
+    }
+}
+
+/// A flag, which is followed by its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Flag {
+    /// Sets [`Config::bind`].
+    Bind,
+    /// Sets [`Config::max_width`].
+    MaxWidth,
+    /// Sets [`Config::max_height`].
+    MaxHeight,
+    /// Sets [`Config::max_area`].
+    MaxArea,
+    /// Sets [`Config::jpeg_quality`].
+    JpegQuality,
+    /// Sets the workers of [`Config::pool`].
+    Workers,
+    /// Sets the queue of [`Config::pool`].
+    QueueDepth,
+    /// Sets [`Config::public_base`].
+    PublicBase,
+    /// Sets [`Config::endpoint`].
+    Endpoint,
+    /// Sets [`Config::source_cache`].
+    SourceCache,
+    /// Sets [`Config::cache_max_age`].
+    CacheMaxAge,
+    /// Sets [`Config::drain_timeout`].
+    DrainTimeout,
+    /// Sets [`Config::max_decode_pixels`].
+    MaxDecodePixels,
+    /// Sets [`Config::log_format`].
+    LogFormat,
+    /// Sets [`Config::idle_timeout`].
+    IdleTimeout,
+    /// Sets [`Config::store_timeout`].
+    StoreTimeout,
+}
+
+impl Flag {
+    /// Every flag there is. One that is not here is not read.
+    const ALL: [Self; 16] = [
+        Self::Bind,
+        Self::MaxWidth,
+        Self::MaxHeight,
+        Self::MaxArea,
+        Self::JpegQuality,
+        Self::Workers,
+        Self::QueueDepth,
+        Self::PublicBase,
+        Self::Endpoint,
+        Self::SourceCache,
+        Self::CacheMaxAge,
+        Self::DrainTimeout,
+        Self::MaxDecodePixels,
+        Self::LogFormat,
+        Self::IdleTimeout,
+        Self::StoreTimeout,
+    ];
+
+    /// The flag as it is written.
+    #[must_use]
+    #[inline]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Bind => "--bind",
+            Self::MaxWidth => "--max-width",
+            Self::MaxHeight => "--max-height",
+            Self::MaxArea => "--max-area",
+            Self::JpegQuality => "--jpeg-quality",
+            Self::Workers => "--workers",
+            Self::QueueDepth => "--queue-depth",
+            Self::PublicBase => "--public-base",
+            Self::Endpoint => "--endpoint",
+            Self::SourceCache => "--source-cache",
+            Self::CacheMaxAge => "--cache-max-age",
+            Self::DrainTimeout => "--drain-timeout",
+            Self::MaxDecodePixels => "--max-decode-pixels",
+            Self::LogFormat => "--log-format",
+            Self::IdleTimeout => "--idle-timeout",
+            Self::StoreTimeout => "--store-timeout",
+        }
+    }
+
+    /// The environment variable that sets what this flag sets.
+    #[must_use]
+    #[inline]
+    pub fn variable(self) -> String {
+        let name = self.name().trim_start_matches('-').replace('-', "_");
+        format!("IIIF_SERVER_{}", name.to_ascii_uppercase())
+    }
+
+    /// What holds where nothing sets it: a value as it would be given, `none`,
+    /// or what the machine decides, in words.
+    #[must_use]
+    #[inline]
+    pub fn default_value(self) -> String {
+        let unset = Settings::default();
+        match self {
+            Self::Bind => unset.bind.to_string(),
+            Self::MaxWidth => unset.max_width.to_string(),
+            Self::MaxHeight => unset.max_height.to_string(),
+            Self::MaxArea => unset.max_area.to_string(),
+            Self::JpegQuality => unset.jpeg_quality.to_string(),
+            Self::Workers => "CPU count".to_owned(),
+            Self::QueueDepth => unset.queue_depth.value.to_string(),
+            Self::PublicBase | Self::Endpoint => "none".to_owned(),
+            Self::SourceCache => unset.source_cache.value.to_string(),
+            Self::CacheMaxAge => unset.cache_max_age.as_secs().to_string(),
+            Self::DrainTimeout => unset.drain_timeout.as_secs().to_string(),
+            Self::MaxDecodePixels => unset.max_decode_pixels.to_string(),
+            Self::LogFormat => unset.log_format.as_str().to_owned(),
+            Self::IdleTimeout => unset.idle_timeout.as_secs().to_string(),
+            Self::StoreTimeout => unset.store_timeout.value.as_secs().to_string(),
+        }
+    }
+}
 
 /// Where `serve` listens and `healthcheck` asks, unless told otherwise.
 const DEFAULT_ADDRESS: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 6363));
+
+/// The requests that wait for a worker, unless told otherwise.
+const DEFAULT_QUEUE_DEPTH: usize = 64;
 
 /// The largest output width and height, unless told otherwise.
 #[expect(
@@ -287,16 +451,25 @@ pub enum LogFormat {
     Json,
 }
 
+impl LogFormat {
+    /// The form as the command line has it.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Json => "json",
+        }
+    }
+}
+
 impl FromStr for LogFormat {
     type Err = &'static str;
 
     #[inline]
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        match text {
-            "text" => Ok(Self::Text),
-            "json" => Ok(Self::Json),
-            _ => Err("neither text nor json"),
-        }
+        [Self::Text, Self::Json]
+            .into_iter()
+            .find(|form| form.as_str() == text)
+            .ok_or("neither text nor json")
     }
 }
 
@@ -414,8 +587,8 @@ where
     Ok(ControlFlow::Break(code))
 }
 
-/// Parse the arguments after the program name. Each command is a pattern of
-/// all of them, so one that no command reads is an error.
+/// Parse the arguments after the program name. Each command is matched with all
+/// that follows it, so an argument that no command reads is an error.
 ///
 /// # Errors
 ///
@@ -427,19 +600,201 @@ fn parse_args(
     exists: impl Fn(&Path) -> bool,
 ) -> Result<Command, String> {
     let given: Vec<&str> = args.iter().map(String::as_str).collect();
-    match given.as_slice() {
-        ["--version" | "-V"] => Ok(Command::Version),
-        ["--help" | "-h"] => Ok(Command::Help),
-        ["healthcheck"] => Ok(Command::Healthcheck(DEFAULT_ADDRESS)),
-        ["healthcheck", raw] => raw
+    let [word, rest @ ..] = given.as_slice() else {
+        return Err(USAGE.to_owned());
+    };
+    match (Verb::named(word), rest) {
+        (Some(Verb::Version), []) => Ok(Command::Version),
+        (Some(Verb::Help), []) => Ok(Command::Help),
+        (Some(Verb::Healthcheck), []) => Ok(Command::Healthcheck(DEFAULT_ADDRESS)),
+        (Some(Verb::Healthcheck), [raw]) => raw
             .parse()
             .map(Command::Healthcheck)
             .map_err(|err| format!("healthcheck: {raw}: {err}")),
-        ["check", rest @ ..] => parse_check(rest, variable).map(Command::Check),
-        ["serve", rest @ ..] => {
+        (Some(Verb::Check), _) => parse_check(rest, variable).map(Command::Check),
+        (Some(Verb::Serve), _) => {
             parse_serve(rest.iter().copied(), variable, exists).map(Command::Serve)
         }
         _ => Err(USAGE.to_owned()),
+    }
+}
+
+/// A value, and what gave it.
+struct Given<T> {
+    /// The value.
+    value: T,
+    /// The flag or the variable that gave it, for a message, where one did.
+    name: Option<String>,
+}
+
+impl<T> Given<T> {
+    /// The value that `name` gives.
+    const fn by(value: T, name: String) -> Self {
+        Self {
+            value,
+            name: Some(name),
+        }
+    }
+
+    /// The value that holds where nothing gives one.
+    const fn unset(value: T) -> Self {
+        Self { value, name: None }
+    }
+}
+
+/// What the flags of a command set, each at its default until one is read.
+struct Settings {
+    /// As [`Config::bind`].
+    bind: SocketAddr,
+    /// As [`Config::max_width`].
+    max_width: NonZero<u32>,
+    /// As [`Config::max_height`].
+    max_height: NonZero<u32>,
+    /// As [`Config::max_area`].
+    max_area: NonZero<u64>,
+    /// As [`Config::jpeg_quality`].
+    jpeg_quality: JpegQuality,
+    /// The workers of [`Config::pool`], not yet judged.
+    workers: Given<usize>,
+    /// The queue of [`Config::pool`], not yet judged.
+    queue_depth: Given<usize>,
+    /// As [`Config::public_base`].
+    public_base: Option<PublicBase>,
+    /// As [`Config::endpoint`].
+    endpoint: Given<Option<String>>,
+    /// As [`Config::source_cache`].
+    source_cache: Given<u64>,
+    /// As [`Config::cache_max_age`].
+    cache_max_age: Duration,
+    /// As [`Config::drain_timeout`].
+    drain_timeout: Duration,
+    /// As [`Config::max_decode_pixels`].
+    max_decode_pixels: NonZero<u64>,
+    /// As [`Config::log_format`].
+    log_format: LogFormat,
+    /// As [`Config::idle_timeout`].
+    idle_timeout: Duration,
+    /// As [`Config::store_timeout`].
+    store_timeout: Given<Duration>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            bind: DEFAULT_ADDRESS,
+            max_width: DEFAULT_EDGE,
+            max_height: DEFAULT_EDGE,
+            max_area: DEFAULT_AREA,
+            jpeg_quality: JpegQuality::DEFAULT,
+            workers: Given::unset(thread::available_parallelism().map_or(4, NonZero::get)),
+            queue_depth: Given::unset(DEFAULT_QUEUE_DEPTH),
+            public_base: None,
+            endpoint: Given::unset(None),
+            source_cache: Given::unset(DEFAULT_SOURCE_CACHE),
+            cache_max_age: DEFAULT_CACHE_MAX_AGE,
+            drain_timeout: DEFAULT_DRAIN_TIMEOUT,
+            max_decode_pixels: DEFAULT_MAX_DECODE_PIXELS,
+            log_format: LogFormat::Text,
+            idle_timeout: DEFAULT_IDLE_TIMEOUT,
+            store_timeout: Given::unset(DEFAULT_STORE_TIMEOUT),
+        }
+    }
+}
+
+impl Settings {
+    /// What `verb` is told: by the variables of its flags that are set, and
+    /// then by the flags `given`, of which the last holds.
+    ///
+    /// # Errors
+    ///
+    /// The first setting that cannot be read, or whose value is refused.
+    fn of(
+        verb: Verb,
+        variable: impl Fn(&str) -> Result<String, VarError>,
+        given: impl Iterator<Item = Result<Setting, String>>,
+    ) -> Result<Self, String> {
+        let from_variables = verb
+            .flags()
+            .iter()
+            .filter_map(|flag| from_variable(*flag, &variable));
+        let mut settings = Self::default();
+        for setting in from_variables.chain(given) {
+            settings.set(setting?)?;
+        }
+        Ok(settings)
+    }
+
+    /// Take one setting.
+    ///
+    /// # Errors
+    ///
+    /// Its value is refused; the message starts with what gave it.
+    fn set(&mut self, Setting { flag, name, value }: Setting) -> Result<(), String> {
+        match flag {
+            Flag::Bind => self.bind = parse_value(&name, &value)?,
+            Flag::MaxWidth => self.max_width = parse_value(&name, &value)?,
+            Flag::MaxHeight => self.max_height = parse_value(&name, &value)?,
+            Flag::MaxArea => self.max_area = parse_value(&name, &value)?,
+            Flag::JpegQuality => self.jpeg_quality = parse_value(&name, &value)?,
+            Flag::Workers => self.workers = Given::by(parse_value(&name, &value)?, name),
+            Flag::QueueDepth => {
+                self.queue_depth = Given::by(parse_value(&name, &value)?, name);
+            }
+            Flag::PublicBase => self.public_base = Some(PublicBase::new(&name, &value)?),
+            Flag::Endpoint => self.endpoint = Given::by(Some(value), name),
+            Flag::SourceCache => {
+                self.source_cache = Given::by(parse_value(&name, &value)?, name);
+            }
+            Flag::CacheMaxAge => self.cache_max_age = parse_seconds(&name, &value)?,
+            Flag::DrainTimeout => self.drain_timeout = parse_seconds(&name, &value)?,
+            Flag::MaxDecodePixels => self.max_decode_pixels = parse_value(&name, &value)?,
+            Flag::LogFormat => self.log_format = parse_value(&name, &value)?,
+            Flag::IdleTimeout => self.idle_timeout = parse_seconds_from_one(&name, &value)?,
+            Flag::StoreTimeout => {
+                self.store_timeout = Given::by(parse_seconds_from_one(&name, &value)?, name);
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuse a setting of an object store where none of `locations` is in one
+    /// that takes it. `given` is how the command line has them.
+    ///
+    /// # Errors
+    ///
+    /// As [`needs_s3`] and [`needs_a_store`].
+    fn suit(&self, locations: &[&str], given: &str) -> Result<(), String> {
+        if let Some(name) = &self.endpoint.name {
+            needs_s3(name, locations, given)?;
+        }
+        for name in [&self.source_cache.name, &self.store_timeout.name]
+            .into_iter()
+            .flatten()
+        {
+            needs_a_store(name, locations, given)?;
+        }
+        Ok(())
+    }
+
+    /// The pool of the workers and the queue. Both are judged here, once the
+    /// last of a repeated setting is known.
+    ///
+    /// # Errors
+    ///
+    /// There are no workers, or as [`Pool::new`].
+    fn pool(&self) -> Result<Pool, String> {
+        let workers_name = self.workers.name.as_deref().unwrap_or(Flag::Workers.name());
+        let queue_depth_name = self
+            .queue_depth
+            .name
+            .as_deref()
+            .unwrap_or(Flag::QueueDepth.name());
+        let workers = NonZero::new(self.workers.value)
+            .ok_or_else(|| format!("{workers_name} must be at least 1"))?;
+        Pool::new(
+            (workers, workers_name),
+            (self.queue_depth.value, queue_depth_name),
+        )
     }
 }
 
@@ -458,41 +813,28 @@ fn parse_check(
     if locations.is_empty() {
         return Err(USAGE.to_owned());
     }
-    let mut endpoint = None;
-    let mut max_decode_pixels = DEFAULT_MAX_DECODE_PIXELS;
-    let mut store_timeout = None;
-    let settings = CHECK_FLAGS
-        .into_iter()
-        .filter_map(|flag| from_variable(flag, &variable))
-        .chain(flags.chunks(2).map(|given| match given {
-            [flag, value] => Ok(Setting::given(flag, value)),
-            _ => Err(USAGE.to_owned()),
-        }));
-    for setting in settings {
-        let Setting { flag, name, value } = setting?;
-        match flag {
-            "--endpoint" => endpoint = Some((value, name)),
-            "--max-decode-pixels" => max_decode_pixels = parse_value(&name, &value)?,
-            "--store-timeout" => {
-                store_timeout = Some((parse_seconds_from_one(&name, &value)?, name));
-            }
-            _ => return Err(USAGE.to_owned()),
-        }
-    }
-    if let Some((_, name)) = &endpoint {
-        needs_s3(name, locations, &locations.join(" "))?;
-    }
-    if let Some((_, name)) = &store_timeout {
-        needs_a_store(name, locations, &locations.join(" "))?;
-    }
+    let settings = Settings::of(
+        Verb::Check,
+        variable,
+        flags.chunks(2).map(|given| {
+            let [word, value] = given else {
+                return Err(USAGE.to_owned());
+            };
+            Verb::Check
+                .flag(word)
+                .map(|flag| Setting::given(flag, value))
+                .ok_or_else(|| USAGE.to_owned())
+        }),
+    )?;
+    settings.suit(locations, &locations.join(" "))?;
     Ok(Targets {
         locations: locations
             .iter()
             .map(|&location| location.to_owned())
             .collect(),
-        endpoint: endpoint.map(|(url, _)| url),
-        max_decode_pixels,
-        store_timeout: store_timeout.map_or(DEFAULT_STORE_TIMEOUT, |(limit, _)| limit),
+        endpoint: settings.endpoint.value,
+        max_decode_pixels: settings.max_decode_pixels,
+        store_timeout: settings.store_timeout.value,
     })
 }
 
@@ -539,30 +881,24 @@ fn needs_a_store(name: &str, locations: &[&str], given: &str) -> Result<(), Stri
 }
 
 /// One setting, as a variable or the command line gives it.
-struct Setting<'args> {
+struct Setting {
     /// The flag it is a value of.
-    flag: &'args str,
+    flag: Flag,
     /// What gave the value, for a message: the flag, or its variable.
     name: String,
     /// The value, not yet judged.
     value: String,
 }
 
-impl<'args> Setting<'args> {
+impl Setting {
     /// What the command line sets `flag` to.
-    fn given(flag: &'args str, value: &str) -> Self {
+    fn given(flag: Flag, value: &str) -> Self {
         Self {
             flag,
-            name: flag.to_owned(),
+            name: flag.name().to_owned(),
             value: value.to_owned(),
         }
     }
-}
-
-/// The environment variable that sets what `flag` sets.
-fn variable_of(flag: &str) -> String {
-    let name = flag.trim_start_matches('-').replace('-', "_");
-    format!("IIIF_SERVER_{}", name.to_ascii_uppercase())
 }
 
 /// The setting the variable of `flag` gives, if it is set.
@@ -571,10 +907,10 @@ fn variable_of(flag: &str) -> String {
 ///
 /// The variable is not UTF-8; the message names it.
 fn from_variable(
-    flag: &str,
+    flag: Flag,
     variable: impl Fn(&str) -> Result<String, VarError>,
-) -> Option<Result<Setting<'_>, String>> {
-    let name = variable_of(flag);
+) -> Option<Result<Setting, String>> {
+    let name = flag.variable();
     match variable(&name) {
         Ok(value) => Some(Ok(Setting { flag, name, value })),
         Err(VarError::NotPresent) => None,
@@ -582,19 +918,23 @@ fn from_variable(
     }
 }
 
-/// The setting the next flag of the command line gives, if there is one.
+/// The setting the next flag of `serve` gives, if there is one.
 ///
 /// # Errors
 ///
-/// The flag has no value.
+/// The flag has no value, or `serve` takes no such flag.
 fn from_flag<'args>(
     rest: &mut impl Iterator<Item = &'args str>,
-) -> Option<Result<Setting<'args>, String>> {
-    let flag = rest.next()?;
+) -> Option<Result<Setting, String>> {
+    let word = rest.next()?;
+    let Some(value) = rest.next() else {
+        return Some(Err(format!("{word} needs a value")));
+    };
     Some(
-        rest.next()
-            .map(|value| Setting::given(flag, value))
-            .ok_or_else(|| format!("{flag} needs a value")),
+        Verb::Serve
+            .flag(word)
+            .map(|flag| Setting::given(flag, value))
+            .ok_or_else(|| format!("unknown flag {word}\n{USAGE}")),
     )
 }
 
@@ -656,88 +996,34 @@ fn parse_serve<'args>(
     let mut rest = args.peekable();
     let given = iter::from_fn(|| rest.next_if(|arg| !arg.starts_with("--")));
     let roots = parse_roots(given, exists)?;
-    let mut bind = DEFAULT_ADDRESS;
-    let mut max_width = DEFAULT_EDGE;
-    let mut max_height = DEFAULT_EDGE;
-    let mut max_area = DEFAULT_AREA;
-    let mut jpeg_quality = JpegQuality::DEFAULT;
-    let mut workers = (
-        thread::available_parallelism().map_or(4, NonZero::get),
-        "--workers".to_owned(),
-    );
-    let mut queue_depth = (64, "--queue-depth".to_owned());
-    let mut public_base = None;
-    let mut endpoint = None;
-    let mut source_cache = None;
-    let mut cache_max_age = DEFAULT_CACHE_MAX_AGE;
-    let mut drain_timeout = DEFAULT_DRAIN_TIMEOUT;
-    let mut max_decode_pixels = DEFAULT_MAX_DECODE_PIXELS;
-    let mut log_format = LogFormat::Text;
-    let mut idle_timeout = DEFAULT_IDLE_TIMEOUT;
-    let mut store_timeout = None;
-    let settings = FLAGS
-        .into_iter()
-        .filter_map(|flag| from_variable(flag, &variable))
-        .chain(iter::from_fn(|| from_flag(&mut rest)));
-    for setting in settings {
-        let Setting { flag, name, value } = setting?;
-        match flag {
-            "--bind" => bind = parse_value(&name, &value)?,
-            "--max-width" => max_width = parse_value(&name, &value)?,
-            "--max-height" => max_height = parse_value(&name, &value)?,
-            "--max-area" => max_area = parse_value(&name, &value)?,
-            "--jpeg-quality" => jpeg_quality = parse_value(&name, &value)?,
-            "--workers" => workers = (parse_value(&name, &value)?, name),
-            "--queue-depth" => queue_depth = (parse_value(&name, &value)?, name),
-            "--public-base" => public_base = Some(PublicBase::new(&name, &value)?),
-            "--endpoint" => endpoint = Some((value, name)),
-            "--source-cache" => source_cache = Some((parse_value(&name, &value)?, name)),
-            "--cache-max-age" => cache_max_age = parse_seconds(&name, &value)?,
-            "--drain-timeout" => drain_timeout = parse_seconds(&name, &value)?,
-            "--max-decode-pixels" => max_decode_pixels = parse_value(&name, &value)?,
-            "--log-format" => log_format = parse_value(&name, &value)?,
-            "--idle-timeout" => idle_timeout = parse_seconds_from_one(&name, &value)?,
-            "--store-timeout" => {
-                store_timeout = Some((parse_seconds_from_one(&name, &value)?, name));
-            }
-            other => return Err(format!("unknown flag {other}\n{USAGE}")),
-        }
-    }
+    let settings = Settings::of(
+        Verb::Serve,
+        variable,
+        iter::from_fn(|| from_flag(&mut rest)),
+    )?;
     let locations: Vec<&str> = match &roots {
         Roots::One(location) => vec![location],
         Roots::Named(named) => named.values().map(String::as_str).collect(),
     };
-    if let Some((_, endpoint_name)) = &endpoint {
-        needs_s3(endpoint_name, &locations, &roots.to_string())?;
-    }
-    if let Some((_, cache_name)) = &source_cache {
-        needs_a_store(cache_name, &locations, &roots.to_string())?;
-    }
-    if let Some((_, timeout_name)) = &store_timeout {
-        needs_a_store(timeout_name, &locations, &roots.to_string())?;
-    }
-    // The last of a repeated setting holds, so the pool waits for them all.
-    let (count, workers_name) = workers;
-    let some_workers =
-        NonZero::new(count).ok_or_else(|| format!("{workers_name} must be at least 1"))?;
-    let (waiting, queue_depth_name) = queue_depth;
+    settings.suit(&locations, &roots.to_string())?;
+    let pool = settings.pool()?;
     Ok(Config {
         roots,
-        bind,
-        max_width,
-        max_height,
-        max_area,
-        jpeg_quality,
-        pool: Pool::new((some_workers, &workers_name), (waiting, &queue_depth_name))?,
-        public_base,
-        endpoint: endpoint.map(|(url, _)| url),
-        source_cache: source_cache.map_or(DEFAULT_SOURCE_CACHE, |(bytes, _)| bytes),
-        cache_max_age,
-        drain_timeout,
-        max_decode_pixels,
-        log_format,
-        idle_timeout,
-        store_timeout: store_timeout.map_or(DEFAULT_STORE_TIMEOUT, |(limit, _)| limit),
+        bind: settings.bind,
+        max_width: settings.max_width,
+        max_height: settings.max_height,
+        max_area: settings.max_area,
+        jpeg_quality: settings.jpeg_quality,
+        pool,
+        public_base: settings.public_base,
+        endpoint: settings.endpoint.value,
+        source_cache: settings.source_cache.value,
+        cache_max_age: settings.cache_max_age,
+        drain_timeout: settings.drain_timeout,
+        max_decode_pixels: settings.max_decode_pixels,
+        log_format: settings.log_format,
+        idle_timeout: settings.idle_timeout,
+        store_timeout: settings.store_timeout.value,
     })
 }
 

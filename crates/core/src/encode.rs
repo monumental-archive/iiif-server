@@ -99,6 +99,13 @@ impl JpegQuality {
     }
 }
 
+impl fmt::Display for JpegQuality {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 impl FromStr for JpegQuality {
     type Err = &'static str;
 
@@ -575,4 +582,15 @@ fn encode_png(picture: &Picture) -> Result<Vec<u8>, EncodeError> {
             .map_err(|err| EncodeError::Internal(err.to_string()))?;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_quality_is_printed_as_it_is_read() {
+        assert_eq!(JpegQuality(7).to_string(), "7");
+        assert_eq!("100".parse().map(|JpegQuality(number)| number), Ok(100));
+    }
 }
