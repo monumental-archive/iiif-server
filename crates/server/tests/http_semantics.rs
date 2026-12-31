@@ -1603,11 +1603,12 @@ fn scratch_app() -> io::Result<(TempDir, Arc<App>)> {
 #[tokio::test]
 async fn a_page_is_named_by_its_file_and_its_number() {
     let app = app().expect("the fixture root opens");
+    let first_page: [(u32, u32); 3] = [(96, 64), (192, 128), (384, 256)];
     let mut pictures = Vec::new();
     for (identifier, sizes) in [
-        ("two_pages.tif", &[(96, 64), (192, 128), (384, 256)][..]),
-        ("two_pages.tif%2F1", &[(96, 64), (192, 128), (384, 256)]),
-        ("two_pages.tif%2F2", &[(64, 80), (128, 160), (256, 320)]),
+        ("two_pages.tif", first_page),
+        ("two_pages.tif%2F1", first_page),
+        ("two_pages.tif%2F2", [(64, 80), (128, 160), (256, 320)]),
     ] {
         let info = get(&app, &format!("/iiif/3/{identifier}/info.json"))
             .await
@@ -1615,11 +1616,8 @@ async fn a_page_is_named_by_its_file_and_its_number() {
         assert_eq!(info.status(), StatusCode::OK, "{identifier}");
         let document: Value =
             serde_json::from_slice(&body_of(info).await).expect("info.json is JSON");
-        let (width, height) = sizes.last().expect("a size");
-        let listed: Vec<_> = sizes
-            .iter()
-            .map(|(across, down)| json!({ "width": across, "height": down }))
-            .collect();
+        let [_, _, (width, height)] = sizes;
+        let listed = sizes.map(|(across, down)| json!({ "width": across, "height": down }));
         for (property, expected) in [
             (
                 "id",
@@ -1641,13 +1639,11 @@ async fn a_page_is_named_by_its_file_and_its_number() {
         let tag = header(&image, "etag").expect("a tag").to_owned();
         pictures.push((tag, body_of(image).await));
     }
-    let [file, first, second] = pictures.as_slice() else {
-        panic!("three pictures were asked for");
-    };
+    let [file, first, second] = <[_; 3]>::try_from(pictures).expect("three pictures");
     // Not `assert_eq!`: a failure would print two whole images.
     assert!(file.1 == first.1, "the file is not its first page");
     assert!(first.1 != second.1, "the pages are one");
-    let tags: BTreeSet<_> = pictures.iter().map(|(tag, _)| tag).collect();
+    let tags = BTreeSet::from([file.0, first.0, second.0]);
     assert_eq!(tags.len(), 3, "a tag is of the identifier");
 }
 
@@ -1708,7 +1704,7 @@ async fn a_file_named_as_a_page_is_that_file() {
     let (scratch, app) = scratch_app().expect("the scratch root opens");
     let fixtures = repository("tests/fixtures");
     let directory = scratch.path().join("a.tif");
-    fs::create_dir(&directory).expect("the scratch root is writable");
+    fs::create_dir_all(&directory).expect("the scratch root is writable");
     fs::copy(fixtures.join("rgb_plain.png"), directory.join("2")).expect("the fixture is copied");
     for (identifier, status) in [
         ("a.tif%2F2", StatusCode::OK),
@@ -1724,7 +1720,7 @@ async fn a_file_named_as_a_page_is_that_file() {
         if status == StatusCode::OK {
             let document: Value =
                 serde_json::from_slice(&body_of(info).await).expect("info.json is JSON");
-            assert_eq!(document.get("width"), Some(&json!(512)));
+            assert_eq!(document.get("width"), Some(&json!(512_u32)));
         }
     }
 }
