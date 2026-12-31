@@ -31,10 +31,6 @@ says where it stands. None has a date.
 
 - Test every week against hosted object stores ([#424])
 
-### More kinds of master
-
-- TIFF of several pages ([#462])
-
 ### Outputs and speed
 
 - Check the speed of every kind of master and output ([#474])
@@ -87,6 +83,5 @@ expected to move. If this document and `MAINTENANCE.md` ever disagree,
 [#423]: https://github.com/monumental-archive/iiif-server/issues/423
 [#424]: https://github.com/monumental-archive/iiif-server/issues/424
 [#460]: https://github.com/monumental-archive/iiif-server/issues/460
-[#462]: https://github.com/monumental-archive/iiif-server/issues/462
 [#474]: https://github.com/monumental-archive/iiif-server/issues/474
 [#475]: https://github.com/monumental-archive/iiif-server/issues/475

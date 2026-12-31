@@ -251,7 +251,8 @@ audit.
 - **The source-read seam is `Read + Seek`:** a master's bytes are read by its
   decoder, on demand and under a pool permit, from whatever holds it: the open
   file, or an object. Resolving an identifier reads none of them; for an object
-  it is one `head`. An object is read by range: a read takes the blocks it spans
+  it is one `head`, or two for a page by its number.
+  An object is read by range: a read takes the blocks it spans
   from the source cache, and fetches those the cache lacks, from the first to
   the last, in one request. Each answer names the version of the object it is
   from. One that is not the version resolved ends the request in a 500, so no
@@ -274,8 +275,9 @@ audit.
   `j2k` may use its internal threads while a worker is free and runs serially
   when the pool is full. An info.json request takes a worker as an image does,
   since opening a master of any kind but TIFF reads the whole file, though
-  it decodes no pixel. One that `If-None-Match` answers with a 304 opens no
-  master and takes none.
+  it decodes no pixel. One whose tag `If-None-Match` holds is a 304
+  that opens no master and takes none. A `*` does the same, but for a page by its
+  number: the master alone says whether it has that page.
 - **Threat model, explicit:** source masters are operator-curated (semi-trusted;
   a malicious master is an availability problem, not RCE, because every decoder
   is Rust, as set below) · request URLs are hostile (fuzzed grammar + identifier
@@ -328,6 +330,16 @@ audit.
   start. Credentials are the environment's, one set for each kind of store: two
   buckets of one account are one server's, and two S3 providers with different
   keys are two servers.
+- **A page has the name of its file, a slash and its number:** `scan.tif/2`,
+  which is `scan.tif%2F2` in a URI, is the second page of `scan.tif`. The number
+  counts from 1, in decimal, with no sign and no leading zero. Each page is a
+  master: it has an info.json and an `ETag` of its own, and the file's own
+  identifier is its first page. A real name always wins. The identifier as it is
+  written is looked for first, and only where it names nothing, and its last
+  segment is such a number, is what comes before it looked for. In a bucket both
+  keys can exist, and then the object is served and not the page. The second
+  look is one request to the store. A page past the last is a 404, and so is a
+  page's number on a master of one page: one picture has one identifier.
 - **ETag definition (M5):** hash of everything the bytes depend on. For every
   document: identifier, source version (store ETag or mtime, and size), binary
   version. For info.json also: API version, the media type chosen, the three
@@ -341,7 +353,9 @@ audit.
   size, tiles and scale factors as they are served, its orientation where it is
   stored turned, and what its file says its colours are, and rejects one that
   does not open; one outside the source-format matrix is rejected with its
-  remedy. A plain JPEG, a PNG, a GIF, a WebP, a BMP or a PNM, which any request
+  remedy. Each page of a file of several has a line of its own, under the name
+  it is asked for by, and the file is rejected where one of them is.
+  A plain JPEG, a PNG, a GIF, a WebP, a BMP or a PNM, which any request
   decodes whole, is decoded once, so one that is cut short is rejected too. So is
   a JPEG XL, of which a request decodes its own region: one whose whole picture
   takes more than the limit on a decode is rejected, though smaller requests of
@@ -384,19 +398,28 @@ to a pixel and in run lengths · PNM, which is binary PGM and PPM (P5 and P6), o
 8 or 16 bits · JPEG XL, lossy and lossless, as a bare codestream or in boxes, the
 first frame of an animation.
 
-A TIFF pyramid is one picture and its reduced levels. A level is an image marked
+A TIFF holds one page or several, and each is a master. An image that is not
+marked reduced begins a page. A refused page keeps no other from being served,
+and its commands copy that page alone. There is one exception, the first image
+of the file, which is read whichever page is asked for. Where that image is in
+neither strips nor tiles, as an old-style JPEG may be, is of a colour model that
+is not known, or has samples of unequal depth, the server serves no page of the
+file, and `check` rejects the file on one line, not page by page. Split such a
+file into one for each page.
+
+A page is one picture and its reduced levels. A level is an image marked
 reduced (`NewSubfileType`), smaller than the one above it, of the same shape,
-and of the first image's kind: gray, RGB or CMYK. Each side is smaller than the
+and of the page's own kind: gray, RGB or CMYK. Each side is smaller than the
 side above it, but that a side of one pixel stays one, and one side at least is
 smaller. How a level is stored is its own: its tiles or strips, compression,
-predictor, planes, depth and alpha, and Y′CbCr or RGB. A TIFF with an image
-after the first that is no level is rejected.
+predictor, planes, depth and alpha, and Y′CbCr or RGB. A page with an
+image that is marked reduced and is no level of it is rejected.
 
 Every master is served in sRGB, a gray one on sRGB's curve. Where a file says
 what its colours are, they are converted; where it does not, or what it says
 cannot be read, its samples are taken for sRGB, and `check` says so of the
-second. What a file says is, in a TIFF, the profile of its first image, for
-every level; in a JPEG, its profile, or Adobe RGB where its EXIF
+second. What a file says is, in a TIFF, the profile of a page's own image,
+for every level; in a JPEG, its profile, or Adobe RGB where its EXIF
 interoperability index is `R03`; in a PNG, the first it has of `cICP`, `iCCP`,
 `sRGB`, and `gAMA` with `cHRM`; in a JP2, its colour specification box. The
 conversion is relative colorimetric. A profile that moves no sample of gray, red,
@@ -423,14 +446,16 @@ alone, because a reduced level averages the palette's indices, which are not
 colours.
 
 A strip is a tile as wide as the image, and a region is decoded from the strips
-its rows touch. A TIFF whose first image is in strips lists no `tiles`.
+its rows touch. A TIFF page whose own image is in strips lists
+no `tiles`.
 
 A master is the picture its file says it is. Where the file states an
 orientation from 2 to 8, it is stored mirrored, turned or both, and all that the
 server says and serves is of the picture as viewed: the width and height, sizes
 and tiles of info.json, the coordinates of a region, and the pixels. A TIFF
-states it in tag 274 of its first image, and a JPEG, a PNG or a WebP in its EXIF
-block, which in a PNG counts, as it does for libvips, where it is before the
+states it in tag 274 of each page's own image, and a JPEG, a PNG or a WebP in
+its EXIF block, which in a PNG counts, as it does for libvips, where it is
+before the
 image data. Nothing reads one from a JPEG 2000 file, and a GIF, a BMP and a PNM
 have none: they are served as stored. So is
 a master whose orientation cannot be read, and `check` advises on it.
@@ -442,8 +467,8 @@ levels stop before the first one it does that to, and a master it does it to at
 full size is rejected.
 
 **Rejected, cleanly, with `check`-time advice:** old-style JPEG-in-TIFF (tag 6)
-· a TIFF of several pages, whose images are not one picture's levels · a TIFF
-pyramid with levels of gray, of RGB and of CMYK · a TIFF in CCITT Group 3 or in
+· a TIFF page with levels of gray, of RGB and of CMYK · a TIFF in CCITT Group 3
+or in
 ZSTD, whose one decoder for the `tiff` crate is a C library · a TIFF of CIELab
 colours, of a palette, or of 2-bit or 4-bit gray · a TIFF with alpha after CMYK
 in JPEG, whose five samples to a pixel the decoder does not read, beside gray

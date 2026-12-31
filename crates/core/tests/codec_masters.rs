@@ -20,7 +20,7 @@ use core::{error::Error, num::NonZeroU32};
 use std::io::{self, Read as _};
 
 use iiif_core::{
-    codec::{CodecError, DEFAULT_MAX_DECODE_PIXELS, Master, TiffPyramid, open_master},
+    codec::{CodecError, DEFAULT_MAX_DECODE_PIXELS, Master, TiffPyramid, open_master, open_page},
     colour::Engine,
     eval::evaluate,
     grammar::ImageRequest,
@@ -915,10 +915,10 @@ fn open_tiff(images: &[TiledImage]) -> Result<Box<dyn Master>, Box<dyn Error>> {
     )?)
 }
 
-/// What a TIFF is told whose second image is not a level.
-const NOT_A_LEVEL: &str = "unsupported master: IFD 1 is not marked as a reduced version of the \
-    image before it, or is not one; a pyramid holds one image and its reductions, and a copy \
-    holds the first image alone \u{2014} convert with: vips tiffsave \"in.tif[fail_on=warning]\" out.tif --tile --pyramid --compression deflate";
+/// What a TIFF is told whose second image is marked as a level and is none.
+const NOT_A_LEVEL: &str = "unsupported master: IFD 1 is marked as a reduced version of the image \
+    before it, and is not one; a page holds one image and its reductions, and a copy holds the \
+    page's first image alone \u{2014} convert with: vips tiffsave \"in.tif[fail_on=warning]\" out.tif --tile --pyramid --compression deflate";
 
 #[test]
 fn a_level_that_is_not_a_whole_fraction_serves_its_own_pixels() {
@@ -937,23 +937,25 @@ fn a_level_that_is_not_a_whole_fraction_serves_its_own_pixels() {
 }
 
 #[test]
-fn a_second_image_that_is_not_marked_reduced_is_no_level() {
+fn a_second_image_that_is_not_marked_reduced_is_another_page() {
     // No mark, a mark that says nothing, a page of several, and a mask.
     for kind in [None, Some(0), Some(2), Some(4)] {
         let pages = [
             TiledImage::gray((48, 48), |_, _| 10),
             TiledImage {
                 kind,
-                ..TiledImage::gray((32, 32), |_, _| 200)
+                ..TiledImage::gray((24, 24), |_, _| 200)
             },
         ];
-        assert_eq!(
-            open_tiff(&pages)
-                .map(|master| master.dimensions())
-                .map_err(|err| err.to_string()),
-            Err(NOT_A_LEVEL.to_owned()),
-            "{kind:?}"
-        );
+        let first = open_tiff(&pages).expect("the first page opens").describe();
+        // The second would be a level of the first by its size.
+        assert_eq!(first.sizes.len(), 1, "{kind:?}");
+        let file = tiled_tiff(&pages).expect("the TIFF encodes");
+        let second = NonZeroU32::new(2).expect("not zero");
+        let (width, height) = open_page(io::Cursor::new(file), second, &Engine::default())
+            .expect("the second page opens")
+            .dimensions();
+        assert_eq!((width.get(), height.get()), (24, 24), "{kind:?}");
     }
 }
 
@@ -974,8 +976,8 @@ fn a_marked_level_of_another_shape_is_refused() {
 /// What a TIFF is told whose second image is marked as a level of the first,
 /// and is another kind of picture.
 const ANOTHER_KIND: &str = "unsupported master: IFD 1 is marked as a reduced version of the image \
-    before it, and is another kind of picture; the images of a pyramid are all gray, all RGB or \
-    all CMYK, and a copy holds the first image alone \u{2014} convert with: ";
+    before it, and is another kind of picture; the images of a page are all gray, all RGB or all \
+    CMYK, and a copy holds the page's first image alone \u{2014} convert with: ";
 
 /// `image` in RGB, the three samples of a pixel each its gray one.
 fn in_colour(image: TiledImage) -> TiledImage {

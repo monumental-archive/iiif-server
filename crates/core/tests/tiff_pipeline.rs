@@ -283,9 +283,9 @@ fn a_second_image_that_shrinks_one_side_only_is_not_a_level() {
             .map(|tiff| tiff.dimensions())
             .map_err(|err| err.to_string()),
             Err(
-                "unsupported master: IFD 1 is not marked as a reduced version of the \
-                image before it, or is not one; a pyramid holds one image and its \
-                reductions, and a copy holds the first image alone \u{2014} convert with: \
+                "unsupported master: IFD 1 is marked as a reduced version of the \
+                image before it, and is not one; a page holds one image and its \
+                reductions, and a copy holds the page's first image alone \u{2014} convert with: \
                 vips tiffsave \"in.tif[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
                     .to_owned()
             ),

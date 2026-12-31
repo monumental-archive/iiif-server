@@ -21,6 +21,7 @@
 use core::{
     error::Error,
     fmt::{self, Write as _},
+    num::NonZeroU32,
 };
 
 /// A decoded, traversal-checked identifier. The inner string is a relative
@@ -97,6 +98,20 @@ impl Identifier {
         // Every rule is of a segment or of a character, so the rest holds them.
         let (first, rest) = self.0.split_once('/')?;
         Some((first, Self(rest.to_owned())))
+    }
+
+    /// What comes before the last segment, as an identifier of its own, and the
+    /// number that segment is: a page of a file is named by the file and its
+    /// number, from 1, in decimal with no sign and no leading zero. `None`
+    /// where there is one segment, or the last is no such number.
+    #[must_use]
+    #[inline]
+    pub fn split_page(&self) -> Option<(Self, NonZeroU32)> {
+        // As in `split_first`, what is left holds every rule.
+        let (file, last) = self.0.rsplit_once('/')?;
+        let page: NonZeroU32 = last.parse().ok()?;
+        // The parser takes `+2` and `02` too, and a page has one name.
+        (page.to_string() == last).then(|| (Self(file.to_owned()), page))
     }
 
     /// Re-encode for use in URIs we emit (canonical Link headers, info.json

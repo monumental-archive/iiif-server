@@ -259,7 +259,8 @@ its flags in any order: every root given is checked, a file reached twice once,
 and the last line counts them all. The status is 0 only where nothing was
 rejected. A local path opens no connection. In a store it lists and reads, and
 changes nothing: each object under the address is a line that names it by the
-address and its key, and an address that is one object's is that object. The
+address and its key, or a line for each of its [pages](#pages-of-a-tiff), and
+an address that is one object's is that object. The
 credentials, both flags and their variables are `serve`'s
 ([Object stores](#object-stores)): give `check` the ceiling the server has, and
 it rejects what the server would refuse. A store that does not answer, or
@@ -309,6 +310,29 @@ docker run --rm -p 6363:6363 -v ./maps:/maps:ro -v ./photos:/photos:ro \
     serve maps=/maps photos=/photos --bind 0.0.0.0:6363
 ```
 
+## Pages of a TIFF
+
+A TIFF can hold several pages, such as a scanned document in one file. Each is
+served as a master of its own, named by its file, a slash and its number from 1:
+the second page of `scan.tif` is the identifier `scan.tif/2`, and its slash is
+encoded in a URI:
+
+```text
+/iiif/3/scan.tif%2F2/info.json
+```
+
+- `scan.tif` alone is its first page, and so is `scan.tif/1`.
+- A page past the last is a 404, and so is a page's number on a file of one
+  page.
+- A file or an object that has the whole name is served before a page is looked
+  for. In a bucket that holds both `scan.tif` and `scan.tif/2`, the second is
+  that object.
+- An info.json says nothing of the other pages. `iiif-server check` prints a
+  line for each, with the name it is asked for by.
+
+A page is an image that the file does not mark as a reduced version of another.
+The reduced images after it are its levels.
+
 ## Object stores
 
 A root that holds `://` is the address of an object store. The masters are
@@ -331,7 +355,8 @@ is read too, and names the account.
 
 An identifier, once decoded and without its root's name where the server has
 [several](#several-roots), is the object's key under the root's prefix, byte for
-byte.
+byte. One that names a [page](#pages-of-a-tiff) names the object before its last
+slash.
 
 Credentials come from the environment. `object_store` reads it, each kind of
 store its own way:
@@ -359,9 +384,10 @@ covers. A master of any other kind is read whole. A master is not downloaded ahe
 of its turn: only a request that has a worker reads one.
 
 The blocks read last are kept for the next request, up to `--source-cache`
-bytes. Each request still asks the store once whether the master changed; one
-that did is read anew. A master that is replaced while a request reads it is a
-500 for that request, and the next is answered from the new one.
+bytes. Each request still asks the store whether the master changed, once, or
+twice for a page by its number; one that did is read anew. A master that is
+replaced while a request reads it is a 500 for that request, and the next is
+answered from the new one.
 
 Memory for masters in object stores is bounded by the source cache, and for each
 worker one master of a kind that is read whole, held once, with one block and
@@ -524,7 +550,9 @@ location = /_authz {
 
 Traefik ForwardAuth / Caddy `forward_auth` are equivalent. Per-image
 policy belongs to the auth service, which sees the original URI
-(identifier included).
+(identifier included). The [pages of a TIFF](#pages-of-a-tiff) have identifiers
+of their own: a rule for `scan.tif` has to hold for `scan.tif%2F1` and the rest
+too.
 
 ## Systemd sketch
 

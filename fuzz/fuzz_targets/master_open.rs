@@ -8,13 +8,14 @@
 //! The input is a master, and its last eight bytes are also the request made
 //! of it. A JP2 file holds them in a `free` box at its end; a master of any
 //! other kind is read the same with eight bytes after it.
+//! Of a master of several pages, the byte before those is the page.
 #![no_main]
 
 use core::num::NonZero;
 use std::io;
 
 use iiif_core::{
-    codec::{DEFAULT_MAX_DECODE_PIXELS, open_master},
+    codec::{CodecError, DEFAULT_MAX_DECODE_PIXELS, count_pages, open_master, open_page},
     colour::Engine,
     eval::evaluate,
     grammar::{Format, ImageRequest, Quality, Region, Rotation, Size, SizeKind},
@@ -39,14 +40,23 @@ const MAX_PIXELS: u64 = 16_000_000;
 const MAX_SIDE: NonZero<u32> = NonZero::<u32>::MIN.saturating_add(255);
 
 fuzz_target!(|data: &[u8]| {
-    let Some(&[x, y, across, down, wide, high, resizing, output]) = data.last_chunk() else {
+    let Some(&[place, x, y, across, down, wide, high, resizing, output]) = data.last_chunk() else {
         return;
     };
-    let Ok(mut master) = open_master(
-        io::Cursor::new(data.to_vec()),
-        DEFAULT_MAX_DECODE_PIXELS,
-        &Engine::default(),
-    ) else {
+    let mut file = io::Cursor::new(data.to_vec());
+    let engine = Engine::default();
+    let opened = match count_pages(&mut file) {
+        Ok(count) if count > NonZero::<u32>::MIN => {
+            let page = NonZero::<u32>::MIN.saturating_add(u32::from(place) % count);
+            open_page(file, page, &engine)
+        }
+        _ => open_master(file, DEFAULT_MAX_DECODE_PIXELS, &engine),
+    };
+    assert!(
+        !matches!(opened, Err(CodecError::NoSuchPage)),
+        "a page that was counted is not there"
+    );
+    let Ok(mut master) = opened else {
         return;
     };
     let (width, height) = master.dimensions();
