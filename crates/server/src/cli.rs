@@ -104,9 +104,8 @@ A JPEG, and the one in a PDF, is encoded at quality 85, or at the one that
 --jpeg-quality gives: 1 is the fewest bytes, and 100 the closest picture.
 
 `check` inspects the masters under each <root>, or the one it names, and prints
-serving advice, for each page on a line of its own. It opens no connection for
-a local path. A file whose name starts with -- is written with its path:
-./--name.
+serving advice, for each page on a line of its own. It opens no connection for a
+local path. A file whose name starts with -- is written with its path: ./--name.
 
 `healthcheck` probes a running server's /healthz (default 127.0.0.1:6363) and
 exits 0 when it answers 200 \u{2014} it exists so the container image, which
@@ -1113,7 +1112,8 @@ fn counted(place: &Place) -> Result<(Box<dyn Stored>, NonZeroU32), Box<dyn Error
 }
 
 /// Write a verdict on each of the `count` pages of the file at `place`, its
-/// colours converted by `engine`, under the name it is asked for by. Gives whether every one is served.
+/// colours converted by `engine`, under the name it is asked for by. Gives
+/// whether every one is served.
 ///
 /// # Errors
 ///
@@ -1673,9 +1673,10 @@ mod tests {
     fn check_rejects_a_jpeg_xl_whose_whole_picture_passes_the_ceiling() {
         let root = TempDir::new().expect("a scratch directory");
         let path = root.path().join("large.jxl");
+        // One thread, as every JPEG XL of a test is saved.
         let vips = |operation: &str, input: &Path, output: &Path, option: &str| {
             let ran = process::Command::new("vips")
-                .arg(operation)
+                .args([operation, "--vips-concurrency=1"])
                 .args([input, output])
                 .arg(option)
                 .status()
@@ -2860,17 +2861,19 @@ mod tests {
             .saturating_mul(33)
             .div_ceil(32)
             .saturating_mul(4);
-        let pixels = usize::try_from(row.saturating_mul(21)).expect("they are few");
+        let pixels = row.saturating_mul(21);
         [
+            b"BM".as_slice(),
+            &pixels.saturating_add(62).to_le_bytes(),
             // The pixels start after the two headers and the palette.
-            b"BM\0\0\0\0\0\0\0\0\x3E\0\0\0".as_slice(),
+            b"\0\0\0\0\x3E\0\0\0",
             b"\x28\0\0\0\x21\0\0\0\x15\0\0\0\x01\0",
             &bits.to_le_bytes(),
             // No compression, and two colours.
             &[0; 16],
             b"\x02\0\0\0\0\0\0\0",
             b"\0\0\0\0\xFF\xFF\xFF\0",
-            &vec![0; pixels],
+            &vec![0; usize::try_from(pixels).expect("they are few")],
         ]
         .concat()
     }
@@ -3033,6 +3036,65 @@ mod tests {
                 ]
             );
         }
+    }
+
+    /// The fixture `tiff_p3.tif`, said to be stored a quarter turned, after a
+    /// page of 16×32 gray pixels in one strip that says nothing of itself.
+    fn plain_then_declared() -> Vec<u8> {
+        let mut file =
+            fs::read(repository("tests/fixtures/tiff_p3.tif")).expect("the fixture is read");
+        // One number of 16 bits, which is 1. The first is the page's own image's.
+        let upright = [0x12, 1, 3, 0, 1, 0, 0, 0, 1, 0];
+        let (at, _) = file
+            .windows(upright.len())
+            .enumerate()
+            .find(|(_, window)| *window == upright)
+            .expect("the fixture says how it is stored");
+        let value = file.iter_mut().skip(at).nth(8);
+        *value.expect("a number follows") = 6;
+
+        file.resize(file.len().next_multiple_of(2), 0);
+        let place = u32::try_from(file.len()).expect("the file is small");
+        // Its pixels are whatever bytes follow the header.
+        let entries = [
+            (256, 16),
+            (257, 32),
+            (258, 8),
+            (262, 1),
+            (273, 8),
+            (279, 512),
+        ];
+        file.extend([6, 0]);
+        for (name, number) in entries {
+            file.extend(u16::to_le_bytes(name));
+            // One number of 32 bits.
+            file.extend([4, 0, 1, 0, 0, 0]);
+            file.extend(u32::to_le_bytes(number));
+        }
+        // What was the first directory comes after this one, which is now first.
+        let first: Vec<_> = file.splice(4..8, place.to_le_bytes()).collect();
+        file.extend(first);
+        file
+    }
+
+    #[test]
+    fn what_check_prints_of_a_page_stands_under_that_page() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("scan.tif");
+        fs::write(&path, plain_then_declared()).expect("the file is written");
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}/1: OK — 16×32, untiled", path.display()),
+                format!(
+                    "{}/2: OK — 384×512, 256px tiles, scale factors [1, 2]",
+                    path.display()
+                ),
+                "  orientation: 6, stored turned".to_owned(),
+                "  colour: sP3C".to_owned(),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
     }
 
     /// A TIFF of `width` by 2,000 pixels of 8-bit black in one strip, and a last

@@ -85,7 +85,7 @@ fn service_main(_arguments: Vec<OsString>) {
             return;
         }
     };
-    let stopping = async {
+    let stopping = async || {
         asked.notified().await;
         report(
             manager,

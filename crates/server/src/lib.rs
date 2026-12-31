@@ -7,6 +7,7 @@
 #![doc(test(attr(deny(warnings))))]
 
 pub mod app;
+pub mod body;
 pub mod cli;
 pub mod lifecycle;
 pub mod metrics;
