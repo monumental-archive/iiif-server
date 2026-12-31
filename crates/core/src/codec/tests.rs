@@ -172,7 +172,8 @@ pub(super) fn assert_near(what: &str, made: &Raster, right: &Raster, most: u8) {
 
 /// The picture that libvips makes in sRGB of the master `file`, by the profile
 /// in it, of samples of a `model`: converted at 16 bits where it `is_deep`, and
-/// cut to its high bytes, or at 8. A gray master's is gray. libvips reads it by its name, `input`.
+/// cut to its high bytes, or at 8. A gray master's is gray. libvips reads it by
+/// its name, `input`.
 ///
 /// Gray and RGB of 16 bits are converted in two steps, by way of floats: in one,
 /// libvips takes them from a table of a few colours, and is up to 14 of 255 off.
@@ -3166,6 +3167,53 @@ fn a_profile_that_cannot_be_read_is_none(
         format!("the colour profile cannot be read, and the master is served as sRGB ({why})");
     assert_eq!(said_of(&master), (None, vec![advice]));
     assert_same(why, &served(master), &served(picture));
+}
+
+/// The master of [`labelled_as_it_is`], with a profile that it says is at
+/// `place` and after.
+fn with_its_profile_at(place: usize, profile: &[u8]) -> Vec<u8> {
+    let mut master = labelled_as_it_is(KNOWN, profile);
+    let [low, high] = Tag::IccProfile.to_u16().to_le_bytes();
+    let entry = master
+        .windows(4)
+        .position(|head| head == [low, high, 1, 0])
+        .expect("it has the tag, of bytes");
+    let start = u32::try_from(place).expect("it is a small file");
+    for (byte, new) in master
+        .iter_mut()
+        .skip(entry)
+        .skip(8)
+        .zip(start.to_le_bytes())
+    {
+        *byte = new;
+    }
+    master
+}
+
+/// The entry says that the profile goes on past the end of the file.
+#[test]
+fn a_profile_that_the_file_ends_within_is_none() {
+    let profile = encoded(&ColorProfile::new_display_p3());
+    let length = labelled_as_it_is(KNOWN, &profile).len();
+    let master = with_its_profile_at(length.saturating_sub(200), &profile);
+    let advice = "the colour profile cannot be read, and the master is served as sRGB (Invalid \
+        ICC profile)";
+    assert_eq!(said_of(&master), (None, vec![advice.to_owned()]));
+    assert_same("cut", &served(master), &served(KNOWN.to_vec()));
+}
+
+/// A disk that fails says nothing of the master, which is not served in colours
+/// that may be wrong.
+#[test]
+fn a_profile_that_the_disk_does_not_give_is_an_error() {
+    let profile = encoded(&ColorProfile::new_display_p3());
+    let length = labelled_as_it_is(KNOWN, &profile).len();
+    let master = [with_its_profile_at(length, &profile), profile].concat();
+    let sound = u64::try_from(length).expect("it is a small file");
+    assert_eq!(
+        opened_noting(master.leak(), sound).0,
+        Err("corrupt master: cannot read the profile: the disk is gone".to_owned())
+    );
 }
 
 /// The picture in a `png` as a TIFF of one tile, with the bytes `profile`
