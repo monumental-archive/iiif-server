@@ -197,6 +197,7 @@ stores](#object-stores). The only other knobs:
 | `--queue-depth` | `IIIF_SERVER_QUEUE_DEPTH` | 64 | admitted waiters beyond the workers; overflow → 503 + Retry-After |
 | `--endpoint` | `IIIF_SERVER_ENDPOINT` | — | S3-compatible endpoint URL, for every S3 root; needs one |
 | `--source-cache` | `IIIF_SERVER_SOURCE_CACHE` | 268435456 (256 MiB) | bytes of masters in object stores kept in memory, for all such roots together; 0 keeps none; needs an object-store root |
+| `--log-format` | `IIIF_SERVER_LOG_FORMAT` | `text` | form of the log on the standard output: `text`, or `json` for one object a line; a [Windows service](#windows) logs to the Event Log whatever it says |
 
 Each flag can be set by its environment variable instead, and a flag given on
 the command line holds over its variable. The image's own command gives
@@ -205,6 +206,20 @@ command is replaced; every other variable takes effect there.
 
 A value the server cannot run with is refused at start, by a message that
 names the flag or the variable it came from.
+
+A line of the log as `text`:
+
+```text
+2026-12-31T02:29:32.134532Z  INFO iiif_server: drained cleanly
+```
+
+The same line as `json`, for a platform that reads fields from its logs:
+
+```json
+{"timestamp":"2026-12-31T02:29:32.134532Z","level":"INFO","fields":{"message":"drained cleanly"},"target":"iiif_server"}
+```
+
+`RUST_LOG` chooses the levels in either form, `info` where it is not set.
 
 Endpoints: `/iiif/3/…` (Image API 3.0), `/iiif/2/…` (Image API 2.1),
 `/healthz`, `/metrics` (Prometheus text).

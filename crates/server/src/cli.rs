@@ -58,7 +58,8 @@ use crate::{REVISION, app::Roots, pool::Pool};
 /// The `--help` text, also printed beside a flag error.
 const USAGE: &str = "usage: iiif-server serve <root> | <name>=<root>... [--bind ADDR] \
 [--max-width N] [--max-height N] [--max-area N] [--workers N] [--queue-depth N] \
-[--public-base URL] [--endpoint URL] [--source-cache BYTES]
+[--public-base URL] [--endpoint URL] [--source-cache BYTES] \
+[--log-format text|json]
     iiif-server check <root>... [--endpoint URL]
     iiif-server healthcheck [ADDR]
     iiif-server --version | --help
@@ -74,6 +75,8 @@ A master in an object store is read by range, and the parts read last are
 kept in memory for the next request: 268435456 bytes of them, or as many as
 --source-cache gives. 0 keeps none.
 
+The log is lines of text, or with --log-format json one JSON object a line.
+
 `check` inspects the masters under each <root>, or the one it names, and prints
 serving advice. It opens no connection for a local path. A file whose name
 starts with -- is written with its path: ./--name.
@@ -85,13 +88,14 @@ holds nothing but this binary, can still declare a HEALTHCHECK.
 Each flag of `serve` can be set by an environment variable instead:
 IIIF_SERVER_BIND, IIIF_SERVER_MAX_WIDTH, IIIF_SERVER_MAX_HEIGHT,
 IIIF_SERVER_MAX_AREA, IIIF_SERVER_WORKERS, IIIF_SERVER_QUEUE_DEPTH,
-IIIF_SERVER_PUBLIC_BASE, IIIF_SERVER_ENDPOINT, IIIF_SERVER_SOURCE_CACHE. A
-flag holds over its variable, for `check` too, whose one flag is --endpoint.
+IIIF_SERVER_PUBLIC_BASE, IIIF_SERVER_ENDPOINT, IIIF_SERVER_SOURCE_CACHE,
+IIIF_SERVER_LOG_FORMAT. A flag holds over its variable, for `check` too, whose
+one flag is --endpoint.
 The container image's command gives --bind, so IIIF_SERVER_BIND does nothing
 there unless that command is replaced.";
 
 /// The flags of `serve`. Each has a variable, which [`variable_of`] names.
-const FLAGS: [&str; 9] = [
+const FLAGS: [&str; 10] = [
     "--bind",
     "--max-width",
     "--max-height",
@@ -101,6 +105,7 @@ const FLAGS: [&str; 9] = [
     "--public-base",
     "--endpoint",
     "--source-cache",
+    "--log-format",
 ];
 
 /// Where `serve` listens and `healthcheck` asks, unless told otherwise.
@@ -185,6 +190,36 @@ pub struct Config {
     /// The most bytes of masters in object stores held in memory, for every
     /// such root together.
     pub source_cache: u64,
+    /// The form of the log on the standard output.
+    pub log_format: LogFormat,
+}
+
+/// The form of the log on the standard output.
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "this crate's binary builds the log of each form, and one added \
+              here without an arm there must not build. `#[non_exhaustive]` \
+              would make that a wildcard's."
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFormat {
+    /// Lines of text, in colour at a terminal.
+    Text,
+    /// One JSON object a line.
+    Json,
+}
+
+impl FromStr for LogFormat {
+    type Err = &'static str;
+
+    #[inline]
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "text" => Ok(Self::Text),
+            "json" => Ok(Self::Json),
+            _ => Err("neither text nor json"),
+        }
+    }
 }
 
 /// The address clients reach this server at: `http://` or `https://`, a
@@ -518,6 +553,7 @@ fn parse_serve<'args>(
     let mut public_base = None;
     let mut endpoint = None;
     let mut source_cache = None;
+    let mut log_format = LogFormat::Text;
     let settings = FLAGS
         .into_iter()
         .filter_map(|flag| from_variable(flag, &variable))
@@ -534,6 +570,7 @@ fn parse_serve<'args>(
             "--public-base" => public_base = Some(PublicBase::new(&name, &value)?),
             "--endpoint" => endpoint = Some((value, name)),
             "--source-cache" => source_cache = Some((parse_value(&name, &value)?, name)),
+            "--log-format" => log_format = parse_value(&name, &value)?,
             other => return Err(format!("unknown flag {other}\n{USAGE}")),
         }
     }
@@ -566,6 +603,7 @@ fn parse_serve<'args>(
         public_base,
         endpoint: endpoint.map(|(url, _)| url),
         source_cache: source_cache.map_or(DEFAULT_SOURCE_CACHE, |(bytes, _)| bytes),
+        log_format,
     })
 }
 
@@ -1106,6 +1144,7 @@ mod tests {
             public_base: None,
             endpoint: None,
             source_cache: 0x1000_0000,
+            log_format: LogFormat::Text,
         }
     }
 
@@ -1466,6 +1505,13 @@ mod tests {
                     ..defaults("images")
                 },
             ),
+            (
+                ["--log-format", "json"],
+                Config {
+                    log_format: LogFormat::Json,
+                    ..defaults("images")
+                },
+            ),
         ];
         for ([flag, value], expected) in rows {
             assert_eq!(
@@ -1590,9 +1636,11 @@ mod tests {
                 "http://127.0.0.1:9000",
             ),
             ("IIIF_SERVER_SOURCE_CACHE", "--source-cache", "65536"),
+            ("IIIF_SERVER_LOG_FORMAT", "--log-format", "json"),
         ] {
             let root = ["serve", "s3://bucket/prefix"];
             let set = parse_with(&root, &[(variable, value)]);
+            assert!(set.is_ok(), "{variable}: {set:?}");
             assert_eq!(
                 set,
                 parse(&[&root[..], &[flag, value]].concat()),
@@ -1606,12 +1654,22 @@ mod tests {
     fn a_flag_holds_over_its_variable() {
         assert_eq!(
             parse_with(
-                &["serve", "images", "--max-width", "100", "--workers", "2"],
+                &[
+                    "serve",
+                    "images",
+                    "--max-width",
+                    "100",
+                    "--workers",
+                    "2",
+                    "--log-format",
+                    "text",
+                ],
                 &[
                     ("IIIF_SERVER_MAX_WIDTH", "300"),
                     ("IIIF_SERVER_MAX_HEIGHT", "200"),
                     // Judged as the first of a repeated flag is.
                     ("IIIF_SERVER_WORKERS", "0"),
+                    ("IIIF_SERVER_LOG_FORMAT", "json"),
                 ],
             ),
             Ok(Command::Serve(Config {
@@ -1711,6 +1769,7 @@ mod tests {
             ("--max-area", number),
             ("--workers", number),
             ("--queue-depth", number),
+            ("--log-format", "neither text nor json"),
         ] {
             assert_eq!(
                 parse(&["serve", "images", flag, "x"]),
