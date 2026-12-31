@@ -8,6 +8,7 @@ use std::{fs::File, io, path::Path};
 
 use iiif_core::{
     codec::{Master, open_master},
+    colour::Engine,
     eval::evaluate,
     grammar::ImageRequest,
     info::Limits,
@@ -40,7 +41,10 @@ pub(crate) fn fixture(name: &str) -> io::Result<File> {
 /// The fixture does not open, or the request does not parse, evaluate or
 /// execute against it.
 pub(crate) fn serve(name: &str, path: &str) -> Result<Vec<u8>, Box<dyn Error>> {
-    serve_from(open_master(fixture(name)?)?.as_mut(), path)
+    serve_from(
+        open_master(fixture(name)?, &Engine::default())?.as_mut(),
+        path,
+    )
 }
 
 /// The response body to the image request `path` on an opened master.

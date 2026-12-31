@@ -32,6 +32,17 @@ get = "/iiif/3/jpeg_tiff_ycbcr420.tif/full/512,/0/default.jpg"
 name = "TIFF info.json"
 get = "/iiif/3/jpeg_tiff_ycbcr420.tif/info.json"
 
+# The same of a master whose colours are converted: by a matrix and curves
+# from 16 bits, and by a table from inks.
+
+[[case]]
+name = "TIFF tile, from Display P3"
+get = "/iiif/3/tiff_p3.tif/256,128,256,256/max/0/default.jpg"
+
+[[case]]
+name = "TIFF tile, from CMYK"
+get = "/iiif/3/tiff_cmyk.tif/256,128,256,256/max/0/default.jpg"
+
 [[case]]
 name = "JP2 region, native"
 get = "/iiif/3/jp2_lossless.jp2/3072,2560,512,512/max/0/default.jpg"

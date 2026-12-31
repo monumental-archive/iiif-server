@@ -20,7 +20,7 @@ pub mod serving;
 use core::error::Error;
 use std::{fs, io, process::Command};
 
-use iiif_core::codec::open_master;
+use iiif_core::{codec::open_master, colour::Engine};
 use j2k::{
     Downscale, J2kDecoder, J2kEncodeValidation, J2kScratchPool, J2kToHtj2kOptions, PixelFormat,
     Rect, recode_j2k_to_htj2k_lossless,
@@ -338,7 +338,9 @@ fn a_subsampled_master_is_served_from_the_levels_read_right() {
         ("corner_8_8", &[1, 2, 4], &[64, 128, 256]),
     ] {
         let file = fixture(&format!("jp2_subsampled_{master}.jp2")).expect("it is committed");
-        let described = open_master(file).expect("the master opens").describe();
+        let described = open_master(file, &Engine::default())
+            .expect("the master opens")
+            .describe();
         let widths: Vec<_> = described.sizes.iter().map(|size| size.width).collect();
         assert_eq!(widths, sizes, "{master}");
         let stated: Vec<_> = described

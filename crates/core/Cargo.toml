@@ -16,6 +16,13 @@ png = "0.18"
 # 0.15.1 floor: the first release that opens a JP2 of more than 32
 # quality layers, which 0.15.0 calls malformed (issue #487).
 j2k = "0.15.1"
+# The version `j2k` pins, so one colour engine reads every profile. No SIMD
+# feature: without them the crate forbids unsafe code.
+moxcms = { version = "=0.8.1", default-features = false, features = [
+  "lut",
+  "options",
+] }
+kamadak-exif = "=0.6.1"
 gif = { version = "0.14", default-features = false, features = [
   "std",
   "raii_no_panic",
@@ -28,6 +35,8 @@ num-traits = "0.2"
 fast_image_resize = "6"
 jpeg-encoder = "0.7"
 color_quant = "2.0"
+# Which colour conversion to forget.
+lru.workspace = true
 # The list of the kinds of master, which the compiler makes of the enum.
 strum = { version = "0.28.0", default-features = false, features = ["derive"] }
 
