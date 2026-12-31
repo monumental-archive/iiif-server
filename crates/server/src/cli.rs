@@ -65,7 +65,7 @@ const USAGE: &str = "usage: iiif-server serve <root> | <name>=<root>... [--bind 
 [--max-width N] [--max-height N] [--max-area N] [--workers N] [--queue-depth N] \
 [--public-base URL] [--endpoint URL] [--source-cache BYTES] \
 [--cache-max-age SECONDS] [--drain-timeout SECONDS] [--max-decode-pixels N] \
-[--log-format text|json]
+[--log-format text|json] [--idle-timeout SECONDS]
     iiif-server check <root>... [--endpoint URL] [--max-decode-pixels N]
     iiif-server healthcheck [ADDR]
     iiif-server --version | --help
@@ -92,6 +92,10 @@ request that would take more memory of a JPEG XL than such a master does.
 
 The log is lines of text, or with --log-format json one JSON object a line.
 
+A connection is closed when its client sends no whole request for 75 seconds,
+or takes nothing of an answer for as long. --idle-timeout gives another limit,
+of 1 second or more.
+
 `check` inspects the masters under each <root>, or the one it names, and prints
 serving advice, for each page on a line of its own. It opens no connection for a
 local path. A file whose name starts with -- is written with its path: ./--name.
@@ -105,13 +109,14 @@ IIIF_SERVER_BIND, IIIF_SERVER_MAX_WIDTH, IIIF_SERVER_MAX_HEIGHT,
 IIIF_SERVER_MAX_AREA, IIIF_SERVER_WORKERS, IIIF_SERVER_QUEUE_DEPTH,
 IIIF_SERVER_PUBLIC_BASE, IIIF_SERVER_ENDPOINT, IIIF_SERVER_SOURCE_CACHE,
 IIIF_SERVER_CACHE_MAX_AGE, IIIF_SERVER_DRAIN_TIMEOUT,
-IIIF_SERVER_MAX_DECODE_PIXELS, IIIF_SERVER_LOG_FORMAT. A flag holds over its
-variable, for `check` too, whose flags are --endpoint and --max-decode-pixels.
+IIIF_SERVER_MAX_DECODE_PIXELS, IIIF_SERVER_LOG_FORMAT,
+IIIF_SERVER_IDLE_TIMEOUT. A flag holds over its variable, for `check` too,
+whose flags are --endpoint and --max-decode-pixels.
 The container image's command gives --bind, so IIIF_SERVER_BIND does nothing
 there unless that command is replaced.";
 
 /// The flags of `serve`. Each has a variable, which [`variable_of`] names.
-const FLAGS: [&str; 13] = [
+const FLAGS: [&str; 14] = [
     "--bind",
     "--max-width",
     "--max-height",
@@ -125,6 +130,7 @@ const FLAGS: [&str; 13] = [
     "--drain-timeout",
     "--max-decode-pixels",
     "--log-format",
+    "--idle-timeout",
 ];
 
 /// The flags of `check`. Each is one of [`FLAGS`], and means the same.
@@ -160,6 +166,13 @@ const DEFAULT_CACHE_MAX_AGE: Duration = Duration::from_secs(3600);
 /// Kubernetes after 30, so this expires first and the exit stays the server's
 /// own.
 const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// How long a connection may be idle, unless told otherwise.
+///
+/// A reverse proxy commonly keeps an idle connection to its upstream for 60
+/// seconds, so it closes first, and sends no request down a connection this
+/// server has just closed.
+const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(75);
 
 /// How long the self-probe waits for the whole exchange. Deliberately short:
 /// the orchestrator's own healthcheck timeout is the real budget, and a probe
@@ -226,14 +239,18 @@ pub struct Config {
     pub source_cache: u64,
     /// How long a cache may keep an image or an info.json.
     pub cache_max_age: Duration,
-    /// How long a stop waits for the requests in flight. A client can hold a
-    /// connection open for ever, so there is always a limit.
+    /// How long a stop waits for the requests in flight. A client can take an
+    /// answer as slowly as it likes, so there is always a limit.
     pub drain_timeout: Duration,
     /// The most pixels of a master that is decoded whole, whose memory is also
     /// the most that a decode of a JPEG XL takes.
     pub max_decode_pixels: NonZero<u64>,
     /// The form of the log on the standard output.
     pub log_format: LogFormat,
+    /// How long a client may take to send the whole head of a request, and how
+    /// long it may take nothing of an answer, before its connection is closed.
+    /// While an answer is made no limit runs.
+    pub idle_timeout: Duration,
 }
 
 /// The form of the log on the standard output.
@@ -614,6 +631,7 @@ fn parse_serve<'args>(
     let mut drain_timeout = DEFAULT_DRAIN_TIMEOUT;
     let mut max_decode_pixels = DEFAULT_MAX_DECODE_PIXELS;
     let mut log_format = LogFormat::Text;
+    let mut idle_timeout = DEFAULT_IDLE_TIMEOUT;
     let settings = FLAGS
         .into_iter()
         .filter_map(|flag| from_variable(flag, &variable))
@@ -634,6 +652,7 @@ fn parse_serve<'args>(
             "--drain-timeout" => drain_timeout = parse_seconds(&name, &value)?,
             "--max-decode-pixels" => max_decode_pixels = parse_value(&name, &value)?,
             "--log-format" => log_format = parse_value(&name, &value)?,
+            "--idle-timeout" => idle_timeout = parse_seconds_from_one(&name, &value)?,
             other => return Err(format!("unknown flag {other}\n{USAGE}")),
         }
     }
@@ -670,6 +689,7 @@ fn parse_serve<'args>(
         drain_timeout,
         max_decode_pixels,
         log_format,
+        idle_timeout,
     })
 }
 
@@ -693,6 +713,19 @@ where
 /// As [`parse_value`].
 fn parse_seconds(name: &str, value: &str) -> Result<Duration, String> {
     parse_value(name, value).map(Duration::from_secs)
+}
+
+/// Parse the whole number of seconds `name` gives, which is 1 or more.
+///
+/// It has 32 bits, about 136 years, so that a deadline this far from now is a
+/// time the clock can hold: adding a longer one to it panics.
+///
+/// # Errors
+///
+/// As [`parse_value`].
+fn parse_seconds_from_one(name: &str, value: &str) -> Result<Duration, String> {
+    parse_value::<NonZero<u32>>(name, value)
+        .map(|seconds| Duration::from_secs(NonZero::<u64>::from(seconds).get()))
 }
 
 /// `iiif-server --version`: the version, plus the build revision when the
@@ -1328,6 +1361,7 @@ mod tests {
             drain_timeout: Duration::from_secs(8),
             max_decode_pixels: DEFAULT_MAX_DECODE_PIXELS,
             log_format: LogFormat::Text,
+            idle_timeout: Duration::from_secs(75),
         }
     }
 
@@ -1842,6 +1876,13 @@ mod tests {
                     ..defaults("images")
                 },
             ),
+            (
+                ["--idle-timeout", "1"],
+                Config {
+                    idle_timeout: Duration::from_secs(1),
+                    ..defaults("images")
+                },
+            ),
         ];
         for ([flag, value], expected) in rows {
             assert_eq!(
@@ -1974,6 +2015,7 @@ mod tests {
                 "100",
             ),
             ("IIIF_SERVER_LOG_FORMAT", "--log-format", "json"),
+            ("IIIF_SERVER_IDLE_TIMEOUT", "--idle-timeout", "120"),
         ] {
             let root = ["serve", "s3://bucket/prefix"];
             let set = parse_with(&root, &[(variable, value)]);
@@ -2006,6 +2048,8 @@ mod tests {
                     "100",
                     "--log-format",
                     "text",
+                    "--idle-timeout",
+                    "120",
                 ],
                 &[
                     ("IIIF_SERVER_CACHE_MAX_AGE", "61"),
@@ -2016,6 +2060,7 @@ mod tests {
                     // Judged as the first of a repeated flag is.
                     ("IIIF_SERVER_WORKERS", "0"),
                     ("IIIF_SERVER_LOG_FORMAT", "json"),
+                    ("IIIF_SERVER_IDLE_TIMEOUT", "121"),
                 ],
             ),
             Ok(Command::Serve(Config {
@@ -2025,6 +2070,7 @@ mod tests {
                 cache_max_age: Duration::from_secs(60),
                 drain_timeout: Duration::from_secs(30),
                 max_decode_pixels: NonZero::new(100).expect("not zero"),
+                idle_timeout: Duration::from_secs(120),
                 ..defaults("images")
             }))
         );
@@ -2122,6 +2168,7 @@ mod tests {
             ("--drain-timeout", number),
             ("--max-decode-pixels", number),
             ("--log-format", "neither text nor json"),
+            ("--idle-timeout", number),
         ] {
             assert_eq!(
                 parse(&["serve", "images", flag, "x"]),
@@ -2194,12 +2241,29 @@ mod tests {
             "--max-height",
             "--max-area",
             "--max-decode-pixels",
+            "--idle-timeout",
         ] {
             assert_eq!(
                 parse(&["serve", "images", flag, "0"]),
                 Err(format!("{flag}: number would be zero for non-zero type"))
             );
         }
+    }
+
+    #[test]
+    fn a_limit_longer_than_the_clock_holds_is_refused() {
+        let with = |value| parse(&["serve", "images", "--idle-timeout", value]);
+        assert_eq!(
+            with("4294967295"),
+            Ok(Command::Serve(Config {
+                idle_timeout: Duration::from_secs(0xFFFF_FFFF),
+                ..defaults("images")
+            }))
+        );
+        assert_eq!(
+            with("4294967296"),
+            Err("--idle-timeout: number too large to fit in target type".to_owned())
+        );
     }
 
     #[test]

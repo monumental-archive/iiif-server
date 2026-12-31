@@ -201,6 +201,7 @@ stores](#object-stores). The only other knobs:
 | `--drain-timeout` | `IIIF_SERVER_DRAIN_TIMEOUT` | 8 | seconds a stop waits for the requests in flight before the process ends; 0 waits for none |
 | `--max-decode-pixels` | `IIIF_SERVER_MAX_DECODE_PIXELS` | 268435456 | pixels of the largest master that is served by decoding it whole, at least 1; one of more is a 403 that says how to make a pyramid of it |
 | `--log-format` | `IIIF_SERVER_LOG_FORMAT` | `text` | form of the log on the standard output: `text`, or `json` for one object a line; a [Windows service](#windows) logs to the Event Log whatever it says |
+| `--idle-timeout` | `IIIF_SERVER_IDLE_TIMEOUT` | 75 | seconds, at least 1, after which a connection is closed whose client sends no whole request, or takes nothing of an answer; none run while an answer is made |
 
 - `--cache-max-age`: long where masters do not change, short where they are
   replaced in place, since a cache serves the old picture until then.
@@ -216,6 +217,9 @@ stores](#object-stores). The only other knobs:
   pyramidal TIFF or a JP2 is decoded by region, and is not bounded by it.
   A JPEG XL is decoded by region too, and what its decoder holds is bounded by
   three bytes for each of these pixels.
+- `--idle-timeout`: set it above the idle keep-alive of the proxy in front, so
+  that the proxy closes a connection first and sends no request down one the
+  server has just closed.
 
 Each flag can be set by its environment variable instead, and a flag given on
 the command line holds over its variable. The image's own command gives

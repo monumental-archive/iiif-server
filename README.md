@@ -99,7 +99,7 @@ Everything else, such as which masters are served, is decided on its
 merits. `MAINTENANCE.md` holds both lists, under
 [What is fixed, and what is not](MAINTENANCE.md#what-is-fixed-and-what-is-not).
 
-The work that never ends is a tracked dependency class of fifteen crates, all
+The work that never ends is a tracked dependency class of sixteen crates, all
 pure Rust, handled as routine bumps. The response window for advisories is
 in [MAINTENANCE.md](MAINTENANCE.md) too.
 
