@@ -930,8 +930,9 @@ fn a_file_shorter_than_any_signature_is_unrecognized() {
             Err(
                 "unsupported master: unrecognized master format (supported: \
                 TIFF, JP2, JPH, JPEG 2000 codestream, HTJ2K codestream, JPEG, PNG, GIF, WebP, \
-                BMP, PNM) \u{2014} make it 8-bit gray or sRGB first, then convert with: vips tiffsave \"in[fail_on=warning]\" out.tif --tile --pyramid \
-                --compression deflate"
+                BMP, PNM, JPEG XL) \u{2014} make it 8-bit gray or sRGB first, then convert with: \
+                vips tiffsave \"in[fail_on=warning]\" out.tif --tile --pyramid --compression \
+                deflate"
                     .to_owned()
             )
         );
