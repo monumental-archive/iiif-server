@@ -8,7 +8,10 @@
 //! `check` advises converting large ones to pyramids; small images are fine
 //! here.
 
-use core::{fmt, num::NonZeroU32};
+use core::{
+    fmt,
+    num::{NonZeroU32, NonZeroU64},
+};
 use std::io;
 
 use super::{
@@ -86,9 +89,9 @@ impl Encoded {
 }
 
 impl SimpleMaster {
-    /// Open a plain JPEG master by its header: one of one component is gray,
-    /// and one of any other colour is RGB (incl. CMYK/YCCK, which zune-jpeg
-    /// converts).
+    /// Open a plain JPEG master of at most `ceiling` pixels by its header: one
+    /// of one component is gray, and one of any other colour is RGB (incl.
+    /// CMYK/YCCK, which zune-jpeg converts).
     ///
     /// # Errors
     ///
@@ -96,9 +99,10 @@ impl SimpleMaster {
     /// [`CodecError::Unsupported`] for a kind of JPEG that is not read, one
     /// whose height is not in its header, or a lossless one of three components
     /// that are not said to be RGB;
-    /// [`CodecError::LimitExceeded`] when it declares too many pixels.
+    /// [`CodecError::LimitExceeded`] when it declares more pixels than
+    /// that.
     #[inline]
-    pub fn from_jpeg(bytes: Vec<u8>) -> Result<Self, CodecError> {
+    pub fn from_jpeg(bytes: Vec<u8>, ceiling: NonZeroU64) -> Result<Self, CodecError> {
         let frame = frame_header(&bytes);
         if let Some((marker, bits)) = frame {
             refuse_unread_arithmetic(marker, bits)?;
@@ -146,20 +150,20 @@ impl SimpleMaster {
             Layout::Rgb8
         };
         let size = (info.width.into(), info.height.into());
-        Self::opened(size, Encoded::Jpeg(bytes), layout, remedy)
+        Self::opened(size, ceiling, Encoded::Jpeg(bytes), layout, remedy)
     }
 
-    /// Open a PNG master of any colour type and depth by its header: a
-    /// palette is applied, a 16-bit sample is its high byte, and alpha is
-    /// composited over white.
+    /// Open a PNG master of at most `ceiling` pixels, of any colour type and
+    /// depth, by its header: a palette is applied, a 16-bit sample is its high
+    /// byte, and alpha is composited over white.
     ///
     /// # Errors
     ///
     /// [`CodecError::Corrupt`] when what comes before the image data is
-    /// malformed; [`CodecError::LimitExceeded`] when it declares too many
-    /// pixels.
+    /// malformed; [`CodecError::LimitExceeded`] when it declares more pixels
+    /// than that.
     #[inline]
-    pub fn from_png(bytes: Vec<u8>) -> Result<Self, CodecError> {
+    pub fn from_png(bytes: Vec<u8>, ceiling: NonZeroU64) -> Result<Self, CodecError> {
         let (size, layout, preparation) = {
             let reader = png_reader(&bytes)?;
             let info = reader.info();
@@ -172,7 +176,7 @@ impl SimpleMaster {
             (info.size(), layout_of(color)?, preparation_of_a_png(info))
         };
         let remedy = Remedy::commands(preparation.pyramid());
-        Self::opened(size, Encoded::Png(bytes), layout, remedy)
+        Self::opened(size, ceiling, Encoded::Png(bytes), layout, remedy)
     }
 
     /// The master of a file whose header declares `width` × `height` pixels,
@@ -181,15 +185,16 @@ impl SimpleMaster {
     /// # Errors
     ///
     /// [`CodecError::Corrupt`] when there are none;
-    /// [`CodecError::LimitExceeded`] when they are too many to decode whole.
+    /// [`CodecError::LimitExceeded`] when they are more than `ceiling`.
     fn opened(
         (width, height): (u32, u32),
+        ceiling: NonZeroU64,
         encoded: Encoded,
         layout: Layout,
         remedy: Remedy,
     ) -> Result<Self, CodecError> {
         let size = sides(width, height)?;
-        guard_resident_pixels(width, height, &remedy)?;
+        guard_resident_pixels((width, height), ceiling, &remedy)?;
         Ok(Self {
             ladder: Ladder::new(size),
             encoded,

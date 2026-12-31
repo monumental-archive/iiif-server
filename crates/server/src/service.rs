@@ -87,7 +87,11 @@ fn service_main(_arguments: Vec<OsString>) {
     };
     let stopping = async {
         asked.notified().await;
-        report(manager, ServiceState::StopPending, Status::stopping());
+        report(
+            manager,
+            ServiceState::StopPending,
+            Status::stopping(config.drain_timeout),
+        );
     };
     let ended = crate::run(config, stopping, || {
         report(manager, ServiceState::Running, Status::running());

@@ -24,7 +24,6 @@ use iiif_core::info::Limits;
 use iiif_server::{
     app::{App, SourceRoot},
     cli::{self, Config},
-    lifecycle::DRAIN_TIMEOUT,
     metrics::Metrics,
 };
 use iiif_sources::{BlockCache, LocalRoot, ObjectRoot, store_kind};
@@ -108,7 +107,13 @@ fn run(config: &Config, stop: impl Future<Output = ()>, ready: impl FnOnce()) ->
         .pool
         .runtime()
         .map_err(|err| format!("runtime startup failed: {err}"))
-        .and_then(|runtime| runtime.block_on(serve(config, stop, ready)));
+        .and_then(|runtime| {
+            let ended = runtime.block_on(serve(config, stop, ready));
+            // Dropped, it would wait for a decode that runs, which has had the
+            // time it is given.
+            runtime.shutdown_background();
+            ended
+        });
     match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
@@ -162,6 +167,8 @@ async fn serve(
     let app = Arc::new(App {
         roots,
         limits: Limits::new(config.max_width, config.max_height, config.max_area),
+        max_decode_pixels: config.max_decode_pixels,
+        cache_max_age: config.cache_max_age,
         public_base: config.public_base.clone(),
         admission,
         decode_permits: Arc::new(Semaphore::new(config.pool.workers())),
@@ -246,10 +253,13 @@ async fn serve(
     )]
     let _ = shutdown_tx.send(true);
     drop(drain_tx);
-    if timeout(DRAIN_TIMEOUT, drain_rx.recv()).await.is_ok() {
+    if timeout(config.drain_timeout, drain_rx.recv()).await.is_ok() {
         info!("drained cleanly");
     } else {
-        info!("drain timed out after {DRAIN_TIMEOUT:?}; exiting anyway");
+        info!(
+            "drain timed out after {:?}; exiting anyway",
+            config.drain_timeout
+        );
     }
     Ok(())
 }

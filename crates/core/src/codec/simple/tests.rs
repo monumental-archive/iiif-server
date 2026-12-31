@@ -20,16 +20,19 @@ use tiff::encoder::compression::{CompressionAlgorithm as _, Deflate};
 
 use super::*;
 use crate::{
-    codec::tests::{
-        Held, advice_of, after_the_words, nonzero, remedied, remedy_of, run, sample_at, whole,
+    codec::{
+        DEFAULT_MAX_DECODE_PIXELS, open_master,
+        tests::{
+            Held, advice_of, after_the_words, nonzero, remedied, remedy_of, run, sample_at, whole,
+        },
     },
     encode::encode,
     grammar::Format,
     image::Picture,
 };
 
-/// The master `bytes` open to: a plain JPEG or a PNG.
-type Open = fn(Vec<u8>) -> Result<SimpleMaster, CodecError>;
+/// What opens a plain JPEG or a PNG, under a ceiling on its pixels.
+type Open = fn(Vec<u8>, NonZeroU64) -> Result<SimpleMaster, CodecError>;
 
 #[rstest]
 #[case::png(Format::Png, SimpleMaster::from_png, "in.png")]
@@ -42,7 +45,7 @@ fn a_large_master_is_advised_to_become_a_pyramid(
     let samples = samples((2001, 2000), 3);
     let raster = Raster::new(2001, 2000, Layout::Rgb8, samples).expect("it is whole");
     let bytes = encode(&Picture::Opaque(raster), format).expect("the raster encodes");
-    let mut master = open(bytes.clone()).expect("the master opens");
+    let mut master = open(bytes.clone(), DEFAULT_MAX_DECODE_PIXELS).expect("the master opens");
     let advice = advice_of(&master);
     assert_eq!(
         advice.to_string(),
@@ -59,11 +62,41 @@ fn a_large_master_is_advised_to_become_a_pyramid(
 fn a_master_of_four_million_pixels_is_not_large() {
     for (width, advised) in [(4_000_000, 0), (4_000_001, 1)] {
         let remedy = Remedy::made_plain_first(PNG_INPUT);
-        let master =
-            SimpleMaster::opened((width, 1), Encoded::Png(Vec::new()), Layout::Gray8, remedy)
-                .expect("the size is under the ceiling");
+        let master = SimpleMaster::opened(
+            (width, 1),
+            DEFAULT_MAX_DECODE_PIXELS,
+            Encoded::Png(Vec::new()),
+            Layout::Gray8,
+            remedy,
+        )
+        .expect("the size is under the ceiling");
         assert_eq!(master.advisories().len(), advised, "{width}\u{d7}1");
     }
+}
+
+/// Of a kind of each: 512×384 pixels, which are 196,608.
+#[rstest]
+#[case::png(PNG, "in.png")]
+#[case::jpeg(include_bytes!("../../../../../tests/fixtures/rgb_progressive.jpg"), "in.jpg")]
+fn a_master_past_the_ceiling_it_is_opened_under_is_refused(
+    #[case] file: &'static [u8],
+    #[case] input: &str,
+) {
+    let under = |pixels| {
+        let ceiling = NonZeroU64::new(pixels).expect("not zero");
+        open_master(io::Cursor::new(file), ceiling)
+    };
+    let mut master = under(196_608).expect("it is as large as the ceiling");
+    let served = whole(master.as_mut());
+    assert_eq!((served.width(), served.height()), (512, 384));
+    assert_eq!(
+        under(196_607).map(|_| ()).map_err(|err| err.to_string()),
+        Err(format!(
+            "limit exceeded: 512\u{d7}384 exceeds the whole-decode ceiling of 196607 pixels; \
+            masters this large must be pyramidal \u{2014} convert with: vips tiffsave \
+            \"{input}[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
+        ))
+    );
 }
 
 #[test]
@@ -85,7 +118,8 @@ fn a_master_past_the_ceiling_is_made_a_pyramid_by_its_command() {
         .write_header()
         .and_then(|mut writer| writer.write_image_data(&data))
         .expect("the image encodes");
-    let err = SimpleMaster::from_png(bytes.clone()).expect_err("it is past the ceiling");
+    let err = SimpleMaster::from_png(bytes.clone(), DEFAULT_MAX_DECODE_PIXELS)
+        .expect_err("it is past the ceiling");
 
     let (right, bottom) = (19_744, 13_744);
     let regions = [
@@ -372,7 +406,7 @@ fn told(mut master: SimpleMaster) -> Remedy {
 
 /// Check that the command a master is told makes a copy of its pixels.
 fn assert_copied(what: &str, open: Open, bytes: &[u8]) {
-    let mut master = open(bytes.to_vec()).expect("the master opens");
+    let mut master = open(bytes.to_vec(), DEFAULT_MAX_DECODE_PIXELS).expect("the master opens");
     let pixels = whole(&mut master);
     remedied(what, bytes, &told(master), &Held::Whole(&pixels));
 }
@@ -493,7 +527,7 @@ const LOSSLESS: &[u8] = include_bytes!("../../../../../tests/fixtures/layout_los
 ///
 /// The words they are refused with.
 fn opened(bytes: &[u8]) -> Result<(NonZeroU32, NonZeroU32), String> {
-    SimpleMaster::from_jpeg(bytes.to_vec())
+    SimpleMaster::from_jpeg(bytes.to_vec(), DEFAULT_MAX_DECODE_PIXELS)
         .map(|master| master.dimensions())
         .map_err(|err| err.to_string())
 }
@@ -604,7 +638,10 @@ fn remedy_of_an_unsaid_colour(file: &[u8]) -> Remedy {
         RGB \u{2014} convert with: vips tiffsave \"in.jpg[fail_on=warning]\" out.tif --tile \
         --pyramid --compression deflate";
     assert_eq!(opened(file), Err(refusal.to_owned()));
-    remedy_of(SimpleMaster::from_jpeg(file.to_vec()).expect_err("it is refused"))
+    remedy_of(
+        SimpleMaster::from_jpeg(file.to_vec(), DEFAULT_MAX_DECODE_PIXELS)
+            .expect_err("it is refused"),
+    )
 }
 
 #[test]
@@ -617,7 +654,7 @@ fn a_lossless_jpeg_that_names_no_colour_is_refused() {
 
 #[test]
 fn a_lossless_jpeg_marked_rgb_is_served() {
-    let stored = SimpleMaster::from_png(PNG.to_vec())
+    let stored = SimpleMaster::from_png(PNG.to_vec(), DEFAULT_MAX_DECODE_PIXELS)
         .and_then(|mut source| {
             let crop = CropRect {
                 x: 224,
@@ -740,7 +777,7 @@ fn decoded(mut master: SimpleMaster) -> Result<Raster, String> {
 
 /// The master of a JPEG whose header is whole.
 fn jpeg(bytes: &[u8]) -> SimpleMaster {
-    SimpleMaster::from_jpeg(bytes.to_vec()).expect("the header is whole")
+    SimpleMaster::from_jpeg(bytes.to_vec(), DEFAULT_MAX_DECODE_PIXELS).expect("the header is whole")
 }
 
 #[test]
@@ -824,7 +861,8 @@ fn a_png_cut_short_is_an_error() {
     // image data: a file that lacks only those is whole.
     for kept in [105_538, 211_077, 316_615, 422_149] {
         let cut = PNG.get(..kept).expect("the fixture is longer").to_vec();
-        let master = SimpleMaster::from_png(cut).expect("the header is whole");
+        let master =
+            SimpleMaster::from_png(cut, DEFAULT_MAX_DECODE_PIXELS).expect("the header is whole");
         assert_eq!(
             decoded(master),
             Err("corrupt master: PNG decode: unexpected end of file".to_owned()),
@@ -837,12 +875,12 @@ fn a_png_cut_short_is_an_error() {
 fn opening_reads_the_header_and_no_pixel() {
     for (opened, (width, height), refusal) in [
         (
-            SimpleMaster::from_png(CUT_PNG.to_vec()),
+            SimpleMaster::from_png(CUT_PNG.to_vec(), DEFAULT_MAX_DECODE_PIXELS),
             (512, 384),
             "corrupt master: PNG decode: unexpected end of file",
         ),
         (
-            SimpleMaster::from_jpeg(CUT_JPEG.to_vec()),
+            SimpleMaster::from_jpeg(CUT_JPEG.to_vec(), DEFAULT_MAX_DECODE_PIXELS),
             (16, 16),
             CUT_SHORT,
         ),
@@ -857,7 +895,8 @@ fn opening_reads_the_header_and_no_pixel() {
 
 #[test]
 fn every_crop_is_cut_from_one_decode() {
-    let mut master = SimpleMaster::from_png(PNG.to_vec()).expect("the master opens");
+    let mut master =
+        SimpleMaster::from_png(PNG.to_vec(), DEFAULT_MAX_DECODE_PIXELS).expect("the master opens");
     let corner = CropRect {
         x: 0,
         y: 0,
@@ -902,7 +941,8 @@ fn an_indexed_png_without_its_palette_is_refused_when_opened() {
         .and_then(|chunk| chunk.first_chunk_mut())
         .map(|name| *name = *b"plTe")
         .expect("the name is four bytes");
-    let err = SimpleMaster::from_png(bytes).expect_err("there is no palette");
+    let err =
+        SimpleMaster::from_png(bytes, DEFAULT_MAX_DECODE_PIXELS).expect_err("there is no palette");
     assert_eq!(
         err.to_string(),
         "corrupt master: PNG headers: an indexed image has no palette"
