@@ -320,10 +320,7 @@ impl Remedy {
         };
         Self {
             first,
-            commands: commands.map(|commands| Commands {
-                windows,
-                ..commands
-            }),
+            commands: commands.map(|given| Commands { windows, ..given }),
         }
     }
 

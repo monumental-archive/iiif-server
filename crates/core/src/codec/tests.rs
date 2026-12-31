@@ -2119,33 +2119,29 @@ fn refusal_of_tiles(ifd: usize, fault: &str) -> String {
     )
 }
 
-/// How a request for the first tile of the last of these `images` is answered,
-/// which open as a pyramid.
-///
-/// # Errors
-///
-/// The words the tile is refused with.
-fn first_tile_of_the_last(images: &[TiledImage]) -> Result<Raster, String> {
-    let file = Cursor::new(file_of(images));
-    let mut tiff = TiffPyramid::open(file).expect("no tile is read");
+/// Check that these `images` open as a pyramid, and that a request for the first
+/// tile of the last of them is refused for the `fault` of that tile.
+fn assert_never_served(images: &[TiledImage], fault: &str) {
+    let mut tiff = TiffPyramid::open(Cursor::new(file_of(images))).expect("no tile is read");
     let ifd = images.len().saturating_sub(1);
-    tiff.decode_region(ifd, 0, 0, NonZeroU32::MIN, NonZeroU32::MIN)
-        .map_err(|err| err.to_string())
+    let answer = tiff.decode_region(ifd, 0, 0, NonZeroU32::MIN, NonZeroU32::MIN);
+    assert_eq!(
+        answer.map_err(|err| err.to_string()),
+        Err(refusal_of_tiles(ifd, fault))
+    );
 }
 
 #[test]
 fn a_tiff_of_lossless_arithmetic_tiles_is_never_served() {
-    let refusal = refusal_of_tiles(0, "lossless JPEG in arithmetic coding");
-    let answer = first_tile_of_the_last(&[of_a_frame(0xCB, 8)]);
-    assert_eq!(answer, Err(refusal));
+    let fault = "lossless JPEG in arithmetic coding";
+    assert_never_served(&[of_a_frame(0xCB, 8)], fault);
 }
 
 #[rstest]
 fn a_tiff_of_hierarchical_tiles_is_never_served(
     #[values(0xC5, 0xC6, 0xC7, 0xCD, 0xCE, 0xCF, 0xDE)] marker: u8,
 ) {
-    let answer = first_tile_of_the_last(&[of_a_frame(marker, 8)]);
-    assert_eq!(answer, Err(refusal_of_tiles(0, "hierarchical JPEG")));
+    assert_never_served(&[of_a_frame(marker, 8)], "hierarchical JPEG");
 }
 
 #[rstest]
@@ -2153,9 +2149,8 @@ fn a_tiff_of_hierarchical_tiles_is_never_served(
 #[case(0xC3, 9)]
 #[case(0xCA, 12)]
 fn a_tiff_of_tiles_of_more_than_8_bits_is_never_served(#[case] marker: u8, #[case] bits: u8) {
-    let refusal = refusal_of_tiles(0, &format!("JPEG of {bits}-bit samples"));
-    let answer = first_tile_of_the_last(&[of_a_frame(marker, bits)]);
-    assert_eq!(answer, Err(refusal));
+    let fault = format!("JPEG of {bits}-bit samples");
+    assert_never_served(&[of_a_frame(marker, bits)], &fault);
 }
 
 #[test]
@@ -2165,9 +2160,8 @@ fn a_refused_tile_of_a_level_is_named_by_its_image() {
         size: (8, 8),
         ..of_a_frame(0xCB, 8)
     };
-    let answer = first_tile_of_the_last(&[of_a_frame(0xC0, 8), level]);
-    let refusal = refusal_of_tiles(1, "lossless JPEG in arithmetic coding");
-    assert_eq!(answer, Err(refusal));
+    let fault = "lossless JPEG in arithmetic coding";
+    assert_never_served(&[of_a_frame(0xC0, 8), level], fault);
 }
 
 /// The second tile is the right half of a gray image, or the green of an RGB
