@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! JPEG-in-TIFF pyramids, subsampled YCbCr among them, and plain JPEGs and
-//! tiles of a TIFF in arithmetic coding, compared with libvips/libjpeg golden decodes of the
-//! same files.
+//! JPEG-in-TIFF pyramids, subsampled YCbCr among them, and plain JPEGs
+//! and tiles of a TIFF in arithmetic coding, compared with
+//! libvips/libjpeg golden decodes of the same files.
 //!
 //! `tests/fixtures/PROVENANCE.md` records how the masters and goldens
 //! were made.
