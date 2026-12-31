@@ -7,8 +7,8 @@
 //! reads its header. They have no pyramid or tiles to exploit, so the first crop
 //! decodes the whole image, and every crop is cut from it.
 //!
-//! A further kind is a signature in [`opener`], the function that opens it, and
-//! a variant of [`Encoded`], which the compiler then asks how to decode.
+//! A further kind is a signature in `opener`, the function that opens it, and
+//! a variant of `Encoded`, which the compiler then asks how to decode.
 //!
 //! `check` advises converting large ones to pyramids; small images are fine
 //! here.
