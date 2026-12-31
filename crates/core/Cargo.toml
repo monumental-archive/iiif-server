@@ -20,8 +20,11 @@ j2k = "0.15.1"
 num-traits = "0.2"
 fast_image_resize = "6"
 jpeg-encoder = "0.7"
-gif = "0.14"
-color_quant = "1.1"
+gif = { version = "0.14", default-features = false, features = [
+  "std",
+  "raii_no_panic",
+] }
+color_quant = "2.0"
 image-webp = "0.2"
 # The list of the kinds of master, which the compiler makes of the enum.
 strum = { version = "0.28.0", default-features = false, features = ["derive"] }
