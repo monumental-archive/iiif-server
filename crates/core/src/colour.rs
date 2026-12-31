@@ -105,6 +105,13 @@ pub(crate) enum Depth {
     Sixteen,
 }
 
+impl Depth {
+    /// The one that holds samples of so many `bits`.
+    pub(crate) const fn holding(bits: u16) -> Self {
+        if bits > 8 { Self::Sixteen } else { Self::Eight }
+    }
+}
+
 /// Samples as a decoder gives them, each pixel's together.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Samples {
@@ -351,8 +358,8 @@ fn are_of_colours([(_, white), red, green, blue]: [(u32, u32); 4]) -> bool {
         let side = |to: u32, from: u32| i128::from(to).saturating_sub(from.into());
         (side(x, red.0), side(y, red.1))
     };
-    let (green, blue) = (from_red(green), from_red(blue));
-    white != 0 && green.0.saturating_mul(blue.1) != green.1.saturating_mul(blue.0)
+    let (to_green, to_blue) = (from_red(green), from_red(blue));
+    white != 0 && to_green.0.saturating_mul(to_blue.1) != to_green.1.saturating_mul(to_blue.0)
 }
 
 /// The profile of gray on a `curve`.
@@ -422,7 +429,7 @@ fn applied<S>(
 where
     S: Copy + Default,
 {
-    let pixels = samples.len() / usize::from(model.samples());
+    let pixels = samples.chunks(model.samples().into()).len();
     let made = pixels.saturating_mul(model.converted().samples().into());
     let mut converted = vec![S::default(); made];
     transform.transform(samples, &mut converted)?;
@@ -438,7 +445,7 @@ where
 fn furthest_from_srgb(profile: &ColorProfile, model: Model) -> Result<u8, CmsError> {
     let ramps: Vec<u8> = match model {
         Model::Gray => (0..=u8::MAX).collect(),
-        _ => (0..=u8::MAX)
+        Model::GrayAlpha | Model::Rgb | Model::RgbAlpha | Model::Cmyk => (0..=u8::MAX)
             .flat_map(|value| {
                 let (all, red) = ([value; 3], [value, 0, 0]);
                 [all, red, [0, value, 0], [0, 0, value]]
@@ -604,7 +611,10 @@ impl Conversion {
     /// What the file says its colours are, where that is followed.
     pub(crate) fn followed(&self) -> Option<&str> {
         match &self.said {
-            Said::Followed { name, .. } => Some(name),
+            Said::Followed {
+                name,
+                is_profile: _,
+            } => Some(name),
             Said::Nothing | Said::Unread(_) => None,
         }
     }
@@ -613,7 +623,11 @@ impl Conversion {
     pub(crate) fn unread(&self) -> Option<&str> {
         match &self.said {
             Said::Unread(why) => Some(why),
-            Said::Nothing | Said::Followed { .. } => None,
+            Said::Nothing
+            | Said::Followed {
+                name: _,
+                is_profile: _,
+            } => None,
         }
     }
 
@@ -628,7 +642,10 @@ impl Conversion {
     pub(crate) const fn is_kept_by_vips(&self) -> bool {
         match self.said {
             Said::Nothing => true,
-            Said::Followed { is_profile, .. } => is_profile || self.transform.is_none(),
+            Said::Followed {
+                is_profile,
+                name: _,
+            } => is_profile || self.transform.is_none(),
             Said::Unread(_) => false,
         }
     }
@@ -689,7 +706,8 @@ where
                 let rounded = light
                     .saturating_mul(unblackened)
                     .saturating_add(most >> 1_u32)
-                    / most;
+                    .checked_div(most)
+                    .unwrap_or(0);
                 S::try_from(rounded).unwrap_or(white)
             })
         })
@@ -720,7 +738,10 @@ pub(crate) fn is_adobe_rgb(block: &[u8]) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::{fs::File, io::Cursor};
+
     use rstest::rstest;
+    use tiff::{decoder::Decoder, tags::Tag as TiffTag};
 
     use super::*;
     use crate::codec::tests::run;
@@ -744,7 +765,7 @@ pub(crate) mod tests {
         let command = "vips icc_export in.png out.png --output-profile srgb".to_owned();
         let labelled =
             run(("in.png", PICTURE), &[command], "out.png").expect("libvips labels a picture");
-        let reader = png::Decoder::new(std::io::Cursor::new(labelled))
+        let reader = png::Decoder::new(Cursor::new(labelled))
             .read_info()
             .expect("it is a PNG");
         let profile = reader
@@ -940,11 +961,11 @@ pub(crate) mod tests {
             .collect();
         let left = left_of_white(&inks, u8::MAX);
         for (pixel, light) in inks.as_chunks::<4>().0.iter().zip(left.as_chunks::<3>().0) {
-            let [ink, _, _, black] = pixel.map(|each| 255.0 - f64::from(each));
-            let right = (ink * black / 255.0).round();
-            assert_eq!(light.map(f64::from), [right, black, 0.0], "{pixel:?}");
+            let [ink, _, _, black] = pixel.map(|each| 255.0_f64 - f64::from(each));
+            let right = (ink * black / 255.0_f64).round();
+            assert_eq!(light.map(f64::from), [right, black, 0.0_f64], "{pixel:?}");
         }
-        let deep = [0, 65_535, 32_768, 257];
+        let deep = [0, u16::MAX, 0x8000, 257];
         assert_eq!(left_of_white(&deep, u16::MAX), [65_278, 0, 32_639]);
     }
 
@@ -959,10 +980,11 @@ pub(crate) mod tests {
                 chromaticities: None,
             };
             let made = engine.conversion([stated], Model::Rgb, Depth::Eight);
-            let Some(Transform::Eight(transform)) = made.transform else {
-                panic!("it is converted at 8 bits");
-            };
-            transform
+            match made.transform {
+                Some(Transform::Eight(transform)) => Some(transform),
+                Some(Transform::Sixteen(_)) | None => None,
+            }
+            .expect("it is converted at 8 bits")
         };
         let first = of(30_000);
         assert!(Arc::ptr_eq(&first, &of(30_000)));
@@ -974,6 +996,37 @@ pub(crate) mod tests {
             drop(of(gamma));
         }
         assert!(!Arc::ptr_eq(&first, &of(30_000)), "and no more");
+    }
+
+    /// A profile may have the table of the perceptual intent alone, which then
+    /// stands for every other.
+    #[test]
+    fn a_profile_with_one_table_is_followed_by_it() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/tiff_cmyk.tif"
+        );
+        let file = File::open(path).expect("the fixture opens");
+        let profile = Decoder::new(file)
+            .and_then(|mut decoder| decoder.get_tag_u8_vec(TiffTag::IccProfile))
+            .expect("the fixture has a profile");
+        let mut alone = profile.clone();
+        let entry = alone
+            .windows(4)
+            .position(|name| name == b"A2B1")
+            .expect("it has the table");
+        for byte in alone.iter_mut().skip(entry).take(4) {
+            *byte = b'-';
+        }
+        let inks: Vec<u8> = (0..=u8::MAX).flat_map(|ink| [ink, 90, !ink, 20]).collect();
+        let [both, one] = [profile, alone].map(|bytes| {
+            let made = conversion(of_profile(&bytes), Model::Cmyk, Depth::Eight);
+            assert_eq!(made.followed(), Some("Chemical proof"));
+            made.to_srgb(Samples::Eight(inks.clone()))
+                .expect("they are whole pixels")
+        });
+        // The two tables of this profile are the same.
+        assert_eq!(both, one);
     }
 
     /// A profile of these tags, each of a name and its contents.
@@ -1016,11 +1069,12 @@ pub(crate) mod tests {
         let profile = made_of(&[(*b"desc", &text), (*b"cprt", b"text\0\0\0\0ours")]);
         let bounded = with_one_text_a_tag(&profile).expect("each tag is there once");
         let read = ColorProfile::new_from_slice(&bounded).expect("the engine reads it");
-        let Some(ProfileText::Localizable(texts)) = read.description else {
-            panic!("it is a text in translations");
+        let texts = match read.description {
+            Some(ProfileText::Localizable(texts)) => texts,
+            Some(ProfileText::PlainString(_) | ProfileText::Description(_)) | None => Vec::new(),
         };
-        assert_eq!(texts.len(), 1);
-        assert_eq!(texts[0].value, "ab");
+        let values: Vec<_> = texts.iter().map(|each| each.value.as_str()).collect();
+        assert_eq!(values, ["ab"]);
     }
 
     /// An EXIF block whose interoperability index is `index`: a TIFF whose

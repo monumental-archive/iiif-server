@@ -2212,6 +2212,7 @@ mod tests {
             printed(&[&path]),
             [
                 format!("{}: OK — 2001×2000, untiled", path.display()),
+                "  colour: sRGB".to_owned(),
                 format!("  advice: {advisory}"),
                 "checked 1 file(s), 0 rejected".to_owned(),
             ]

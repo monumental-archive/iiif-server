@@ -1051,6 +1051,12 @@ fn a_png_is_followed_in_the_order_of_the_standard() {
         ),
         "{stated:?}"
     );
+    // Code points of no colours say nothing, and the next is read.
+    if let Some(chunk) = &mut info.coding_independent_code_points {
+        chunk.color_primaries = 2;
+    }
+    let made = Engine::default().conversion(statements_of_a_png(&info), Model::Rgb, Depth::Eight);
+    assert_eq!(made.followed(), Some("Display P3"));
 }
 
 /// `jpeg` with a segment of this `marker` and these contents after its start.

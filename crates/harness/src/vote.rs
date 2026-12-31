@@ -842,10 +842,7 @@ impl<'run> Vips<'run> {
             *most = CONVERTED;
         }
         if has_profile && is_ink {
-            // A profile of inks is a table, and this server too takes them to
-            // sRGB by one table made of it.
-            let depth = if is_deep { "16" } else { "8" };
-            self.then("icc_transform", &["srgb", "--embedded", "--depth", depth])?;
+            self.convert_in_one(&["--embedded"], is_deep)?;
         } else if has_profile {
             self.convert(&["--embedded"], is_deep)?;
         }
@@ -880,21 +877,37 @@ impl<'run> Vips<'run> {
         self.raster()
     }
 
-    /// Convert the picture to sRGB at its own depth, 16 bits where it `is_deep`
-    /// and 8 where not, from the colours that `stated` tells `vips` of.
+    /// Convert the picture, of gray or RGB, to sRGB at its own depth, 16 bits
+    /// where it `is_deep` and 8 where not, from the colours that `stated` tells
+    /// `vips` of.
     ///
-    /// It is converted in two steps, by way of floats. In one, libvips takes the
-    /// colours of 16 bits from a table of a few, and is up to 15 of 255 off.
+    /// Samples of 16 bits are converted in two steps, by way of floats: in one,
+    /// libvips takes them from a table of a few colours, and is up to 14 of 255
+    /// off. At 8 bits one step is the nearer to exact arithmetic.
     ///
     /// # Errors
     ///
     /// As [`Self::then`].
     fn convert(&mut self, stated: &[&str], is_deep: bool) -> Result<(), Stop> {
-        let depth = if is_deep { "16" } else { "8" };
+        if !is_deep {
+            return self.convert_in_one(stated, is_deep);
+        }
         self.then("icc_import", stated)?;
+        self.then("icc_export", &["--output-profile", "srgb", "--depth", "16"])
+    }
+
+    /// The same in one step, which is right for inks at either depth: a profile
+    /// of them is a table, and this server too takes them to sRGB by one table
+    /// made of it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::then`].
+    fn convert_in_one(&mut self, stated: &[&str], is_deep: bool) -> Result<(), Stop> {
+        let depth = if is_deep { "16" } else { "8" };
         self.then(
-            "icc_export",
-            &["--output-profile", "srgb", "--depth", depth],
+            "icc_transform",
+            &[&["srgb", "--depth", depth], stated].concat(),
         )
     }
 
