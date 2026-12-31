@@ -385,7 +385,9 @@ matrix is stated and closed:
 none/deflate/LZW/PackBits/ModernJPEG(tag 7) compression, shared `JPEGTables` (the
 JPEG path delegates to the zune-jpeg we ship anyway — zero added deps), 8-bit and
 16-bit gray, RGB and CMYK, chunky and planar, with alpha or without, chunky 8-bit
-YCbCr incl. subsampled, and JPEG in Huffman or in arithmetic coding; 1-bit gray,
+YCbCr incl. subsampled; a tile in JPEG may be sequential or progressive, in
+Huffman or in arithmetic coding, or, of gray or of RGB, lossless in Huffman
+coding; 1-bit gray,
 of either zero, in the same but JPEG, and in CCITT Group 4; and chunky 8-bit RGB,
 with alpha or without, in WebP · BigTIFF: supported, as TIFF is ·
 JP2 and HTJ2K via `j2k`, one or three channels, incl. 16-bit, subsampled

@@ -419,7 +419,7 @@ fn facts_of(kind: MasterKind, master: &[u8], page: Page) -> Result<Facts, String
                 // PackBits.
                 None | Some(1 | 4 | 5 | 8 | 0x80B2 | 0x8005) => true,
                 // JPEG.
-                Some(7) => false,
+                Some(7) => is_a_tiff_of_lossless_jpeg(master, page.directory),
                 // WebP.
                 Some(0xC351) => is_a_tiff_of_lossless_webp(master),
                 Some(other) => {
@@ -639,6 +639,20 @@ fn tag(file: &[u8], directory: usize, wanted: usize) -> Option<usize> {
     tiff.number(tiff.field(directory, wanted)?, 2)
 }
 
+/// Whether every tile, or every strip, of the image whose `directory` is at that
+/// place of the TIFF `file` is a lossless JPEG.
+fn is_a_tiff_of_lossless_jpeg(file: &[u8], directory: usize) -> bool {
+    let tiff = Tiff(file);
+    let places = tiff
+        .numbers(directory, 324)
+        .or_else(|| tiff.numbers(directory, 273));
+    places.is_some_and(|starts| {
+        starts
+            .into_iter()
+            .all(|start| file.get(start..).is_some_and(is_a_lossless_jpeg))
+    })
+}
+
 /// Whether every WebP in the TIFF `file` is lossless: the first chunk of one
 /// names its coding, right after the name of the format.
 fn is_a_tiff_of_lossless_webp(file: &[u8]) -> bool {
@@ -735,6 +749,34 @@ impl Tiff<'_> {
             .take_while(|directory| passed.insert(*directory))
             .enumerate()
             .filter(|(image, directory)| *image == 0 || !is_reduced(*directory))
+            .collect()
+    }
+
+    /// The values of the tag `wanted` of the `directory` at that place, which are
+    /// unsigned numbers of 16, 32 or 64 bits, or `None` where they are not or the
+    /// file ends before them.
+    fn numbers(self, directory: usize, wanted: usize) -> Option<Vec<usize>> {
+        let (_, entry, value) = self.widths();
+        let room = entry.checked_sub(value)?;
+        let at = self.field(directory, wanted)?;
+        let start = at.checked_sub(value)?;
+        let wide = match self.number(start.checked_add(2)?, 2)? {
+            3 => 2,
+            4 => 4,
+            16 => 8,
+            _ => return None,
+        };
+        let count = self.number(start.checked_add(4)?, room)?;
+        // Values that do not fit in the entry are where it says.
+        let first = if count.checked_mul(wide)? <= room {
+            at
+        } else {
+            self.number(at, room)?
+        };
+        (first..)
+            .step_by(wide)
+            .take(count)
+            .map(|place| self.number(place, wide))
             .collect()
     }
 
@@ -1586,6 +1628,9 @@ mod tests {
             ("layout_bigtiff_be.tif", MasterKind::Tiff, true, false),
             ("layout_bigtiff_le.tif", MasterKind::Tiff, true, false),
             ("jpeg_tiff_ycbcr420.tif", MasterKind::Tiff, false, true),
+            ("jpeg_tiff_progressive.tif", MasterKind::Tiff, false, true),
+            ("jpeg_tiff_lossless_gray.tif", MasterKind::Tiff, true, false),
+            ("jpeg_tiff_lossless_rgb.tif", MasterKind::Tiff, true, false),
             ("rgb_plain.jpg", MasterKind::Jpeg, false, true),
             ("rgb_progressive.jpg", MasterKind::Jpeg, false, true),
             ("rgb_arithmetic.jpg", MasterKind::Jpeg, false, true),
@@ -1677,6 +1722,126 @@ mod tests {
         }
     }
 
+    /// A JPEG of this `marker`'s process that ends after its frame header.
+    fn cut_jpeg(marker: u8) -> [u8; 16] {
+        [
+            0xFF, 0xD8, 0xFF, marker, 0, 0x0B, 8, 0, 0x10, 0, 0x10, 1, 1, 0x11, 0, 0,
+        ]
+    }
+
+    /// A tag of numbers in a TIFF, whose `kind` is 3, 4 or 16 for those of 16, 32
+    /// or 64 bits.
+    struct Places {
+        is_big: bool,
+        tag: u16,
+        kind: u16,
+        /// How many bytes the places are too far on.
+        past: usize,
+    }
+
+    impl Places {
+        /// A big-endian TIFF in JPEG, whose tiles or strips are JPEGs of the
+        /// processes of these `markers`, and this tag says where they are.
+        fn file(&self, markers: &[u8]) -> Vec<u8> {
+            let word = |number: usize, wide: usize| {
+                let digits = u64::try_from(number).expect("it fits").to_be_bytes();
+                digits
+                    .get(8_usize.saturating_sub(wide)..)
+                    .expect("8 at the most")
+                    .to_vec()
+            };
+            let (start, count, room): (&[u8], _, _) = if self.is_big {
+                (b"MM\0\x2B\0\x08\0\0", 8, 8)
+            } else {
+                (b"MM\0\x2A", 2, 4)
+            };
+            let wide = match self.kind {
+                3 => 2,
+                4 => 4,
+                _ => 8,
+            };
+            let mut file = [start, &word(0, room)].concat();
+            let mut places = Vec::new();
+            for marker in markers {
+                places.extend(word(file.len().saturating_add(self.past), wide));
+                file.extend(cut_jpeg(*marker));
+            }
+            let mut value = if places.len() > room {
+                word(file.len(), room)
+            } else {
+                places.clone()
+            };
+            value.resize(room, 0);
+            file.extend(places);
+            let directory = word(file.len(), room);
+            let mut jpeg = vec![0, 7];
+            jpeg.resize(room, 0);
+            let mut entries = [
+                (259, 3, 1, jpeg),
+                (self.tag, self.kind, markers.len(), value),
+            ];
+            entries.sort_unstable();
+            file.extend(word(entries.len(), count));
+            for (tag, kind, number, held) in entries {
+                file.extend(tag.to_be_bytes());
+                file.extend(kind.to_be_bytes());
+                file.extend(word(number, room));
+                file.extend(held);
+            }
+            file.extend(word(0, room));
+            file.splice(start.len()..start.len().saturating_add(room), directory);
+            file
+        }
+    }
+
+    #[test]
+    fn a_tiff_of_jpeg_is_lossless_where_each_of_its_tiles_is() {
+        for (markers, is_lossless) in [
+            (&[0xC3][..], true),
+            (&[0xC3, 0xC3], true),
+            (&[0xC3, 0xC3, 0xC3], true),
+            (&[0xC3, 0xC3, 0xC0], false),
+            (&[0xC2], false),
+        ] {
+            for (is_big, kind) in [(false, 3), (false, 4), (true, 3), (true, 4), (true, 16)] {
+                for tag in [273, 324] {
+                    let places = Places {
+                        is_big,
+                        tag,
+                        kind,
+                        past: 0,
+                    };
+                    let file = places.file(markers);
+                    let facts =
+                        facts_of(MasterKind::Tiff, &file, first_of(&file)).expect("it is held");
+                    assert_eq!(
+                        facts.is_lossless, is_lossless,
+                        "{markers:X?} by tag {tag} of kind {kind}, big: {is_big}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tiff_whose_tiles_are_not_found_is_not_held_to_be_lossless() {
+        for (what, tag, kind, past) in [
+            ("no such tag", 256, 4, 0),
+            ("places that are no numbers", 324, 5, 0),
+            ("places past the end", 324, 4, 4096),
+        ] {
+            let places = Places {
+                is_big: false,
+                tag,
+                kind,
+                past,
+            };
+            let file = places.file(&[0xC3]);
+            let facts = facts_of(MasterKind::Tiff, &file, first_of(&file)).expect("it is held");
+            assert!(!facts.is_lossless, "{what}");
+        }
+    }
+
     #[test]
     fn a_picture_is_held_to_0_only_where_nothing_rounds_it() {
         for (name, most) in [
@@ -1685,6 +1850,9 @@ mod tests {
             ("jp2_subsampled_corner_2_2.jp2", 1),
             ("rgb_plain.jpg", 1),
             ("lossless_rgb.jpg", 0),
+            ("jpeg_tiff_progressive.tif", 1),
+            ("jpeg_tiff_lossless_gray.tif", 0),
+            ("jpeg_tiff_lossless_rgb.tif", 0),
         ] {
             let (_, held) = facts(name);
             assert_eq!(held.most(), most, "{name}");
@@ -2268,6 +2436,9 @@ mod tests {
         let root = planted(|fixtures| {
             copied(
                 &[
+                    "jpeg_tiff_lossless_gray.tif",
+                    "jpeg_tiff_lossless_rgb.tif",
+                    "jpeg_tiff_progressive.tif",
                     "layout_bits_white.tif",
                     "layout_cmyk_alpha.tif",
                     "layout_fax.tif",
@@ -2289,8 +2460,8 @@ mod tests {
             check(&output, root.path()),
             Ok(Findings::new(
                 vec![
-                    "12 agreed, 0 findings, 0 without a verdict, 0 refused by their one reference, \
-                     0 without an opinion, 0 not decoded here; 12 TIFF by 1"
+                    "15 agreed, 0 findings, 0 without a verdict, 0 refused by their one reference, \
+                     0 without an opinion, 0 not decoded here; 15 TIFF by 1"
                         .to_owned()
                 ],
                 Vec::new()

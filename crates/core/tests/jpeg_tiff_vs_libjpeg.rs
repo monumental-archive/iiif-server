@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! JPEG-in-TIFF pyramids, subsampled YCbCr among them, and plain JPEGs
-//! and tiles of a TIFF in arithmetic coding, compared with
-//! libvips/libjpeg golden decodes of the same files.
+//! JPEG-in-TIFF pyramids, subsampled YCbCr among them, plain JPEGs in
+//! arithmetic coding, and TIFFs whose tiles are in it, progressive or
+//! lossless, compared with libvips/libjpeg golden decodes of the same files.
 //!
 //! `tests/fixtures/PROVENANCE.md` records how the masters and goldens
 //! were made.
@@ -161,11 +161,17 @@ fn compare_whole(master: &str, golden: &str) -> Result<Region, Box<dyn Error>> {
     })
 }
 
-/// Check that a master of 512×384 pixels has those of its golden.
-fn assert_exact(whole: &Region) {
+/// Check that a master has the pixels of its golden, whose header is this one.
+fn assert_exact(whole: &Region, header: [&str; 4]) {
     let name = &whole.name;
-    assert_eq!(whole.size, (512, 384), "{name}");
-    assert_eq!(whole.golden_header, ["P6", "512", "384", "255"], "{name}");
+    assert_eq!(whole.golden_header, header, "{name}");
+    let [_, width, height, _] = header;
+    let (served_width, served_height) = whole.size;
+    assert_eq!(
+        [served_width.to_string(), served_height.to_string()],
+        [width, height],
+        "{name}"
+    );
     let (_, largest) = whole.difference;
     assert_eq!(largest, 0, "{name}: the largest difference of a sample");
 }
@@ -177,7 +183,8 @@ fn assert_exact(whole: &Region) {
     "rgb_arithmetic_progressive_libjpeg.ppm"
 )]
 fn an_arithmetic_coded_jpeg_decodes_to_libjpegs_pixels(#[case] master: &str, #[case] golden: &str) {
-    assert_exact(&compare_whole(master, golden).expect("the master is served whole"));
+    let whole = compare_whole(master, golden).expect("the master is served whole");
+    assert_exact(&whole, ["P6", "512", "384", "255"]);
 }
 
 #[rstest]
@@ -190,5 +197,38 @@ fn a_tiff_of_arithmetic_tiles_decodes_to_libvips_pixels(
     #[case] master: &str,
     #[case] golden: &str,
 ) {
-    assert_exact(&compare_whole(master, golden).expect("the master is served whole"));
+    let whole = compare_whole(master, golden).expect("the master is served whole");
+    assert_exact(&whole, ["P6", "512", "384", "255"]);
+}
+
+#[test]
+fn a_tiff_of_progressive_tiles_decodes_to_libvips_pixels() {
+    let whole = compare_whole(
+        "jpeg_tiff_progressive.tif",
+        "jpeg_tiff_libvips_progressive.ppm",
+    )
+    .expect("the master is served whole");
+    assert_exact(&whole, ["P6", "512", "384", "255"]);
+}
+
+/// Nothing in the JPEG of the RGB one says that it is not luma and chroma: the
+/// TIFF's tag does.
+#[rstest]
+#[case::gray(
+    "jpeg_tiff_lossless_gray.tif",
+    "jpeg_tiff_libvips_lossless_gray.pgm",
+    "P5"
+)]
+#[case::rgb(
+    "jpeg_tiff_lossless_rgb.tif",
+    "jpeg_tiff_libvips_lossless_rgb.ppm",
+    "P6"
+)]
+fn a_tiff_of_lossless_tiles_decodes_to_libvips_pixels(
+    #[case] master: &str,
+    #[case] golden: &str,
+    #[case] magic: &str,
+) {
+    let whole = compare_whole(master, golden).expect("the master is served whole");
+    assert_exact(&whole, [magic, "64", "48", "255"]);
 }

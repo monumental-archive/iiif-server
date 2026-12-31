@@ -972,6 +972,77 @@ progressive, and libvips's decode of each. Read by
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
+## `jpeg_tiff_progressive.tif`, `jpeg_tiff_lossless_*` and their goldens
+
+TIFFs of one tile, which is a JPEG that is not baseline, and libvips's decode of
+each, `jpeg_tiff_libvips_*`: a 512×384 one that is progressive, with its chroma
+at half, and 64×48 ones that are lossless, gray and RGB. Nothing in the JPEG of
+the RGB one says what its three components are, and the TIFF's own tag does. Read
+by `crates/core/tests/jpeg_tiff_vs_libjpeg.rs`, and the TIFFs also by
+`crates/harness/src/vote.rs`.
+
+- **Source:** `rgb_progressive.jpg`, the first channel of `lossless_rgb.jpg`,
+  and `lossless_unmarked.jpg`, each put into a TIFF as it is by `one_tile.py`,
+  whose last argument is the number of the TIFF's colour model:
+
+  ```python
+  import struct
+  import sys
+
+  jpeg = open(sys.argv[1], "rb").read()
+  model = int(sys.argv[3])
+  frame = max(jpeg.find(b"\xff\xc2"), jpeg.find(b"\xff\xc3"))
+  H, W, N, _, sampling = struct.unpack(">HHBBB", jpeg[frame + 5 : frame + 12])
+  start = 8 + len(jpeg) + len(jpeg) % 2
+  entries = [
+      (256, 3, 1, W),
+      (257, 3, 1, H),
+      (258, 3, N, 8),
+      (259, 3, 1, 7),
+      (262, 3, 1, model),
+      (277, 3, 1, N),
+      (284, 3, 1, 1),
+      (322, 3, 1, W),
+      (323, 3, 1, H),
+      (324, 4, 1, 8),
+      (325, 4, 1, len(jpeg)),
+  ]
+  if model == 6:
+      entries.append((530, 3, 2, sampling >> 4 | (sampling & 15) << 16))
+  if N == 3:
+      entries[2] = (258, 3, N, start + 2 + 12 * len(entries) + 4)
+  with open(sys.argv[2], "wb") as f:
+      f.write(struct.pack("<2sHI", b"II", 42, start))
+      f.write(jpeg.ljust(start - 8, b"\0"))
+      f.write(struct.pack("<H", len(entries)))
+      for entry in entries:
+          f.write(struct.pack("<HHII", *entry))
+      f.write(struct.pack("<I3H", 0, 8, 8, 8))
+  ```
+
+- **Tool:** Python 3.15.3 and libvips 8.19.0 (`conda:libvips`, with
+  libjpeg-turbo 3.2.2 for `cjpeg`, and libtiff 4.7.2), on macOS arm64, on
+  2026-12-31. A second run wrote the same TIFFs.
+
+- **Commands,** from this directory. `vips ppmsave` puts the time in a comment
+  of the header, and the samples are the same each time.
+
+  ```bash
+  vips extract_band lossless_rgb.jpg $tmp/gray.v 0
+  vips ppmsave $tmp/gray.v $tmp/gray.pgm
+  cjpeg -lossless 1 $tmp/gray.pgm > $tmp/gray.jpg
+  python3 one_tile.py rgb_progressive.jpg jpeg_tiff_progressive.tif 6
+  python3 one_tile.py $tmp/gray.jpg jpeg_tiff_lossless_gray.tif 1
+  python3 one_tile.py lossless_unmarked.jpg jpeg_tiff_lossless_rgb.tif 2
+  vips ppmsave jpeg_tiff_progressive.tif jpeg_tiff_libvips_progressive.ppm
+  vips ppmsave jpeg_tiff_lossless_gray.tif \
+    jpeg_tiff_libvips_lossless_gray.pgm
+  vips ppmsave jpeg_tiff_lossless_rgb.tif jpeg_tiff_libvips_lossless_rgb.ppm
+  ```
+
+- **Licence:** this repository's own: the pattern is its own code's
+  output, and the files hold nothing else.
+
 ## `gray_arithmetic.jpg` and `gray_arithmetic_progressive.jpg`
 
 `gray_plain.jpg` in arithmetic coding, sequential and progressive: the same
