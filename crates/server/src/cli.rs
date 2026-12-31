@@ -65,8 +65,9 @@ const USAGE: &str = "usage: iiif-server serve <root> | <name>=<root>... [--bind 
 [--max-width N] [--max-height N] [--max-area N] [--workers N] [--queue-depth N] \
 [--public-base URL] [--endpoint URL] [--source-cache BYTES] \
 [--cache-max-age SECONDS] [--drain-timeout SECONDS] [--max-decode-pixels N] \
-[--log-format text|json] [--idle-timeout SECONDS]
-    iiif-server check <root>... [--endpoint URL] [--max-decode-pixels N]
+[--log-format text|json] [--idle-timeout SECONDS] [--store-timeout SECONDS]
+    iiif-server check <root>... [--endpoint URL] [--max-decode-pixels N] \
+[--store-timeout SECONDS]
     iiif-server healthcheck [ADDR]
     iiif-server --version | --help
 
@@ -79,7 +80,9 @@ write ./a=b for the directory.
 
 A master in an object store is read by range, and the parts read last are
 kept in memory for the next request: 268435456 bytes of them, or as many as
---source-cache gives. 0 keeps none.
+--source-cache gives. 0 keeps none. A read fails where the store has not
+answered within 30 seconds, tries included, or within --store-timeout, which is
+1 or more.
 
 A TIFF of several pages is served a page at a time: scan.tif%2F2 is the second
 page of scan.tif, and scan.tif its first.
@@ -110,13 +113,14 @@ IIIF_SERVER_MAX_AREA, IIIF_SERVER_WORKERS, IIIF_SERVER_QUEUE_DEPTH,
 IIIF_SERVER_PUBLIC_BASE, IIIF_SERVER_ENDPOINT, IIIF_SERVER_SOURCE_CACHE,
 IIIF_SERVER_CACHE_MAX_AGE, IIIF_SERVER_DRAIN_TIMEOUT,
 IIIF_SERVER_MAX_DECODE_PIXELS, IIIF_SERVER_LOG_FORMAT,
-IIIF_SERVER_IDLE_TIMEOUT. A flag holds over its variable, for `check` too,
-whose flags are --endpoint and --max-decode-pixels.
+IIIF_SERVER_IDLE_TIMEOUT, IIIF_SERVER_STORE_TIMEOUT. A flag holds over its
+variable, for `check` too, whose flags are --endpoint, --max-decode-pixels and
+--store-timeout.
 The container image's command gives --bind, so IIIF_SERVER_BIND does nothing
 there unless that command is replaced.";
 
 /// The flags of `serve`. Each has a variable, which [`variable_of`] names.
-const FLAGS: [&str; 14] = [
+const FLAGS: [&str; 15] = [
     "--bind",
     "--max-width",
     "--max-height",
@@ -131,10 +135,11 @@ const FLAGS: [&str; 14] = [
     "--max-decode-pixels",
     "--log-format",
     "--idle-timeout",
+    "--store-timeout",
 ];
 
 /// The flags of `check`. Each is one of [`FLAGS`], and means the same.
-const CHECK_FLAGS: [&str; 2] = ["--endpoint", "--max-decode-pixels"];
+const CHECK_FLAGS: [&str; 3] = ["--endpoint", "--max-decode-pixels", "--store-timeout"];
 
 /// Where `serve` listens and `healthcheck` asks, unless told otherwise.
 const DEFAULT_ADDRESS: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 6363));
@@ -174,6 +179,9 @@ const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(8);
 /// server has just closed.
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(75);
 
+/// The longest one read from an object store may take, unless told otherwise.
+const DEFAULT_STORE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// How long the self-probe waits for the whole exchange. Deliberately short:
 /// the orchestrator's own healthcheck timeout is the real budget, and a probe
 /// that outlives it is worse than one that fails.
@@ -207,6 +215,8 @@ struct Targets {
     endpoint: Option<String>,
     /// As [`Config::max_decode_pixels`].
     max_decode_pixels: NonZero<u64>,
+    /// As [`Config::store_timeout`].
+    store_timeout: Duration,
 }
 
 /// Deployment knobs, all optional but the roots. Parsed by hand: a handful
@@ -251,6 +261,9 @@ pub struct Config {
     /// long it may take nothing of an answer, before its connection is closed.
     /// While an answer is made no limit runs.
     pub idle_timeout: Duration,
+    /// The longest one read of a master from an object store may take, with
+    /// every try at it. A listing and a look at an object are bounded alike.
+    pub store_timeout: Duration,
 }
 
 /// The form of the log on the standard output.
@@ -441,6 +454,7 @@ fn parse_check(
     }
     let mut endpoint = None;
     let mut max_decode_pixels = DEFAULT_MAX_DECODE_PIXELS;
+    let mut store_timeout = None;
     let settings = CHECK_FLAGS
         .into_iter()
         .filter_map(|flag| from_variable(flag, &variable))
@@ -453,11 +467,17 @@ fn parse_check(
         match flag {
             "--endpoint" => endpoint = Some((value, name)),
             "--max-decode-pixels" => max_decode_pixels = parse_value(&name, &value)?,
+            "--store-timeout" => {
+                store_timeout = Some((parse_seconds_from_one(&name, &value)?, name));
+            }
             _ => return Err(USAGE.to_owned()),
         }
     }
     if let Some((_, name)) = &endpoint {
         needs_s3(name, locations, &locations.join(" "))?;
+    }
+    if let Some((_, name)) = &store_timeout {
+        needs_a_store(name, locations, &locations.join(" "))?;
     }
     Ok(Targets {
         locations: locations
@@ -466,6 +486,7 @@ fn parse_check(
             .collect(),
         endpoint: endpoint.map(|(url, _)| url),
         max_decode_pixels,
+        store_timeout: store_timeout.map_or(DEFAULT_STORE_TIMEOUT, |(limit, _)| limit),
     })
 }
 
@@ -494,6 +515,20 @@ fn needs_s3(name: &str, locations: &[&str], given: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("{name} is for an S3 root, not {given}"))
+    }
+}
+
+/// Refuse the setting that `name` gave where none of `locations` is in an
+/// object store. `given` is how the command line has them.
+///
+/// # Errors
+///
+/// That refusal, or as [`some_is_in`].
+fn needs_a_store(name: &str, locations: &[&str], given: &str) -> Result<(), String> {
+    if some_is_in(locations, |_| true)? {
+        Ok(())
+    } else {
+        Err(format!("{name} is for an object-store root, not {given}"))
     }
 }
 
@@ -632,6 +667,7 @@ fn parse_serve<'args>(
     let mut max_decode_pixels = DEFAULT_MAX_DECODE_PIXELS;
     let mut log_format = LogFormat::Text;
     let mut idle_timeout = DEFAULT_IDLE_TIMEOUT;
+    let mut store_timeout = None;
     let settings = FLAGS
         .into_iter()
         .filter_map(|flag| from_variable(flag, &variable))
@@ -653,6 +689,9 @@ fn parse_serve<'args>(
             "--max-decode-pixels" => max_decode_pixels = parse_value(&name, &value)?,
             "--log-format" => log_format = parse_value(&name, &value)?,
             "--idle-timeout" => idle_timeout = parse_seconds_from_one(&name, &value)?,
+            "--store-timeout" => {
+                store_timeout = Some((parse_seconds_from_one(&name, &value)?, name));
+            }
             other => return Err(format!("unknown flag {other}\n{USAGE}")),
         }
     }
@@ -663,12 +702,11 @@ fn parse_serve<'args>(
     if let Some((_, endpoint_name)) = &endpoint {
         needs_s3(endpoint_name, &locations, &roots.to_string())?;
     }
-    if let Some((_, cache_name)) = &source_cache
-        && !some_is_in(&locations, |_| true)?
-    {
-        return Err(format!(
-            "{cache_name} is for an object-store root, not {roots}"
-        ));
+    if let Some((_, cache_name)) = &source_cache {
+        needs_a_store(cache_name, &locations, &roots.to_string())?;
+    }
+    if let Some((_, timeout_name)) = &store_timeout {
+        needs_a_store(timeout_name, &locations, &roots.to_string())?;
     }
     // The last of a repeated setting holds, so the pool waits for them all.
     let (count, workers_name) = workers;
@@ -690,6 +728,7 @@ fn parse_serve<'args>(
         max_decode_pixels,
         log_format,
         idle_timeout,
+        store_timeout: store_timeout.map_or(DEFAULT_STORE_TIMEOUT, |(limit, _)| limit),
     })
 }
 
@@ -862,7 +901,12 @@ fn places(targets: &Targets, runtime: &mut Option<Runtime>) -> Result<Vec<Place>
             if store_kind(location)?.is_none() {
                 return Ok(Place::Disk(PathBuf::from(location)));
             }
-            let root = ObjectRoot::new(location, targets.endpoint.as_deref(), Arc::clone(&cache))?;
+            let root = ObjectRoot::new(
+                location,
+                targets.endpoint.as_deref(),
+                targets.store_timeout,
+                Arc::clone(&cache),
+            )?;
             let started = match runtime {
                 Some(started) => started,
                 // The walk is on this thread, and a store's requests on
@@ -1362,6 +1406,7 @@ mod tests {
             max_decode_pixels: DEFAULT_MAX_DECODE_PIXELS,
             log_format: LogFormat::Text,
             idle_timeout: Duration::from_secs(75),
+            store_timeout: Duration::from_secs(30),
         }
     }
 
@@ -1371,6 +1416,7 @@ mod tests {
             locations: owned(locations),
             endpoint: None,
             max_decode_pixels: DEFAULT_MAX_DECODE_PIXELS,
+            store_timeout: Duration::from_secs(30),
         }
     }
 
@@ -1536,17 +1582,53 @@ mod tests {
         const URL: &str = "http://127.0.0.1:9000";
         let endpoint = ["--endpoint", URL];
         let ceiling = ["--max-decode-pixels", "100"];
-        for flags in [[endpoint, ceiling], [ceiling, endpoint]] {
+        let timeout = ["--store-timeout", "5"];
+        for flags in [[endpoint, ceiling, timeout], [timeout, ceiling, endpoint]] {
             assert_eq!(
                 parse(&[&["check", "s3://a"], flags.as_flattened()].concat()),
                 Ok(Command::Check(Targets {
                     endpoint: Some(URL.to_owned()),
                     max_decode_pixels: NonZero::new(100).expect("not zero"),
+                    store_timeout: Duration::from_secs(5),
                     ..targets(&["s3://a"])
                 })),
                 "{flags:?}"
             );
         }
+    }
+
+    #[test]
+    fn check_takes_a_store_timeout_for_an_address_in_a_store() {
+        let variable = [("IIIF_SERVER_STORE_TIMEOUT", "6")];
+        let flag = ["--store-timeout", "5"];
+        for root in [
+            "s3://bucket/prefix",
+            "gs://bucket/prefix",
+            "az://container/prefix",
+        ] {
+            for (flags, variables, seconds) in [
+                (&flag[..], &[][..], 5),
+                (&[], &variable, 6),
+                (&flag, &variable, 5),
+            ] {
+                assert_eq!(
+                    parse_with(&[&["check", "images", root], flags].concat(), variables),
+                    Ok(Command::Check(Targets {
+                        store_timeout: Duration::from_secs(seconds),
+                        ..targets(&["images", root])
+                    })),
+                    "{root} {flags:?} {variables:?}"
+                );
+            }
+        }
+        assert_eq!(
+            parse(&["check", "s3://a", "--store-timeout", "0"]),
+            Err("--store-timeout: number would be zero for non-zero type".to_owned())
+        );
+        assert_eq!(
+            parse(&[&["check", "a", "b"], &flag[..]].concat()),
+            Err("--store-timeout is for an object-store root, not a b".to_owned())
+        );
     }
 
     /// The fixture is 512×384, which is 196,608 pixels.
@@ -1949,6 +2031,45 @@ mod tests {
     }
 
     #[test]
+    fn an_object_root_takes_a_store_timeout() {
+        for root in [
+            "s3://bucket/prefix",
+            "gs://bucket/prefix",
+            "az://container/prefix",
+        ] {
+            assert_eq!(
+                parse_with(
+                    &["serve", root, "--store-timeout", "1"],
+                    &[("IIIF_SERVER_STORE_TIMEOUT", "6")]
+                ),
+                Ok(Command::Serve(Config {
+                    store_timeout: Duration::from_secs(1),
+                    ..defaults(root)
+                })),
+                "{root}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_store_timeout_is_refused_beside_no_object_store() {
+        assert_eq!(
+            parse(&["serve", "images", "--store-timeout", "1"]),
+            Err("--store-timeout is for an object-store root, not images".to_owned())
+        );
+        assert_eq!(
+            parse_with(
+                &["serve", "a=images", "b=masters"],
+                &[("IIIF_SERVER_STORE_TIMEOUT", "1")]
+            ),
+            Err(
+                "IIIF_SERVER_STORE_TIMEOUT is for an object-store root, not a=images b=masters"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
     fn a_source_cache_is_refused_beside_no_object_store() {
         assert_eq!(
             parse(&["serve", "images", "--source-cache", "0"]),
@@ -2016,6 +2137,7 @@ mod tests {
             ),
             ("IIIF_SERVER_LOG_FORMAT", "--log-format", "json"),
             ("IIIF_SERVER_IDLE_TIMEOUT", "--idle-timeout", "120"),
+            ("IIIF_SERVER_STORE_TIMEOUT", "--store-timeout", "5"),
         ] {
             let root = ["serve", "s3://bucket/prefix"];
             let set = parse_with(&root, &[(variable, value)]);
@@ -2169,6 +2291,7 @@ mod tests {
             ("--max-decode-pixels", number),
             ("--log-format", "neither text nor json"),
             ("--idle-timeout", number),
+            ("--store-timeout", number),
         ] {
             assert_eq!(
                 parse(&["serve", "images", flag, "x"]),
@@ -2242,6 +2365,7 @@ mod tests {
             "--max-area",
             "--max-decode-pixels",
             "--idle-timeout",
+            "--store-timeout",
         ] {
             assert_eq!(
                 parse(&["serve", "images", flag, "0"]),

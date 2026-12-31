@@ -12,11 +12,12 @@ pub mod s3_endpoint;
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::{error::Error, iter, net::SocketAddr, str::FromStr as _};
+use core::{error::Error, iter, net::SocketAddr, str::FromStr as _, time::Duration};
 use std::{
     collections::HashMap,
     fs,
     io::{self, Read as _, Seek as _, SeekFrom},
+    time::Instant,
 };
 
 use bytes::Bytes;
@@ -24,14 +25,19 @@ use iiif_core::{ident::Identifier, source::SourceError};
 use iiif_harness::repository;
 use iiif_sources::{BlockCache, ListError, ObjectEntry, ObjectMaster, ObjectRoot, init_tls};
 use object_store::{
-    ObjectStore, RetryConfig,
-    aws::{AmazonS3, AmazonS3Builder},
+    ClientConfigKey, ObjectStore, RetryConfig,
+    aws::{AmazonS3, AmazonS3Builder, AmazonS3ConfigKey},
     azure::{AzureConfigKey, MicrosoftAzure, MicrosoftAzureBuilder},
     gcp::{GoogleCloudStorage, GoogleCloudStorageBuilder, GoogleConfigKey},
     path::Path,
 };
 use rustls::crypto::CryptoProvider;
-use tokio::{net::TcpListener, task::spawn_blocking};
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    net::TcpListener,
+    task::spawn_blocking,
+    time::sleep,
+};
 
 use crate::{
     emulators::Settings,
@@ -68,13 +74,13 @@ async fn endpoint() -> io::Result<SocketAddr> {
     Ok(started.address())
 }
 
-/// The client of the `masters` bucket at `address`, its requests signed with
-/// `secret` and never retried.
-///
-/// # Errors
-///
-/// The client cannot be built.
-fn s3_store(address: SocketAddr, secret: &str) -> object_store::Result<AmazonS3> {
+/// The longest a call to a store that answers may take: long enough never to
+/// end one.
+const AMPLE: Duration = Duration::from_secs(60);
+
+/// What builds a client of the `masters` bucket at `address`, its requests
+/// signed with `secret`.
+fn s3_builder(address: SocketAddr, secret: &str) -> AmazonS3Builder {
     init_tls();
     AmazonS3Builder::new()
         .with_bucket_name("masters")
@@ -82,6 +88,16 @@ fn s3_store(address: SocketAddr, secret: &str) -> object_store::Result<AmazonS3>
         .with_allow_http(true)
         .with_access_key_id(ACCESS_KEY)
         .with_secret_access_key(secret)
+}
+
+/// The client of the `masters` bucket at `address`, its requests signed with
+/// `secret` and never retried.
+///
+/// # Errors
+///
+/// The client cannot be built.
+fn s3_store(address: SocketAddr, secret: &str) -> object_store::Result<AmazonS3> {
+    s3_builder(address, secret)
         .with_retry(RetryConfig {
             max_retries: 0,
             ..RetryConfig::default()
@@ -98,6 +114,7 @@ fn s3_root(address: SocketAddr, prefix: &str, secret: &str) -> object_store::Res
     Ok(ObjectRoot::from_store(
         Arc::new(s3_store(address, secret)?),
         Path::parse(prefix)?,
+        AMPLE,
         Arc::new(BlockCache::new(0)),
     ))
 }
@@ -215,7 +232,12 @@ async fn each_store_gives_a_master() {
     for (store, client) in clients {
         let under = |prefix| {
             let path = Path::parse(prefix).expect("a path");
-            ObjectRoot::from_store(Arc::clone(&client), path, Arc::new(BlockCache::new(0)))
+            ObjectRoot::from_store(
+                Arc::clone(&client),
+                path,
+                AMPLE,
+                Arc::new(BlockCache::new(0)),
+            )
         };
         let root = under("collection");
         let (bytes, version) = resolve(&root, "rgb_pyramid.tif").await.expect(store);
@@ -347,6 +369,7 @@ fn a_root_from_an_address_shows_its_prefix() {
     let root = ObjectRoot::new(
         "s3://masters/collection/",
         Some("http://127.0.0.1:9"),
+        Duration::from_secs(1),
         Arc::new(BlockCache::new(0)),
     )
     .expect("the root is built");
@@ -358,7 +381,9 @@ fn a_root_from_an_address_shows_its_prefix() {
 
 #[test]
 fn opening_an_object_root_installs_a_tls_provider() {
-    ObjectRoot::new("s3://masters", None, Arc::new(BlockCache::new(0))).expect("the root is built");
+    let cache = Arc::new(BlockCache::new(0));
+    ObjectRoot::new("s3://masters", None, Duration::from_secs(1), cache)
+        .expect("the root is built");
     assert!(CryptoProvider::get_default().is_some());
 }
 
@@ -386,7 +411,7 @@ async fn holding(
     let object = Object::new(bytes, "a", 1_000);
     let endpoint = s3_endpoint::start(HashMap::from([(("masters", "a.tif"), object)])).await?;
     let store = s3_store(endpoint.address(), SECRET_KEY)?;
-    let root = ObjectRoot::from_store(Arc::new(store), Path::default(), cache);
+    let root = ObjectRoot::from_store(Arc::new(store), Path::default(), AMPLE, cache);
     Ok((endpoint, root))
 }
 
@@ -674,4 +699,98 @@ async fn a_key_the_client_has_no_path_for_is_told_from_a_refused_listing() {
         refused.to_string().contains("SignatureDoesNotMatch"),
         "{refused}"
     );
+}
+
+/// The limit that the tests of one wait for.
+const LIMIT: Duration = Duration::from_secs(1);
+
+/// What a call that took [`LIMIT`] says.
+const LATE: &str = "the store did not answer within 1s";
+
+/// Whether a call that started at `started` ended at [`LIMIT`], and less than
+/// `late` after its start.
+fn ended_at_the_limit(started: Instant, late: Duration) -> bool {
+    (LIMIT..late).contains(&started.elapsed())
+}
+
+#[tokio::test]
+async fn a_store_that_never_answers_fails_at_the_limit() {
+    let late = Duration::from_secs(2);
+    // The system accepts for it, and nothing is ever sent.
+    let silent = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a free local port");
+    let address = silent.local_addr().expect("the port is known");
+    let store = s3_store(address, SECRET_KEY).expect("the client is built");
+    let cache = Arc::new(BlockCache::new(0));
+    let root = ObjectRoot::from_store(Arc::new(store), Path::default(), LIMIT, Arc::clone(&cache));
+    let asked = Instant::now();
+    let unresolved = a_tif(&root).await.expect_err("nothing answers");
+    assert!(ended_at_the_limit(asked, late), "{:?}", asked.elapsed());
+    assert_eq!(unresolved.to_string(), format!("source I/O error: {LATE}"));
+    let listing = Instant::now();
+    let unlisted = root
+        .list(&root.folder())
+        .await
+        .expect_err("nothing answers");
+    assert!(ended_at_the_limit(listing, late), "{:?}", listing.elapsed());
+    assert_eq!(unlisted.to_string(), LATE);
+
+    // One that names the object, and then gives none of its bytes.
+    let object = Object::new(five_blocks(), "a", 1_000);
+    let endpoint = s3_endpoint::start(HashMap::from([(("masters", "a.tif"), object)]))
+        .await
+        .expect("the endpoint starts");
+    let naming = s3_store(endpoint.address(), SECRET_KEY).expect("the client is built");
+    let named = ObjectRoot::from_store(Arc::new(naming), Path::default(), LIMIT, cache);
+    let master = a_tif(&named).await.expect("the object resolves");
+    let _held = endpoint.hold().await;
+    let reading = Instant::now();
+    let unread = read_at(master, 0, 10).await.expect_err("nothing answers");
+    assert!(ended_at_the_limit(reading, late), "{:?}", reading.elapsed());
+    assert_eq!(unread.to_string(), LATE);
+}
+
+#[tokio::test]
+async fn a_store_that_fails_and_then_goes_silent_fails_at_the_limit() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a free local port");
+    let address = listener.local_addr().expect("the port is known");
+    let failing = tokio::spawn(async move {
+        let (mut connection, _) = listener.accept().await?;
+        let mut request = [0; 4096];
+        let read = connection.read(&mut request).await?;
+        sleep(Duration::from_millis(900)).await;
+        connection
+            .write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n")
+            .await?;
+        // Kept open, with the listener, for the tries that follow.
+        Ok::<_, io::Error>((read, connection, listener))
+    });
+    // It tries again as a root from an address does.
+    let store = s3_builder(address, SECRET_KEY)
+        .with_config(
+            AmazonS3ConfigKey::Client(ClientConfigKey::Timeout),
+            "1 second",
+        )
+        .with_retry(RetryConfig {
+            retry_timeout: LIMIT,
+            ..RetryConfig::default()
+        })
+        .build()
+        .expect("the client is built");
+    let root = ObjectRoot::from_store(
+        Arc::new(store),
+        Path::default(),
+        LIMIT,
+        Arc::new(BlockCache::new(0)),
+    );
+    let asked = Instant::now();
+    let refused = a_tif(&root).await.expect_err("nothing answers in time");
+    let late = Duration::from_millis(1_500);
+    assert!(ended_at_the_limit(asked, late), "{:?}", asked.elapsed());
+    assert_eq!(refused.to_string(), format!("source I/O error: {LATE}"));
+    let (read, ..) = failing.await.expect("it ends").expect("it answers");
+    assert!(read > 0, "no request came");
 }

@@ -30,6 +30,7 @@ use core::{
     mem,
     num::NonZero,
     sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
 };
 use std::{
     collections::hash_map::DefaultHasher,
@@ -42,12 +43,15 @@ use std::{
 
 use lru::LruCache;
 use object_store::{
-    GetOptions, GetRange, GetResult, ObjectMeta, ObjectStore, ObjectStoreExt as _,
-    ObjectStoreScheme, aws::AmazonS3Builder, azure::MicrosoftAzureBuilder,
-    gcp::GoogleCloudStorageBuilder, path::Path as ObjectPath,
+    ClientConfigKey, GetOptions, GetRange, GetResult, ObjectMeta, ObjectStore, ObjectStoreExt as _,
+    ObjectStoreScheme, RetryConfig,
+    aws::{AmazonS3Builder, AmazonS3ConfigKey},
+    azure::{AzureConfigKey, MicrosoftAzureBuilder},
+    gcp::{GoogleCloudStorageBuilder, GoogleConfigKey},
+    path::Path as ObjectPath,
 };
 use rustls::crypto::ring;
-use tokio::runtime::Handle;
+use tokio::{runtime::Handle, time::timeout};
 
 use bytes::Bytes;
 use iiif_core::{ident::Identifier, source::SourceError};
@@ -379,6 +383,22 @@ impl BlockCache {
     }
 }
 
+/// What `call`, one call to a store with every try it takes, gives before
+/// `limit` has passed.
+///
+/// # Errors
+///
+/// The call fails, or has not ended by then.
+async fn within<T, E>(limit: Duration, call: impl Future<Output = Result<T, E>>) -> Result<T, E>
+where
+    E: From<io::Error>,
+{
+    timeout(limit, call).await.unwrap_or_else(|_| {
+        let late = format!("the store did not answer within {limit:?}");
+        Err(io::Error::new(io::ErrorKind::TimedOut, late).into())
+    })
+}
+
 /// How an answer that holds a run of blocks is taken apart, in bytes.
 #[derive(Debug, Clone, Copy)]
 struct Run {
@@ -465,6 +485,8 @@ async fn receive(
 pub struct ObjectMaster {
     /// The store it is in.
     store: Arc<dyn ObjectStore>,
+    /// The longest one call to that store may take.
+    limit: Duration,
     /// Which bytes it is.
     id: Arc<ObjectId>,
     /// The blocks its root shares.
@@ -551,14 +573,14 @@ impl ObjectMaster {
             *held = Some((index, block));
             index += 1;
         };
-        self.runtime.block_on(async {
+        self.runtime.block_on(within(self.limit, async {
             let options = GetOptions::new().with_range(Some(GetRange::Bounded(start..end)));
             let answer = self.store.get_opts(&id.path, options).await?;
             if ObjectVersion::from(answer.meta.clone()) != id.version {
                 return Err(io::Error::other("the master changed while it was read"));
             }
             receive(answer, run, buf, filled).await
-        })
+        }))
     }
 }
 
@@ -658,6 +680,13 @@ impl fmt::Display for ListError {
 
 impl Error for ListError {}
 
+impl From<io::Error> for ListError {
+    #[inline]
+    fn from(cause: io::Error) -> Self {
+        Self::Io(cause)
+    }
+}
+
 impl From<object_store::Error> for ListError {
     #[inline]
     fn from(cause: object_store::Error) -> Self {
@@ -677,6 +706,8 @@ pub struct ObjectRoot {
     store: Arc<dyn ObjectStore>,
     /// The path the masters are under, empty when the bucket is the root.
     prefix: ObjectPath,
+    /// The longest one call to the store may take.
+    limit: Duration,
     /// The blocks this root shares with the others of the server.
     cache: Arc<BlockCache>,
     /// The number that tells its blocks from theirs.
@@ -694,17 +725,21 @@ impl fmt::Debug for ObjectRoot {
 
 impl ObjectRoot {
     /// The masters under `prefix` in `store`, their blocks kept in `cache`.
+    /// One call to the store fails once it has taken `limit`, its tries and
+    /// the body of its answer included.
     #[must_use]
     #[inline]
     pub fn from_store(
         store: Arc<dyn ObjectStore>,
         prefix: ObjectPath,
+        limit: Duration,
         cache: Arc<BlockCache>,
     ) -> Self {
         let number = cache.number_a_root();
         Self {
             store,
             prefix,
+            limit,
             cache,
             number,
         }
@@ -714,8 +749,8 @@ impl ObjectRoot {
     /// from the environment, which each kind of store reads its own way (the
     /// credential swamp is `object_store`’s job). `s3_endpoint` is where an
     /// S3-compatible service answers, over plain HTTP if it says so; the
-    /// other kinds take theirs from the environment. The blocks of its masters
-    /// are kept in `cache`.
+    /// other kinds take theirs from the environment. `limit` and `cache` are
+    /// as [`Self::from_store`] takes them.
     ///
     /// # Errors
     ///
@@ -725,16 +760,29 @@ impl ObjectRoot {
     pub fn new(
         root: &str,
         s3_endpoint: Option<&str>,
+        limit: Duration,
         cache: Arc<BlockCache>,
     ) -> Result<Self, String> {
         let (kind, prefix) = read_address(root)?;
         init_tls();
         let unbuilt = |err| format!("object store: {err}");
+        // The client starts no try once the limit has passed, and gives up on
+        // none before.
+        let retry = RetryConfig {
+            retry_timeout: limit,
+            ..RetryConfig::default()
+        };
+        // Set by its key: `with_client_options` would drop every option that
+        // the environment gave.
+        let timeout = ClientConfigKey::Timeout;
+        let longest = format!("{}s {}ns", limit.as_secs(), limit.subsec_nanos());
         let store: Arc<dyn ObjectStore> = match kind {
             StoreKind::S3 => {
                 let mut builder = AmazonS3Builder::from_env()
                     .with_url(root)
-                    .with_allow_http(true);
+                    .with_allow_http(true)
+                    .with_retry(retry)
+                    .with_config(AmazonS3ConfigKey::Client(timeout), longest);
                 if let Some(endpoint) = s3_endpoint {
                     builder = builder.with_endpoint(endpoint);
                 }
@@ -743,17 +791,21 @@ impl ObjectRoot {
             StoreKind::Gcs => Arc::new(
                 GoogleCloudStorageBuilder::from_env()
                     .with_url(root)
+                    .with_retry(retry)
+                    .with_config(GoogleConfigKey::Client(timeout), longest)
                     .build()
                     .map_err(unbuilt)?,
             ),
             StoreKind::Azure => Arc::new(
                 MicrosoftAzureBuilder::from_env()
                     .with_url(root)
+                    .with_retry(retry)
+                    .with_config(AzureConfigKey::Client(timeout), longest)
                     .build()
                     .map_err(unbuilt)?,
             ),
         };
-        Ok(Self::from_store(store, prefix, cache))
+        Ok(Self::from_store(store, prefix, limit, cache))
     }
 
     /// Find the master for `id`, in one request that fetches none of its
@@ -783,9 +835,13 @@ impl ObjectRoot {
     async fn find(&self, path: ObjectPath) -> Result<ObjectMaster, SourceError> {
         // `object_store` converts its own error, keeping a missing object
         // as `ErrorKind::NotFound`, which `SourceError` reads back.
-        let meta = self.store.head(&path).await.map_err(io::Error::from)?;
+        let meta = within(self.limit, async {
+            self.store.head(&path).await.map_err(io::Error::from)
+        })
+        .await?;
         Ok(ObjectMaster {
             store: Arc::clone(&self.store),
+            limit: self.limit,
             id: Arc::new(ObjectId {
                 root: self.number,
                 path,
@@ -832,7 +888,11 @@ impl ObjectRoot {
     /// As [`ListError`] has them.
     #[inline]
     pub async fn list(&self, folder: &ObjectEntry) -> Result<Vec<ObjectEntry>, ListError> {
-        let listed = self.store.list_with_delimiter(Some(&folder.path)).await?;
+        let listed = within(self.limit, async {
+            let answer = self.store.list_with_delimiter(Some(&folder.path)).await;
+            answer.map_err(ListError::from)
+        })
+        .await?;
         let folders = listed.common_prefixes.into_iter().map(|path| ObjectEntry {
             path,
             is_folder: true,
@@ -868,7 +928,7 @@ impl ObjectRoot {
 
 #[cfg(test)]
 mod tests {
-    use core::{iter, time::Duration};
+    use core::iter;
     use std::{panic, thread};
 
     use futures_util::{StreamExt as _, stream};
@@ -1191,10 +1251,33 @@ mod tests {
         ] {
             assert_eq!(store_kind(root), Err(message.to_owned()), "{root}");
             assert_eq!(
-                ObjectRoot::new(root, None, Arc::new(BlockCache::new(0))).map(|_| ()),
+                ObjectRoot::new(root, None, Duration::MAX, Arc::new(BlockCache::new(0)))
+                    .map(|_| ()),
                 Err(message.to_owned()),
                 "{root}"
             );
+        }
+    }
+
+    #[test]
+    fn the_client_of_each_kind_of_store_has_the_limit() {
+        // More than the 30 seconds that the library gives one try.
+        let limit = Duration::from_millis(45_500);
+        for root in [
+            "s3://b/p",
+            "gs://b/p",
+            "https://account.blob.core.windows.net/c/p",
+        ] {
+            let opened = ObjectRoot::new(root, None, limit, Arc::new(BlockCache::new(0)))
+                .expect("the client is built");
+            assert_eq!(opened.limit, limit, "{root}");
+            let client = format!("{:?}", opened.store);
+            for setting in [
+                "retry_timeout: 45.5s",
+                " timeout: Some(Deferred(\"45s 500000000ns\"))",
+            ] {
+                assert!(client.contains(setting), "{root}: {client}");
+            }
         }
     }
 
