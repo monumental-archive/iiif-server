@@ -4809,3 +4809,65 @@ fn a_jpeg_xl_of_multiplied_colours_is_laid_over_white() {
     let picture = raster(SIZE, seen.collect());
     assert_same("the master", &served(of_multiplied_colours()), &picture);
 }
+
+/// A lossless JPEG XL of two frames, [`KNOWN`] and its negative, which says that
+/// it is stored turned so: one that libvips saves, which says it is not, with
+/// the three bits that hold the number less one changed.
+fn animated_and_turned(orientation: u8) -> Vec<u8> {
+    let commands = [
+        "vips invert in.png next.v".to_owned(),
+        "vips join in.png next.v both.v vertical".to_owned(),
+        "vips jxlsave both.v out.jxl --lossless --page-height 384".to_owned(),
+    ];
+    let mut file = run(("in.png", KNOWN), &commands, "out.jxl").expect("libvips saves the image");
+    let start = file.windows(2).position(|pair| pair == b"\xFF\x0A");
+    let field = file
+        .get_mut(start.expect("it has a codestream")..)
+        .and_then(|stream| stream.get_mut(4))
+        .expect("it has a header");
+    *field |= orientation.wrapping_sub(1) << 1_i32;
+    file
+}
+
+#[test]
+fn an_animated_jpeg_xl_is_its_first_frame() {
+    let file = animated_and_turned(1);
+    assert_same("the master", &served(file), &served(KNOWN.to_vec()));
+}
+
+#[rstest]
+fn a_jpeg_xl_stored_turned_is_served_as_viewed(#[values(2, 3, 4, 5, 6, 7, 8)] orientation: u8) {
+    let file = animated_and_turned(orientation);
+    let size = if orientation < 5 {
+        (512, 384)
+    } else {
+        (384, 512)
+    };
+    let viewed = decoded_by_vips(size, "in.jxl", &file);
+    assert_same("the master", &served(file.clone()), &viewed);
+
+    let mut master = open_master(
+        Cursor::new(file),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("the master is served");
+    let region = CropRect {
+        x: 40,
+        y: 20,
+        width: nonzero(30),
+        height: nonzero(50),
+    };
+    let mut cut = viewed.zeroed_like(30, 50).expect("the region is small");
+    let rect = CopyRect {
+        src_x: 40,
+        src_y: 20,
+        width: 30,
+        height: 50,
+    };
+    cut.blit(&viewed, rect, 0, 0).expect("the region is inside");
+    let decoded = master
+        .decode_crop(region, (region.width, region.height))
+        .expect("the region decodes");
+    assert_same("a region", &decoded, &cut);
+}
