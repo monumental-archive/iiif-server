@@ -2807,17 +2807,22 @@ fn a_chain_that_leads_back_is_corrupt_and_its_first_page_is_served() {
     assert_eq!(width, nonzero(16));
     let counted = pages(&file).expect_err("the chain has no end");
     assert!(counted.starts_with("corrupt master: "), "{counted}");
-    let past = paged(&file, 3).err().expect("the chain has no end");
-    assert!(
-        matches!(
-            past,
-            CodecError::Corrupt {
-                what: _,
-                remedy: None
-            }
-        ),
-        "{past}"
-    );
+    // The search ends at the second page, which makes them several.
+    let named = paged(&file, 1).expect("the first page is served by its number");
+    assert_eq!(named.dimensions(), (nonzero(16), nonzero(16)));
+    for number in [2, 3] {
+        let past = paged(&file, number).err().expect("the chain has no end");
+        assert!(
+            matches!(
+                past,
+                CodecError::Corrupt {
+                    what: _,
+                    remedy: None
+                }
+            ),
+            "{number}: {past}"
+        );
+    }
 }
 
 /// The layout a master states is that of what it decodes to.

@@ -1528,6 +1528,25 @@ mod tests {
         assert_eq!(pages_of(&read("rgb_plain.png")).len(), 1);
     }
 
+    /// A page may say that it is one, or a mask, and an image that is reduced
+    /// may say more than that.
+    #[test]
+    fn an_image_is_reduced_by_the_lowest_bit_of_its_kind_alone() {
+        for (kind, is_a_page) in [(0, true), (1, false), (2, true), (3, false), (4, true)] {
+            // A directory of no entries, and then one that states the kind.
+            let mut file = b"MM\0\x2A\0\0\0\x08\0\0\0\0\0\x0E".to_vec();
+            file.extend(b"\0\x01\0\xFE\0\x04\0\0\0\x01\0\0\0");
+            file.push(kind);
+            file.extend([0; 4]);
+            let pages: &[_] = if is_a_page {
+                &[(0, 8), (1, 14)]
+            } else {
+                &[(0, 8)]
+            };
+            assert_eq!(Tiff(&file).pages(), pages, "{kind}");
+        }
+    }
+
     #[test]
     fn a_chain_of_directories_that_leads_back_ends_there() {
         // One directory of no entries, and after it its own place.
