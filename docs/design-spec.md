@@ -439,21 +439,23 @@ full size is rejected.
 · a TIFF of several pages, whose images are not one picture's levels · a TIFF
 pyramid with levels of gray, of RGB and of CMYK · a TIFF in CCITT Group 3 or in
 ZSTD, whose one decoder for the `tiff` crate is a C library · a TIFF of CIELab
-colours, of a palette, or of 2-bit or 4-bit gray · a TIFF with alpha in JPEG,
-beside gray whose zero is white, or beside another sample after gray · a TIFF
-whose alpha is not the one sample after its colour that is said to be alpha, and
-the first · a JPEG whose height is not in its header but after its image data
-(DNL) · a lossless JPEG of three components that are not said to be RGB · a
-lossless JPEG in arithmetic coding · a BMP of 1 or 4 bits to a pixel whose rows
-end in padding, and not in run lengths · a BMP of 8 bits, or in run lengths,
-without a palette · anything else outside the matrix. A tile or a strip of a
-TIFF that is a lossless JPEG in arithmetic coding, a JPEG of more than 8 bits a
-sample or a hierarchical one, or a JPEG or a WebP of other sides than its own,
-is rejected when it is read, as said below. A master's layout, every level's, is
-settled when it is opened: one outside the matrix fails `check` and has no
-info.json. A rejected master produces one error message, never a wrong image.
-The message says what the master is and how to make a servable copy. It names
-commands alone only for a kind of file whose copy the tests make by those
+colours, of a palette, or of 2-bit or 4-bit gray · a TIFF with alpha after CMYK
+in JPEG, whose five samples to a pixel the decoder does not read, beside gray
+whose zero is white, or beside another sample after gray · a TIFF whose alpha is
+not the one sample after its colour that is said to be alpha, and the first · a
+JPEG whose height is not in its header but after its image data (DNL) · a
+lossless JPEG of three components that are not said to be RGB · a lossless JPEG
+in arithmetic coding · a BMP of 1 or 4 bits to a pixel whose rows end in
+padding, and not in run lengths · a BMP of 8 bits, or in run lengths, without a
+palette · anything else outside the matrix. A tile or a strip of a TIFF that is
+a lossless JPEG in arithmetic coding, a JPEG of more than 8 bits a sample or a
+hierarchical one, or a JPEG or a WebP of other sides than its own (but that the
+last strip may be a JPEG as high as any other, whose rows past the image are
+dropped), is rejected when it is read, as said below. A master's layout, every
+level's, is settled when it is opened: one outside the matrix fails `check` and
+has no info.json. A rejected master produces one error message, never a wrong
+image. The message says what the master is and how to make a servable copy. It
+names commands alone only for a kind of file whose copy the tests make by those
 commands and compare with the right pixels, every one. For any other it says to
 make the image 8-bit gray or sRGB first, and for a TIFF in tiles that libvips
 does not read, to store it anew first. The same rule holds for a master that
