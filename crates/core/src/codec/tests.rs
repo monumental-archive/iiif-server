@@ -863,8 +863,8 @@ fn a_pyramid_debugs_as_its_levels_and_not_its_file() {
         kind: ChunkType::Tile,
         chunk: (nonzero(256), nonzero(256)),
         packing: Packing::Pixels,
-        alpha: None,
         colour: Engine::default().conversion(None, Model::Rgb, Depth::Eight),
+        alpha: None,
         row_bytes: 768,
         framed: Arc::default(),
     });
@@ -3272,11 +3272,13 @@ fn a_tiffs_alpha_is_laid_over_white(
     #[values(ALPHA, MULTIPLIED)] alpha: u16,
     #[values("deflate", "deflate --tile", "lzw", "none --tile")] how: &str,
 ) {
-    let mut how = how.to_owned();
-    if alpha == MULTIPLIED {
-        how.push_str(" --premultiply");
-    }
-    let file = saved(&Strip::varied(color, 8, &[ALPHA]), &how);
+    let multiplied = if alpha == MULTIPLIED {
+        " --premultiply"
+    } else {
+        ""
+    };
+    let options = format!("{how}{multiplied}");
+    let file = saved(&Strip::varied(color, 8, &[ALPHA]), &options);
     let flattened = read_by_vips(
         &file,
         &[
@@ -3286,8 +3288,8 @@ fn a_tiffs_alpha_is_laid_over_white(
             "cast IN OUT uchar",
         ],
     );
-    assert_served(&how, &file, &flattened, 0);
-    assert_regions(&how, &file);
+    assert_served(&options, &file, &flattened, 0);
+    assert_regions(&options, &file);
 }
 
 /// Each colour, and the alpha, has tiles of its own.
@@ -3564,20 +3566,18 @@ fn a_tile_whose_frame_is_not_of_its_sides_is_never_served(
     #[values((32, 16), (8, 16), (16, 32), (16, 8))] own: (u16, u16),
     #[values(false, true)] is_webp: bool,
 ) {
-    let (name, coded): (_, fn((u16, u16)) -> Vec<u8>) = if is_webp {
-        ("WebP", a_webp)
+    let name = if is_webp { "WebP" } else { "JPEG" };
+    let coded = if is_webp { a_webp } else { a_jpeg };
+    let (compression, color, samples) = if is_webp {
+        (CompressionMethod::WebP, RGB, 3)
     } else {
-        ("JPEG", a_jpeg)
+        (CompressionMethod::ModernJPEG, BlackIsZero, 1)
     };
     let image = TiledImage {
         size: (32, 16),
-        compression: if is_webp {
-            CompressionMethod::WebP
-        } else {
-            CompressionMethod::ModernJPEG
-        },
-        color: if is_webp { RGB } else { BlackIsZero },
-        samples: if is_webp { 3 } else { 1 },
+        color,
+        samples,
+        compression,
         tiles: vec![coded((16, 16)), coded(own)],
         ..TiledImage::gray((16, 16), |_, _| 0)
     };
@@ -3677,8 +3677,8 @@ fn a_webp_tile_wider_than_any_webp_is_refused_when_opened() {
 
 /// The longest side that each decoder reads is read.
 #[rstest]
-#[case::jpeg(16_384, 8, "jpeg --tile-height 16")]
-#[case::fax(65_535, 1, "ccittfax4 --bitdepth 1 --tile-height 16")]
+#[case::jpeg(0x4000, 8, "jpeg --tile-height 16")]
+#[case::fax(u16::MAX, 1, "ccittfax4 --bitdepth 1 --tile-height 16")]
 fn a_side_at_the_limit_of_its_decoder_is_served(
     #[case] width: u16,
     #[case] bits: u16,
@@ -3687,8 +3687,8 @@ fn a_side_at_the_limit_of_its_decoder_is_served(
     let size = (width, 16);
     let row = usize::from(width).saturating_mul(bits.into()).div_ceil(8);
     let strip = Strip {
-        size,
         bits,
+        size,
         data: (0..=250).cycle().take(row.saturating_mul(16)).collect(),
         ..Strip::of(BlackIsZero, 8, &[0], &[])
     };
