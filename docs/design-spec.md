@@ -394,11 +394,11 @@ JP2 and HTJ2K via `j2k`, one or three channels, incl. 16-bit, subsampled
 components, a palette and a colour profile, in a JP2 file, in a JPH file or as a
 bare codestream of either coding, which holds no palette · plain JPEG in Huffman
 or in arithmetic coding, with loss or without, incl. CMYK/YCCK (zune-jpeg) · PNG
-of every colour type and depth · GIF, its first frame on the logical screen · WebP,
-lossy and lossless, the first frame of an animation · BMP of 1, 4, 8, 16, 24 and
-32 bits to a pixel and in run lengths · PNM, which is binary PGM and PPM (P5 and P6), of
-8 or 16 bits · JPEG XL, lossy and lossless, as a bare codestream or in boxes, the
-first frame of an animation.
+of every colour type and depth · GIF, its first frame on the logical screen ·
+WebP, lossy and lossless, the first frame of an animation · BMP of 1, 4, 8, 16,
+24 and 32 bits to a pixel and in run lengths · PNM, which is binary PGM and PPM
+(P5 and P6), of 8 or 16 bits · JPEG XL, lossy and lossless, as a bare codestream
+or in boxes, the first frame of an animation.
 
 A TIFF holds one page or several, and each is a master. An image that is not
 marked reduced begins a page. A refused page keeps no other from being served,
