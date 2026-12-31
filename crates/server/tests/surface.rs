@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! What a release promises, a line each, in `surface.snapshot.txt`: written
-//! here from the definitions the server answers from, and never by hand.
+//! here from the definitions the server answers from, and from the
+//! `Dockerfile` its image is built from, and never by hand.
 //!
 //! A line that is changed or lost breaks what somebody relies on, so the next
 //! release is a major one. A line that is added breaks nothing.
@@ -27,8 +28,34 @@ const RECORD: &str = "surface.snapshot.txt";
 /// The variable that has the record written, where it is `1`.
 const WRITE: &str = "IIIF_WRITE_SURFACE";
 
+/// The instructions that say how a container of the image runs.
+const CONTRACT: [&str; 4] = ["ENTRYPOINT", "CMD", "USER", "EXPOSE"];
+
+/// What the last stage of a `dockerfile`, which the image is, has of
+/// [`CONTRACT`], a line each.
+fn container(dockerfile: &str) -> Vec<String> {
+    // An instruction goes on where its line ends with a backslash.
+    let whole = dockerfile.replace("\r\n", "\n").replace("\\\n", " ");
+    let instructions: Vec<(&str, &str)> = whole
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .collect();
+    instructions
+        .rsplit(|(name, _)| *name == "FROM")
+        .next()
+        .unwrap_or_default()
+        .iter()
+        .filter(|(name, _)| CONTRACT.contains(name))
+        .map(|(name, value)| format!("container {name} {value}"))
+        .collect()
+}
+
 /// Everything the server offers that a user relies on, a line each.
-fn surface() -> BTreeSet<String> {
+///
+/// # Errors
+///
+/// The `Dockerfile` cannot be read.
+fn surface() -> io::Result<BTreeSet<String>> {
     let commands = Verb::VARIANTS.iter().flat_map(|verb| {
         verb.names().iter().flat_map(move |name| {
             let flags = verb.flags().iter().map(move |flag| {
@@ -74,13 +101,15 @@ fn surface() -> BTreeSet<String> {
     let masters = MasterKind::VARIANTS
         .iter()
         .map(|kind| format!("master {kind}"));
-    commands
+    let dockerfile = fs::read_to_string(repository("Dockerfile"))?;
+    Ok(commands
         .chain(routes)
         .chain(refusals)
         .chain(versions)
         .chain(metrics)
         .chain(masters)
-        .collect()
+        .chain(container(&dockerfile))
+        .collect())
 }
 
 /// The first line that only one of the two has, and which has it. Both are in
@@ -115,7 +144,7 @@ fn record(offered: &BTreeSet<String>) -> io::Result<String> {
 
 #[test]
 fn the_surface_is_what_the_record_says() {
-    let offered = surface();
+    let offered = surface().expect("the Dockerfile is read");
     let text = record(&offered).expect("the record is read");
     let recorded = text.lines().map(str::to_owned).collect();
     assert_eq!(
@@ -125,6 +154,17 @@ fn the_surface_is_what_the_record_says() {
     );
     // In order, and each line once.
     assert_eq!(text, written(&offered));
+}
+
+#[test]
+fn a_container_runs_as_the_last_stage_says() {
+    let dockerfile = "FROM base AS first\nUSER root\nCMD [\"a\"]\n\nFROM scratch\r\n\
+                      # USER 1\nUSER 2:2\nHEALTHCHECK --retries=6 \\\n    CMD [\"b\"]\n\
+                      CMD [\"c\", \\\r\n\"d\"]\nCOPY e /f\n";
+    assert_eq!(
+        container(dockerfile),
+        ["container USER 2:2", r#"container CMD ["c",  "d"]"#]
+    );
 }
 
 #[test]

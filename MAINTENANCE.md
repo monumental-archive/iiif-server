@@ -109,9 +109,9 @@ means nothing until you say what it covers:
 
 What of this one line can hold is in
 [surface.snapshot.txt](surface.snapshot.txt), which a test writes from the
-code; a release that loses a line of it is a breaking one, whatever its
-commits say. The README's [Stability](README.md#stability) section says
-what its lines are.
+code, and from the `Dockerfile` for the container contract. A release that
+loses a line of it is a breaking one, whatever its commits say. The README's
+[Stability](README.md#stability) section says what its lines are.
 
 Tag policy: version tags are immutable; `0.1` and `0` float forward to the
 newest release in their range; `latest` tracks the newest release. Pin a

@@ -62,67 +62,6 @@ use tokio::{
 
 use crate::{REVISION, app::Roots, pool::Pool};
 
-/// The `--help` text, also printed beside a flag error.
-const USAGE: &str = "usage: iiif-server serve <root> | <name>=<root>... [--bind ADDR] \
-[--max-width N] [--max-height N] [--max-area N] [--jpeg-quality N] [--workers N] \
-[--queue-depth N] [--public-base URL] [--endpoint URL] [--source-cache BYTES] \
-[--cache-max-age SECONDS] [--drain-timeout SECONDS] [--max-decode-pixels N] \
-[--log-format text|json] [--idle-timeout SECONDS] [--store-timeout SECONDS]
-    iiif-server check <root>... [--endpoint URL] [--max-decode-pixels N] \
-[--store-timeout SECONDS]
-    iiif-server healthcheck [ADDR]
-    iiif-server --version | --help
-
-<root> is a local directory, s3://bucket/prefix, gs://bucket/prefix or
-az://container/prefix (credentials from the environment; --endpoint for
-S3-compatible services). Several roots are served under a name each, which is
-the first segment of an identifier: with maps=./maps, maps%2Fsheet1.tif is
-sheet1.tif in ./maps. Where a directory called a=b exists, a=b is refused:
-write ./a=b for the directory.
-
-A master in an object store is read by range, and the parts read last are
-kept in memory for the next request: 268435456 bytes of them, or as many as
---source-cache gives. 0 keeps none. A read fails where the store has not
-answered within 30 seconds, tries included, or within --store-timeout, which is
-1 or more.
-
-A TIFF of several pages is served a page at a time: scan.tif%2F2 is the second
-page of scan.tif, and scan.tif its first.
-
-A cache may keep an answer for 3600 seconds, or for --cache-max-age. A server
-that is stopped waits up to 8 seconds, or --drain-timeout, for the requests it
-has. A master of any kind but TIFF, JPEG 2000 and JPEG XL is decoded whole, and
-one of more than 268435456 pixels, or --max-decode-pixels, is refused. So is a
-request that would take more memory of a JPEG XL than such a master does.
-
-The log is lines of text, or with --log-format json one JSON object a line.
-
-A connection is closed when its client sends no whole request for 75 seconds,
-or takes nothing of an answer for as long. --idle-timeout gives another limit,
-of 1 second or more.
-
-A JPEG, and the one in a PDF, is encoded at quality 85, or at the one that
---jpeg-quality gives: 1 is the fewest bytes, and 100 the closest picture.
-
-`check` inspects the masters under each <root>, or the one it names, and prints
-serving advice, for each page on a line of its own. It opens no connection for a
-local path. A file whose name starts with -- is written with its path: ./--name.
-
-`healthcheck` probes a running server's /healthz (default 127.0.0.1:6363) and
-exits 0 when it answers 200 \u{2014} it exists so the container image, which
-holds nothing but this binary, can still declare a HEALTHCHECK.
-
-Each flag of `serve` can be set by an environment variable instead:
-IIIF_SERVER_BIND, IIIF_SERVER_MAX_WIDTH, IIIF_SERVER_MAX_HEIGHT,
-IIIF_SERVER_MAX_AREA, IIIF_SERVER_JPEG_QUALITY, IIIF_SERVER_WORKERS,
-IIIF_SERVER_QUEUE_DEPTH, IIIF_SERVER_PUBLIC_BASE, IIIF_SERVER_ENDPOINT,
-IIIF_SERVER_SOURCE_CACHE, IIIF_SERVER_CACHE_MAX_AGE,
-IIIF_SERVER_DRAIN_TIMEOUT, IIIF_SERVER_MAX_DECODE_PIXELS,
-IIIF_SERVER_LOG_FORMAT, IIIF_SERVER_IDLE_TIMEOUT, IIIF_SERVER_STORE_TIMEOUT. A
-flag holds over its variable, for `check` too, whose flags are --endpoint,
---max-decode-pixels and --store-timeout. The container image's command gives
---bind, so IIIF_SERVER_BIND does nothing there unless that command is replaced.";
-
 /// A command, by the word a command line starts with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::VariantArray)]
 #[non_exhaustive]
@@ -251,6 +190,26 @@ impl Flag {
         }
     }
 
+    /// The form of its value, as the usage has it.
+    const fn value_form(self) -> &'static str {
+        match self {
+            Self::Bind => "ADDR",
+            Self::MaxWidth
+            | Self::MaxHeight
+            | Self::MaxArea
+            | Self::JpegQuality
+            | Self::Workers
+            | Self::QueueDepth
+            | Self::MaxDecodePixels => "N",
+            Self::PublicBase | Self::Endpoint => "URL",
+            Self::SourceCache => "BYTES",
+            Self::CacheMaxAge | Self::DrainTimeout | Self::IdleTimeout | Self::StoreTimeout => {
+                "SECONDS"
+            }
+            Self::LogFormat => "text|json",
+        }
+    }
+
     /// The environment variable that sets what this flag sets.
     #[must_use]
     #[inline]
@@ -283,6 +242,100 @@ impl Flag {
             Self::StoreTimeout => unset.store_timeout.value.as_secs().to_string(),
         }
     }
+}
+
+/// The flags of `verb` as the usage has them, each with the form of its value.
+fn synopsis(verb: Verb) -> String {
+    let flags: Vec<String> = verb
+        .flags()
+        .iter()
+        .map(|flag| format!("[{} {}]", flag.name(), flag.value_form()))
+        .collect();
+    flags.join(" ")
+}
+
+/// The variables of the flags of `serve`, in lines of fewer than 78 characters
+/// before their comma.
+fn variables() -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for flag in Verb::Serve.flags() {
+        let name = flag.variable();
+        if let Some(line) = lines.last_mut() {
+            let longer = format!("{line}, {name}");
+            if longer.len() < 78 {
+                *line = longer;
+                continue;
+            }
+        }
+        lines.push(name);
+    }
+    lines.join(",\n")
+}
+
+/// The `--help` text, also printed beside a flag error. Its flags, its
+/// variables and its defaults are those the server reads.
+fn usage() -> String {
+    format!(
+        "usage: iiif-server serve <root> | <name>=<root>... {serve_flags}
+    iiif-server check <root>... {check_flags}
+    iiif-server healthcheck [ADDR]
+    iiif-server --version | --help
+
+<root> is a local directory, s3://bucket/prefix, gs://bucket/prefix or
+az://container/prefix (credentials from the environment; --endpoint for
+S3-compatible services). Several roots are served under a name each, which is
+the first segment of an identifier: with maps=./maps, maps%2Fsheet1.tif is
+sheet1.tif in ./maps. Where a directory called a=b exists, a=b is refused:
+write ./a=b for the directory.
+
+A master in an object store is read by range, and the parts read last are
+kept in memory for the next request: {source_cache} bytes of them, or as many as
+--source-cache gives. 0 keeps none. A read fails where the store has not
+answered within {store_timeout} seconds, tries included, or within --store-timeout, which is
+1 or more.
+
+A TIFF of several pages is served a page at a time: scan.tif%2F2 is the second
+page of scan.tif, and scan.tif its first.
+
+A cache may keep an answer for {cache_max_age} seconds, or for --cache-max-age. A server
+that is stopped waits up to {drain_timeout} seconds, or --drain-timeout, for the requests it
+has. A master of any kind but TIFF, JPEG 2000 and JPEG XL is decoded whole, and
+one of more than {max_decode_pixels} pixels, or --max-decode-pixels, is refused. So is a
+request that would take more memory of a JPEG XL than such a master does.
+
+The log is lines of text, or with --log-format json one JSON object a line.
+
+A connection is closed when its client sends no whole request for {idle_timeout} seconds,
+or takes nothing of an answer for as long. --idle-timeout gives another limit,
+of 1 second or more.
+
+A JPEG, and the one in a PDF, is encoded at quality {jpeg_quality}, or at the one that
+--jpeg-quality gives: 1 is the fewest bytes, and 100 the closest picture.
+
+`check` inspects the masters under each <root>, or the one it names, and prints
+serving advice, for each page on a line of its own. It opens no connection for a
+local path. A file whose name starts with -- is written with its path: ./--name.
+
+`healthcheck` probes a running server's /healthz (default {DEFAULT_ADDRESS}) and
+exits 0 when it answers 200 \u{2014} it exists so the container image, which
+holds nothing but this binary, can still declare a HEALTHCHECK.
+
+Each flag of `serve` can be set by an environment variable instead:
+{variables}. A
+flag holds over its variable, for `check` too, whose flags are --endpoint,
+--max-decode-pixels and --store-timeout. The container image's command gives
+--bind, so IIIF_SERVER_BIND does nothing there unless that command is replaced.",
+        serve_flags = synopsis(Verb::Serve),
+        check_flags = synopsis(Verb::Check),
+        source_cache = Flag::SourceCache.default_value(),
+        store_timeout = Flag::StoreTimeout.default_value(),
+        cache_max_age = Flag::CacheMaxAge.default_value(),
+        drain_timeout = Flag::DrainTimeout.default_value(),
+        max_decode_pixels = Flag::MaxDecodePixels.default_value(),
+        idle_timeout = Flag::IdleTimeout.default_value(),
+        jpeg_quality = Flag::JpegQuality.default_value(),
+        variables = variables(),
+    )
 }
 
 /// Where `serve` listens and `healthcheck` asks, unless told otherwise.
@@ -348,7 +401,7 @@ enum Command {
     Healthcheck(SocketAddr),
     /// `--version`: print the version.
     Version,
-    /// `--help`: print [`USAGE`].
+    /// `--help`: print [`usage`].
     Help,
 }
 
@@ -555,7 +608,7 @@ where
             ExitCode::SUCCESS
         }
         Ok(Command::Help) => {
-            writeln!(out, "{USAGE}")?;
+            writeln!(out, "{}", usage())?;
             ExitCode::SUCCESS
         }
         Err(message) => {
@@ -572,7 +625,7 @@ where
 /// # Errors
 ///
 /// A message ready to print: the offending argument or variable, or
-/// [`USAGE`].
+/// [`usage`].
 fn parse_args(
     args: &[String],
     variable: impl Fn(&str) -> Result<String, VarError>,
@@ -580,7 +633,7 @@ fn parse_args(
 ) -> Result<Command, String> {
     let given: Vec<&str> = args.iter().map(String::as_str).collect();
     let [word, rest @ ..] = given.as_slice() else {
-        return Err(USAGE.to_owned());
+        return Err(usage());
     };
     match (Verb::named(word), rest) {
         (Some(Verb::Version), []) => Ok(Command::Version),
@@ -594,7 +647,7 @@ fn parse_args(
         (Some(Verb::Serve), _) => {
             parse_serve(rest.iter().copied(), variable, exists).map(Command::Serve)
         }
-        _ => Err(USAGE.to_owned()),
+        _ => Err(usage()),
     }
 }
 
@@ -790,19 +843,19 @@ fn parse_check(
     let first_flag = rest.iter().position(|arg| arg.starts_with("--"));
     let (locations, flags) = rest.split_at(first_flag.unwrap_or(rest.len()));
     if locations.is_empty() {
-        return Err(USAGE.to_owned());
+        return Err(usage());
     }
     let settings = Settings::of(
         Verb::Check,
         variable,
         flags.chunks(2).map(|given| {
             let [word, value] = given else {
-                return Err(USAGE.to_owned());
+                return Err(usage());
             };
             Verb::Check
                 .flag(word)
                 .map(|flag| Setting::given(flag, value))
-                .ok_or_else(|| USAGE.to_owned())
+                .ok_or_else(usage)
         }),
     )?;
     settings.suit(locations, &locations.join(" "))?;
@@ -913,7 +966,7 @@ fn from_flag<'args>(
         Verb::Serve
             .flag(word)
             .map(|flag| Setting::given(flag, value))
-            .ok_or_else(|| format!("unknown flag {word}\n{USAGE}")),
+            .ok_or_else(|| format!("unknown flag {word}\n{}", usage())),
     )
 }
 
@@ -952,7 +1005,7 @@ fn parse_roots<'args>(
         }
     }
     match *unnamed {
-        [] if named.is_empty() => Err(format!("serve needs a root\n{USAGE}")),
+        [] if named.is_empty() => Err(format!("serve needs a root\n{}", usage())),
         [] => Ok(Roots::Named(named)),
         [location] if named.is_empty() => Ok(Roots::One(location.to_owned())),
         [location, ..] => Err(format!(
@@ -2063,7 +2116,7 @@ mod tests {
                 ..named(&[maps, ("a", "b")])
             }))
         );
-        let no_root = format!("serve needs a root\n{USAGE}");
+        let no_root = format!("serve needs a root\n{}", usage());
         let nameless = "./b needs a name, as <name>=./b: it is not the only root";
         for (args, refusal) in [
             (&["serve"][..], no_root.as_str()),
@@ -2146,7 +2199,7 @@ mod tests {
                 (
                     ControlFlow::Break(ExitCode::FAILURE),
                     String::new(),
-                    format!("{USAGE}\n")
+                    format!("{}\n", usage())
                 ),
                 "{args:?}"
             );
@@ -2599,11 +2652,77 @@ mod tests {
         );
     }
 
+    /// The flags that a line of the usage has, each with the form of its value.
+    fn flags_in(line: &str) -> Vec<&str> {
+        line.split(" [")
+            .skip(1)
+            .filter_map(|part| part.strip_suffix(']')?.split_once(' '))
+            .map(|(flag, _)| flag)
+            .collect()
+    }
+
+    #[test]
+    fn the_help_states_what_the_record_reads() {
+        let help = ran(&["--help"]).1;
+        for (verb, command) in [
+            (Verb::Serve, "iiif-server serve "),
+            (Verb::Check, "iiif-server check "),
+            (Verb::Healthcheck, "iiif-server healthcheck "),
+        ] {
+            let line = help
+                .lines()
+                .find(|line| line.contains(command))
+                .expect("a line of the usage");
+            let read: Vec<&str> = verb.flags().iter().map(|flag| flag.name()).collect();
+            assert_eq!(flags_in(line), read, "{command}");
+        }
+        // The other words that start as a flag does: the commands, and a file.
+        let known: Vec<&str> = Flag::VARIANTS
+            .iter()
+            .map(|flag| flag.name())
+            .chain(["--version", "--help", "--name", "--"])
+            .collect();
+        for word in help.split(|character: char| character != '-' && !character.is_alphanumeric()) {
+            assert!(!word.starts_with("--") || known.contains(&word), "{word}");
+        }
+        let numbers = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for (flag, before, after) in [
+            (Flag::Bind, "/healthz (default ", ")"),
+            (
+                Flag::SourceCache,
+                "for the next request: ",
+                " bytes of them",
+            ),
+            (Flag::StoreTimeout, "has not answered within ", " seconds"),
+            (Flag::CacheMaxAge, "may keep an answer for ", " seconds"),
+            (Flag::DrainTimeout, "waits up to ", " seconds"),
+            (Flag::MaxDecodePixels, "one of more than ", " pixels"),
+            (Flag::IdleTimeout, "no whole request for ", " seconds"),
+            (Flag::JpegQuality, "encoded at quality ", ","),
+        ] {
+            let stated = format!("{before}{}{after}", flag.default_value());
+            assert!(numbers.contains(&stated), "{stated}");
+        }
+    }
+
+    #[test]
+    fn the_variables_fill_the_lines_of_the_help() {
+        assert_eq!(
+            variables(),
+            "IIIF_SERVER_BIND, IIIF_SERVER_MAX_WIDTH, IIIF_SERVER_MAX_HEIGHT,\n\
+             IIIF_SERVER_MAX_AREA, IIIF_SERVER_JPEG_QUALITY, IIIF_SERVER_WORKERS,\n\
+             IIIF_SERVER_QUEUE_DEPTH, IIIF_SERVER_PUBLIC_BASE, IIIF_SERVER_ENDPOINT,\n\
+             IIIF_SERVER_SOURCE_CACHE, IIIF_SERVER_CACHE_MAX_AGE,\n\
+             IIIF_SERVER_DRAIN_TIMEOUT, IIIF_SERVER_MAX_DECODE_PIXELS,\n\
+             IIIF_SERVER_LOG_FORMAT, IIIF_SERVER_IDLE_TIMEOUT, IIIF_SERVER_STORE_TIMEOUT"
+        );
+    }
+
     #[test]
     fn unknown_flag_is_refused() {
         assert_eq!(
             parse(&["serve", "images", "--colour", "red"]),
-            Err(format!("unknown flag --colour\n{USAGE}"))
+            Err(format!("unknown flag --colour\n{}", usage()))
         );
     }
 
@@ -2747,7 +2866,7 @@ mod tests {
             ran(&["--help"]),
             (
                 ControlFlow::Break(ExitCode::SUCCESS),
-                format!("{USAGE}\n"),
+                format!("{}\n", usage()),
                 String::new()
             )
         );
@@ -2760,7 +2879,7 @@ mod tests {
             (
                 ControlFlow::Break(ExitCode::FAILURE),
                 String::new(),
-                format!("unknown flag --unknown\n{USAGE}\n")
+                format!("unknown flag --unknown\n{}\n", usage())
             )
         );
     }

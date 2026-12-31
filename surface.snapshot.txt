@@ -37,6 +37,10 @@ command -h
 command check
 command healthcheck
 command serve
+container CMD ["serve", "/imageroot", "--bind", "0.0.0.0:6363"]
+container ENTRYPOINT ["/iiif-server"]
+container EXPOSE 6363
+container USER 65532:65532
 flag check --endpoint variable IIIF_SERVER_ENDPOINT default none
 flag check --max-decode-pixels variable IIIF_SERVER_MAX_DECODE_PIXELS default 268435456
 flag check --store-timeout variable IIIF_SERVER_STORE_TIMEOUT default 30

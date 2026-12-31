@@ -140,11 +140,12 @@ What a release promises is in
 - each version of the Image API, its compliance level, and the formats,
   qualities and features its info.json lists;
 - each metric of `/metrics`, by its name and its type;
-- each kind of master that is served.
+- each kind of master that is served;
+- the container's entrypoint, command, user and exposed port.
 
-A test writes that file from the code and holds the code to it. A release
-that changes or loses a line is a major version, or a minor one before
-1.0.0. A line that is added breaks nothing.
+A test writes that file from the code, and from the `Dockerfile`, and holds
+both to it. A release that changes or loses a line is a major version, or a
+minor one before 1.0.0. A line that is added breaks nothing.
 
 What is not promised, and may change in any release:
 
@@ -157,7 +158,7 @@ What is not promised, and may change in any release:
 
 A kind of master that is refused today has no line, so a later release may
 serve it. [MAINTENANCE.md](MAINTENANCE.md#what-a-version-number-promises)
-says what else a version number covers, the container image among it.
+says what else a version number covers.
 
 ## Building and developing
 
