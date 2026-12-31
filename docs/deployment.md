@@ -365,6 +365,16 @@ worker one master of a kind that is read whole, held once, with one block and
 one chunk of an answer as it arrives. A budget smaller than such a master never
 holds it, and every request for it downloads it again.
 
+## Orientation
+
+A camera stores a picture as its sensor lies, and says in an orientation tag how
+to turn it. A TIFF, a JPEG or a PNG with such a tag is served as it is viewed:
+the width, height, sizes and tiles of its info.json, the regions asked of it and
+the pixels are all those of the turned picture. No copy with the pixels turned
+is needed. `check` prints the size as served, and the tag's value where it turns
+the picture. It advises where the tag cannot be read: such a master is served as
+it is stored.
+
 ## Colour
 
 Every image is served in sRGB. A master whose file says that its colours are

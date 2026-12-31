@@ -24,8 +24,8 @@ use crate::{
     codec::{
         DEFAULT_MAX_DECODE_PIXELS, open_master,
         tests::{
-            Held, advice_of, after_the_words, assert_near, converted_by_vips, nonzero, remedied,
-            remedy_of, run, sample_at, whole,
+            Held, advice_of, after_the_words, answered, assert_near, converted_by_vips, exif_of,
+            nonzero, remedied, remedy_of, run, sample_at, whole,
         },
     },
     colour::tests::{encoded, exif_naming},
@@ -1267,4 +1267,73 @@ fn inks_in_a_jpeg_with_no_profile_are_the_decoders_own() {
             .expect("the decoder converts them");
         assert_eq!(whole(&mut jpeg(&file)).data(), own);
     }
+}
+
+/// `stored` as it is viewed where its file states the `orientation`, pixel by
+/// pixel from the table of TIFF 6.0, page 36.
+fn turned(stored: &Raster, orientation: u16) -> Raster {
+    let across = |x: u32| stored.width().saturating_sub(x).saturating_sub(1);
+    let down = |y: u32| stored.height().saturating_sub(y).saturating_sub(1);
+    // Where a pixel of the viewed picture is in the stored one.
+    let place = |x: u32, y: u32| match orientation {
+        2 => (across(x), y),
+        3 => (across(x), down(y)),
+        4 => (x, down(y)),
+        5 => (y, x),
+        6 => (y, down(x)),
+        7 => (across(y), down(x)),
+        8 => (across(y), x),
+        _ => (x, y),
+    };
+    let (width, height) = if orientation < 5 {
+        (stored.width(), stored.height())
+    } else {
+        (stored.height(), stored.width())
+    };
+    let pixels = stored.data().as_chunks::<3>().0;
+    let data = (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
+        .flat_map(|(x, y)| {
+            let (column, row) = place(x, y);
+            let index = usize::try_from(row.saturating_mul(stored.width()).saturating_add(column))
+                .expect("it fits");
+            *pixels.get(index).expect("it is in the picture")
+        })
+        .collect();
+    Raster::new(width, height, Layout::Rgb8, data).expect("it is whole")
+}
+
+/// `jpeg` with an EXIF block that states the `orientation`.
+fn turned_jpeg(jpeg: &[u8], orientation: u16) -> Vec<u8> {
+    let contents = [b"Exif\0\0", exif_of(orientation).as_slice()].concat();
+    with_segment(jpeg, 0xE1, &contents)
+}
+
+#[rstest]
+fn a_jpeg_stored_turned_is_served_as_viewed(#[values(1, 2, 3, 4, 5, 6, 7, 8)] orientation: u16) {
+    let plain = without_exif();
+    let right = turned(&whole(&mut jpeg(&plain)), orientation);
+    let made = answered(&turned_jpeg(&plain, orientation), "full/max/0/default.png");
+    assert_near("a JPEG", &made, &right, 2);
+}
+
+/// The copy that a command makes of a JPEG states the orientation as a TIFF
+/// does.
+#[test]
+fn a_pyramid_of_a_turned_jpeg_keeps_the_way_up() {
+    let file = turned_jpeg(&without_exif(), 6);
+    let Commands {
+        input,
+        in_order,
+        output,
+        windows: _,
+    } = Preparation::of(JPEG_INPUT).pyramid();
+    let copy = run((input, &file), &in_order, output).expect("libvips makes it");
+    let full = "full/max/0/default.png";
+    assert_near(
+        "the copy",
+        &answered(&copy, full),
+        &answered(&file, full),
+        2,
+    );
 }

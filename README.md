@@ -73,6 +73,7 @@ from what the binary actually does, identical for every image.
 | Outputs: `jpg png tif gif jp2 pdf webp` | complete (webp lossless-only — the one asterisk¹) |
 | Sources: pyramidal/tiled TIFF (incl. JPEG-in-TIFF and CMYK), JP2, JPH (HTJ2K), a bare codestream of either coding, plain JPEG/PNG | complete |
 | Colour: every master converted to sRGB by the profile, the PNG chunks or the EXIF block that says what its colours are | complete |
+| Orientation: a TIFF, JPEG or PNG stored turned or mirrored served as its orientation tag says it is viewed | complete |
 | Local filesystem, S3-compatible object stores, Google Cloud Storage, Azure Blob Storage | complete |
 | ETags, conditionals, CORS, content negotiation, canonical links | complete |
 | Bounded decode pool with honest backpressure (503 + Retry-After) | complete |
