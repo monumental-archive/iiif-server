@@ -3370,6 +3370,14 @@ fn bits_in_the_other_order_are_refused(#[values(false, true)] is_tiled: bool) {
     copy_of("FillOrder 2", &file, &raster(SIZE, strip.data));
 }
 
+/// There is no such order, and libvips takes the bits for the ones of 1.
+#[test]
+fn an_order_of_bits_there_is_not_is_none() {
+    let strip = Strip::varied(BlackIsZero, 8, &[]);
+    let stated = with_a_tag(&strip.file(), Tag::FillOrder, 0);
+    assert_served("FillOrder 0", &stated, &strip.data, 0);
+}
+
 /// The bits of a JPEG have one order, whatever the tag says.
 #[rstest]
 fn a_jpeg_is_served_whatever_order_of_bits_is_stated(#[values(false, true)] is_tiled: bool) {

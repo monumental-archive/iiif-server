@@ -48,8 +48,8 @@ use crate::{
 /// Decompression-bomb ceiling for masters that must be decoded whole (plain
 /// JPEG/PNG): 268 million pixels, i.e.
 ///
-/// under a gigabyte of RGB. Region-decoded masters (pyramidal TIFF, tiled JP2)
-/// are not bounded by this — they never materialize the full image.
+/// under a gigabyte of RGB. Region-decoded masters (TIFF, tiled JP2) are
+/// not bounded by this: a TIFF has a limit for each tile or strip of its own.
 ///
 /// Found by fuzzing: a 12-byte PNG header claiming 512×16777335 drove a
 /// 25 GB allocation before any pixel arrived.
@@ -2297,11 +2297,8 @@ where
     let compression = stored.compression;
     // It reads no such tag, and takes the bits of every byte in the one order.
     // A JPEG's are in that order whatever the tag says, for libtiff too.
-    if stored.fill_order != 1 && compression != CompressionMethod::ModernJPEG {
-        return Some(format!(
-            "states a FillOrder of {}, which is not read",
-            stored.fill_order
-        ));
+    if stored.fill_order == 2 && compression != CompressionMethod::ModernJPEG {
+        return Some("states a FillOrder of 2, which is not read".to_owned());
     }
     if stored.predictor != Predictor::None {
         let number = stored.predictor.to_u16();
