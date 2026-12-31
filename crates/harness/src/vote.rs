@@ -49,7 +49,8 @@ const CONVERTED: u8 = 2;
 /// The furthest it may be where the master is in inks.
 const CONVERTED_INKS: u8 = 6;
 
-/// Why libvips has no opinion of a master whose colour it takes for sRGB.
+/// Why libvips has no opinion of a master whose colour it takes for sRGB, or
+/// whose white it takes for the most that its samples hold.
 const UNREAD: &str = "it does not read the colour that the file states";
 
 /// What the vote holds of a master, by its kind and its header.
@@ -373,6 +374,30 @@ fn facts_of(kind: MasterKind, master: &[u8]) -> Result<Facts, String> {
                 is_unread: is_a_png_of_unread_colour(master),
             },
         },
+        MasterKind::Webp => {
+            let is_lossless = !is_a_lossy_webp(master);
+            Facts {
+                is_lossless,
+                is_luma_and_chroma: !is_lossless,
+                depth: Depth::Eight,
+                references: Decoders::Libvips { is_unread: false },
+            }
+        }
+        // A palette loses colours as a GIF is made, and none as it is read.
+        MasterKind::Gif | MasterKind::Bmp => Facts {
+            is_lossless: true,
+            is_luma_and_chroma: false,
+            depth: Depth::Eight,
+            references: Decoders::Libvips { is_unread: false },
+        },
+        MasterKind::Pnm => Facts {
+            is_lossless: true,
+            is_luma_and_chroma: false,
+            depth: Depth::HighByte,
+            references: Decoders::Libvips {
+                is_unread: !matches!(largest_sample(master), Some(255 | u16::MAX)),
+            },
+        },
     })
 }
 
@@ -459,6 +484,26 @@ fn is_a_png_of_unread_colour(master: &[u8]) -> bool {
         .into_iter()
         .find(|name| chunks.contains(name))
         .is_some_and(|name| !matches!(name, b"iCCP" | b"sRGB"))
+}
+
+/// Whether a WebP is coded with loss: it holds a chunk of VP8 itself, or in its
+/// first frame.
+fn is_a_lossy_webp(master: &[u8]) -> bool {
+    let mut rest = master.get(12..).unwrap_or(&[]);
+    let mut names = iter::from_fn(move || {
+        let (name, after) = rest.split_first_chunk::<4>()?;
+        let (size, content) = after.split_first_chunk()?;
+        let length = usize::try_from(u32::from_le_bytes(*size)).ok()?;
+        // The chunks of a frame follow the 16 bytes that place it.
+        let skipped = if name == b"ANMF" {
+            16
+        } else {
+            length.checked_next_multiple_of(2)?
+        };
+        rest = content.get(skipped..)?;
+        Some(name)
+    });
+    names.any(|name| name == b"VP8 ")
 }
 
 /// The names of the chunks of a PNG.
@@ -1270,6 +1315,11 @@ mod tests {
             ("lossless_rgb.jpg", MasterKind::Jpeg, true, false),
             ("cut_lossless_gray.jpg", MasterKind::Jpeg, true, false),
             ("rgb_plain.png", MasterKind::Png, true, false),
+            ("rgb_plain.gif", MasterKind::Gif, true, false),
+            ("rgb_plain.webp", MasterKind::Webp, true, false),
+            ("rgb_plain.bmp", MasterKind::Bmp, true, false),
+            ("rgb_plain.ppm", MasterKind::Pnm, true, false),
+            ("gray_libjpeg.pgm", MasterKind::Pnm, true, false),
             (
                 "j2k_lossless.j2c",
                 MasterKind::Jpeg2000Codestream,
@@ -1300,6 +1350,10 @@ mod tests {
             ("layout_lzw.tif", Depth::HighByte),
             ("rgb_plain.jpg", Depth::Eight),
             ("rgb_plain.png", Depth::HighByte),
+            ("rgb_plain.gif", Depth::Eight),
+            ("rgb_plain.webp", Depth::Eight),
+            ("rgb_plain.bmp", Depth::Eight),
+            ("rgb_plain.ppm", Depth::HighByte),
             ("j2k_lossless.j2c", Depth::Nearest),
             ("htj2k_lossless.jhc", Depth::Nearest),
             ("htj2k_lossless.jph", Depth::Nearest),
@@ -1427,6 +1481,41 @@ mod tests {
         let endless = b"II\x2B\0\x08\0\0\0\x10\0\0\0\0\0\0\0\
             \xFF\xFF\xFF\xFF\xFF\xFF\xFF\x7F";
         assert_eq!(tag(endless, 259), None);
+    }
+
+    /// The chunks before the pixels may be of an odd length, or a frame.
+    #[test]
+    fn a_webp_is_lossy_by_the_chunk_its_pixels_are_in() {
+        let frame = [b"ANMF\x20\0\0\0".as_slice(), &[0; 16]].concat();
+        for (before, is_lossy) in [
+            (b"".as_slice(), true),
+            (b"ICCP\x03\0\0\0abc\0", true),
+            (&frame, true),
+            (b"ICCP\xFF\0\0\0abc\0", false),
+        ] {
+            let of = |name: &[u8]| {
+                let file = [b"RIFF\0\0\0\0WEBP", before, name, b"\x02\0\0\0ab"].concat();
+                facts_of(MasterKind::Webp, &file).expect("it is held")
+            };
+            let (lossy, lossless) = (of(b"VP8 "), of(b"VP8L"));
+            assert_eq!(
+                (lossy.is_lossless, lossy.is_luma_and_chroma),
+                (!is_lossy, is_lossy)
+            );
+            assert_eq!(
+                (lossless.is_lossless, lossless.is_luma_and_chroma),
+                (true, false)
+            );
+        }
+    }
+
+    #[test]
+    fn libvips_has_an_opinion_of_a_pnm_whose_white_it_knows() {
+        for (most, is_unread) in [("255", false), ("65535", false), ("100", true), ("", true)] {
+            let file = format!("P5\n1 1\n{most}\n");
+            let held = facts_of(MasterKind::Pnm, file.as_bytes()).expect("it is held");
+            assert_eq!(held.references, Decoders::Libvips { is_unread }, "{most}");
+        }
     }
 
     #[test]
@@ -1826,6 +1915,10 @@ mod tests {
                     "layout_planar.tif",
                     "layout_rgb16.tif",
                     "lossless_rgb.jpg",
+                    "jp2_openjpeg_rgb16.ppm",
+                    "rgb_plain.bmp",
+                    "rgb_plain.gif",
+                    "rgb_plain.webp",
                 ],
                 fixtures,
             )?;
@@ -1848,10 +1941,10 @@ mod tests {
                 vec![
                     "tests/fixtures/layout_planar.tif: one opinion: vips refuses it: planes apart"
                         .to_owned(),
-                    "9 agreed, 0 findings, 0 without a verdict, 1 refused by their one reference, \
+                    "13 agreed, 0 findings, 0 without a verdict, 1 refused by their one reference, \
                      0 without an opinion, 1 not decoded here; 2 TIFF by 1; 1 JP2 by 1; 2 JP2 by \
                      2; 1 JPH by 1; 1 JPEG 2000 codestream by 2; 1 HTJ2K codestream by 1; 1 JPEG \
-                     by 1; 1 PNG by 1"
+                     by 1; 1 PNG by 1; 1 GIF by 1; 1 WebP by 1; 1 BMP by 1; 1 PNM by 1"
                         .to_owned(),
                 ],
                 Vec::new()

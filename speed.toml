@@ -132,6 +132,70 @@ get = "/iiif/3/rgb_plain.png/full/512,/0/default.jpg"
 name = "PNG info.json"
 get = "/iiif/3/rgb_plain.png/info.json"
 
+[[case]]
+name = "GIF tile, native"
+get = "/iiif/3/rgb_plain.gif/128,64,256,256/max/0/default.jpg"
+
+[[case]]
+name = "GIF region, reduced"
+get = "/iiif/3/rgb_plain.gif/0,0,384,384/192,/0/default.jpg"
+
+[[case]]
+name = "GIF full to 512"
+get = "/iiif/3/rgb_plain.gif/full/512,/0/default.jpg"
+
+[[case]]
+name = "GIF info.json"
+get = "/iiif/3/rgb_plain.gif/info.json"
+
+[[case]]
+name = "WebP tile, native"
+get = "/iiif/3/rgb_plain.webp/128,64,256,256/max/0/default.jpg"
+
+[[case]]
+name = "WebP region, reduced"
+get = "/iiif/3/rgb_plain.webp/0,0,384,384/192,/0/default.jpg"
+
+[[case]]
+name = "WebP full to 512"
+get = "/iiif/3/rgb_plain.webp/full/512,/0/default.jpg"
+
+[[case]]
+name = "WebP info.json"
+get = "/iiif/3/rgb_plain.webp/info.json"
+
+[[case]]
+name = "BMP tile, native"
+get = "/iiif/3/rgb_plain.bmp/128,64,256,256/max/0/default.jpg"
+
+[[case]]
+name = "BMP region, reduced"
+get = "/iiif/3/rgb_plain.bmp/0,0,384,384/192,/0/default.jpg"
+
+[[case]]
+name = "BMP full to 512"
+get = "/iiif/3/rgb_plain.bmp/full/512,/0/default.jpg"
+
+[[case]]
+name = "BMP info.json"
+get = "/iiif/3/rgb_plain.bmp/info.json"
+
+[[case]]
+name = "PNM tile, native"
+get = "/iiif/3/rgb_plain.ppm/128,64,256,256/max/0/default.jpg"
+
+[[case]]
+name = "PNM region, reduced"
+get = "/iiif/3/rgb_plain.ppm/0,0,384,384/192,/0/default.jpg"
+
+[[case]]
+name = "PNM full to 512"
+get = "/iiif/3/rgb_plain.ppm/full/512,/0/default.jpg"
+
+[[case]]
+name = "PNM info.json"
+get = "/iiif/3/rgb_plain.ppm/info.json"
+
 # One photograph, a tile and the whole in each output format.
 
 [[case]]

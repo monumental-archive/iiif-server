@@ -21,34 +21,63 @@ use tiff::encoder::compression::{CompressionAlgorithm as _, Deflate};
 use super::*;
 use crate::{
     codec::tests::{
-        Held, advice_of, after_the_words, nonzero, remedied, remedy_of, run, sample_at, whole,
+        Held, ODD, advice_of, after_the_words, attempted, flattened_by_vips, nonzero, odd_samples,
+        pnm, pnm_of_bytes, read_by_vips, remedied, remedy_of, run, sample_at, saved_as,
+        saved_with_alpha, webp, webp_canvas, webp_of_a_part, whole,
     },
     encode::encode,
     grammar::Format,
     image::Picture,
 };
 
-/// The master `bytes` open to: a plain JPEG or a PNG.
+/// The master `bytes` open to, one of a kind that is decoded whole.
 type Open = fn(Vec<u8>) -> Result<SimpleMaster, CodecError>;
 
+/// The file of a kind that holds an RGB picture of this size and these samples.
+type Made = fn((u16, u16), Vec<u8>) -> Vec<u8>;
+
+/// The answer this server gives in a `format` that holds this picture.
+fn encoded((width, height): (u16, u16), samples: Vec<u8>, format: Format) -> Vec<u8> {
+    let raster = Raster::new(width.into(), height.into(), Layout::Rgb8, samples);
+    encode(&Picture::Opaque(raster.expect("it is whole")), format).expect("the raster encodes")
+}
+
 #[rstest]
-#[case::png(Format::Png, SimpleMaster::from_png, "in.png")]
-#[case::jpeg(Format::Jpg, SimpleMaster::from_jpeg, "in.jpg")]
+#[case::png(|size, samples| encoded(size, samples, Format::Png), SimpleMaster::from_png, "in.png")]
+#[case::jpeg(
+    |size, samples| encoded(size, samples, Format::Jpg),
+    SimpleMaster::from_jpeg,
+    "in.jpg"
+)]
+#[case::gif(|size, samples| encoded(size, samples, Format::Gif), SimpleMaster::from_gif, "in.gif")]
+#[case::webp(
+    |size, samples| encoded(size, samples, Format::Webp),
+    SimpleMaster::from_webp,
+    "in.webp"
+)]
+#[case::bmp(bmp_of_rgb, SimpleMaster::from_bmp, "in.bmp")]
+#[case::pnm(
+    |size, samples: Vec<u8>| pnm_of_bytes(size, &samples),
+    SimpleMaster::from_pnm,
+    "in.ppm"
+)]
 fn a_large_master_is_advised_to_become_a_pyramid(
-    #[case] format: Format,
+    #[case] made: Made,
     #[case] open: Open,
     #[case] input: &str,
 ) {
-    let samples = samples((2001, 2000), 3);
-    let raster = Raster::new(2001, 2000, Layout::Rgb8, samples).expect("it is whole");
-    let bytes = encode(&Picture::Opaque(raster), format).expect("the raster encodes");
+    let bytes = made((2001, 2000), samples((2001, 2000), 3));
     let mut master = open(bytes.clone()).expect("the master opens");
     let advice = advice_of(&master);
     assert_eq!(
-        advice.to_string(),
+        advice.what,
+        "untiled 2001\u{d7}2000 master decodes whole on every request"
+    );
+    assert_eq!(
+        advice.remedy.told(false),
         format!(
-            "untiled 2001\u{d7}2000 master decodes whole on every request \u{2014} convert \
-            with: vips tiffsave \"{input}[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
+            "convert with: vips tiffsave \"{input}[fail_on=warning]\" out.tif --tile --pyramid \
+            --compression deflate"
         )
     );
     let pixels = whole(&mut master);
@@ -907,4 +936,450 @@ fn an_indexed_png_without_its_palette_is_refused_when_opened() {
         err.to_string(),
         "corrupt master: PNG headers: an indexed image has no palette"
     );
+}
+
+/// How the pixels of a BMP are stored, in a header of 40 bytes or a longer one.
+struct Bmp {
+    /// Width and height. The rows of a height below zero are the first first.
+    size: (u16, i32),
+    /// Bits to a pixel.
+    bits: u16,
+    /// The number of its compression.
+    compression: u32,
+    /// The length its header says it has.
+    header: u32,
+    /// What follows the first 40 bytes of the header: masks, and the palette.
+    between: Vec<u8>,
+    /// Its pixels.
+    data: Vec<u8>,
+}
+
+impl Bmp {
+    /// One with no compression, whose bytes are samples of no picture, those
+    /// that end a row among them.
+    fn plain((width, height): (u16, i32), bits: u16, between: Vec<u8>) -> Self {
+        let row = u32::from(width)
+            .wrapping_mul(bits.into())
+            .div_ceil(32)
+            .wrapping_mul(4);
+        let data = (0..height.unsigned_abs())
+            .flat_map(|y| (0..row).map(move |x| sample_at(x, y, 1)))
+            .collect();
+        Self {
+            size: (width, height),
+            bits,
+            compression: 0,
+            header: 40,
+            between,
+            data,
+        }
+    }
+
+    /// The file.
+    fn file(&self) -> Vec<u8> {
+        let start = u32::try_from(self.between.len())
+            .expect("it is short")
+            .wrapping_add(54);
+        [
+            b"BM\0\0\0\0\0\0\0\0".as_slice(),
+            &start.to_le_bytes(),
+            &self.header.to_le_bytes(),
+            &u32::from(self.size.0).to_le_bytes(),
+            &self.size.1.to_le_bytes(),
+            &[1, 0],
+            &self.bits.to_le_bytes(),
+            &self.compression.to_le_bytes(),
+            &[0; 20],
+            &self.between,
+            &self.data,
+        ]
+        .concat()
+    }
+}
+
+/// A BMP of 24 bits to a pixel that holds an RGB picture.
+fn bmp_of_rgb((width, height): (u16, u16), samples: Vec<u8>) -> Vec<u8> {
+    let length = usize::from(width).wrapping_mul(3);
+    let padding = length.next_multiple_of(4).wrapping_sub(length);
+    let data = samples
+        .chunks(length)
+        .rev()
+        .flat_map(|row| {
+            let (pixels, _) = row.as_chunks::<3>();
+            pixels
+                .iter()
+                .flat_map(|[red, green, blue]| [*blue, *green, *red])
+                .chain(iter::repeat_n(0, padding))
+        })
+        .collect();
+    Bmp {
+        data,
+        ..Bmp::plain((width, height.into()), 24, Vec::new())
+    }
+    .file()
+}
+
+/// A palette of `count` colours, each of so many bytes, that are all unlike.
+fn palette(count: u16, bytes: usize) -> Vec<u8> {
+    (0..count)
+        .flat_map(|index| {
+            let [low, _] = index.to_le_bytes();
+            [low.wrapping_mul(73), !low, low.wrapping_mul(151), 0]
+                .into_iter()
+                .take(bytes)
+        })
+        .collect()
+}
+
+/// A BMP in run lengths, of 8 bits or of 4: in each row a run, three pixels of
+/// their own, and a run.
+fn in_runs(bits: u16) -> Bmp {
+    let (compression, own): (u32, &[u8]) = if bits == 8 {
+        (1, &[0, 3, 1, 2, 3, 0])
+    } else {
+        (2, &[0, 3, 0x12, 0x30])
+    };
+    let data = (0_u8..=255)
+        .flat_map(|row| {
+            let end = [0, u8::from(row == 255)];
+            [&[200, row], own, &[54, !row], &end].concat()
+        })
+        .collect();
+    Bmp {
+        compression,
+        data,
+        ..Bmp::plain((257, 256), bits, palette(1 << bits, 4))
+    }
+}
+
+/// The BMP whose header is the oldest, of 12 bytes, which has sides of 16 bits
+/// and a palette of three bytes to a colour.
+fn oldest_bmp((width, height): (u16, u16), bits: u16) -> Vec<u8> {
+    let colours = palette(1 << bits, 3);
+    let start = u32::try_from(colours.len())
+        .expect("it is short")
+        .wrapping_add(26);
+    [
+        b"BM\0\0\0\0\0\0\0\0".as_slice(),
+        &start.to_le_bytes(),
+        &[12, 0, 0, 0],
+        &width.to_le_bytes(),
+        &height.to_le_bytes(),
+        &[1, 0],
+        &bits.to_le_bytes(),
+        &colours,
+        &Bmp::plain((width, height.into()), bits, Vec::new()).data,
+    ]
+    .concat()
+}
+
+/// The masks of red, green, blue and alpha of a BMP of 32 bits, and the rest of
+/// a header of 108 bytes.
+fn masks_with_alpha() -> Vec<u8> {
+    let masks = [0xFF_0000_u32, 0xFF00, 0xFF, 0xFF00_0000].map(u32::to_le_bytes);
+    [masks.as_flattened(), b"BGRs", &[0; 48]].concat()
+}
+
+/// A BMP of 32 bits with a mask for alpha.
+fn bmp_with_alpha() -> Vec<u8> {
+    Bmp {
+        compression: 3,
+        header: 108,
+        ..Bmp::plain((257, 256), 32, masks_with_alpha())
+    }
+    .file()
+}
+
+/// Of each number of bits, and in runs, from the last row up or the first down.
+#[rstest]
+#[case::bits_1(Bmp::plain((64, 256), 1, palette(2, 4)).file())]
+#[case::bits_4(Bmp::plain((64, 256), 4, palette(16, 4)).file())]
+#[case::bits_8(Bmp::plain((257, 256), 8, palette(256, 4)).file())]
+#[case::bits_24(Bmp::plain((257, 256), 24, Vec::new()).file())]
+#[case::bits_24_down(Bmp::plain((257, -255), 24, Vec::new()).file())]
+#[case::bits_32(Bmp::plain((257, 256), 32, Vec::new()).file())]
+#[case::runs_of_8(in_runs(8).file())]
+#[case::runs_of_4(in_runs(4).file())]
+#[case::oldest(oldest_bmp((257, 256), 8))]
+fn a_bmps_command_makes_a_copy_of_its_pixels(#[case] file: Vec<u8>) {
+    assert_copied("a BMP", SimpleMaster::from_bmp, &file);
+}
+
+#[test]
+fn the_alpha_of_a_bmp_is_laid_over_white() {
+    let file = bmp_with_alpha();
+    let served = attempted(&file).expect("it is served");
+    assert_eq!(served, flattened_by_vips(ODD, "in.bmp", &file));
+}
+
+/// The remedy of a BMP that is refused for its rows.
+fn remedy_of_short_rows(file: &[u8], bits: u16, row: u32) -> Remedy {
+    let refusal = SimpleMaster::from_bmp(file.to_vec()).expect_err("it is refused");
+    assert!(
+        refusal.to_string().starts_with(&format!(
+            "unsupported master: a BMP of {bits} bits to a pixel in rows of {row} bytes, which \
+            the BMP decoder reads wrongly unless they are a multiple of 4 \u{2014} convert with: \
+            vips tiffsave \"in.bmp[fail_on=warning]\" out.tif"
+        )),
+        "{refusal}"
+    );
+    remedy_of(refusal)
+}
+
+/// The decoder takes the bytes that end a row for the first of the next.
+#[rstest]
+fn a_bmp_of_few_bits_in_padded_rows_is_refused_with_a_command(
+    #[values((33, 1, 5), (257, 1, 33), (33, 4, 17), (257, 4, 129))] (width, bits, row): (
+        u16,
+        u16,
+        u32,
+    ),
+) {
+    let newer = Bmp::plain((width, 256), bits, palette(1 << bits, 4)).file();
+    for file in [newer, oldest_bmp((width, 256), bits)] {
+        let remedy = remedy_of_short_rows(&file, bits, row);
+        let pixels = read_by_vips((width, 256), "in.bmp", &file);
+        remedied("padded rows", &file, &remedy, &Held::Whole(&pixels));
+    }
+}
+
+/// The decoder makes black of run lengths without a palette, and moves the
+/// samples of 8 bits.
+#[test]
+fn a_bmp_that_lacks_its_palette_is_corrupt() {
+    for (bits, compression) in [(8, 0), (8, 1), (32, 1), (32, 2), (24, 1)] {
+        let file = Bmp {
+            compression,
+            ..Bmp::plain((64, 4), bits, Vec::new())
+        }
+        .file();
+        let refusal = attempted(&file).expect_err("it is refused").to_string();
+        assert!(
+            refusal.starts_with("corrupt master: BMP "),
+            "{bits}, {compression}: {refusal}"
+        );
+    }
+}
+
+#[test]
+fn a_bmp_of_a_kind_that_is_not_read_is_unsupported() {
+    let file = Bmp {
+        compression: 4,
+        ..Bmp::plain((64, 4), 24, Vec::new())
+    }
+    .file();
+    let refusal = SimpleMaster::from_bmp(file).expect_err("it is refused");
+    let words = "a BMP that is not read: Unsupported BMP compression scheme";
+    assert_eq!(
+        refusal.to_string(),
+        outside_the_matrix(words, BMP_INPUT).to_string()
+    );
+}
+
+#[test]
+fn a_bmp_that_ends_in_its_header_is_corrupt() {
+    let file = Bmp::plain((64, 4), 24, Vec::new()).file();
+    for kept in 2..54 {
+        let cut = file.get(..kept).expect("it is longer").to_vec();
+        let refusal = SimpleMaster::from_bmp(cut).expect_err("it is refused");
+        assert!(
+            refusal.to_string().starts_with("corrupt master: BMP "),
+            "{kept}: {refusal}"
+        );
+    }
+}
+
+/// The decoder says so of a few kinds alone.
+#[rstest]
+#[case::bits_1(Bmp::plain((64, 256), 1, palette(2, 4)).file())]
+#[case::bits_8(Bmp::plain((257, 256), 8, palette(256, 4)).file())]
+#[case::bits_16(Bmp::plain((257, 256), 16, Vec::new()).file())]
+#[case::bits_24(Bmp::plain((257, 256), 24, Vec::new()).file())]
+#[case::bits_32(Bmp::plain((257, 256), 32, Vec::new()).file())]
+#[case::alpha(bmp_with_alpha())]
+#[case::runs_of_8(in_runs(8).file())]
+#[case::runs_of_4(in_runs(4).file())]
+fn a_bmp_cut_short_is_an_error_and_never_a_picture(#[case] file: Vec<u8>) {
+    attempted(&file).expect("it is sound whole");
+    // Four bytes are more than any padding.
+    let but_the_last = file.len().saturating_sub(4);
+    let parts = (0..32).map(|part| file.len().saturating_mul(part) / 32);
+    for kept in parts.chain([but_the_last]) {
+        let cut = file.get(..kept).expect("it is shorter");
+        assert!(attempted(cut).is_err(), "{kept} of {} bytes", file.len());
+    }
+}
+
+/// Transparent pixels, frames that cover their screen or not, and samples of
+/// more than 8 bits.
+#[rstest]
+#[case::gif(SimpleMaster::from_gif, saved_as(ODD, &odd_samples(3), "gifsave", "out.gif"))]
+#[case::keyed_gif(SimpleMaster::from_gif, saved_with_alpha("gifsave", "out.gif"))]
+#[case::webp(SimpleMaster::from_webp, saved_as(ODD, &odd_samples(3), "webpsave", "out.webp"))]
+#[case::webp_with_alpha(SimpleMaster::from_webp, saved_with_alpha("webpsave", "out.webp"))]
+#[case::frame_with_alpha(SimpleMaster::from_webp, webp_of_a_part(true))]
+#[case::pgm(SimpleMaster::from_pnm, pnm_of_bytes(ODD, &odd_samples(1)))]
+#[case::deep_ppm(
+    SimpleMaster::from_pnm,
+    pnm(ODD, u16::MAX, &odd_samples(3).into_iter().map(|low| u16::from_be_bytes([!low, low])).collect::<Vec<_>>())
+)]
+fn a_command_makes_a_copy_of_the_pixels(#[case] open: Open, #[case] file: Vec<u8>) {
+    assert_copied("a kind decoded whole", open, &file);
+}
+
+/// `vips` reads each of these another way than it is served.
+#[rstest]
+#[case::bare_screen(SimpleMaster::from_gif, gif_header((8, 6), (1, 0), (7, 6)), GIF_INPUT)]
+#[case::narrow_frame(SimpleMaster::from_gif, gif_header((8, 6), (0, 0), (7, 6)), GIF_INPUT)]
+#[case::frame_of_a_webp(SimpleMaster::from_webp, webp_of_a_part(false), WEBP_INPUT)]
+#[case::white_of_100(SimpleMaster::from_pnm, pnm((1, 1), 100, &[1]), PNM_INPUT)]
+#[case::bits_16(
+    SimpleMaster::from_bmp,
+    Bmp::plain((257, 256), 16, Vec::new()).file(),
+    BMP_INPUT
+)]
+#[case::alpha(SimpleMaster::from_bmp, bmp_with_alpha(), BMP_INPUT)]
+fn a_kind_that_vips_reads_another_way_is_told_in_words(
+    #[case] open: Open,
+    #[case] file: Vec<u8>,
+    #[case] input: &'static str,
+) {
+    let remedy = told(open(file).expect("its header is whole"));
+    assert_eq!(remedy, Remedy::made_plain_first(input));
+}
+
+/// A GIF of a screen, and of a frame of a size at a place, of whose pixels there
+/// are two.
+fn gif_header(screen: (u16, u16), corner: (u16, u16), size: (u16, u16)) -> Vec<u8> {
+    let sides = |(across, down): (u16, u16)| [across.to_le_bytes(), down.to_le_bytes()].concat();
+    [
+        b"GIF87a".as_slice(),
+        &sides(screen),
+        // A palette of two colours.
+        b"\x80\0\0\0\0\0\xFF\xFF\xFF\x2C",
+        &sides(corner),
+        &sides(size),
+        // No palette of its own, and the first bytes of its pixels.
+        b"\0\x02\x02\x4C\x01\0;",
+    ]
+    .concat()
+}
+
+/// A WebP of this size that ends where its pixels would start.
+fn webp_header(size: (u32, u32)) -> Vec<u8> {
+    webp(&[webp_canvas(0, size), b"VP8L\0\0\0\0".to_vec()])
+}
+
+#[rstest]
+#[case::gif(SimpleMaster::from_gif, gif_header((20_000, 14_000), (0, 0), (20_000, 14_000)), "in.gif")]
+#[case::webp(SimpleMaster::from_webp, webp_header((20_000, 14_000)), "in.webp")]
+#[case::bmp(
+    SimpleMaster::from_bmp,
+    Bmp { data: Vec::new(), ..Bmp::plain((20_000, 14_000), 24, Vec::new()) }.file(),
+    "in.bmp"
+)]
+#[case::pnm(SimpleMaster::from_pnm, b"P6 20000 14000 255\n".to_vec(), "in.ppm")]
+fn a_header_past_the_ceiling_is_refused(
+    #[case] open: Open,
+    #[case] file: Vec<u8>,
+    #[case] input: &str,
+) {
+    let refusal = open(file).expect_err("it is past the ceiling");
+    assert!(
+        refusal.to_string().starts_with(&format!(
+            "limit exceeded: 20000\u{d7}14000 exceeds the whole-decode ceiling of 268435456 \
+            pixels; masters this large must be pyramidal \u{2014} convert with: vips tiffsave \
+            \"{input}[fail_on=warning]\" out.tif"
+        )),
+        "{refusal}"
+    );
+}
+
+/// One side alone is past what the decoders take by themselves.
+#[rstest]
+#[case::bmp(bmp_of_rgb((16_385, 1), samples((16_385, 1), 3)))]
+#[case::tall_bmp(bmp_of_rgb((1, 16_385), samples((1, 16_385), 3)))]
+#[case::pnm(pnm_of_bytes((16_385, 1), &samples((16_385, 1), 3)))]
+#[case::tall_pnm(pnm_of_bytes((1, 16_385), &samples((1, 16_385), 3)))]
+fn a_long_side_is_no_reason_to_refuse(#[case] file: Vec<u8>) {
+    let pixels = attempted(&file).expect("it is served");
+    let (width, height) = (pixels.width(), pixels.height());
+    assert_eq!(width.max(height), 16_385);
+    assert!(pixels.data() == samples((width, height), 3), "its samples");
+}
+
+#[test]
+fn a_frame_past_the_ceiling_is_not_decoded_for_a_small_screen() {
+    let file = gif_header((2, 2), (0, 0), (20_000, 14_000));
+    let refusal = attempted(&file).expect_err("it is too large");
+    assert_eq!(
+        refusal.to_string(),
+        CodecError::corrupt(format!("GIF decode: {}", gif::DecodingError::OutOfMemory)).to_string()
+    );
+}
+
+#[test]
+fn a_gif_without_a_frame_is_refused_when_opened() {
+    let file = b"GIF89a\x08\0\x06\0\0\0\0;;;";
+    let refusal = SimpleMaster::from_gif(file.to_vec()).expect_err("there is no picture");
+    assert_eq!(
+        refusal.to_string(),
+        "corrupt master: GIF decode: there is no frame"
+    );
+}
+
+/// The decoder would not miss the last byte, which is no pixel's.
+#[test]
+fn a_webp_shorter_than_it_states_is_refused_when_opened() {
+    let whole = include_bytes!("../../../../../tests/fixtures/rgb_plain.webp");
+    let (_, cut) = whole.split_last().expect("it has bytes");
+    for file in [cut, b"RIFF\0\0"] {
+        let refusal = SimpleMaster::from_webp(file.to_vec()).expect_err("it is cut");
+        assert_eq!(
+            refusal.to_string(),
+            "corrupt master: the WebP ends before the length it states, so the file is cut short"
+        );
+    }
+}
+
+#[test]
+fn a_pnm_of_no_size_is_corrupt() {
+    for (file, refusal) in [
+        (
+            "P5 0 1 255\n",
+            "the header declares 0\u{d7}1, an image with no pixels",
+        ),
+        (
+            "P5 1 4294967296 255\n",
+            "PNM headers: no size an image may have",
+        ),
+        (
+            "P5 1 1 65536\n",
+            "PNM decode: MAX value 65536 is not between 1 and 65535",
+        ),
+    ] {
+        let err = SimpleMaster::from_pnm(file.into()).expect_err("it is refused");
+        assert_eq!(err.to_string(), format!("corrupt master: {refusal}"));
+    }
+}
+
+/// libvips' `web` build for Windows reads neither a BMP nor a PNM.
+#[test]
+fn a_command_names_the_build_it_needs_on_windows() {
+    let needs = " \u{2014} this command needs libvips' `all` build";
+    for (input, end) in [
+        (JPEG_INPUT, ""),
+        (PNG_INPUT, ""),
+        (GIF_INPUT, ""),
+        (WEBP_INPUT, ""),
+        (BMP_INPUT, needs),
+        (PNM_INPUT, needs),
+    ] {
+        let remedy = Remedy::commands(Commands::direct(input));
+        assert_eq!(
+            remedy.told(true),
+            format!("{}{end}", remedy.told(false)),
+            "{input}"
+        );
+    }
 }

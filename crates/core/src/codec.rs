@@ -9,8 +9,8 @@
 //! property). Decoders are synchronous; the async source seam bridges at
 //! the call boundary (see `iiif-sources`).
 //!
-//! Formats: pyramidal/tiled TIFF (this file), JP2/HTJ2K ([`jp2`]), plain
-//! JPEG and PNG ([`simple`]).
+//! Formats: pyramidal/tiled TIFF (this file), JP2/HTJ2K ([`jp2`]), and those
+//! decoded whole, plain JPEG, PNG, GIF, WebP, BMP and PNM ([`simple`]).
 
 pub mod jp2;
 pub mod simple;
@@ -44,8 +44,8 @@ use crate::{
     info::{ImageDescription, SizeEntry, TileSet},
 };
 
-/// Decompression-bomb ceiling for masters that must be decoded whole (plain
-/// JPEG/PNG): 268 million pixels, i.e.
+/// Decompression-bomb ceiling for masters that must be decoded whole (those of
+/// [`simple`]): 268 million pixels, i.e.
 ///
 /// under a gigabyte of RGB. Region-decoded masters (pyramidal TIFF, tiled JP2)
 /// are not bounded by this — they never materialize the full image.
@@ -132,6 +132,15 @@ pub enum MasterKind {
     Jpeg,
     /// A PNG.
     Png,
+    /// A GIF, of which the first frame is the picture.
+    Gif,
+    /// A WebP, lossy or lossless.
+    #[strum(to_string = "WebP")]
+    Webp,
+    /// A BMP.
+    Bmp,
+    /// A binary PGM or PPM.
+    Pnm,
 }
 
 impl MasterKind {
@@ -188,8 +197,8 @@ pub trait Master: Send {
 
 /// Sniff the container format and open the right decoder.
 ///
-/// A TIFF is read as it is decoded, only where a request needs it. A JP2, a
-/// JPEG or a PNG is read whole here, in one read: their decoders take
+/// A TIFF is read as it is decoded, only where a request needs it. A master of
+/// any other kind is read whole here, in one read: their decoders are given
 /// `&[u8]`, the design spec's acknowledged model for JP2. A file of no
 /// supported kind is read no further than its first bytes.
 ///
@@ -222,15 +231,8 @@ where
     {
         return Ok(Box::new(jp2::Jp2Master::new(read_whole(reader)?)?));
     }
-    if magic.starts_with(b"\xFF\xD8") {
-        return Ok(Box::new(simple::SimpleMaster::from_jpeg(read_whole(
-            reader,
-        )?)?));
-    }
-    if magic.starts_with(b"\x89PNG") {
-        return Ok(Box::new(simple::SimpleMaster::from_png(read_whole(
-            reader,
-        )?)?));
+    if let Some(open) = simple::opener(&magic) {
+        return Ok(Box::new(open(read_whole(reader)?)?));
     }
     let supported: Vec<_> = MasterKind::VARIANTS
         .iter()
@@ -375,7 +377,7 @@ enum WindowsBuild {
     /// Either.
     Any,
     /// The `all` build: `vips` reads the master, and the `web` build reads
-    /// neither JP2 nor ZSTD in a TIFF.
+    /// neither JP2, BMP nor PNM, nor ZSTD in a TIFF.
     All,
     /// Neither: they hold no decoder of arithmetic coding.
     Neither,
@@ -428,7 +430,7 @@ impl Commands {
         let last =
             format!("vips tiffsave {prepared} {output} --tile --pyramid --compression deflate");
         Self {
-            windows: if input == jp2::INPUT {
+            windows: if [jp2::INPUT, simple::BMP_INPUT, simple::PNM_INPUT].contains(&input) {
                 WindowsBuild::All
             } else {
                 WindowsBuild::Any

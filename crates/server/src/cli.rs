@@ -867,8 +867,8 @@ impl Display for Tally {
 /// As [`Place::open`], or the image data does not decode.
 fn vet(place: &Place) -> Result<Box<dyn Master>, Box<dyn Error>> {
     let mut master = place.open()?;
-    // A master that describes no tiles is a plain JPEG or PNG, which any request
-    // decodes whole: the smallest, one pixel, finds what every other would.
+    // A master that describes no tiles is of a kind that any request decodes
+    // whole: the smallest, one pixel, finds what every other would.
     if master.describe().tiles.is_empty() {
         let request = ImageRequest::parse("0,0,1,1/max/0/default.png")?;
         let limits = Limits::new(
@@ -2099,6 +2099,10 @@ mod tests {
             ("rgb_arithmetic.jpg", 512_u32, 384_u32),
             ("rgb_arithmetic_progressive.jpg", 512_u32, 384_u32),
             ("rgb_plain.png", 512_u32, 384_u32),
+            ("rgb_plain.gif", 512_u32, 384_u32),
+            ("rgb_plain.webp", 512_u32, 384_u32),
+            ("rgb_plain.bmp", 512_u32, 384_u32),
+            ("rgb_plain.ppm", 512_u32, 384_u32),
         ] {
             let path = repository("tests/fixtures").join(name);
             assert_eq!(
@@ -2135,6 +2139,33 @@ mod tests {
                     rejected(&path, why),
                     "checked 1 file(s), 1 rejected".to_owned(),
                 ]
+            );
+        }
+    }
+
+    /// The first half of each opens but that of a WebP, which states its length.
+    #[test]
+    fn check_rejects_half_a_master_that_is_decoded_whole() {
+        let root = TempDir::new().expect("a scratch directory");
+        for (name, why) in [
+            ("rgb_plain.gif", "GIF decode: "),
+            (
+                "rgb_plain.webp",
+                "the WebP ends before the length it states",
+            ),
+            ("rgb_plain.bmp", "BMP decode: "),
+            ("rgb_plain.ppm", "PNM decode: "),
+        ] {
+            let whole = fs::read(repository("tests/fixtures").join(name)).expect("it is read");
+            let (half, _) = whole.split_at(whole.len() / 2);
+            let path = root.path().join(name);
+            fs::write(&path, half).expect("the file is written");
+            let said = printed(&[&path]);
+            let start = format!("{}: REJECTED — corrupt master: {why}", path.display());
+            assert!(
+                matches!(&said[..], [first, tally] if first.starts_with(&start)
+                    && tally == "checked 1 file(s), 1 rejected"),
+                "{said:?}"
             );
         }
     }

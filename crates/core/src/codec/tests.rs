@@ -854,8 +854,8 @@ fn a_file_shorter_than_any_signature_is_unrecognized() {
                 .map_err(|err| err.to_string()),
             Err(
                 "unsupported master: unrecognized master format (supported: \
-                TIFF, JP2, JPH, JPEG 2000 codestream, HTJ2K codestream, JPEG, PNG) \u{2014} make it 8-bit gray or sRGB \
-                first, then convert with: vips tiffsave \"in[fail_on=warning]\" out.tif --tile --pyramid \
+                TIFF, JP2, JPH, JPEG 2000 codestream, HTJ2K codestream, JPEG, PNG, GIF, WebP, \
+                BMP, PNM) \u{2014} make it 8-bit gray or sRGB first, then convert with: vips tiffsave \"in[fail_on=warning]\" out.tif --tile --pyramid \
                 --compression deflate"
                     .to_owned()
             )
@@ -2394,7 +2394,7 @@ fn a_large_tiled_tiff_with_one_level_is_advised() {
 /// The layout a master states is that of what it decodes to.
 #[test]
 fn a_master_states_the_layout_it_decodes_to() {
-    let fixtures: [(&str, &[u8], Layout); 10] = [
+    let fixtures: [(&str, &[u8], Layout); 15] = [
         ("TIFF", PYRAMID, Layout::Rgb8),
         (
             "gray TIFF",
@@ -2439,6 +2439,31 @@ fn a_master_states_the_layout_it_decodes_to() {
         (
             "gray JP2",
             include_bytes!("../../../../tests/fixtures/jp2_gray.jp2"),
+            Layout::Gray8,
+        ),
+        (
+            "GIF",
+            include_bytes!("../../../../tests/fixtures/rgb_plain.gif"),
+            Layout::Rgb8,
+        ),
+        (
+            "WebP",
+            include_bytes!("../../../../tests/fixtures/rgb_plain.webp"),
+            Layout::Rgb8,
+        ),
+        (
+            "BMP",
+            include_bytes!("../../../../tests/fixtures/rgb_plain.bmp"),
+            Layout::Rgb8,
+        ),
+        (
+            "PPM",
+            include_bytes!("../../../../tests/fixtures/rgb_plain.ppm"),
+            Layout::Rgb8,
+        ),
+        (
+            "PGM",
+            include_bytes!("../../../../tests/fixtures/gray_libjpeg.pgm"),
             Layout::Gray8,
         ),
     ];
@@ -2573,4 +2598,336 @@ fn a_length_there_is_no_memory_for_is_an_error() {
                 .to_owned()
         )
     );
+}
+
+/// Width and height of the pictures of the kinds below: a BMP ends each row of
+/// an odd number of pixels in padding.
+pub(super) const ODD: (u16, u16) = (257, 256);
+
+/// The samples of a picture of the size [`ODD`], so many `channels` to a pixel.
+pub(super) fn odd_samples(channels: u8) -> Vec<u8> {
+    places(ODD)
+        .flat_map(|(x, y)| (1..=channels).map(move |channel| sample_at(x, y, channel)))
+        .collect()
+}
+
+/// A binary PGM, or a PPM where there are three samples to a pixel, of this
+/// `size` and these `samples`, the largest of which may be `most`.
+pub(super) fn pnm((width, height): (u16, u16), most: u16, samples: &[u16]) -> Vec<u8> {
+    let pixels = usize::from(width).saturating_mul(height.into());
+    let kind = if samples.len() == pixels { 5 } else { 6 };
+    let mut file = format!("P{kind}\n{width} {height}\n{most}\n").into_bytes();
+    for sample in samples {
+        let [upper, lower] = sample.to_be_bytes();
+        if most > 255 {
+            file.push(upper);
+        }
+        file.push(lower);
+    }
+    file
+}
+
+/// [`pnm`] of samples of 8 bits.
+pub(super) fn pnm_of_bytes(size: (u16, u16), samples: &[u8]) -> Vec<u8> {
+    let whole: Vec<_> = samples.iter().copied().map(u16::from).collect();
+    pnm(size, 255, &whole)
+}
+
+/// The picture of this `size` that `vips` reads of `file` once it has taken
+/// these `steps`, the last of which writes `made`. Its name for the file is
+/// `input`, which may end in options.
+fn after_steps(
+    size: (u16, u16),
+    (input, file): (&str, &[u8]),
+    mut steps: Vec<String>,
+    made: &str,
+) -> Raster {
+    let (name, _) = input.split_once('[').unwrap_or((input, ""));
+    steps.push(format!("vips rawsave \"{made}\" whole.raw"));
+    raster(
+        size,
+        run((name, file), &steps, "whole.raw").expect("vips reads it"),
+    )
+}
+
+/// The picture of this `size` that `vips` reads of `file`, which has no alpha
+/// to it. Its name for the file is `input`, which may end in options.
+pub(super) fn read_by_vips(size: (u16, u16), input: &str, file: &[u8]) -> Raster {
+    after_steps(size, (input, file), Vec::new(), input)
+}
+
+/// The same of a `file` with alpha: over white, each sample rounded to the
+/// nearest.
+pub(super) fn flattened_by_vips(size: (u16, u16), input: &str, file: &[u8]) -> Raster {
+    let steps = vec![
+        format!("vips cast \"{input}\" double.v double"),
+        "vips flatten double.v flat.v --background 255".to_owned(),
+        "vips round flat.v round.v rint".to_owned(),
+        "vips cast round.v whole.v uchar".to_owned(),
+    ];
+    after_steps(size, (input, file), steps, "whole.v")
+}
+
+/// The file `output` that the `vips` operation `saves` makes of a picture of
+/// this `size`, whose samples are `samples`.
+pub(super) fn saved_as(size: (u16, u16), samples: &[u8], saves: &str, output: &str) -> Vec<u8> {
+    let (operation, options) = saves.split_once(' ').unwrap_or((saves, ""));
+    let command = format!("vips {operation} in.ppm {output} {options}");
+    run(("in.ppm", &pnm_of_bytes(size, samples)), &[command], output).expect("vips saves it")
+}
+
+/// The file `output` that the `vips` operation `saves` makes of a picture of
+/// the size [`ODD`] whose alpha is the number of its row.
+pub(super) fn saved_with_alpha(saves: &str, output: &str) -> Vec<u8> {
+    let (operation, options) = saves.split_once(' ').unwrap_or((saves, ""));
+    let samples: Vec<_> = places(ODD)
+        .flat_map(|(x, y)| {
+            let [alpha, ..] = y.to_le_bytes();
+            [
+                sample_at(x, y, 1),
+                sample_at(x, y, 2),
+                sample_at(x, y, 3),
+                alpha,
+            ]
+        })
+        .collect();
+    let steps = [
+        format!("vips rawload in.raw loaded.v {} {} 4", ODD.0, ODD.1),
+        "vips copy loaded.v rgba.v --interpretation srgb".to_owned(),
+        format!("vips {operation} rgba.v {output} {options}"),
+    ];
+    run(("in.raw", &samples), &steps, output).expect("vips saves it")
+}
+
+#[rstest]
+#[case::webp("webpsave --lossless", "out.webp", 3)]
+#[case::bmp("magicksave --format bmp", "out.bmp", 3)]
+#[case::ppm("ppmsave", "out.ppm", 3)]
+#[case::pgm("ppmsave", "out.pgm", 1)]
+fn a_master_of_a_kind_without_loss_is_its_picture(
+    #[case] saves: &str,
+    #[case] output: &str,
+    #[case] channels: u8,
+) {
+    let samples = odd_samples(channels);
+    let file = saved_as(ODD, &samples, saves, output);
+    assert_same(output, &served(file), &raster(ODD, samples));
+}
+
+/// A GIF loses colours as it is made, and WebP may lose more.
+#[rstest]
+#[case::gif("gifsave", "out.gif")]
+#[case::interlaced_gif("gifsave --interlace", "out.gif")]
+#[case::webp("webpsave", "out.webp")]
+#[case::coarse_webp("webpsave --Q 10", "out.webp")]
+fn a_master_of_a_kind_with_loss_is_what_vips_reads(#[case] saves: &str, #[case] output: &str) {
+    let file = saved_as(ODD, &odd_samples(3), saves, output);
+    let pixels = read_by_vips(ODD, output, &file);
+    assert_same(saves, &served(file), &pixels);
+}
+
+#[rstest]
+fn a_deep_pnm_is_the_high_byte_of_each_sample(#[values(1, 3)] channels: u8) {
+    let samples: Vec<_> = odd_samples(channels)
+        .into_iter()
+        .zip(odd_samples(channels).into_iter().rev())
+        .map(<[u8; 2]>::from)
+        .map(u16::from_be_bytes)
+        .collect();
+    let pixels = samples.iter().copied().map(high).collect();
+    let file = pnm(ODD, u16::MAX, &samples);
+    assert_same("16 bits", &served(file), &raster(ODD, pixels));
+}
+
+/// The largest sample a PNM may hold is its white, whatever that is.
+#[test]
+fn a_pnm_is_served_on_the_scale_it_states() {
+    for (most, samples, pixels) in [
+        (1, [0, 1, 1, 0], [0, 255, 255, 0]),
+        (100, [0, 50, 99, 100], [0, 128, 252, 255]),
+        (1023, [0, 512, 1022, 1023], [0, 128, 255, 255]),
+    ] {
+        assert_eq!(
+            served(pnm((2, 2), most, &samples)),
+            raster((2, 2), pixels.to_vec()),
+            "{most}"
+        );
+    }
+}
+
+#[rstest]
+#[case::gif("gifsave", "out.gif", flattened_by_vips)]
+#[case::webp("webpsave --lossless", "out.webp", read_by_vips)]
+fn the_first_frame_of_an_animation_is_the_picture(
+    #[case] saves: &str,
+    #[case] output: &str,
+    #[case] read: fn((u16, u16), &str, &[u8]) -> Raster,
+) {
+    let first = odd_samples(3);
+    let second = first.iter().map(|sample| !sample);
+    let both: Vec<_> = first.iter().copied().chain(second).collect();
+    let saves_pages = format!("{saves} --page-height {}", ODD.1);
+    let file = saved_as((ODD.0, 512), &both, &saves_pages, output);
+    let [shown, next] = [0, 1].map(|page| read(ODD, &format!("{output}[page={page}]"), &file));
+    assert_ne!(shown, next, "there are two frames, and they differ");
+    assert_same(output, &served(file), &shown);
+}
+
+#[rstest]
+#[case::gif("gifsave", "out.gif")]
+#[case::webp("webpsave --lossless", "out.webp")]
+#[case::lossy_webp("webpsave", "out.webp")]
+fn a_transparent_pixel_is_laid_over_white(#[case] saves: &str, #[case] output: &str) {
+    let file = saved_with_alpha(saves, output);
+    let pixels = flattened_by_vips(ODD, output, &file);
+    assert_same(saves, &served(file), &pixels);
+}
+
+/// A GIF whose screen is 8×6 pixels, of a frame of 4×3 at `left`, `top`. The
+/// colour of index 0 is transparent.
+fn gif_of_a_part((left, top): (u16, u16)) -> Vec<u8> {
+    let mut file = Vec::new();
+    let mut encoder = gif::Encoder::new(&mut file, 8, 6, &[]).expect("the header is written");
+    let frame = gif::Frame {
+        left,
+        top,
+        width: 4,
+        height: 3,
+        transparent: Some(0),
+        palette: Some(vec![9, 9, 9, 10, 20, 30, 40, 50, 60, 70, 80, 90]),
+        buffer: vec![1, 2, 3, 0, 2, 3, 1, 2, 3, 1, 2, 3].into(),
+        ..gif::Frame::default()
+    };
+    encoder.write_frame(&frame).expect("the frame is written");
+    drop(encoder);
+    file
+}
+
+#[rstest]
+fn the_frame_of_a_gif_lies_on_its_white_screen(
+    #[values((0, 0), (3, 2), (6, 4), (5, 0), (0, 5), (8, 6), (9, 7))] (left, top): (u16, u16),
+) {
+    let colours = [
+        [[10, 20, 30], [40, 50, 60], [70, 80, 90], [255, 255, 255]],
+        [[40, 50, 60], [70, 80, 90], [10, 20, 30], [40, 50, 60]],
+        [[70, 80, 90], [10, 20, 30], [40, 50, 60], [70, 80, 90]],
+    ];
+    let samples = places((8, 6))
+        .flat_map(|(x, y)| {
+            let within = |at: u32, first: u16| at.checked_sub(first.into())?.to_usize();
+            within(y, top)
+                .and_then(|row| colours.get(row))
+                .zip(within(x, left))
+                .and_then(|(row, column)| row.get(column))
+                .copied()
+                .unwrap_or([255; 3])
+        })
+        .collect();
+    assert_eq!(served(gif_of_a_part((left, top))), raster((8, 6), samples));
+}
+
+/// A chunk of a WebP: its name, its length and what it holds.
+fn webp_chunk(name: &[u8; 4], content: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(content.len()).expect("it is short");
+    let padding = content.get(..content.len() % 2).unwrap_or_default();
+    [name, length.to_le_bytes().as_slice(), content, padding].concat()
+}
+
+/// A WebP of these `chunks`.
+pub(super) fn webp(chunks: &[Vec<u8>]) -> Vec<u8> {
+    webp_chunk(b"RIFF", &[b"WEBP", chunks.concat().as_slice()].concat())
+}
+
+/// What a WebP says of itself before its other chunks: these `flags`, and that
+/// it is `width` × `height` pixels.
+pub(super) fn webp_canvas(flags: u8, (width, height): (u32, u32)) -> Vec<u8> {
+    let [across, down] = [width, height].map(|side| side.wrapping_sub(1).to_le_bytes());
+    let sides = [across, down].map(|[low, middle, high, _]| [low, middle, high]);
+    webp_chunk(b"VP8X", &[&[flags, 0, 0, 0], sides.as_flattened()].concat())
+}
+
+/// An animated WebP of 8×6 pixels, whose one frame is 4×2 pixels of 10, 20, 30
+/// at 2, 2, and which says that it has alpha or that it has none.
+pub(super) fn webp_of_a_part(has_alpha: bool) -> Vec<u8> {
+    let mut still = Vec::new();
+    image_webp::WebPEncoder::new(&mut still)
+        .encode(&[10, 20, 30].repeat(8), 4, 2, image_webp::ColorType::Rgb8)
+        .expect("the frame encodes");
+    let pixels = still.get(12..).expect("a chunk follows the signature");
+    // Its corner by halves, its sides less one, and how long it is shown.
+    let place = [1, 0, 0, 1, 0, 0, 3, 0, 0, 1, 0, 0, 100, 0, 0, 0];
+    webp(&[
+        webp_canvas(if has_alpha { 0x12 } else { 0x02 }, (8, 6)),
+        webp_chunk(b"ANIM", &[0; 6]),
+        webp_chunk(b"ANMF", &[&place, pixels].concat()),
+    ])
+}
+
+#[rstest]
+fn what_the_frame_of_a_webp_leaves_bare_is_white(#[values(false, true)] has_alpha: bool) {
+    let file = webp_of_a_part(has_alpha);
+    let samples: Vec<_> = places((8, 6))
+        .flat_map(|(x, y)| {
+            if (2..6).contains(&x) && (2..4).contains(&y) {
+                [10, 20, 30]
+            } else {
+                [255; 3]
+            }
+        })
+        .collect();
+    let pixels = raster((8, 6), samples);
+    assert_eq!(flattened_by_vips((8, 6), "in.webp", &file), pixels);
+    assert_eq!(served(file), pixels);
+}
+
+/// The whole picture of `file`.
+///
+/// # Errors
+///
+/// It does not open, or does not decode.
+pub(super) fn attempted(file: &[u8]) -> Result<Raster, CodecError> {
+    let mut master = open_master(Cursor::new(file.to_vec()))?;
+    let (width, height) = master.dimensions();
+    let all = CropRect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    master.decode_crop(all, (width, height))
+}
+
+#[rstest]
+#[case::gif("gifsave", "out.gif")]
+#[case::webp("webpsave", "out.webp")]
+#[case::lossless_webp("webpsave --lossless", "out.webp")]
+#[case::bmp("magicksave --format bmp", "out.bmp")]
+#[case::ppm("ppmsave", "out.ppm")]
+fn a_master_cut_short_is_an_error_and_never_a_picture(#[case] saves: &str, #[case] output: &str) {
+    let file = saved_as(ODD, &odd_samples(3), saves, output);
+    attempted(&file).expect("it is sound whole");
+    for parts in 0..16 {
+        let kept = file.len().saturating_mul(parts) / 16;
+        let cut = file.get(..kept).expect("it is shorter");
+        assert!(attempted(cut).is_err(), "{kept} of {} bytes", file.len());
+    }
+}
+
+/// Each differs from a signature in what follows its first letters.
+#[test]
+fn a_file_that_starts_almost_as_a_master_does_is_unrecognized() {
+    for file in [
+        b"GIF88a, and more".as_slice(),
+        b"GIF89b, and more",
+        b"RIFF\0\0\0\0WAVE",
+        b"RIFX\0\0\0\0WEBP",
+        b"BN and more bytes",
+        b"P4 8 8 and more",
+        b"P7 8 8 and more",
+        b"\xFF\xD9\xFF\xE0 and",
+        b"\x89PNF and more",
+    ] {
+        let refusal = opened(file.to_vec()).expect_err("it is no master");
+        assert!(refusal.contains("unrecognized"), "{refusal}");
+    }
 }
