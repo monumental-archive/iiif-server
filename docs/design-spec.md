@@ -391,7 +391,7 @@ with alpha or without, in WebP · BigTIFF: supported, as TIFF is ·
 JP2 and HTJ2K via `j2k`, one or three channels, incl. 16-bit, subsampled
 components, a palette and a colour profile, in a JP2 file, in a JPH file or as a
 bare codestream of either coding, which holds no palette · plain JPEG in Huffman
-or in arithmetic coding, incl. CMYK/YCCK (zune-jpeg) · PNG of every colour type
+or in arithmetic coding, with loss or without, incl. CMYK/YCCK (zune-jpeg) · PNG of every colour type
 and depth · GIF, its first frame on the logical screen · WebP, lossy and
 lossless, the first frame of an animation · BMP of 1, 4, 8, 16, 24 and 32 bits
 to a pixel and in run lengths · PNM, which is binary PGM and PPM (P5 and P6), of
@@ -475,8 +475,8 @@ in JPEG, whose five samples to a pixel the decoder does not read, beside gray
 whose zero is white, or beside another sample after gray · a TIFF whose alpha is
 not the one sample after its colour that is said to be alpha, and the first · a
 JPEG whose height is not in its header but after its image data (DNL) · a
-lossless JPEG of three components that are not said to be RGB · a lossless JPEG
-in arithmetic coding · a BMP of 1 or 4 bits to a pixel whose rows end in
+lossless JPEG of three components that are not said to be RGB · a JPEG of 12 bits
+a sample · a hierarchical JPEG · a BMP of 1 or 4 bits to a pixel whose rows end in
 padding, and not in run lengths · a BMP of 8 bits, or in run lengths, without a
 palette · anything else outside the matrix. A tile or a strip of a TIFF that is
 a lossless JPEG in arithmetic coding, a JPEG of more than 8 bits a sample or a
@@ -513,9 +513,12 @@ Neither build reads a JPEG in arithmetic coding, so there the message for a
 plain one says to save it again without that before the command. No tag of a
 TIFF says how its JPEG tiles are coded, so the message for one of compression 7
 says the same as a condition. `vips` does not read the DNL JPEG either, nor a
-lossless JPEG in arithmetic coding, so the message of each says to export it
-again from its source. `zune-jpeg` reads the second, but neither libjpeg-turbo
-nor `vips` does, so no other decoder can say that its pixels are right.
+lossless JPEG in arithmetic coding, and no test converts a JPEG of 12 bits a
+sample or a hierarchical one, so where one of these is refused or is too large,
+its message says to export it again from its source. The reference software of
+ISO/IEC 10918 reads the lossless one in arithmetic coding, and the tests hold
+this server to pictures which that software wrote. In a tile of a TIFF it is
+rejected: the judge of a TIFF is libvips, which does not read it.
 
 Where a lossless JPEG has no marker for its colour, `zune-jpeg` takes its three
 components for luma and chroma, and libjpeg-turbo takes them for RGB. The decoder

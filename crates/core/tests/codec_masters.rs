@@ -203,6 +203,34 @@ fn a_gray_jpeg_is_decoded_to_one_channel() {
     }
 }
 
+/// Neither libjpeg-turbo nor libvips reads one: the pictures are those the
+/// files were written from, by the reference software of ISO/IEC 10918.
+#[test]
+fn a_lossless_arithmetic_jpeg_decodes_to_its_source() {
+    for (name, source, size) in [
+        (
+            "gray_lossless_arithmetic.jpg",
+            "layout_flat_twin.png",
+            (384, 384),
+        ),
+        (
+            "rgb_lossless_arithmetic.jpg",
+            "jp2_openjpeg_subsampled.ppm",
+            (128, 96),
+        ),
+    ] {
+        let served =
+            crop_via_pipeline(name, "full/max/0/default.png").expect("the master is served");
+        let expected =
+            crop_via_pipeline(source, "full/max/0/default.png").expect("the source is served");
+        assert_eq!(served.size, size, "{name}");
+        assert!(
+            served.samples == expected.samples,
+            "{name} differs from {source}"
+        );
+    }
+}
+
 #[test]
 fn plain_png_master_serves() {
     let crop = crop_via_pipeline("rgb_plain.png", "100,100,256,256/max/0/default.png")

@@ -775,9 +775,10 @@ fn of_a_large_tiff(samples: u16, tile: (u32, u32), compression: CompressionMetho
     stored.remedy((2001, 2001), Some(tile))
 }
 
-/// A JPEG in arithmetic coding of 12-bit samples, which ends after its frame
-/// header.
-const DEEP: &[u8] = b"\xFF\xD8\xFF\xC9\0\x0B\x0C\0\x10\0\x10\x01\x01\x11\0";
+/// A JPEG in arithmetic coding of two components, which ends where its image
+/// data would start.
+const OF_TWO: &[u8] = b"\xFF\xD8\xFF\xC9\0\x0E\x08\0\x10\0\x10\x02\x01\x11\0\x02\x11\0\
+    \xFF\xDA\0\x0A\x02\x01\0\x02\0\0\x3F\0";
 
 /// Of a plain JPEG it is known, and of a TIFF's tiles no tag says it. The last
 /// row of a plain one, and the last two of a TIFF, have words before their
@@ -810,7 +811,7 @@ const DEEP: &[u8] = b"\xFF\xD8\xFF\xC9\0\x0B\x0C\0\x10\0\x10\x01\x01\x11\0";
     "save it again as a JPEG without arithmetic coding first, then "
 )]
 #[case(
-    remedy_of(refused(DEEP)),
+    remedy_of(refused(OF_TWO)),
     "make it 8-bit gray or sRGB first, then ",
     "make it 8-bit gray or sRGB first, and save it again as a JPEG without arithmetic coding, then "
 )]

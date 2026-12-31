@@ -2498,7 +2498,7 @@ impl Frame {
     /// instead.
     fn fault(self, sides: (u32, u32), highest: u32) -> Option<String> {
         let (name, own, or_as_high) = match self {
-            // The decoder reads one, but neither libjpeg-turbo nor libvips does:
+            // The decoder reads one, but libvips, the judge of a TIFF, does not:
             // nothing says that its pixels are right.
             Self::Jpeg(0xCB, ..) => {
                 return Some("lossless JPEG in arithmetic coding".to_owned());

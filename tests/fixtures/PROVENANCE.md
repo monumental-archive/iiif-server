@@ -857,6 +857,61 @@ one also by `crates/core/src/codec/tests.rs` and
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
+## `gray_lossless_arithmetic.jpg` and `rgb_lossless_arithmetic.jpg`
+
+A 384×384 lossless JPEG of one component and a 128×96 one of RGB, which an Adobe
+segment says it is, both in arithmetic coding. libjpeg-turbo and libvips read
+neither. Read by `crates/core/tests/codec_masters.rs`, which holds each to its
+source at every sample, and by `crates/core/src/codec/simple/tests.rs`.
+
+- **Source:** `layout_flat_twin.png` and `jp2_openjpeg_subsampled.ppm`.
+
+- **Tool:** the reference software of ISO/IEC 10918, `jpeg`, built from its source
+  at release 1.70, commit `c719010` of <https://github.com/thorfdbg/libjpeg>,
+  with `./configure && make final`; and libvips 8.19.0 (`conda:libvips`), on
+  macOS arm64, on 2026-12-31. A second run wrote the same bytes. From release
+  1.71 on its encoder stops on a lossless file with "DQT marker missing", while
+  every release reads one.
+
+- **Commands,** from this directory:
+
+  ```bash
+  vips copy layout_flat_twin.png $tmp/flat.pgm
+  jpeg -p -a -c $tmp/flat.pgm gray_lossless_arithmetic.jpg
+  jpeg -p -a -c jp2_openjpeg_subsampled.ppm rgb_lossless_arithmetic.jpg
+  ```
+
+- **Licence:** this repository's own: the pictures are, and the files hold
+  nothing else.
+
+## `gray_12_bit.jpg` and `gray_hierarchical.jpg`
+
+Two 128×96 JPEGs of kinds that are refused: a sequential one of 12 bits a sample,
+and a hierarchical one, whose first frame is of half the size. Read by
+`crates/core/src/codec/simple/tests.rs`.
+
+- **Source:** `jp2_openjpeg_gray.pgm`.
+
+- **Tool:** the `jpeg` of `gray_lossless_arithmetic.jpg`, above, and Python
+  3.15.3, on macOS arm64, on 2026-12-31. A second run wrote the same bytes.
+
+- **Commands,** from this directory. The first makes each sample of 12 bits, 16
+  times what it was:
+
+  ```bash
+  python3 -c '
+  import sys
+  words, samples = sys.stdin.buffer.read().split(b"\n255\n", 1)
+  deep = b"".join((16 * s).to_bytes(2, "big") for s in samples)
+  sys.stdout.buffer.write(words + b"\n4095\n" + deep)
+  ' < jp2_openjpeg_gray.pgm > $tmp/deep.pgm
+  jpeg -h -q 90 $tmp/deep.pgm gray_12_bit.jpg
+  jpeg -h -q 90 -y 1 jp2_openjpeg_gray.pgm gray_hierarchical.jpg
+  ```
+
+- **Licence:** this repository's own: the pictures are, and the files hold
+  nothing else.
+
 ## `jpeg_tiff_arithmetic*` and `jpeg_tiff_libvips_arithmetic*`
 
 A TIFF whose one 512×384 tile is a JPEG in arithmetic coding, sequential and

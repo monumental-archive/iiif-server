@@ -143,7 +143,8 @@ impl Encoded {
     ) -> Result<Raster, CodecError> {
         let samples = match self {
             Self::Jpeg(bytes) => Samples::Eight(
-                decode_jpeg(bytes, colour.model()).map_err(|err| undecoded_jpeg(&err))?,
+                decode_jpeg(bytes, colour.model())
+                    .map_err(|err| undecoded_jpeg(&err, Coding::of(bytes)))?,
             ),
             Self::Png(bytes) => decode_png(bytes, colour)?,
             Self::Gif(bytes) => return decode_gif(bytes, colour, layout, size),
@@ -175,11 +176,10 @@ impl SimpleMaster {
         ceiling: NonZeroU64,
         engine: &Engine,
     ) -> Result<Self, CodecError> {
-        let frame = frame_header(&bytes);
-        if let Some((marker, bits)) = frame {
-            refuse_unread_arithmetic(marker, bits)?;
+        if let Some((marker, bits)) = frame_header(&bytes) {
+            refuse_unread_frame(marker, bits)?;
         }
-        let is_arithmetic = matches!(frame, Some((0xC9 | 0xCA, _)));
+        let coding = Coding::of(&bytes);
         let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes.as_slice()), options());
         // `decode_headers` accepts kinds of JPEG that `decode` then refuses,
         // and the decoder has no public check for them. Decoding into no
@@ -190,24 +190,29 @@ impl SimpleMaster {
             return Err(CodecError::corrupt("JPEG has no pixels"));
         };
         let Some(info) = decoder.info() else {
-            return Err(jpeg_refusal(&stop, "headers"));
+            return Err(jpeg_refusal(&stop, "headers", coding));
         };
         // The header's own facts come first: the decoder calls some of these
         // malformed, or finds them only as it decodes.
-        refuse_unread(&info, is_arithmetic)?;
+        refuse_unread(&info, coding)?;
         if !matches!(stop, DecodeErrors::TooSmallOutput(..)) {
-            return Err(jpeg_refusal(&stop, "headers"));
+            return Err(jpeg_refusal(&stop, "headers", coding));
         }
         let colour = decoder.input_colorspace();
         // The decoder answers luma and chroma for a file with no marker for its
         // colour, which it gets wrong, and for one whose marker says so. libvips
         // reads the first right, and does not read the second.
         if info.sof.is_lossless() && colour == Some(ColorSpace::YCbCr) {
+            let elsewhere = match coding {
+                Coding::Huffman | Coding::Arithmetic => " where libjpeg-turbo takes them for RGB",
+                Coding::LosslessArithmetic => "",
+            };
             return Err(CodecError::Unsupported {
-                what: "a lossless JPEG whose three components are not said to be RGB, which the \
-                    JPEG decoder takes for luma and chroma where libjpeg-turbo takes them for RGB"
-                    .to_owned(),
-                remedy: Remedy::commands(Commands::direct(JPEG_INPUT)),
+                what: format!(
+                    "a lossless JPEG whose three components are not said to be RGB, which the \
+                    JPEG decoder takes for luma and chroma{elsewhere}"
+                ),
+                remedy: coding.remedy(Remedy::commands(Commands::direct(JPEG_INPUT))),
             });
         }
         let model = match colour {
@@ -225,12 +230,11 @@ impl SimpleMaster {
         let conversion = engine.conversion(profile.into_iter().chain(by_exif), model, Depth::Eight);
         // No test shows that a copy of one in inks has the pixels it is served
         // with.
-        let remedy = if model != Model::Cmyk && conversion.is_kept_by_vips() {
+        let remedy = coding.remedy(if model != Model::Cmyk && conversion.is_kept_by_vips() {
             Remedy::commands(Preparation::of(JPEG_INPUT).pyramid())
         } else {
             Remedy::made_plain_first(JPEG_INPUT)
-        }
-        .of_a_jpeg(is_arithmetic);
+        });
         let layout = if model == Model::Gray {
             Layout::Gray8
         } else {
@@ -1083,11 +1087,11 @@ fn decode_jpeg(bytes: &[u8], model: Model) -> Result<Vec<u8>, DecodeErrors> {
     Ok(samples)
 }
 
-/// Why the image data of a JPEG does not decode.
+/// Why the image data of a JPEG in this `coding` does not decode.
 ///
 /// The decoder says the same of a file cut short and of one that lacks only
 /// its end marker, so they are refused in the same words.
-fn undecoded_jpeg(err: &DecodeErrors) -> CodecError {
+fn undecoded_jpeg(err: &DecodeErrors, coding: Coding) -> CodecError {
     if err.is_recoverable_eof() {
         let output = "out.jpg";
         CodecError::Corrupt {
@@ -1107,72 +1111,108 @@ fn undecoded_jpeg(err: &DecodeErrors) -> CodecError {
             )),
         }
     } else {
-        jpeg_refusal(err, "decode")
+        jpeg_refusal(err, "decode", coding)
     }
 }
 
-/// Refuse a JPEG whose header alone says that it is not read, in arithmetic
-/// coding where it `is_arithmetic`.
+/// Refuse a JPEG in this `coding` whose header alone says that it is not read.
 ///
 /// # Errors
 ///
 /// [`CodecError::Unsupported`] when the header gives no height, samples that
 /// are not of 8 bits, or two components, which are no colour.
-fn refuse_unread(info: &ImageInfo, is_arithmetic: bool) -> Result<(), CodecError> {
+fn refuse_unread(info: &ImageInfo, coding: Coding) -> Result<(), CodecError> {
     // The height is left to a marker after the first scan (DNL, ITU-T T.81
     // B.2.5). libvips does not read such a file either.
     if info.height == 0 {
         return Err(CodecError::Unsupported {
             what: "a JPEG whose height is not in its header but after its image data (DNL)"
                 .to_owned(),
-            remedy: Remedy::words("export it again from its source"),
+            remedy: Remedy::words(EXPORTED_AGAIN),
         });
     }
     if info.pixel_density != 8 {
         return Err(outside_as_a_jpeg(
             format_args!("a JPEG of {}-bit samples", info.pixel_density),
-            is_arithmetic,
+            coding,
         ));
     }
     if info.components == 2 {
-        return Err(outside_as_a_jpeg("a JPEG of 2 components", is_arithmetic));
+        return Err(outside_as_a_jpeg("a JPEG of 2 components", coding));
     }
     Ok(())
 }
 
-/// Refuse a JPEG in arithmetic coding that is not read, by its frame header's
-/// `marker` and `bits` to a sample, which the decoder does not tell.
+/// Refuse a JPEG of a kind that is not read, by its frame header's `marker` and
+/// `bits` to a sample. No test shows a command that converts one.
 ///
 /// # Errors
 ///
-/// [`CodecError::Unsupported`] when it is lossless, or of 12-bit samples.
-fn refuse_unread_arithmetic(marker: u8, bits: u8) -> Result<(), CodecError> {
-    match (marker, bits) {
-        // The decoder reads one, but neither libjpeg-turbo nor libvips does:
-        // nothing says that its pixels are right, and no command converts it.
-        (0xCB, _) => Err(CodecError::Unsupported {
-            what: "a lossless JPEG in arithmetic coding".to_owned(),
-            remedy: Remedy::words("export it again from its source"),
-        }),
-        // The decoder calls it malformed, which it is not.
-        (0xC9 | 0xCA, 12) => Err(outside_as_a_jpeg("a JPEG of 12-bit samples", true)),
-        _ => Ok(()),
+/// [`CodecError::Unsupported`] when it is hierarchical, or of 12-bit samples in
+/// a coding that has them.
+fn refuse_unread_frame(marker: u8, bits: u8) -> Result<(), CodecError> {
+    let what = match (marker, bits) {
+        (0xC5..=0xC7 | 0xCD..=0xCF | 0xDE, _) => "a hierarchical JPEG",
+        // The decoder calls one in arithmetic coding malformed, which it is not.
+        (0xC1..=0xC3 | 0xC9..=0xCB, 12) => "a JPEG of 12-bit samples",
+        _ => return Ok(()),
+    };
+    Err(CodecError::Unsupported {
+        what: what.to_owned(),
+        remedy: Remedy::words(EXPORTED_AGAIN),
+    })
+}
+
+/// What is told of a JPEG that no command converts.
+const EXPORTED_AGAIN: &str = "export it again from its source";
+
+/// How the image data of a JPEG is coded, as far as it decides which commands
+/// read the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Coding {
+    /// In Huffman coding.
+    Huffman,
+    /// In arithmetic coding, with loss.
+    Arithmetic,
+    /// In arithmetic coding, without loss, which `vips` does not read.
+    LosslessArithmetic,
+}
+
+impl Coding {
+    /// The coding of a `jpeg`, by the marker of its frame header (ITU-T T.81,
+    /// Table B.1).
+    fn of(jpeg: &[u8]) -> Self {
+        match frame_header(jpeg) {
+            Some((0xC9 | 0xCA, _)) => Self::Arithmetic,
+            Some((0xCB, _)) => Self::LosslessArithmetic,
+            _ => Self::Huffman,
+        }
+    }
+
+    /// What a JPEG in this coding is told, where one that every build of `vips`
+    /// reads is told `remedy`.
+    fn remedy(self, remedy: Remedy) -> Remedy {
+        match self {
+            Self::Huffman => remedy.of_a_jpeg(false),
+            Self::Arithmetic => remedy.of_a_jpeg(true),
+            Self::LosslessArithmetic => Remedy::words(EXPORTED_AGAIN),
+        }
     }
 }
 
-/// The refusal of a JPEG for `what` it is, `in_arithmetic_coding` where it is.
-fn outside_as_a_jpeg(what: impl fmt::Display, in_arithmetic_coding: bool) -> CodecError {
+/// The refusal of a JPEG in this `coding` for `what` it is.
+fn outside_as_a_jpeg(what: impl fmt::Display, coding: Coding) -> CodecError {
     CodecError::Unsupported {
         what: what.to_string(),
-        remedy: Remedy::made_plain_first(JPEG_INPUT).of_a_jpeg(in_arithmetic_coding),
+        remedy: coding.remedy(Remedy::made_plain_first(JPEG_INPUT)),
     }
 }
 
-/// Why the decoder does not read a JPEG, at this `step`: it is of a kind
-/// that is not read, or it is malformed.
-fn jpeg_refusal(err: &DecodeErrors, step: &str) -> CodecError {
+/// Why the decoder does not read a JPEG in this `coding`, at this `step`: it is
+/// of a kind that is not read, or it is malformed.
+fn jpeg_refusal(err: &DecodeErrors, step: &str, coding: Coding) -> CodecError {
     if let DecodeErrors::Unsupported(_) = err {
-        outside_the_matrix(format_args!("a JPEG that is not read: {err}"), JPEG_INPUT)
+        outside_as_a_jpeg(format_args!("a JPEG that is not read: {err}"), coding)
     } else {
         CodecError::corrupt(format!("JPEG {step}: {err}"))
     }
