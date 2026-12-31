@@ -66,12 +66,12 @@ Each of these is decided on its merits, in an issue:
 
 Not that the code stands still. A network server parsing untrusted bytes
 always needs security response and dependency bumps. The honest residual
-is the **tracked dependency class** — `hyper`, `tokio`, `rustls`,
-`object_store`, `tiff`, `zune-jpeg`, `png`, `j2k` — all pure Rust, which
-demotes decoder advisories from RCE-class to mostly DoS-class. They are
-handled as Renovate bumps with occasional 0.x API absorption: a handful of
-interventions a year, mostly auto-merged. That — not "zero maintenance" —
-is the claim.
+is the **tracked dependency class** — `hyper`, `tokio`,
+`tokio-io-timeout`, `rustls`, `object_store`, `tiff`, `zune-jpeg`, `png`,
+`j2k` — all pure Rust, which demotes decoder advisories from RCE-class to
+mostly DoS-class. They are handled as Renovate bumps with occasional 0.x
+API absorption: a handful of interventions a year, mostly auto-merged.
+That — not "zero maintenance" — is the claim.
 
 Two corrections to an earlier version of that list, both found by
 generating an SBOM from the shipped binary rather than by reading the
@@ -81,8 +81,8 @@ bundled-roots option and every rustls path now resolves to
 bundle as a file instead — see
 [docs/release-engineering.md](docs/release-engineering.md). And `moxcms` is
 in the tree only through `j2k`, because ICC colour management is not
-implemented (#45). It joins the class when that lands, so the class is eight
-crates today and nine then.
+implemented (#45). It joins the class when that lands, so the class is nine
+crates today and ten then.
 
 Everything else (`fast_image_resize`, `jpeg-encoder`, `gif`,
 `color_quant`, `image-webp`, the hand-rolled PDF writer, all geometry

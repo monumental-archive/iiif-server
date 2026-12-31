@@ -19,7 +19,7 @@ use std::{
 };
 
 use hyper::{server::conn::http1, service::service_fn};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use iiif_core::info::Limits;
 use iiif_server::{
     app::{App, SourceRoot},
@@ -32,6 +32,7 @@ use tokio::{
     sync::{Semaphore, mpsc, watch},
     time::timeout,
 };
+use tokio_io_timeout::TimeoutStream;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
@@ -199,6 +200,7 @@ async fn serve(
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let (drain_tx, mut drain_rx) = mpsc::channel::<()>(1);
 
+    let idle_timeout = config.idle_timeout;
     let mut shutdown = pin!(stop);
     loop {
         let (stream, _peer) = tokio::select! {
@@ -222,7 +224,15 @@ async fn serve(
                 let app = Arc::clone(&app);
                 async move { Ok::<_, Infallible>(app.handle(req).await) }
             });
-            let connection = http1::Builder::new().serve_connection(TokioIo::new(stream), service);
+            // The one limit covers a client that sends no request and one that
+            // takes no answer. Nothing limits the reads: hyper reads on while
+            // an answer is made, to notice a client that leaves.
+            let mut writes_limited = TimeoutStream::new(stream);
+            writes_limited.set_write_timeout(Some(idle_timeout));
+            let connection = http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(idle_timeout)
+                .serve_connection(TokioIo::new(Box::pin(writes_limited)), service);
             tokio::pin!(connection);
             tokio::select! {
                 result = connection.as_mut() => {
