@@ -2709,6 +2709,22 @@ mod tests {
     }
 
     #[test]
+    fn the_usage_has_each_flag_with_the_form_of_its_value() {
+        assert_eq!(
+            synopsis(Verb::Serve),
+            "[--bind ADDR] [--max-width N] [--max-height N] [--max-area N] \
+             [--jpeg-quality N] [--workers N] [--queue-depth N] [--public-base URL] \
+             [--endpoint URL] [--source-cache BYTES] [--cache-max-age SECONDS] \
+             [--drain-timeout SECONDS] [--max-decode-pixels N] [--log-format text|json] \
+             [--idle-timeout SECONDS] [--store-timeout SECONDS]"
+        );
+        assert_eq!(
+            synopsis(Verb::Check),
+            "[--endpoint URL] [--max-decode-pixels N] [--store-timeout SECONDS]"
+        );
+    }
+
+    #[test]
     fn the_variables_fill_the_lines_of_the_help() {
         assert_eq!(
             variables(),
