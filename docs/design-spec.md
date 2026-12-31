@@ -470,20 +470,20 @@ These are told to be made plain first: a JPEG in CMYK or YCCK, a GIF whose frame
 does not cover its screen or whose profile is followed, an animated WebP that
 says it has no alpha, a BMP of 16 bits to a pixel or with masks for its colours,
 and a PNM whose white is neither 255 nor 65535. A command that lays alpha over
-white rounds to the nearest, as the server does. libvips hands on a master's
-profile, but a GIF's, and nothing else that says what the colours are, so a PNG
-converted by its gamma or a JPEG by its EXIF block is told to be made plain
-first; so is a master with a profile whose alpha a command would lay over white
-before the colours are converted. Where a command changes the colour, as from
-Lab, the right pixels are what libvips makes of the same colours stored at the
-greatest depth a TIFF gives them. So Lab is named in 32-bit floats and as 8-bit
-ICCLab, and CIELab of 8 or 16 bits is told to be made plain first. The commands
-have libvips read the master strictly, so that a part it cannot decode ends them
-in failure and not in a black copy. On Windows a message whose command has
-libvips read a JP2, a BMP, a PNM, a JPEG XL, or a TIFF in ZSTD, adds that the
-command needs
-libvips' `all` build: the `web` build, which its install page names there, reads
-none of them.
+white rounds to the nearest, as the server does. A TIFF that libvips makes has a
+master's profile, bar a GIF's, and nothing else that says what the colours are,
+so a PNG converted by its gamma or a JPEG by its EXIF block is told to be made
+plain first; so is a master with a profile whose alpha a command would lay over
+white before the colours are converted. Where a command changes the colour, as
+from Lab, the right pixels are what libvips makes of the same colours stored at
+the greatest depth a TIFF gives them. So Lab is named in 32-bit floats and as
+8-bit ICCLab, and CIELab of 8 or 16 bits is told to be made plain first. The
+commands have libvips read the master strictly, so that a part it cannot decode
+ends them in failure and not in a black copy. On Windows a message whose command
+has libvips read a JP2, a BMP, a PNM, a JPEG XL, or a TIFF in ZSTD, adds that
+the command
+needs libvips' `all` build: the `web` build, which its install page names there,
+reads none of them.
 Neither build reads a JPEG in arithmetic coding, so there the message for a
 plain one says to save it again without that before the command. No tag of a
 TIFF says how its JPEG tiles are coded, so the message for one of compression 7
@@ -588,10 +588,12 @@ more does not open, and a request that does is refused, with the remedy that
   has two, this server's decoder and libvips. A master is judged whole, as the
   picture this document says is served.
   - Two pictures are equal at every sample where the master's coding is lossless
-    and its samples are not luma and chroma, within 1 otherwise, and within 2, or
-    6 for CMYK, where a colour is converted. The vote says how that is read from
-    a file of each kind, and does not compile with one left out. A TIFF in a
-    compression it does not hold fails the audit.
+    and its samples are not luma and chroma, within 1 otherwise. Where a colour
+    is converted they are within 2 for samples of 8 bits, 3 for those of 16, and
+    6 for CMYK. The first two are how far libvips is from exact arithmetic, and
+    the 1 that this server is. The vote says how that is read from a file of
+    each kind, and does not compile with one left out. A TIFF in a compression
+    it does not hold fails the audit.
   - The audit fails on a picture the references do not make, and on a master that
     both references of classic JPEG 2000 refuse and this server serves. Where
     those two differ from each other there is no verdict, and it says so.

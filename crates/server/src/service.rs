@@ -48,7 +48,7 @@ pub(crate) fn run(config: &Config) -> Option<ExitCode> {
         Ok(()) => Some(ExitCode::SUCCESS),
         Err(Error::Winapi(err)) if err.raw_os_error() == Some(NOT_A_SERVICE) => None,
         Err(err) => {
-            log_to_output();
+            log_to_output(config.log_format);
             error!("the service manager cannot be answered: {err}");
             Some(ExitCode::FAILURE)
         }
@@ -60,8 +60,8 @@ fn service_main(_arguments: Vec<OsString>) {
     let Some(config) = CONFIG.get() else {
         return;
     };
-    // A service has no standard output. One whose events the system refuses
-    // still serves.
+    // A service has no standard output, so its log has not the form
+    // `log_format` says. One whose events the system refuses still serves.
     tracing_subscriber::registry()
         .with(levels())
         .with(EventLogLayer::new(NAME).ok())
