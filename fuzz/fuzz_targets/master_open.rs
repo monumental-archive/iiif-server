@@ -103,7 +103,7 @@ fuzz_target!(|data: &[u8]| {
     let request = ImageRequest::new(region, size, rotation, quality, format);
     if let Ok(plan) = evaluate(&request, width, height, master.layout(), limits) {
         // The byte also says how wide a region is; what is no quality is the default.
-        let quality = JpegQuality::new(across).unwrap_or(JpegQuality::DEFAULT);
-        drop(execute(master.as_mut(), &plan, quality));
+        let jpeg_quality = JpegQuality::new(across).unwrap_or(JpegQuality::DEFAULT);
+        drop(execute(master.as_mut(), &plan, jpeg_quality));
     }
 });

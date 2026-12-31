@@ -17,7 +17,7 @@ use core::{num::NonZero, str::from_utf8};
 use std::{env, fs, process, sync::LazyLock};
 
 use hyper::Request;
-use iiif_core::info::Limits;
+use iiif_core::{encode::JpegQuality, info::Limits};
 use iiif_server::{
     app::{App, Roots, SourceRoot},
     metrics::Metrics,
@@ -94,6 +94,7 @@ static SERVER: LazyLock<(Runtime, Arc<App>)> = LazyLock::new(|| {
     let app = App {
         roots: Roots::One(SourceRoot::Local(root)),
         limits: Limits::new(MAX_SIDE, MAX_SIDE, NonZero::<u64>::MAX),
+        jpeg_quality: JpegQuality::DEFAULT,
         // The base of every `id` is then read from the request's `Host`.
         public_base: None,
         admission: Arc::new(Semaphore::new(pool.admitted())),
