@@ -3257,6 +3257,30 @@ mod tests {
         }
     }
 
+    /// Each has a wrong checksum, which another decoder may read past: of its
+    /// header, and of its image data.
+    #[test]
+    fn a_broken_file_is_not_called_ok() {
+        for (name, found, chunk) in [
+            ("xhdn0g08.png", "0x56112528", "IHDR"),
+            ("xcsn0g01.png", "0xd02f14c9", "IDAT"),
+        ] {
+            let why = format!(
+                "corrupt master: PNG decode: CRC error: expected 0x4353554d have {found} while \
+                decoding ChunkType {{ type: {chunk}, critical: true, private: false, reserved: \
+                false, safecopy: false }} chunk."
+            );
+            let path = repository("vendor/pngsuite").join(name);
+            let (ended, out, err) = checked(&[&path]);
+            assert_eq!(ended, ControlFlow::Break(ExitCode::FAILURE));
+            assert_eq!(err, "");
+            assert_eq!(
+                out.lines().collect::<Vec<_>>(),
+                [&*rejected(&path, why), "checked 1 file(s), 1 rejected",]
+            );
+        }
+    }
+
     /// The first half of each opens but that of a WebP, which states its length,
     /// and that of a JPEG XL, whose decoder finds that it is cut.
     #[test]
