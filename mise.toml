@@ -5,15 +5,15 @@
 # (.github/workflows/ci.yml): `mise run fix` writes that commit and its
 # version in both lines, and Renovate moves them with the stub. The
 # belt's tools are locked in this repository's mise.lock, so a change of
-# commit is followed by `mise lock`.
+# commit is followed by `MISE_LOCKED=0 mise run belt -- lock-follow`.
 include = [
-  "git::https://github.com/monumental-archive/.github.git//mise/include/base.toml?ref=2eca1f2d763a5a5d17a01548bab6fda0923e7065", # v9.0.0
+  "git::https://github.com/monumental-archive/.github.git//mise/include/base.toml?ref=0a10c0e163f46725c8a5361167024da9f8c59dda", # v9.0.1
 ]
 
 # The belt's tasks, then this repository's: where two define one name,
 # the later wins.
 task_config.includes = [
-  "git::https://github.com/monumental-archive/.github.git//mise/tasks?ref=2eca1f2d763a5a5d17a01548bab6fda0923e7065", # v9.0.0
+  "git::https://github.com/monumental-archive/.github.git//mise/tasks?ref=0a10c0e163f46725c8a5361167024da9f8c59dda", # v9.0.1
   "mise-tasks",
 ]
 
