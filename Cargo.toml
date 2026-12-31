@@ -55,6 +55,13 @@ opt-level = 1
 [profile.dev.package.j2k-native]
 debug = false
 
+# The optimisation the released binary is built with: the whole program at
+# once, across every crate in it. The release compile sets the same value
+# itself. A build from source (docs/deployment.md) and the speed check
+# (speed.toml) take it from here.
+[profile.release]
+lto = "fat"
+
 # The levels below are this workspace's own. Those at warn are errors in
 # the gate: lint:rust runs clippy with -D warnings.
 [workspace.lints.rust]
