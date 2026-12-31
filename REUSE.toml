@@ -44,6 +44,26 @@ precedence = "override"
 SPDX-FileCopyrightText = "IIIF Contributors"
 SPDX-License-Identifier = "Apache-2.0"
 
+# A picture of this repository's own, with the CMYK profile that libvips
+# holds in it: the profile is another's work, and the words are those of its
+# own copyright tag (tests/fixtures/PROVENANCE.md).
+[[annotations]]
+path = "tests/fixtures/tiff_cmyk.tif"
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "2026 Carl Allen",
+  "Created by Graeme W. Gill. Released into the public domain. No Warranty, Use at your own risk.",
+]
+SPDX-License-Identifier = "AGPL-3.0-only AND LicenseRef-Public-Domain-Gill"
+
+# The same picture with libvips's Display P3 profile, whose copyright tag
+# reads CC0 (tests/fixtures/PROVENANCE.md).
+[[annotations]]
+path = "tests/fixtures/tiff_p3.tif"
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 Carl Allen", "CC0"]
+SPDX-License-Identifier = "AGPL-3.0-only AND CC0-1.0"
+
 # A file of j2k's fuzz corpus, and a copy of it with eight bytes changed:
 # another project's work under its own licence
 # (tests/fixtures/PROVENANCE.md).

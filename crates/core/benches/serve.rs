@@ -20,6 +20,7 @@ use std::{fs, sync::OnceLock};
 
 use iiif_core::{
     codec::{DEFAULT_MAX_DECODE_PIXELS, open_master},
+    colour::Engine,
     info::Info,
 };
 use iiif_harness::{
@@ -41,8 +42,12 @@ static CASES: OnceLock<Vec<Case>> = OnceLock::new();
 #[divan::bench(args = CASES.get().into_iter().flatten(), sample_count = 15)]
 fn serve(case: &Case) -> Result<Vec<u8>, Box<dyn Error>> {
     if case.request == "info.json" {
-        let description =
-            open_master(serving::fixture(&case.master)?, DEFAULT_MAX_DECODE_PIXELS)?.describe();
+        let description = open_master(
+            serving::fixture(&case.master)?,
+            DEFAULT_MAX_DECODE_PIXELS,
+            &Engine::default(),
+        )?
+        .describe();
         let limits = serving::limits().ok_or("a limit is zero")?;
         let id = format!("http://localhost/iiif/3/{}", case.master);
         return Ok(Info::new(id, &description, limits).to_json().into_bytes());

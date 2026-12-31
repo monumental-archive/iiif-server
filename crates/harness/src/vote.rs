@@ -3,9 +3,10 @@
 
 //! Whether other decoders make of a master what this server makes of it.
 //!
-//! Every tracked master is decoded whole by `iiif-core`, and by decoders
-//! that share no code with it: `OpenJPEG` and `JasPer` for classic JPEG 2000,
-//! `OpenJPEG` for HTJ2K, and libvips for every other kind. `JasPer` reads no
+//! Every tracked master, and each page of one of several, is decoded whole by
+//! `iiif-core`, and by decoders that share no code with it: `OpenJPEG` and
+//! `JasPer` for classic JPEG 2000, `OpenJPEG` for HTJ2K, and libvips for every
+//! other kind. `JasPer` reads no
 //! HTJ2K, and the decoder of `OpenJPH` is by the author of `OpenJPEG`'s. A
 //! picture the others do not make is a fault here, whatever the file. A
 //! master of more than [`DEFAULT_MAX_DECODE_PIXELS`] is decoded by nobody.
@@ -20,7 +21,7 @@ use alloc::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
 };
-use core::{fmt, iter, num::NonZero};
+use core::{fmt, iter, mem, num::NonZero};
 use std::{
     ffi::OsStr,
     fs::{self, File},
@@ -29,7 +30,11 @@ use std::{
 };
 
 use iiif_core::{
-    codec::{DEFAULT_MAX_DECODE_PIXELS, Master, MasterKind, jp2::codestream_of, open_master},
+    codec::{
+        CodecError, DEFAULT_MAX_DECODE_PIXELS, Master, MasterKind, jp2::codestream_of, open_master,
+        open_page,
+    },
+    colour::Engine,
     eval::evaluate,
     grammar::ImageRequest,
     image::{Layout, Raster},
@@ -49,7 +54,8 @@ const CONVERTED: u8 = 2;
 /// The furthest it may be where the master is in inks.
 const CONVERTED_INKS: u8 = 6;
 
-/// Why libvips has no opinion of a master whose colour it takes for sRGB.
+/// Why libvips has no opinion of a master whose colour it takes for sRGB, or
+/// whose white it takes for the most that its samples hold.
 const UNREAD: &str = "it does not read the colour that the file states";
 
 /// What the vote holds of a master, by its kind and its header.
@@ -216,7 +222,64 @@ impl fmt::Display for Tally {
     }
 }
 
-/// Vote on every tracked master of the repository at `root`.
+/// One page of a master: of any but a TIFF of several, the whole of it.
+///
+/// Its display is what follows the file's name in its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Page {
+    /// Its number, from 1, where the file has several.
+    number: Option<NonZero<u32>>,
+    /// The number of its own image in the chain of a TIFF, from 0.
+    image: usize,
+    /// Where the directory of that image is, in a TIFF.
+    directory: usize,
+}
+
+impl fmt::Display for Page {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.number.map_or(Ok(()), |number| write!(f, "/{number}"))
+    }
+}
+
+impl Page {
+    /// The master that this page of `file` is, its colours converted by
+    /// `engine`.
+    ///
+    /// # Errors
+    ///
+    /// This server refuses it.
+    fn open(self, file: File, engine: &Engine) -> Result<Box<dyn Master>, CodecError> {
+        match self.number {
+            Some(number) => open_page(file, number, engine),
+            None => open_master(file, DEFAULT_MAX_DECODE_PIXELS, engine),
+        }
+    }
+}
+
+/// The pages of the file `master`, one at least. They are read from its own
+/// directories, and not asked of the decoder that is judged.
+fn pages_of(master: &[u8]) -> Vec<Page> {
+    let begun = Tiff(master).pages();
+    if let [_, _, ..] = begun.as_slice() {
+        iter::successors(Some(NonZero::<u32>::MIN), |number| number.checked_add(1))
+            .zip(begun)
+            .map(|(number, (image, directory))| Page {
+                number: Some(number),
+                image,
+                directory,
+            })
+            .collect()
+    } else {
+        vec![Page {
+            number: None,
+            image: 0,
+            directory: Tiff(master).first().unwrap_or(0),
+        }]
+    }
+}
+
+/// Vote on every tracked master of the repository at `root`, and on each page
+/// of one of several.
 ///
 /// # Errors
 ///
@@ -227,6 +290,7 @@ pub fn check(run: Run<'_>, root: &Path) -> Result<Findings, String> {
     let home = root
         .canonicalize()
         .map_err(|err| format!("{}: {err}", root.display()))?;
+    let engine = Engine::default();
     let mut tally = Tally::default();
     let (mut said, mut faults) = (Vec::new(), Vec::new());
     for path in tracked(run, &home)? {
@@ -238,39 +302,43 @@ pub fn check(run: Run<'_>, root: &Path) -> Result<Findings, String> {
             .map(OsStr::to_string_lossy)
             .collect::<Vec<_>>()
             .join("/");
-        let failed = |what: String| format!("{name}: {what}");
-        let file = File::open(&path).map_err(|err| failed(err.to_string()))?;
-        let Ok(mut master) = open_master(file, DEFAULT_MAX_DECODE_PIXELS) else {
-            continue;
-        };
-        master.set_internal_parallelism(true);
-        let bytes = fs::read(&path).map_err(|err| failed(err.to_string()))?;
-        let kind = master.kind();
-        let facts = match facts_of(kind, &bytes) {
-            Ok(facts) => facts,
-            Err(what) => {
-                faults.push(failed(what));
+        let bytes = fs::read(&path).map_err(|err| format!("{name}: {err}"))?;
+        for page in pages_of(&bytes) {
+            let failed = |what: String| format!("{name}{page}: {what}");
+            let file = File::open(&path).map_err(|err| failed(err.to_string()))?;
+            let Ok(mut master) = page.open(file, &engine) else {
                 continue;
+            };
+            master.set_internal_parallelism(true);
+            let kind = master.kind();
+            let facts = match facts_of(kind, &bytes, page) {
+                Ok(facts) => facts,
+                Err(what) => {
+                    faults.push(failed(what));
+                    continue;
+                }
+            };
+            let (width, height) = master.dimensions();
+            let area = NonZero::<u64>::from(width).saturating_mul(height.into());
+            let (opinions, vote) = if area > DEFAULT_MAX_DECODE_PIXELS {
+                let why =
+                    format!("its picture is {width}\u{d7}{height}, more than is decoded whole");
+                (Opinions::None(why.clone()), Verdict::Unheard(why))
+            } else {
+                let ours = decoded(master.as_mut()).map_err(failed)?;
+                let Asked { opinions, most } =
+                    ask(run, &path, &bytes, page, facts).map_err(failed)?;
+                let vote = verdict(ours.as_ref(), &opinions, most);
+                (opinions, vote)
+            };
+            tally.count(kind, &opinions, &vote);
+            match vote {
+                Verdict::Agreed | Verdict::Unjudged => {}
+                Verdict::Finding(what) => faults.push(failed(what)),
+                Verdict::Undecided(what) => said.push(failed(format!("no verdict: {what}"))),
+                Verdict::Alone(what) => said.push(failed(format!("one opinion: {what}"))),
+                Verdict::Unheard(what) => said.push(failed(format!("no opinion: {what}"))),
             }
-        };
-        let (width, height) = master.dimensions();
-        let area = NonZero::<u64>::from(width).saturating_mul(height.into());
-        let (opinions, vote) = if area > DEFAULT_MAX_DECODE_PIXELS {
-            let why = format!("its picture is {width}\u{d7}{height}, more than is decoded whole");
-            (Opinions::None(why.clone()), Verdict::Unheard(why))
-        } else {
-            let ours = decoded(master.as_mut()).map_err(failed)?;
-            let Asked { opinions, most } = ask(run, &path, &bytes, facts).map_err(failed)?;
-            let vote = verdict(ours.as_ref(), &opinions, most);
-            (opinions, vote)
-        };
-        tally.count(kind, &opinions, &vote);
-        match vote {
-            Verdict::Agreed | Verdict::Unjudged => {}
-            Verdict::Finding(what) => faults.push(failed(what)),
-            Verdict::Undecided(what) => said.push(format!("{name}: no verdict: {what}")),
-            Verdict::Alone(what) => said.push(format!("{name}: one opinion: {what}")),
-            Verdict::Unheard(what) => said.push(format!("{name}: no opinion: {what}")),
         }
     }
     if tally == Tally::default() && faults.is_empty() {
@@ -324,12 +392,12 @@ fn tracked(run: Run<'_>, root: &Path) -> Result<BTreeSet<PathBuf>, String> {
         .collect()
 }
 
-/// What the vote holds of `master`, a file of this `kind`.
+/// What the vote holds of the `page` of `master`, a file of this `kind`.
 ///
 /// # Errors
 ///
 /// It is a TIFF in a compression that nothing is held of.
-fn facts_of(kind: MasterKind, master: &[u8]) -> Result<Facts, String> {
+fn facts_of(kind: MasterKind, master: &[u8], page: Page) -> Result<Facts, String> {
     let of_jpeg_2000 = |references| Facts {
         is_lossless: is_reversible(master),
         is_luma_and_chroma: is_a_jp2_of_luma_and_chroma(master),
@@ -342,18 +410,21 @@ fn facts_of(kind: MasterKind, master: &[u8]) -> Result<Facts, String> {
         }
         MasterKind::Jph | MasterKind::Htj2kCodestream => of_jpeg_2000(Decoders::OpenJpeg),
         MasterKind::Tiff => Facts {
-            is_lossless: match tag(master, 259) {
-                // None, LZW, deflate by its two numbers, and PackBits.
-                None | Some(1 | 5 | 8 | 0x80B2 | 0x8005) => true,
+            is_lossless: match tag(master, page.directory, 259) {
+                // None, CCITT Group 4, LZW, deflate by its two numbers, and
+                // PackBits.
+                None | Some(1 | 4 | 5 | 8 | 0x80B2 | 0x8005) => true,
                 // JPEG.
                 Some(7) => false,
+                // WebP.
+                Some(0xC351) => is_a_tiff_of_lossless_webp(master),
                 Some(other) => {
                     return Err(format!(
                         "the vote holds nothing of a TIFF of compression {other}"
                     ));
                 }
             },
-            is_luma_and_chroma: tag(master, 262) == Some(6),
+            is_luma_and_chroma: tag(master, page.directory, 262) == Some(6),
             depth: Depth::HighByte,
             references: Decoders::Libvips { is_unread: false },
         },
@@ -372,6 +443,38 @@ fn facts_of(kind: MasterKind, master: &[u8]) -> Result<Facts, String> {
             references: Decoders::Libvips {
                 is_unread: is_a_png_of_unread_colour(master),
             },
+        },
+        MasterKind::Webp => {
+            let is_lossless = !is_a_lossy_webp(master);
+            Facts {
+                is_lossless,
+                is_luma_and_chroma: !is_lossless,
+                depth: Depth::Eight,
+                references: Decoders::Libvips { is_unread: false },
+            }
+        }
+        // A palette loses colours as a GIF is made, and none as it is read.
+        MasterKind::Gif | MasterKind::Bmp => Facts {
+            is_lossless: true,
+            is_luma_and_chroma: false,
+            depth: Depth::Eight,
+            references: Decoders::Libvips { is_unread: false },
+        },
+        MasterKind::Pnm => Facts {
+            is_lossless: true,
+            is_luma_and_chroma: false,
+            depth: Depth::HighByte,
+            references: Decoders::Libvips {
+                is_unread: !matches!(largest_sample(master), Some(255 | u16::MAX)),
+            },
+        },
+        MasterKind::JpegXl => Facts {
+            // Its header says, and nothing here reads one. A lossless file is
+            // held to its pixels by the tests of the codec.
+            is_lossless: false,
+            is_luma_and_chroma: false,
+            depth: Depth::HighByte,
+            references: Decoders::Libvips { is_unread: false },
         },
     })
 }
@@ -461,6 +564,26 @@ fn is_a_png_of_unread_colour(master: &[u8]) -> bool {
         .is_some_and(|name| !matches!(name, b"iCCP" | b"sRGB"))
 }
 
+/// Whether a WebP is coded with loss: it holds a chunk of VP8 itself, or in its
+/// first frame.
+fn is_a_lossy_webp(master: &[u8]) -> bool {
+    let mut rest = master.get(12..).unwrap_or(&[]);
+    let mut names = iter::from_fn(move || {
+        let (name, after) = rest.split_first_chunk::<4>()?;
+        let (size, content) = after.split_first_chunk()?;
+        let length = usize::try_from(u32::from_le_bytes(*size)).ok()?;
+        // The chunks of a frame follow the 16 bytes that place it.
+        let skipped = if name == b"ANMF" {
+            16
+        } else {
+            length.checked_next_multiple_of(2)?
+        };
+        rest = content.get(skipped..)?;
+        Some(name)
+    });
+    names.any(|name| name == b"VP8 ")
+}
+
 /// The names of the chunks of a PNG.
 fn chunks(png: &[u8]) -> impl Iterator<Item = &[u8; 4]> {
     let mut rest = png.get(8..).unwrap_or(&[]);
@@ -490,11 +613,21 @@ fn segments(stream: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
     })
 }
 
-/// The value of the tag `wanted`, one of 16 bits, of the first image of the
-/// TIFF `file`.
-fn tag(file: &[u8], wanted: usize) -> Option<usize> {
+/// The value of the tag `wanted`, one of 16 bits, of the image whose
+/// `directory` is at that place of the TIFF `file`.
+fn tag(file: &[u8], directory: usize, wanted: usize) -> Option<usize> {
     let tiff = Tiff(file);
-    tiff.number(tiff.field(tiff.first()?, wanted)?, 2)
+    tiff.number(tiff.field(directory, wanted)?, 2)
+}
+
+/// Whether every WebP in the TIFF `file` is lossless: the first chunk of one
+/// names its coding, right after the name of the format.
+fn is_a_tiff_of_lossless_webp(file: &[u8]) -> bool {
+    let mut codings = file
+        .windows(8)
+        .filter_map(|run| run.strip_prefix(b"WEBP"))
+        .peekable();
+    codings.peek().is_some() && codings.all(|coding| coding == b"VP8L")
 }
 
 /// Whether a JPEG says by EXIF that it is Adobe RGB, and has no profile: its
@@ -545,16 +678,51 @@ impl Tiff<'_> {
         }
     }
 
-    /// Where the value of the tag `wanted` is, or where its place is written,
-    /// by the `directory` at that place.
-    fn field(self, directory: usize, wanted: usize) -> Option<usize> {
-        // The width of the directory's count, an entry's length, and where the
-        // value is in it.
-        let (count, entry, value) = if self.is_big() {
+    /// The width of a directory's count, an entry's length, and where the value
+    /// is in an entry, which is as wide as a place in the file.
+    fn widths(self) -> (usize, usize, usize) {
+        if self.is_big() {
             (8, 20, 12)
         } else {
             (2, 12, 8)
+        }
+    }
+
+    /// Where the directory after the one at `directory` is, if one is.
+    fn next(self, directory: usize) -> Option<usize> {
+        let (count, entry, value) = self.widths();
+        let entries = self.number(directory, count)?.checked_mul(entry)?;
+        let after = directory.checked_add(count)?.checked_add(entries)?;
+        self.number(after, entry.saturating_sub(value))
+            .filter(|place| *place > 0)
+    }
+
+    /// The number and the place of the image that each page begins with, where
+    /// the file is a TIFF: its first, and every other that is not marked as a
+    /// reduced version of one (`NewSubfileType`, bit 0).
+    fn pages(self) -> Vec<(usize, usize)> {
+        if !matches!(self.0.first_chunk(), Some(b"II" | b"MM"))
+            || !matches!(self.number(2, 2), Some(42 | 43))
+        {
+            return Vec::new();
+        }
+        let is_reduced = |directory| {
+            let kind = self.field(directory, 254).and_then(|at| self.number(at, 4));
+            kind.is_some_and(|bits| bits & 1 == 1)
         };
+        // A chain that leads back to a directory ends there.
+        let mut passed = BTreeSet::new();
+        iter::successors(self.first(), |directory| self.next(*directory))
+            .take_while(|directory| passed.insert(*directory))
+            .enumerate()
+            .filter(|(image, directory)| *image == 0 || !is_reduced(*directory))
+            .collect()
+    }
+
+    /// Where the value of the tag `wanted` is, or where its place is written,
+    /// by the `directory` at that place.
+    fn field(self, directory: usize, wanted: usize) -> Option<usize> {
+        let (count, entry, value) = self.widths();
         // The count may be any number: the entries end with the file.
         let (at, _) = (directory.checked_add(count)?..)
             .step_by(entry)
@@ -583,18 +751,28 @@ fn profile(master: &[u8]) -> Option<&[u8]> {
     colour_box(master)?.strip_prefix(b"\x02")?.get(2..)
 }
 
-/// Ask the references of a `master`, the file at `path` of which these `facts`
-/// are held, for its picture.
+/// Ask the references of the `page` of a `master`, the file at `path`, of which
+/// these `facts` are held, for its picture.
 ///
 /// # Errors
 ///
 /// One cannot be asked.
-fn ask(run: Run<'_>, path: &Path, master: &[u8], facts: Facts) -> Result<Asked, String> {
+fn ask(
+    run: Run<'_>,
+    path: &Path,
+    master: &[u8],
+    page: Page,
+    facts: Facts,
+) -> Result<Asked, String> {
     let scratch = TempDir::new().map_err(|err| format!("a scratch directory: {err}"))?;
     let mut most = facts.most();
     if let Decoders::Libvips { is_unread } = facts.references {
         let mut strictly = path.as_os_str().to_owned();
-        strictly.push("[fail_on=warning]");
+        // `vips` counts every image of a TIFF as a page, the reduced ones too.
+        strictly.push(match page.number {
+            Some(_) => format!("[fail_on=warning,page={}]", page.image),
+            None => "[fail_on=warning]".to_owned(),
+        });
         let mut vips = Vips::new(run, scratch.path(), strictly.into());
         let read = vips.then("copy", &[]);
         let picture = || {
@@ -818,7 +996,7 @@ impl<'run> Vips<'run> {
 
     /// The picture of a master as the design spec says it is served: in sRGB
     /// where the file says what its colours are, at 8 bits by the rule `depth`,
-    /// and over white.
+    /// over white, and turned as it is viewed.
     ///
     /// The conversion of a colour raises `most`, the furthest a sample may be
     /// from another decoder's.
@@ -828,6 +1006,9 @@ impl<'run> Vips<'run> {
     /// libvips does not make the picture, or cannot be run.
     fn as_served(&mut self, depth: Depth, most: &mut u8) -> Result<Raster, Stop> {
         let header = self.header()?;
+        if header.fields.contains_key("orientation") {
+            self.then("autorot", &[])?;
+        }
         let is_deep = header.get("format") == "ushort";
         let is_ink = header.get("interpretation") == "cmyk";
         let has_profile = header.fields.contains_key("icc-profile-data");
@@ -836,7 +1017,9 @@ impl<'run> Vips<'run> {
         } else if has_profile {
             *most = CONVERTED;
         }
-        if has_profile {
+        if has_profile && is_ink {
+            self.convert_in_one(&["--embedded"], is_deep)?;
+        } else if has_profile {
             self.convert(&["--embedded"], is_deep)?;
         }
         self.cut_to_8_bits(depth, if is_deep { u16::MAX } else { 255 })?;
@@ -844,21 +1027,33 @@ impl<'run> Vips<'run> {
             return self.of_plain_inks();
         }
         if matches!(self.header()?.number("bands"), 2 | 4) {
-            // Of whole numbers, `flatten` rounds down.
-            self.then("cast", &["double"])?;
-            self.then("flatten", &["--background", "255", "--max-alpha", "255"])?;
-            self.rounded(1.0_f64)?;
+            self.over_white()?;
         }
         self.raster()
     }
 
+    /// Lay the picture over white by its last band, its alpha.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::then`].
+    fn over_white(&mut self) -> Result<(), Stop> {
+        // Of whole numbers, `flatten` rounds down.
+        self.then("cast", &["double"])?;
+        self.then("flatten", &["--background", "255", "--max-alpha", "255"])?;
+        self.rounded(1.0_f64)
+    }
+
     /// The picture of 8-bit inks that no profile describes: of each of cyan,
-    /// magenta and yellow what is left of white, times what black leaves.
+    /// magenta and yellow what is left of white, times what black leaves. A
+    /// fifth band is alpha, by which that is laid over white.
     ///
     /// # Errors
     ///
     /// As [`Self::then`].
     fn of_plain_inks(&mut self) -> Result<Raster, Stop> {
+        let stored = self.file.clone();
+        let has_alpha = self.header()?.number("bands") == 5;
         self.then("invert", &[])?;
         let inverted = self.file.clone();
         self.then("extract_band", &["3"])?;
@@ -867,19 +1062,50 @@ impl<'run> Vips<'run> {
         self.then("extract_band", &["0", "--n", "3"])?;
         self.step("multiply", &[&black], &[])?;
         self.rounded(255.0_f64.recip())?;
+        if has_alpha {
+            let light = mem::replace(&mut self.file, stored);
+            self.then("extract_band", &["4"])?;
+            let alpha = mem::replace(&mut self.file, light);
+            // The two are one argument, a list.
+            self.file = format!("{} {}", self.file.display(), alpha.display()).into();
+            self.then("bandjoin", &[])?;
+            self.over_white()?;
+        }
         self.raster()
     }
 
-    /// Convert the picture to sRGB at its own depth, 16 bits where it `is_deep`
-    /// and 8 where not, from the colours that `stated` tells `vips` of.
+    /// Convert the picture, of gray or RGB, to sRGB at its own depth, 16 bits
+    /// where it `is_deep` and 8 where not, from the colours that `stated` tells
+    /// `vips` of.
+    ///
+    /// Samples of 16 bits are converted in two steps, by way of floats: in one,
+    /// libvips takes them from a table of a few colours, and is up to 14 of 255
+    /// off. At 8 bits one step is the nearer to exact arithmetic.
     ///
     /// # Errors
     ///
     /// As [`Self::then`].
     fn convert(&mut self, stated: &[&str], is_deep: bool) -> Result<(), Stop> {
+        if !is_deep {
+            return self.convert_in_one(stated, is_deep);
+        }
+        self.then("icc_import", stated)?;
+        self.then("icc_export", &["--output-profile", "srgb", "--depth", "16"])
+    }
+
+    /// The same in one step, which is right for inks at either depth: a profile
+    /// of them is a table, and this server too takes them to sRGB by one table
+    /// made of it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::then`].
+    fn convert_in_one(&mut self, stated: &[&str], is_deep: bool) -> Result<(), Stop> {
         let depth = if is_deep { "16" } else { "8" };
-        let options = [&["srgb", "--depth", depth], stated].concat();
-        self.then("icc_transform", &options)
+        self.then(
+            "icc_transform",
+            &[&["srgb", "--depth", depth], stated].concat(),
+        )
     }
 
     /// Bring samples of which the `largest` is white to 8 bits, by the rule
@@ -1237,15 +1463,63 @@ mod tests {
         );
     }
 
+    /// The first page of `master`.
+    fn first_of(master: &[u8]) -> Page {
+        *pages_of(master).first().expect("there is one at least")
+    }
+
+    #[test]
+    fn a_tiff_has_a_page_for_each_image_that_is_not_reduced() {
+        let read = |name| fs::read(repository("tests/fixtures").join(name)).expect("committed");
+        let page = |number, image, directory| Page {
+            number: NonZero::new(number),
+            image,
+            directory,
+        };
+        let two = read("two_pages.tif");
+        let pages = <[Page; 2]>::try_from(pages_of(&two)).expect("two pages");
+        assert_eq!(pages, [page(1, 0, 0xC66), page(2, 3, 0x1D86)]);
+        assert_eq!(pages.map(|each| each.to_string()), ["/1", "/2"]);
+        // Each by its own tags: RGB, and black at zero.
+        assert_eq!(
+            pages.map(|each| tag(&two, each.directory, 262)),
+            [Some(2), Some(1)]
+        );
+        for name in ["rgb_pyramid.tif", "layout_bigtiff_be.tif"] {
+            let master = read(name);
+            let [whole] = <[Page; 1]>::try_from(pages_of(&master)).expect("one page");
+            assert_eq!((whole.number, whole.image), (None, 0), "{name}");
+            assert!(whole.directory > 0, "{name}");
+            assert_eq!(whole.to_string(), "");
+        }
+        assert_eq!(pages_of(&read("rgb_plain.png")).len(), 1);
+    }
+
+    #[test]
+    fn a_chain_of_directories_that_leads_back_ends_there() {
+        // One directory of no entries, and after it its own place.
+        let looped = b"MM\0\x2A\0\0\0\x08\0\0\0\0\0\x08";
+        assert_eq!(Tiff(looped).pages(), [(0, 8)]);
+        let apart = b"MM\0\x2A\0\0\0\x08\0\0\0\0\0\x0E\0\0\0\0\0\x08";
+        assert_eq!(Tiff(apart).pages(), [(0, 8), (1, 14)]);
+        // The start of a TIFF alone makes one.
+        assert_eq!(Tiff(b"MM\0\x2B").pages(), []);
+        assert_eq!(Tiff(b"MM\0\x2C\0\0\0\x08\0\0\0\0\0\0").pages(), []);
+        assert_eq!(Tiff(b"IM\0\x2A\0\0\0\x08\0\0\0\0\0\0").pages(), []);
+    }
+
     /// What the vote holds of the fixture `name`, after its kind.
     fn facts(name: &str) -> (MasterKind, Facts) {
         let path = repository("tests/fixtures").join(name);
         let file = File::open(&path).expect("committed");
-        let kind = open_master(file, DEFAULT_MAX_DECODE_PIXELS)
+        let kind = open_master(file, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
             .expect("it is a master")
             .kind();
         let master = fs::read(path).expect("committed");
-        (kind, facts_of(kind, &master).expect("it is held"))
+        (
+            kind,
+            facts_of(kind, &master, first_of(&master)).expect("it is held"),
+        )
     }
 
     #[test]
@@ -1272,6 +1546,11 @@ mod tests {
             ("lossless_rgb.jpg", MasterKind::Jpeg, true, false),
             ("cut_lossless_gray.jpg", MasterKind::Jpeg, true, false),
             ("rgb_plain.png", MasterKind::Png, true, false),
+            ("rgb_plain.gif", MasterKind::Gif, true, false),
+            ("rgb_plain.webp", MasterKind::Webp, true, false),
+            ("rgb_plain.bmp", MasterKind::Bmp, true, false),
+            ("rgb_plain.ppm", MasterKind::Pnm, true, false),
+            ("gray_libjpeg.pgm", MasterKind::Pnm, true, false),
             (
                 "j2k_lossless.j2c",
                 MasterKind::Jpeg2000Codestream,
@@ -1285,6 +1564,7 @@ mod tests {
                 false,
             ),
             ("htj2k_lossless.jph", MasterKind::Jph, true, false),
+            ("rgb_plain.jxl", MasterKind::JpegXl, false, false),
         ] {
             let (found, held) = facts(name);
             assert_eq!(
@@ -1302,9 +1582,14 @@ mod tests {
             ("layout_lzw.tif", Depth::HighByte),
             ("rgb_plain.jpg", Depth::Eight),
             ("rgb_plain.png", Depth::HighByte),
+            ("rgb_plain.gif", Depth::Eight),
+            ("rgb_plain.webp", Depth::Eight),
+            ("rgb_plain.bmp", Depth::Eight),
+            ("rgb_plain.ppm", Depth::HighByte),
             ("j2k_lossless.j2c", Depth::Nearest),
             ("htj2k_lossless.jhc", Depth::Nearest),
             ("htj2k_lossless.jph", Depth::Nearest),
+            ("rgb_plain.jxl", Depth::HighByte),
         ] {
             let (_, held) = facts(name);
             assert_eq!(held.depth, depth, "{name}");
@@ -1313,12 +1598,31 @@ mod tests {
 
     #[test]
     fn a_tiff_in_a_compression_nothing_is_held_of_is_an_error_that_names_it() {
-        // WebP's.
-        let webp = b"MM\0\x2A\0\0\0\x08\0\x01\x01\x03\0\x03\0\0\0\x01\xC3\x51\0\0";
+        // Zstandard's.
+        let zstd = b"MM\0\x2A\0\0\0\x08\0\x01\x01\x03\0\x03\0\0\0\x01\xC3\x50\0\0";
         assert_eq!(
-            facts_of(MasterKind::Tiff, webp),
-            Err("the vote holds nothing of a TIFF of compression 50001".to_owned())
+            facts_of(MasterKind::Tiff, zstd, first_of(zstd)),
+            Err("the vote holds nothing of a TIFF of compression 50000".to_owned())
         );
+    }
+
+    #[test]
+    fn a_tiff_of_webp_is_lossless_where_each_of_its_tiles_is() {
+        for (codings, is_lossless) in [
+            (&[b"VP8L"][..], true),
+            (&[b"VP8L", b"VP8L"], true),
+            (&[b"VP8 "], false),
+            (&[b"VP8L", b"VP8 "], false),
+            (&[], false),
+        ] {
+            let mut file = b"MM\0\x2A\0\0\0\x08\0\x01\x01\x03\0\x03\0\0\0\x01\xC3\x51\0\0".to_vec();
+            for coding in codings {
+                file.extend(b"RIFF\x08\0\0\0WEBP");
+                file.extend(*coding);
+            }
+            let facts = facts_of(MasterKind::Tiff, &file, first_of(&file)).expect("it is held");
+            assert_eq!(facts.is_lossless, is_lossless, "{codings:?}");
+        }
     }
 
     #[test]
@@ -1415,20 +1719,60 @@ mod tests {
 
     #[test]
     fn the_compression_of_a_tiff_is_read_in_either_order_and_width() {
+        let first_tag = |file, wanted| tag(file, Tiff(file).first()?, wanted);
         let classic = b"MM\0\x2A\0\0\0\x08\0\x02\
             \x01\0\0\x03\0\0\0\x01\0\x07\0\0\
             \x01\x03\0\x03\0\0\0\x01\0\x07\0\0";
-        assert_eq!(tag(classic, 259), Some(7));
+        assert_eq!(first_tag(classic, 259), Some(7));
         // Without the entry, a tag's value is not taken for another's.
-        assert_eq!(tag(classic.get(..22).expect("it is longer"), 259), None);
+        assert_eq!(
+            first_tag(classic.get(..22).expect("it is longer"), 259),
+            None
+        );
         let big = b"II\x2B\0\x08\0\0\0\x10\0\0\0\0\0\0\0\
             \x01\0\0\0\0\0\0\0\
             \x03\x01\x03\0\x01\0\0\0\0\0\0\0\x05\x80\0\0\0\0\0\0";
-        assert_eq!(tag(big, 259), Some(0x8005));
+        assert_eq!(first_tag(big, 259), Some(0x8005));
         // More entries than any file holds, and none of them the tag.
         let endless = b"II\x2B\0\x08\0\0\0\x10\0\0\0\0\0\0\0\
             \xFF\xFF\xFF\xFF\xFF\xFF\xFF\x7F";
-        assert_eq!(tag(endless, 259), None);
+        assert_eq!(first_tag(endless, 259), None);
+    }
+
+    /// The chunks before the pixels may be of an odd length, or a frame.
+    #[test]
+    fn a_webp_is_lossy_by_the_chunk_its_pixels_are_in() {
+        let frame = [b"ANMF\x20\0\0\0".as_slice(), &[0; 16]].concat();
+        for (before, is_lossy) in [
+            (b"".as_slice(), true),
+            (b"ICCP\x03\0\0\0abc\0", true),
+            (&frame, true),
+            (b"ICCP\xFF\0\0\0abc\0", false),
+        ] {
+            let of = |name: &[u8]| {
+                let file = [b"RIFF\0\0\0\0WEBP", before, name, b"\x02\0\0\0ab"].concat();
+                facts_of(MasterKind::Webp, &file, first_of(&file)).expect("it is held")
+            };
+            let (lossy, lossless) = (of(b"VP8 "), of(b"VP8L"));
+            assert_eq!(
+                (lossy.is_lossless, lossy.is_luma_and_chroma),
+                (!is_lossy, is_lossy)
+            );
+            assert_eq!(
+                (lossless.is_lossless, lossless.is_luma_and_chroma),
+                (true, false)
+            );
+        }
+    }
+
+    #[test]
+    fn libvips_has_an_opinion_of_a_pnm_whose_white_it_knows() {
+        for (most, is_unread) in [("255", false), ("65535", false), ("100", true), ("", true)] {
+            let file = format!("P5\n1 1\n{most}\n");
+            let held = facts_of(MasterKind::Pnm, file.as_bytes(), first_of(file.as_bytes()))
+                .expect("it is held");
+            assert_eq!(held.references, Decoders::Libvips { is_unread }, "{most}");
+        }
     }
 
     #[test]
@@ -1514,8 +1858,9 @@ mod tests {
 
         let one = |path: &Path, kind| {
             let master = fs::read(path).expect("it is made");
-            let held = facts_of(kind, &master).expect("it is held");
-            let asked = ask(&output, path, &master, held).expect("the references are asked");
+            let page = first_of(&master);
+            let held = facts_of(kind, &master, page).expect("it is held");
+            let asked = ask(&output, path, &master, page, held).expect("the references are asked");
             let first = match asked.opinions {
                 Opinions::One(first) | Opinions::Two(first, _) => Some(first),
                 Opinions::None(_) => None,
@@ -1828,6 +2173,11 @@ mod tests {
                     "layout_planar.tif",
                     "layout_rgb16.tif",
                     "lossless_rgb.jpg",
+                    "jp2_openjpeg_rgb16.ppm",
+                    "rgb_plain.bmp",
+                    "rgb_plain.gif",
+                    "rgb_plain.webp",
+                    "two_pages.tif",
                 ],
                 fixtures,
             )?;
@@ -1850,14 +2200,49 @@ mod tests {
                 vec![
                     "tests/fixtures/layout_planar.tif: one opinion: vips refuses it: planes apart"
                         .to_owned(),
-                    "9 agreed, 0 findings, 0 without a verdict, 1 refused by their one reference, \
-                     0 without an opinion, 1 not decoded here; 2 TIFF by 1; 1 JP2 by 1; 2 JP2 by \
+                    "15 agreed, 0 findings, 0 without a verdict, 1 refused by their one reference, \
+                     0 without an opinion, 1 not decoded here; 4 TIFF by 1; 1 JP2 by 1; 2 JP2 by \
                      2; 1 JPH by 1; 1 JPEG 2000 codestream by 2; 1 HTJ2K codestream by 1; 1 JPEG \
-                     by 1; 1 PNG by 1"
+                     by 1; 1 PNG by 1; 1 GIF by 1; 1 WebP by 1; 1 BMP by 1; 1 PNM by 1"
                         .to_owned(),
                 ],
                 Vec::new()
             )
+        );
+    }
+
+    #[test]
+    fn a_tiff_of_every_layout_is_judged() {
+        let root = planted(|fixtures| {
+            copied(
+                &[
+                    "layout_bits_white.tif",
+                    "layout_cmyk_alpha.tif",
+                    "layout_fax.tif",
+                    "layout_gray_alpha.tif",
+                    "layout_jpeg_gray_alpha.tif",
+                    "layout_jpeg_gray_multiplied.tif",
+                    "layout_jpeg_rgb_alpha.tif",
+                    "layout_jpeg_rgb_multiplied.tif",
+                    "layout_rgb_alpha.tif",
+                    "layout_rgb_multiplied.tif",
+                    "layout_strips.tif",
+                    "layout_webp.tif",
+                ],
+                fixtures,
+            )
+        })
+        .expect("a repository");
+        assert_eq!(
+            check(&output, root.path()),
+            Ok(Findings::new(
+                vec![
+                    "12 agreed, 0 findings, 0 without a verdict, 0 refused by their one reference, \
+                     0 without an opinion, 0 not decoded here; 12 TIFF by 1"
+                        .to_owned()
+                ],
+                Vec::new()
+            ))
         );
     }
 
@@ -1889,28 +2274,59 @@ mod tests {
     #[test]
     fn a_master_with_a_profile_is_judged_in_srgb() {
         let root = planted(|fixtures| {
-            run_well(
-                Command::new("vips")
-                    .args(["icc_transform"])
-                    .arg(repository("tests/fixtures/rgb_plain.png"))
-                    .arg(fixtures.join("wide.png"))
-                    .args(["p3", "--input-profile", "srgb"]),
-            )
+            for (name, depth) in [("wide.png", "8"), ("wide_and_deep.png", "16")] {
+                run_well(
+                    Command::new("vips")
+                        .args(["icc_transform"])
+                        .arg(repository("tests/fixtures/rgb_plain.png"))
+                        .arg(fixtures.join(name))
+                        .args(["p3", "--input-profile", "srgb", "--depth", depth]),
+                )?;
+            }
+            Ok(())
         })
         .expect("a repository");
         assert_eq!(
             check(&output, root.path()),
             Ok(Findings::new(
                 vec![
-                    "0 agreed, 1 findings, 0 without a verdict, 0 refused by their one reference, \
-                     0 without an opinion, 0 not decoded here; 1 PNG by 1"
+                    "2 agreed, 0 findings, 0 without a verdict, 0 refused by their one reference, \
+                     0 without an opinion, 0 not decoded here; 2 PNG by 1"
                         .to_owned()
                 ],
+                Vec::new()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_master_stored_turned_is_judged_as_viewed() {
+        let root = planted(|fixtures| {
+            for (seed, name) in [
+                ("request_full_max_0_default_png_turned_6.tif", "turned.tif"),
+                (
+                    "request_pixels_max_0_default_png_turned_5.jpg",
+                    "turned.jpg",
+                ),
+                ("request_pct_w_0_default_png_turned_8.png", "turned.png"),
+            ] {
+                let from = repository("fuzz/corpus/master_open").join(seed);
+                fs::copy(&from, fixtures.join(name))
+                    .map_err(|err| format!("{}: {err}", from.display()))?;
+            }
+            Ok(())
+        })
+        .expect("a repository");
+        assert_eq!(
+            check(&output, root.path()),
+            Ok(Findings::new(
                 vec![
-                    "tests/fixtures/wide.png: the pixel at 19,0 is [16, 1, 0] here, [19, 0, 0] \
-                     vips"
-                        .to_owned()
-                ]
+                    "3 agreed, 0 findings, 0 without a verdict, 0 refused by their one reference, \
+                     0 without an opinion, 0 not decoded here; 1 TIFF by 1; 1 JPEG by 1; 1 PNG by \
+                     1"
+                    .to_owned()
+                ],
+                Vec::new()
             ))
         );
     }

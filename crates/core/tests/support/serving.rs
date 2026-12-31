@@ -8,6 +8,7 @@ use std::{fs::File, io, path::Path};
 
 use iiif_core::{
     codec::{DEFAULT_MAX_DECODE_PIXELS, Master, open_master},
+    colour::Engine,
     eval::evaluate,
     grammar::ImageRequest,
     info::Limits,
@@ -41,7 +42,12 @@ pub(crate) fn fixture(name: &str) -> io::Result<File> {
 /// execute against it.
 pub(crate) fn serve(name: &str, path: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     serve_from(
-        open_master(fixture(name)?, DEFAULT_MAX_DECODE_PIXELS)?.as_mut(),
+        open_master(
+            fixture(name)?,
+            DEFAULT_MAX_DECODE_PIXELS,
+            &Engine::default(),
+        )?
+        .as_mut(),
         path,
     )
 }
