@@ -8,7 +8,7 @@ use rstest::rstest;
 
 use super::*;
 use crate::codec::{
-    MAX_RESIDENT_PIXELS,
+    DEFAULT_MAX_DECODE_PIXELS,
     tests::{Held, advice_of, nonzero, of_multiplied_colours, p3_in_jpeg_xl, remedied, run, whole},
 };
 
@@ -20,7 +20,7 @@ fn made_by(commands: &str) -> Vec<u8> {
 
 /// The master in `file`, under the default ceiling.
 fn opened(file: Vec<u8>) -> JxlMaster {
-    JxlMaster::new(file, &Engine::default(), MAX_RESIDENT_PIXELS).expect("the master opens")
+    JxlMaster::new(file, DEFAULT_MAX_DECODE_PIXELS, &Engine::default()).expect("the master opens")
 }
 
 /// No test shows that a copy of any of these holds the same pixels.

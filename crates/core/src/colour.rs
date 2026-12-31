@@ -11,7 +11,7 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::{fmt, num::NonZero};
+use core::{convert::identity, fmt, num::NonZero};
 use std::{
     collections::HashSet,
     sync::{Mutex, MutexGuard, PoisonError},
@@ -127,15 +127,15 @@ impl Samples {
     pub(crate) fn at_8_bits(self) -> Vec<u8> {
         match self {
             Self::Eight(samples) => samples,
-            Self::Sixteen(samples) => samples
-                .into_iter()
-                .map(|sample| {
-                    let [high, _] = sample.to_be_bytes();
-                    high
-                })
-                .collect(),
+            Self::Sixteen(samples) => samples.into_iter().map(high_byte).collect(),
         }
     }
+}
+
+/// The high byte of a sample of 16 bits.
+const fn high_byte(sample: u16) -> u8 {
+    let [high, _] = sample.to_be_bytes();
+    high
 }
 
 /// One way in which a file says what its colours are.
@@ -416,7 +416,9 @@ fn of_8_bits(profile: &ColorProfile, model: Model) -> Result<Arc<Transform8BitEx
     profile.create_transform_8bit(from, &destination(model), to, options())
 }
 
-/// `samples` of a `model`, by the conversion `transform`.
+/// `samples` of a `model` by the conversion `transform`, each cut to 8 bits by
+/// `cut`. They are converted a part at a time: a picture decoded whole may take
+/// a gigabyte, and is not held twice at 16 bits.
 ///
 /// # Errors
 ///
@@ -425,14 +427,24 @@ fn applied<S>(
     transform: &dyn TransformExecutor<S>,
     model: Model,
     samples: &[S],
-) -> Result<Vec<S>, CmsError>
+    cut: fn(S) -> u8,
+) -> Result<Vec<u8>, CmsError>
 where
     S: Copy + Default,
 {
-    let pixels = samples.chunks(model.samples().into()).len();
-    let made = pixels.saturating_mul(model.converted().samples().into());
-    let mut converted = vec![S::default(); made];
-    transform.transform(samples, &mut converted)?;
+    /// The pixels of a part.
+    const PART: usize = 4096;
+    let stored_length = usize::from(model.samples());
+    let length = usize::from(model.converted().samples());
+    let mut part = vec![S::default(); PART.saturating_mul(length)];
+    let mut converted =
+        Vec::with_capacity(samples.chunks(stored_length).len().saturating_mul(length));
+    for stored in samples.chunks(PART.saturating_mul(stored_length)) {
+        let pixels = stored.chunks(stored_length).len();
+        let (made, _) = part.split_at_mut(pixels.saturating_mul(length));
+        transform.transform(stored, made)?;
+        converted.extend(made.iter().copied().map(cut));
+    }
     Ok(converted)
 }
 
@@ -453,7 +465,7 @@ fn furthest_from_srgb(profile: &ColorProfile, model: Model) -> Result<u8, CmsErr
             .flatten()
             .collect(),
     };
-    let converted = applied(of_8_bits(profile, model)?.as_ref(), model, &ramps)?;
+    let converted = applied(of_8_bits(profile, model)?.as_ref(), model, &ramps, identity)?;
     let moved = ramps.iter().zip(&converted);
     Ok(moved
         .map(|(before, after)| before.abs_diff(*after))
@@ -665,22 +677,21 @@ impl Conversion {
         let model = self.model;
         let made = match (&self.transform, samples) {
             (None, Samples::Eight(inks)) if model == Model::Cmyk => {
-                Ok(Samples::Eight(left_of_white(&inks, u8::MAX)))
+                Ok(left_of_white(&inks, u8::MAX, identity))
             }
             (None, Samples::Sixteen(inks)) if model == Model::Cmyk => {
-                Ok(Samples::Sixteen(left_of_white(&inks, u16::MAX)))
+                Ok(left_of_white(&inks, u16::MAX, high_byte))
             }
-            (None, stored) => Ok(stored),
+            (None, stored) => Ok(stored.at_8_bits()),
             (Some(Transform::Eight(transform)), Samples::Eight(stored)) => {
-                applied(transform.as_ref(), model, &stored).map(Samples::Eight)
+                applied(transform.as_ref(), model, &stored, identity)
             }
             (Some(Transform::Sixteen(transform)), Samples::Sixteen(stored)) => {
-                applied(transform.as_ref(), model, &stored).map(Samples::Sixteen)
+                applied(transform.as_ref(), model, &stored, high_byte)
             }
             (Some(_), _) => return Err(CodecError::corrupt(OTHER_DEPTH)),
         };
-        made.map(Samples::at_8_bits)
-            .map_err(|err| CodecError::corrupt(format!("colour conversion: {err}")))
+        made.map_err(|err| CodecError::corrupt(format!("colour conversion: {err}")))
     }
 }
 
@@ -689,8 +700,9 @@ pub(crate) const OTHER_DEPTH: &str = "samples are not of the depth their image w
 
 /// The light that inks on white paper leave, where no profile describes them:
 /// of each of cyan, magenta and yellow what it leaves of `white`, times what
-/// black leaves. It is what the JPEG decoder makes of the same inks.
-fn left_of_white<S>(inks: &[S], white: S) -> Vec<S>
+/// black leaves, each `cut` to 8 bits. It is what the JPEG decoder makes of the
+/// same inks.
+fn left_of_white<S>(inks: &[S], white: S, cut: fn(S) -> u8) -> Vec<u8>
 where
     S: Copy + Into<u64> + TryFrom<u64>,
 {
@@ -708,7 +720,7 @@ where
                     .saturating_add(most >> 1_u32)
                     .checked_div(most)
                     .unwrap_or(0);
-                S::try_from(rounded).unwrap_or(white)
+                cut(S::try_from(rounded).unwrap_or(white))
             })
         })
         .collect()
@@ -959,14 +971,15 @@ pub(crate) mod tests {
         let inks: Vec<u8> = (0..=u8::MAX)
             .flat_map(|black| (0..=u8::MAX).flat_map(move |ink| [ink, 0, 255, black]))
             .collect();
-        let left = left_of_white(&inks, u8::MAX);
+        let left = left_of_white(&inks, u8::MAX, identity);
         for (pixel, light) in inks.as_chunks::<4>().0.iter().zip(left.as_chunks::<3>().0) {
             let [ink, _, _, black] = pixel.map(|each| 255.0_f64 - f64::from(each));
             let right = (ink * black / 255.0_f64).round();
             assert_eq!(light.map(f64::from), [right, black, 0.0_f64], "{pixel:?}");
         }
         let deep = [0, u16::MAX, 0x8000, 257];
-        assert_eq!(left_of_white(&deep, u16::MAX), [65_278, 0, 32_639]);
+        // 65,278 and 32,639 at 16 bits.
+        assert_eq!(left_of_white(&deep, u16::MAX, high_byte), [254, 0, 127]);
     }
 
     /// The last few conversions are kept, and one more takes the place of the

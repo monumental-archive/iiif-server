@@ -10,7 +10,11 @@
 //! Samples stored in the colours of an ICC profile are converted by it as those
 //! of any other master are. Any others the decoder makes sRGB by itself.
 
-use core::{error::Error, iter, num::NonZeroU32};
+use core::{
+    error::Error,
+    iter,
+    num::{NonZeroU32, NonZeroU64},
+};
 
 use jxl_grid::OutOfMemory;
 use jxl_oxide::{
@@ -49,7 +53,7 @@ pub struct JxlMaster {
     bytes: Vec<u8>,
     /// The most pixels a master decoded whole may have, which what a decode
     /// holds in memory is bounded by.
-    ceiling: u64,
+    ceiling: NonZeroU64,
     /// The layout of its colours.
     layout: Layout,
     /// The alpha after each colour.
@@ -71,7 +75,7 @@ impl JxlMaster {
     /// [`CodecError::LimitExceeded`] when its headers alone take more memory
     /// than that.
     #[inline]
-    pub fn new(bytes: Vec<u8>, engine: &Engine, ceiling: u64) -> Result<Self, CodecError> {
+    pub fn new(bytes: Vec<u8>, ceiling: NonZeroU64, engine: &Engine) -> Result<Self, CodecError> {
         let image = read(&bytes, ceiling)
             .map_err(|err| refusal(err.as_ref(), ceiling, &Remedy::made_plain_first(INPUT)))?;
         let size = sides(image.width(), image.height())?;
@@ -122,8 +126,8 @@ impl JxlMaster {
 /// # Errors
 ///
 /// What the decoder finds wrong, or that it would hold more.
-fn read(bytes: &[u8], ceiling: u64) -> jxl_oxide::Result<JxlImage> {
-    let limit = usize::try_from(ceiling.saturating_mul(3)).unwrap_or(usize::MAX);
+fn read(bytes: &[u8], ceiling: NonZeroU64) -> jxl_oxide::Result<JxlImage> {
+    let limit = usize::try_from(ceiling.get().saturating_mul(3)).unwrap_or(usize::MAX);
     JxlImage::builder()
         .alloc_tracker(AllocTracker::with_limit(limit))
         .read(bytes)
@@ -131,7 +135,7 @@ fn read(bytes: &[u8], ceiling: u64) -> jxl_oxide::Result<JxlImage> {
 
 /// Why the decoder stopped: at the limit that `ceiling` sets, which a copy that
 /// `remedy` makes stays under, or at what is wrong with the file.
-fn refusal(err: &(dyn Error + 'static), ceiling: u64, remedy: &Remedy) -> CodecError {
+fn refusal(err: &(dyn Error + 'static), ceiling: NonZeroU64, remedy: &Remedy) -> CodecError {
     if iter::successors(Some(err), |&cause| cause.source()).any(<dyn Error>::is::<OutOfMemory>) {
         CodecError::LimitExceeded {
             what: format!(

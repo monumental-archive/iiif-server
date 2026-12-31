@@ -235,10 +235,11 @@ audit.
 ## Architecture
 
 - **Stateless; no derivative cache.** Every info.json and image carries a strong
-  `ETag` and `Cache-Control: public, max-age=3600`, and `If-None-Match` is
-  answered with a 304 that repeats them and, for info.json, `Vary`. Derivative
-  caching is the CDN/reverse-proxy's job. (Cantaloupe's derivative-cache
-  machinery is a pre-CDN artifact.)
+  `ETag` and `Cache-Control: public, max-age=3600`, or the seconds that
+  `--cache-max-age` gives, and `If-None-Match` is answered with a 304 that
+  repeats them and, for info.json, `Vary`. Derivative caching is the
+  CDN/reverse-proxy's job. (Cantaloupe's derivative-cache machinery is a pre-CDN
+  artifact.)
   - **One precise carve-out, decided now so it can't be lawyered later:** a
     **bounded in-memory source cache** is allowed. It holds blocks of 65,536
     bytes of the masters in object stores, whatever is in them: TIFF headers,
@@ -268,10 +269,9 @@ audit.
   `Retry-After`. Pool size and queue depth are the two tuning knobs of the DoS
   posture, alongside always-published `maxWidth`/`maxHeight`/`maxArea` and the
   decompression-bomb guards: a pixel ceiling on the kinds that decode whole
-  (plain JPEG, PNG, GIF, WebP, BMP and PNM), a limit on what the decoder of a
-  JPEG XL holds, three bytes for each pixel of that ceiling, and the TIFF and
-  JP2 decoders' own allocation limits. `j2k` may use its internal threads while
-  a worker is free
+  (`--max-decode-pixels`), a limit on what the decoder of a JPEG XL holds, three
+  bytes for each pixel of that ceiling, and the TIFF and JP2 decoders' own
+  allocation limits. `j2k` may use its internal threads while a worker is free
   and runs serially when the pool is full. An info.json request takes a worker
   as an image does, since opening a master of any kind but TIFF reads the whole
   file, though it decodes no pixel. One that `If-None-Match` answers with a 304
@@ -279,10 +279,9 @@ audit.
 - **Threat model, explicit:** source masters are operator-curated (semi-trusted;
   a malicious master is an availability problem, not RCE, because every decoder
   is Rust that meets the bar below) · request URLs are hostile (fuzzed grammar +
-  identifier
-  resolution, and whole requests at the front door) · resource exhaustion is the
-  primary live threat (limits + backpressure above). This is why
-  zero-C-parsing-untrusted-input is a security property, not an aesthetic.
+  identifier resolution, and whole requests at the front door) · resource
+  exhaustion is the primary live threat (limits + backpressure above). This is
+  why zero-C-parsing-untrusted-input is a security property, not an aesthetic.
 - **The bar for a decoder:** no C parses a master. A decoder in Rust may hold
   `unsafe` code where its crate is maintained and its format has a seed in the
   nightly fuzz run, which runs every decoder under AddressSanitizer. Counted on
@@ -335,32 +334,30 @@ audit.
   limits, and the base URI its `id` is built from. For an image also: the
   canonical path, and the output width and height the plan resolved, which the
   path of `max` does not hold. Cheap, correct, no state.
-- **`<binary> check` subcommand:** master inspection, of a file, a directory,
-  or the address of an object store that `serve` would take. A store is walked
-  as a directory is, folder by folder in name order, and only listed and read.
-  For a local path it opens no connection. It opens each master, prints its
-  size, tiles and scale factors as they are served, its orientation where it is
-  stored turned, and what its file says its colours are, and rejects one that
-  does not open; one outside the source-format matrix is rejected with its
-  remedy. A plain JPEG, a PNG, a GIF, a WebP, a BMP or a PNM, which any request
-  decodes whole, is decoded once, so one that is cut short is rejected too. So is
-  a JPEG XL, of which a request decodes its own region: one whose whole picture
-  takes more than the limit on a decode is rejected, though smaller requests of
-  it would be served. A pyramid's tiles are not decoded. It advises on a master
-  of more than 4,000,000
-  pixels that has no reduced level: one of a kind that decodes whole, a JPEG XL,
-  a TIFF
-  without a pyramid, and a JP2 with a single resolution level or served from its
-  full size alone; and on an untiled TIFF of that size, whatever its levels. It
-  also advises an HTJ2K copy of a lossless classic JP2 past that size. Of a
-  master of any size it says where the colour profile cannot be read. It names
-  the command for such a copy, there and for one resolution level, only for a
-  kind of lossless file whose copy the tests show to hold the same pixels. One
-  of another kind, or lossy, is told with one level to be encoded again from its
-  source, and so is one whose half level the decoder reads wrong. One of a kind
-  that decodes whole is told a command by its kind, as a rejected master is.
-  Converts the incumbent's #1 support burden into setup-time advice. Operator
-  tooling, not spec surface.
+- **`<binary> check` subcommand:** master inspection, of a file, a directory, or
+  the address of an object store that `serve` would take. A store is walked as a
+  directory is, folder by folder in name order, and only listed and read. For a
+  local path it opens no connection. It opens each master, prints its size,
+  tiles and scale factors as they are served, its orientation where it is stored
+  turned, and what its file says its colours are, and rejects one that does not
+  open; one outside the source-format matrix is rejected with its remedy. A
+  plain JPEG, a PNG, a GIF, a WebP, a BMP or a PNM, which any request decodes
+  whole, is decoded once, so one that is cut short is rejected too. So is a JPEG
+  XL, of which a request decodes its own region: one whose whole picture takes
+  more than the limit on a decode is rejected, though smaller requests of it
+  would be served. A pyramid's tiles are not decoded. It advises on a master of
+  more than 4,000,000 pixels that has no reduced level: one of a kind that
+  decodes whole, a JPEG XL, a TIFF without a pyramid, and a JP2 with a single
+  resolution level or served from its full size alone; and on an untiled TIFF of
+  that size, whatever its levels. It also advises an HTJ2K copy of a lossless
+  classic JP2 past that size. Of a master of any size it says where the colour
+  profile cannot be read. It names the command for such a copy, there and for
+  one resolution level, only for a kind of lossless file whose copy the tests
+  show to hold the same pixels. One of another kind, or lossy, is told with one
+  level to be encoded again from its source, and so is one whose half level the
+  decoder reads wrong. One of a kind that decodes whole is told a command by its
+  kind, as a rejected master is. Converts the incumbent's #1 support burden into
+  setup-time advice. Operator tooling, not spec surface.
 
 ## Source-format matrix (M2 acceptance criteria)
 
@@ -409,18 +406,15 @@ the first thing done to them: before they are cut to 8 bits, laid over white or
 resampled. Nothing after a decoder knows of it.
 
 Every master is served at 8 bits. A 16-bit TIFF, PNG, PNM or JPEG XL sample is
-its high
-byte, so one image is served the same from each; the JPEG 2000 decoder rounds to
-the nearest. A 1-bit sample is 0 or 255, and the largest sample that a PNM says
-it may hold is white. Alpha, which a TIFF, a PNG, a GIF, a WebP, a BMP and a
-JPEG XL may have, is flattened over white, at 8 bits and rounded to the nearest,
-and so is
-what the frame of a GIF or of an animated WebP leaves bare. A TIFF may store its
-colours multiplied by their alpha (`ExtraSamples` 1), and so may a JPEG XL:
-where they are converted,
-they are divided by it first. A JP2 with a palette is served from its full size
-alone, because a reduced level averages the palette's indices, which are not
-colours.
+its high byte, so one image is served the same from each; the JPEG 2000 decoder
+rounds to the nearest. A 1-bit sample is 0 or 255, and the largest sample that a
+PNM says it may hold is white. Alpha, which a TIFF, a PNG, a GIF, a WebP, a BMP
+and a JPEG XL may have, is flattened over white, at 8 bits and rounded to the
+nearest, and so is what the frame of a GIF or of an animated WebP leaves bare. A
+TIFF may store its colours multiplied by their alpha (`ExtraSamples` 1), and so
+may a JPEG XL: where they are converted, they are divided by it first. A JP2
+with a palette is served from its full size alone, because a reduced level
+averages the palette's indices, which are not colours.
 
 A strip is a tile as wide as the image, and a region is decoded from the strips
 its rows touch. A TIFF whose first image is in strips lists no `tiles`.
@@ -468,30 +462,28 @@ These are told to be made plain first: a JPEG in CMYK or YCCK, a GIF whose frame
 does not cover its screen or whose profile is followed, an animated WebP that
 says it has no alpha, a BMP of 16 bits to a pixel or with masks for its colours,
 and a PNM whose white is neither 255 nor 65535. A JPEG XL that is lossy, or
-whose colours are
-stated in a way other than a profile and are not sRGB, is told to be made a
-pyramid from its source. A command that lays alpha over
-white rounds to the nearest, as the server does. libvips hands on a master's
-profile, but a GIF's, and nothing else that says what the colours are, so a PNG
-converted by its gamma or a JPEG by its EXIF block is told to be made plain
-first; so is a master with a profile whose alpha a command would lay over white
-before the colours are converted. Where a command changes the colour, as from
-Lab, the right pixels are what libvips makes of the same colours stored at the
-greatest depth a TIFF gives them. So Lab is named in 32-bit floats and as 8-bit
-ICCLab, and CIELab of 8 or 16 bits is told to be made plain first. The commands
-have libvips read the master strictly, so that a part it cannot decode ends them
-in failure and not in a black copy. On Windows a message whose command has
-libvips read a JP2, a BMP, a PNM, a JPEG XL, or a TIFF in ZSTD, adds that the
-command needs
-libvips' `all` build: the `web` build, which its install page names there, reads
-none of them. Neither build reads a JPEG in arithmetic coding, so there the
-message for a plain one says to save it again without that before the command.
-No tag of a TIFF says how its JPEG tiles are coded, so the message for one of
-compression 7 says the same as a condition. `vips` does not read the DNL JPEG
-either, nor a lossless JPEG in arithmetic coding, so the message of each says to
-export it again from its source. `zune-jpeg` reads the second, but neither
-libjpeg-turbo nor `vips` does, so no other decoder can say that its pixels are
-right.
+whose colours are stated in a way other than a profile and are not sRGB, is told
+to be made a pyramid from its source. A command that lays alpha over white
+rounds to the nearest, as the server does. libvips hands on a master's profile,
+but a GIF's, and nothing else that says what the colours are, so a PNG converted
+by its gamma or a JPEG by its EXIF block is told to be made plain first; so is a
+master with a profile whose alpha a command would lay over white before the
+colours are converted. Where a command changes the colour, as from Lab, the
+right pixels are what libvips makes of the same colours stored at the greatest
+depth a TIFF gives them. So Lab is named in 32-bit floats and as 8-bit ICCLab,
+and CIELab of 8 or 16 bits is told to be made plain first. The commands have
+libvips read the master strictly, so that a part it cannot decode ends them in
+failure and not in a black copy. On Windows a message whose command has libvips
+read a JP2, a BMP, a PNM, a JPEG XL, or a TIFF in ZSTD, adds that the command
+needs libvips' `all` build: the `web` build, which its install page names there,
+reads none of them. Neither build reads a JPEG in arithmetic coding, so there
+the message for a plain one says to save it again without that before the
+command. No tag of a TIFF says how its JPEG tiles are coded, so the message for
+one of compression 7 says the same as a condition. `vips` does not read the DNL
+JPEG either, nor a lossless JPEG in arithmetic coding, so the message of each
+says to export it again from its source. `zune-jpeg` reads the second, but
+neither libjpeg-turbo nor `vips` does, so no other decoder can say that its
+pixels are right.
 
 Where a lossless JPEG has no marker for its colour, `zune-jpeg` takes its three
 components for luma and chroma, and libjpeg-turbo takes them for RGB. The
@@ -505,8 +497,7 @@ picture with the missing part filled in. `zune-bmp` fills in most of what a BMP
 lacks and does not say so, so the server notes itself whether the decoder read
 past the end of the file. A WebP states its own length, and one that is shorter
 does not open. Nor does a JPEG XL that is cut short. A JPEG that lacks only its
-end marker is refused with it: the
-decoder does not tell the two apart.
+end marker is refused with it: the decoder does not tell the two apart.
 
 `zune-bmp` reads the rows of a BMP of 1 or 4 bits to a pixel one after another,
 where the format ends each in padding to a multiple of 4 bytes. So one whose
@@ -552,10 +543,10 @@ tags say:
 A JPEG XL has no levels, so a request decodes its region at full size, and the
 master lists no tiles. Its decoder turns it as the file says it is viewed. A
 lossy one is stored in the format's own colour space, and the decoder makes sRGB
-of it, as it does of a lossless one that states its colours without a profile.
-A lossless one with a profile is converted by that, as a master of any other
-kind is. The crate's own use of `moxcms` stays off: it would turn on the SIMD
-paths of the one copy there is.
+of it, as it does of a lossless one that states its colours without a profile. A
+lossless one with a profile is converted by that, as a master of any other kind
+is. The crate's own use of `moxcms` stays off: it would turn on the SIMD paths
+of the one copy there is.
 
 The memory a decode of one takes depends on the file: how it is coded, its
 depth, and the channels it has beside its colours, each of which the decoder
@@ -597,7 +588,7 @@ more does not open, and a request that does is refused, with the remedy that
     colour from an ICC profile alone. The other then judges alone, or the audit
     says that there is no opinion. It says so too of a master of more than
     268,435,456 pixels, which is decoded by nobody: that is the most this server
-    holds whole.
+    holds whole, unless it is told otherwise.
 - **Official IIIF validators** (v3 + v2) run in the gate on every pull request,
   against the built server, and every week against the published image of the
   current release (`mise run audit:iiif-validate`). Those public runs are the
