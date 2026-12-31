@@ -1602,6 +1602,10 @@ where
 }
 
 #[cfg(test)]
+#[path = "../tests/support/unread_first.rs"]
+mod unread_first;
+
+#[cfg(test)]
 mod tests {
     use std::{
         net::{self, TcpListener},
@@ -1618,6 +1622,7 @@ mod tests {
     #[cfg(windows)]
     use self::windows::not_unicode;
     use super::*;
+    use unread_first::{UNREAD_FIRST, with_an_unread_first};
 
     /// A master `check` accepts, as a path in the repository.
     const MASTER: &str = "tests/fixtures/rgb_pyramid.tif";
@@ -3135,6 +3140,35 @@ mod tests {
         let why = out.strip_prefix(&start).expect("the second is rejected");
         assert_eq!(why.lines().count(), 2, "{out}");
         assert!(why.ends_with("\nchecked 1 file(s), 1 rejected\n"), "{out}");
+    }
+
+    #[test]
+    fn a_first_image_that_is_not_read_has_a_line_and_so_has_the_page_after() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("scan.tif");
+        let [_, second] = two_pages(&path);
+        for (edits, what) in UNREAD_FIRST.into_iter().zip([
+            "a TIFF whose image is not in strips alone or in tiles alone",
+            "unknown photometric interpretation",
+            "inconsistent bits per sample: [8, 8, 16]",
+        ]) {
+            let file = with_an_unread_first(edits).expect("the fixture is changed");
+            fs::write(&path, file).expect("the file is written");
+            let (end, out, err) = checked(&[&path]);
+            assert_eq!(end, ControlFlow::Break(ExitCode::FAILURE), "{what}");
+            assert_eq!(err, "", "{what}");
+            let start = format!(
+                "{}/1: REJECTED — unsupported master: {what} — ",
+                path.display()
+            );
+            let rest = out.strip_prefix(&start).expect("the first is rejected");
+            let (_, after) = rest.split_once('\n').expect("the line ends");
+            assert_eq!(
+                after,
+                format!("{second}\nchecked 1 file(s), 1 rejected\n"),
+                "{what}"
+            );
+        }
     }
 
     #[test]

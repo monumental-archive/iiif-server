@@ -5,6 +5,9 @@
 //! the committed fixture — no sockets, exact header assertions. Where what
 //! matters is the request as it is sent, it goes through hyper's own parser.
 
+#[path = "support/unread_first.rs"]
+pub mod unread_first;
+
 extern crate alloc;
 
 use alloc::{collections::BTreeSet, sync::Arc};
@@ -57,6 +60,8 @@ use tokio::{
     sync::Semaphore,
     time::timeout,
 };
+
+use unread_first::{UNREAD_FIRST, with_an_unread_first};
 
 /// The type of a 3.0 info.json, with the profile parameter the
 /// specification gives it.
@@ -1782,6 +1787,29 @@ async fn an_identifier_of_no_page_is_a_404() {
                     "{identifier}/{rest}, {held:?}"
                 );
                 assert_eq!(body_of(response).await, "unknown identifier\n");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_first_image_that_is_not_read_keeps_no_other_page_from_being_served() {
+    for edits in UNREAD_FIRST {
+        let (scratch, app) = scratch_app().expect("the scratch root opens");
+        let path = scratch.path().join("scan.tif");
+        let file = with_an_unread_first(edits).expect("the fixture is changed");
+        fs::write(path, file).expect("the file is written");
+        for (identifier, status) in [
+            ("scan.tif", StatusCode::INTERNAL_SERVER_ERROR),
+            ("scan.tif%2F1", StatusCode::INTERNAL_SERVER_ERROR),
+            ("scan.tif%2F2", StatusCode::OK),
+            ("scan.tif%2F3", StatusCode::NOT_FOUND),
+        ] {
+            for rest in ["info.json", "full/max/0/default.png"] {
+                let answer = get(&app, &format!("/iiif/3/{identifier}/{rest}"))
+                    .await
+                    .expect("a valid request");
+                assert_eq!(answer.status(), status, "{identifier}/{rest}, {edits:?}");
             }
         }
     }
