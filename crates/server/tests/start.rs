@@ -6,22 +6,47 @@
 #[path = "support/server.rs"]
 pub mod server;
 
-use core::cell::RefCell;
+use core::cell::Cell;
 use std::{
     fs,
     io::{BufRead as _, BufReader, Cursor, Read as _},
-    process::Command,
+    process::{ChildStdout, Command},
 };
 
 use iiif_harness::{
     health,
-    local::{spawn, start},
+    local::{Server, spawn, start},
     output, repository,
 };
 
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::server::serve;
+
+/// Start the server `command` is: it, the first line of its log, and the
+/// rest, which nobody else reads.
+///
+/// # Errors
+///
+/// As [`start`].
+fn logged(command: &mut Command) -> Result<(Server, String, BufReader<ChildStdout>), String> {
+    let read = Cell::new(None);
+    let server = start(
+        &|started| {
+            let (process, piped) = spawn(started)?;
+            let mut rest = BufReader::new(piped);
+            let mut first = String::new();
+            rest.read_line(&mut first).map_err(|err| err.to_string())?;
+            read.set(Some((first.clone(), rest)));
+            Ok((process, Cursor::new(first)))
+        },
+        command,
+        health::LIMIT,
+    )?;
+    let (first, rest) = read.take().ok_or("it was not started")?;
+    Ok((server, first, rest))
+}
 
 #[test]
 fn the_start_line_names_the_port_the_server_got() {
@@ -38,24 +63,51 @@ fn the_start_line_names_the_port_the_server_got() {
 
 #[test]
 fn a_log_that_is_not_a_terminal_has_no_colour_codes() {
-    let first = RefCell::new(String::new());
-    start(
-        &|command| {
-            let (process, piped) = spawn(command)?;
-            let mut log = BufReader::new(piped);
-            let mut line = String::new();
-            log.read_line(&mut line).map_err(|err| err.to_string())?;
-            first.borrow_mut().clone_from(&line);
-            Ok((process, Cursor::new(line).chain(log)))
-        },
-        // In the caller's environment it would hide the codes.
-        serve(repository("tests/fixtures")).env_remove("NO_COLOR"),
-        health::LIMIT,
-    )
-    .expect("the built server starts");
-    let line = first.into_inner();
+    // In the caller's environment it would hide the codes.
+    let (_server, line, _rest) = logged(serve(repository("tests/fixtures")).env_remove("NO_COLOR"))
+        .expect("the built server starts");
     assert!(line.contains("listening on http://"), "{line:?}");
     assert!(!line.contains('\x1b'), "{line:?}");
+}
+
+#[test]
+fn a_server_told_json_logs_one_object_a_line() {
+    let (server, mut log, mut rest) =
+        logged(serve(repository("tests/fixtures")).args(["--log-format", "json"]))
+            .expect("the built server starts");
+    let status = server.stop(&output, health::LIMIT).expect("it ends");
+    assert!(status.success(), "{status}");
+    rest.read_to_string(&mut log).expect("its log is read");
+    let mut messages = Vec::new();
+    for line in log.lines() {
+        let event: Value = serde_json::from_str(line).expect("the line is JSON");
+        let text = |name| event.pointer(name).and_then(Value::as_str);
+        let timestamp = text("/timestamp").expect("a timestamp");
+        let message = text("/fields/message").expect("a message");
+        assert_eq!(
+            event,
+            json!({
+                "timestamp": timestamp,
+                "level": "INFO",
+                "fields": { "message": message },
+                "target": "iiif_server",
+            })
+        );
+        messages.push(message.to_owned());
+    }
+    let (first, others) = messages.split_first().expect("a line");
+    assert!(first.starts_with("listening on http://"), "{first}");
+    assert_eq!(
+        others,
+        [
+            "shutdown signal received; draining in-flight requests",
+            "drained cleanly"
+        ]
+    );
+
+    let (_server, text, _rest) =
+        logged(&mut serve(repository("tests/fixtures"))).expect("the built server starts");
+    assert!(serde_json::from_str::<Value>(&text).is_err(), "{text}");
 }
 
 #[test]

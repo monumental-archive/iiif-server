@@ -15,7 +15,7 @@ use crate::{arrival, log_to_output, service};
 /// the process's exit code.
 pub(crate) fn run(config: &Config) -> ExitCode {
     service::run(config).unwrap_or_else(|| {
-        log_to_output();
+        log_to_output(config.log_format);
         crate::run(config, shutdown_signal(), || ())
     })
 }

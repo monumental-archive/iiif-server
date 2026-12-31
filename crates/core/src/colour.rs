@@ -649,8 +649,8 @@ impl Conversion {
     }
 
     /// Whether a TIFF that libvips makes of the master, its samples as they
-    /// are, is served in the same colours. libvips hands a profile on, and
-    /// nothing else that says what the colours are.
+    /// are, is served in the same colours. libvips hands a profile on to one,
+    /// and nothing else that says what the colours are.
     pub(crate) const fn is_kept_by_vips(&self) -> bool {
         match self.said {
             Said::Nothing => true,
