@@ -3226,12 +3226,17 @@ fn with_a_second(notation: Notation, entries: &[Entry]) -> Vec<u8> {
     .concat()
 }
 
-/// The numbers of the directories that the pages of `file` begin with, and how
-/// many levels each has, of the `most` first pages and the one after them.
-fn found(file: &[u8], most: usize) -> Result<Vec<(usize, usize)>, String> {
-    pages_of(&mut Cursor::new(file), most)
-        .map(|found| found.iter().map(|page| (page.ifd, page.levels)).collect())
+/// Each directory that the chain of `file` leads to.
+fn links(file: &[u8]) -> Result<Vec<Link>, String> {
+    let mut bytes = Cursor::new(file);
+    Chain::of(&mut bytes)
+        .and_then(|mut chain| iter::from_fn(|| chain.next_link(&mut bytes).transpose()).collect())
         .map_err(|err| err.to_string())
+}
+
+/// Whether each directory of `file` is a reduced version of the one before.
+fn marks(file: &[u8]) -> Result<Vec<bool>, String> {
+    links(file).map(|found| found.iter().map(|link| link.is_reduced).collect())
 }
 
 #[test]
@@ -3254,7 +3259,7 @@ fn the_pages_of_a_tiff_are_found_by_its_directories() {
             let after = lengths.iter().skip(index).skip(1);
             start.saturating_add(after.sum())
         });
-        let [first, _, second, _, _, third] = places;
+        let [first, ..] = places;
         let chained = |last: u64| {
             let nexts = places.iter().copied().skip(1).chain([last]);
             let mut parts: Vec<_> = entries
@@ -3266,33 +3271,29 @@ fn the_pages_of_a_tiff_are_found_by_its_directories() {
             parts.reverse();
             parts.concat()
         };
-        let page = |(place, ifd, levels)| Page {
-            notation,
-            place: NonZeroU64::new(place).expect("it is after the header"),
-            ifd,
-            levels,
-        };
         let sound = chained(0);
-        assert_eq!(
-            pages_of(&mut Cursor::new(&sound), usize::MAX).expect("the chain is sound"),
-            [(first, 0, 1), (second, 2, 2), (third, 5, 0)].map(page),
-            "{notation:?}"
-        );
+        let marked = [false, true, false, true, true, false];
+        let expected: Vec<_> = places
+            .iter()
+            .zip(marked)
+            .enumerate()
+            .map(|(ifd, (place, is_reduced))| Link {
+                place: NonZeroU64::new(*place).expect("it is after the header"),
+                ifd,
+                is_reduced,
+            })
+            .collect();
+        assert_eq!(links(&sound), Ok(expected), "{notation:?}");
         assert_eq!(pages(&sound), Ok(3), "{notation:?}");
-        // The page after those asked for is known to begin, and no more.
-        assert_eq!(found(&sound, 1), Ok(vec![(0, 1), (2, 0)]), "{notation:?}");
-
         for place in places {
-            let back = chained(place);
             assert_eq!(
-                pages(&back),
+                pages(&chained(place)),
                 Err(
                     "corrupt master: format error: file contained a cycle in the list of IFDs"
                         .to_owned()
                 ),
                 "{notation:?}, {place}"
             );
-            assert_eq!(found(&back, 1), Ok(vec![(0, 1), (2, 0)]), "{notation:?}");
         }
     }
 }
@@ -3300,7 +3301,7 @@ fn the_pages_of_a_tiff_are_found_by_its_directories() {
 #[test]
 fn a_mark_is_read_as_the_number_it_is_stored_as() {
     let no_number = || Err("format error: tag has invalid type".to_owned());
-    let (page, level) = (Ok(vec![(0, 0), (1, 0)]), Ok(vec![(0, 1)]));
+    let (page, level) = (Ok(vec![false, false]), Ok(vec![false, true]));
     for notation in NOTATIONS {
         for (what, kind, width, values, expected) in [
             ("BYTE", 1, 1, 1, level.clone()),
@@ -3320,7 +3321,7 @@ fn a_mark_is_read_as_the_number_it_is_stored_as() {
             let number = number_in(notation, 1, width);
             if notation.is_bigtiff || width <= 4 {
                 let file = with_a_second(notation, &[(254, kind, values, number)]);
-                assert_eq!(found(&file, usize::MAX), expected, "{what}, {notation:?}");
+                assert_eq!(marks(&file), expected, "{what}, {notation:?}");
                 continue;
             }
             // The entry holds the place of a value that is wider than it: here
@@ -3332,15 +3333,15 @@ fn a_mark_is_read_as_the_number_it_is_stored_as() {
             let end = marked(0).len().try_into().expect("it is short");
             let short = marked(end);
             let past = Err("failed to fill whole buffer".to_owned());
-            assert_eq!(found(&short, usize::MAX), past, "{what}, {notation:?}");
+            assert_eq!(marks(&short), past, "{what}, {notation:?}");
             let file = [short, number].concat();
-            assert_eq!(found(&file, usize::MAX), expected, "{what}, {notation:?}");
+            assert_eq!(marks(&file), expected, "{what}, {notation:?}");
         }
         // Tag 255 is another one, and an entry may come after the mark.
         let other = (255, 4, 1, number_in(notation, 1, 4));
         for (kind, expected) in [(0, &page), (1, &level)] {
             let file = with_a_second(notation, &[of_kind(notation, kind), other.clone()]);
-            assert_eq!(found(&file, usize::MAX), *expected, "{kind}, {notation:?}");
+            assert_eq!(marks(&file), *expected, "{kind}, {notation:?}");
         }
     }
 }
@@ -3383,43 +3384,30 @@ fn a_tiff_whose_directories_are_not_there_is_corrupt() {
 
 #[test]
 fn a_reader_at_a_page_answers_the_header_alone() {
-    let place = 0x0102_0304_0506_0708;
-    for (notation, field, own) in NOTATIONS
-        .into_iter()
-        .zip([
-            (4, &[8, 7, 6, 5][..]),
-            (4, &[5, 6, 7, 8]),
-            (8, &[8, 7, 6, 5, 4, 3, 2, 1]),
-            (8, &[1, 2, 3, 4, 5, 6, 7, 8]),
-        ])
-        .map(|(notation, (field, own))| (notation, field, own))
-    {
-        let source: Vec<u8> = (100..=140).collect();
+    let place = NonZeroU64::new(0x0102_0304_0506_0708).expect("not zero");
+    for (notation, own) in NOTATIONS.into_iter().zip([
+        &[8, 7, 6, 5][..],
+        &[5, 6, 7, 8],
+        &[8, 7, 6, 5, 4, 3, 2, 1],
+        &[1, 2, 3, 4, 5, 6, 7, 8],
+    ]) {
+        let after: Vec<u8> = (100..=140).collect();
+        let source = [header(notation, 20), after].concat();
         let mut expected = source.clone();
-        expected.splice(field..own.len().saturating_add(field), own.iter().copied());
-        let page = Page {
-            notation,
-            place: NonZeroU64::new(place).expect("not zero"),
-            ifd: 0,
-            levels: 0,
-        };
+        // The place is as long as what comes before it.
+        expected.splice(own.len()..own.len().saturating_mul(2), own.iter().copied());
+        let chain = Chain::of(&mut Cursor::new(&source)).expect("the header is sound");
         // It starts at the start, wherever the source is.
         let mut moved = Cursor::new(source);
         moved.set_position(20);
-        let mut reader = AtPage::new(moved, page).expect("it is in memory");
-
-        let mut at_once = vec![0; expected.len()];
-        let count = reader.read(&mut at_once).expect("it is in memory");
-        assert_eq!(
-            (count, &at_once),
-            (expected.len(), &expected),
-            "{notation:?}"
-        );
-        // Nothing is left, and nothing is made up.
-        let mut past = [0; 8];
-        assert_eq!(reader.read(&mut past).expect("it is in memory"), 0);
-        assert_eq!(past, [0; 8]);
-
+        let mut reader = AtPage {
+            file: moved,
+            position: 0,
+            header: chain.header_at(place),
+        };
+        let mut at_once = Vec::new();
+        reader.read_to_end(&mut at_once).expect("it is in memory");
+        assert_eq!(at_once, expected, "{notation:?}");
         for start in 0..expected.len() {
             let from = u64::try_from(start).expect("it is short");
             let sought = reader.seek(SeekFrom::Start(from)).expect("it is in memory");

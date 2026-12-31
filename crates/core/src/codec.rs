@@ -473,11 +473,16 @@ where
     if !is_a_tiff(&magic_of(reader)?) {
         return Ok(NonZeroU32::MIN);
     }
-    let further = pages_of(reader, usize::MAX)?.len().saturating_sub(1);
+    let mut chain = Chain::of(reader)?;
+    chain.next_page(reader)?;
+    let mut count = NonZeroU32::MIN;
+    while chain.next_page(reader)?.is_some() {
+        count = count.saturating_add(1);
+    }
     reader
         .seek(SeekFrom::Start(0))
         .map_err(|err| CodecError::corrupt(format!("cannot rewind: {err}")))?;
-    Ok(NonZeroU32::MIN.saturating_add(u32::try_from(further).unwrap_or(u32::MAX)))
+    Ok(count)
 }
 
 /// Open one page of a master of several, by its number.
@@ -1494,8 +1499,9 @@ impl<R: Read + Seek> TiffPyramid<R> {
     /// [`CodecError::Corrupt`] for malformed files.
     #[inline]
     pub fn open(mut reader: R, engine: &Engine) -> Result<Self, CodecError> {
-        let pages = pages_of(&mut reader, 1)?;
-        Self::open_from(reader, pages.first().copied(), engine)
+        let mut chain = Chain::of(&mut reader)?;
+        let page = chain.next_page(&mut reader)?;
+        Self::open_from(reader, chain, page, engine)
     }
 
     /// Open one page of a TIFF of several, by its number. Of the pages before
@@ -1507,24 +1513,37 @@ impl<R: Read + Seek> TiffPyramid<R> {
     /// otherwise as [`Self::open`].
     #[inline]
     pub fn open_page(mut reader: R, page: NonZeroU32, engine: &Engine) -> Result<Self, CodecError> {
-        let number = usize::try_from(page.get()).unwrap_or(usize::MAX);
-        let pages = pages_of(&mut reader, number)?;
-        let asked = pages
-            .get(number.saturating_sub(1))
-            .filter(|_| pages.len() > 1);
-        Self::open_from(reader, asked.copied(), engine)
+        let mut chain = Chain::of(&mut reader)?;
+        let mut found = chain.next_page(&mut reader)?;
+        // The first of several has a number, and one alone has none.
+        if page == NonZeroU32::MIN && chain.clone().next_page(&mut reader)?.is_none() {
+            return Err(CodecError::NoSuchPage);
+        }
+        for _ in 1..page.get() {
+            found = chain.next_page(&mut reader)?;
+            if found.is_none() {
+                break;
+            }
+        }
+        Self::open_from(reader, chain, found, engine)
     }
 
-    /// Open the page `found` in the file. A refusal's commands copy its own
-    /// image.
+    /// Open the page whose own image is in the directory `found`, which the
+    /// `chain` is just past. A refusal's commands copy that image.
     ///
     /// # Errors
     ///
     /// [`CodecError::NoSuchPage`] where none was found; otherwise as
     /// [`Self::open`].
-    fn open_from(reader: R, found: Option<Page>, engine: &Engine) -> Result<Self, CodecError> {
-        let page = found.ok_or(CodecError::NoSuchPage)?;
-        Self::read_levels(reader, page, engine).map_err(|refusal| refusal.of_the_image(page.ifd))
+    fn open_from(
+        reader: R,
+        chain: Chain,
+        found: Option<Link>,
+        engine: &Engine,
+    ) -> Result<Self, CodecError> {
+        let own = found.ok_or(CodecError::NoSuchPage)?;
+        Self::read_levels(reader, chain, own, engine)
+            .map_err(|refusal| refusal.of_the_image(own.ifd))
     }
 
     /// [`Self::open_from`], whose refusals are worded as of the first image of
@@ -1533,9 +1552,18 @@ impl<R: Read + Seek> TiffPyramid<R> {
     /// # Errors
     ///
     /// As [`Self::open`].
-    fn read_levels(reader: R, page: Page, engine: &Engine) -> Result<Self, CodecError> {
-        let first_ifd = page.ifd;
-        let unlimited = Decoder::new(AtPage::new(reader, page).map_err(TiffError::IoError)?)?;
+    fn read_levels(
+        reader: R,
+        mut chain: Chain,
+        own: Link,
+        engine: &Engine,
+    ) -> Result<Self, CodecError> {
+        let first_ifd = own.ifd;
+        let unlimited = Decoder::new(AtPage {
+            file: reader,
+            position: 0,
+            header: chain.header_at(own.place),
+        })?;
         let mut limits = Limits::default();
         // One limit for a chunk, whether or not it is compressed: an image in a
         // single strip that is not would otherwise be held to half of it.
@@ -1557,13 +1585,19 @@ impl<R: Read + Seek> TiffPyramid<R> {
         let model = first.colour.model();
         let mut tilings = vec![first];
         let mut ladder = Ladder::new(size);
-        for ifd in (first_ifd..).skip(1).take(page.levels) {
+        let mut current_ifd = first_ifd;
+        // One that is not marked as reduced begins another page.
+        while let Some(link) = chain
+            .next_link(decoder.inner())?
+            .filter(|link| link.is_reduced)
+        {
             decoder.next_image()?;
+            current_ifd = link.ifd;
             let (level_width, level_height) = decoder.dimensions()?;
             let Some(level) = ladder.level_below(level_width, level_height) else {
                 return Err(CodecError::Unsupported {
                     what: format!(
-                        "IFD {ifd} is marked as a reduced version of the image before \
+                        "IFD {current_ifd} is marked as a reduced version of the image before \
                         it, and is not one; a page holds one image and its reductions, and a \
                         copy holds the page's first image alone"
                     ),
@@ -1571,11 +1605,17 @@ impl<R: Read + Seek> TiffPyramid<R> {
                 });
             };
             let stored = Stored::read(&mut decoder)?;
-            let tiling = tiling_of(&mut decoder, ifd, &stored, &remedy, (&limits, colours))?;
+            let tiling = tiling_of(
+                &mut decoder,
+                current_ifd,
+                &stored,
+                &remedy,
+                (&limits, colours),
+            )?;
             if tiling.colour.model() != model {
                 return Err(CodecError::Unsupported {
                     what: format!(
-                        "IFD {ifd} is marked as a reduced version of the image before \
+                        "IFD {current_ifd} is marked as a reduced version of the image before \
                         it, and is another kind of picture; the images of a page are all gray, \
                         all RGB or all CMYK, and a copy holds the page's first image alone"
                     ),
@@ -1594,7 +1634,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
             tilings,
             remedy,
             orientation,
-            current_ifd: first_ifd.saturating_add(page.levels),
+            current_ifd,
         })
     }
 
@@ -2822,15 +2862,14 @@ impl Notation {
         if self.is_bigtiff { 20 } else { 12 }
     }
 
-    /// Where the header has the place of the first directory, and that place
-    /// written there: the last of its bytes.
-    fn first_directory(self, place: NonZeroU64) -> (u64, Vec<u8>) {
+    /// A `place` in the file, as the file writes one.
+    fn written(self, place: NonZeroU64) -> Vec<u8> {
         let mut bytes = place.get().to_le_bytes().to_vec();
         bytes.truncate(self.place_width());
         if !self.is_little_endian {
             bytes.reverse();
         }
-        (if self.is_bigtiff { 8 } else { 4 }, bytes)
+        bytes
     }
 
     /// The number in the next `width` bytes of `file`, 8 at most.
@@ -2912,127 +2951,166 @@ impl Notation {
     }
 }
 
-/// A page of a TIFF, as the chain of its directories has it.
+/// A directory of a TIFF, as the chain of them has it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Page {
-    /// How the file writes its numbers.
-    notation: Notation,
-    /// Where the directory of the page's own image is in the file.
+struct Link {
+    /// Where it is in the file.
     place: NonZeroU64,
-    /// The number of that directory in the chain, from 0.
+    /// Its number in the chain, from 0.
     ifd: usize,
-    /// How many directories after it are marked as reduced versions of it.
-    levels: usize,
+    /// Whether it is marked as a reduced version of the image before it. The
+    /// first is not, whatever its mark says.
+    is_reduced: bool,
 }
 
-/// The pages of a TIFF: one begins with the first directory of the chain, and
-/// with every other that is not marked as reduced. There is always one.
-///
-/// The `most` first are given whole. Where another follows them it is given
-/// too, and is only known to begin.
+/// The chain of a TIFF's directories, walked from the first.
 ///
 /// Directories alone are read, and no image is made of them, so one that is not
-/// served keeps no other page from being found: `Decoder::new` in tiff 0.11.3
-/// gives no decoder of a file whose first image it does not read. This walk and
+/// served keeps no page from being found: `Decoder::new` in tiff 0.11.3 gives
+/// no decoder of a file whose first image it does not read. This walk and
 /// [`AtPage`] go when a release has `Decoder::open`.
-///
-/// # Errors
-///
-/// The file cannot be read, has no directory, or has one that is malformed or
-/// leads back to one before it.
-fn pages_of<R>(file: &mut R, most: usize) -> TiffResult<Vec<Page>>
-where
-    R: Read + Seek,
-{
-    file.seek(SeekFrom::Start(0))?;
-    let mut magic = [0; 4];
-    file.read_exact(&mut magic)?;
-    let notation = Notation::of(&magic).ok_or(TiffFormatError::TiffSignatureInvalid)?;
-    // A `BigTIFF` states how long its places are, and then a zero.
-    if notation.is_bigtiff && (notation.read(file, 2)?, notation.read(file, 2)?) != (8, 0) {
-        return Err(TiffFormatError::TiffSignatureNotFound.into());
+#[derive(Debug, Clone)]
+struct Chain {
+    /// How the file writes its numbers.
+    notation: Notation,
+    /// What the header has before the place of the first directory.
+    start: Vec<u8>,
+    /// Where the next directory is, if there is one.
+    next: Option<NonZeroU64>,
+    /// Where those before it are.
+    passed: HashSet<NonZeroU64>,
+}
+
+impl Chain {
+    /// That of `file`, before its first directory. There is always one.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read, or its header is malformed or names no
+    /// directory.
+    fn of<R>(file: &mut R) -> TiffResult<Self>
+    where
+        R: Read + Seek,
+    {
+        file.seek(SeekFrom::Start(0))?;
+        let mut start = vec![0; 4];
+        file.read_exact(&mut start)?;
+        let notation = Notation::of(&start).ok_or(TiffFormatError::TiffSignatureInvalid)?;
+        if notation.is_bigtiff {
+            // It states how long its places are, and then a zero.
+            let mut stated = [0; 4];
+            file.read_exact(&mut stated)?;
+            let mut numbers = stated.as_slice();
+            if (
+                notation.read(&mut numbers, 2)?,
+                notation.read(&mut numbers, 2)?,
+            ) != (8, 0)
+            {
+                return Err(TiffFormatError::TiffSignatureNotFound.into());
+            }
+            start.extend(stated);
+        }
+        let first = NonZeroU64::new(notation.read(file, notation.place_width())?)
+            .ok_or(TiffFormatError::ImageFileDirectoryNotFound)?;
+        Ok(Self {
+            notation,
+            start,
+            next: Some(first),
+            passed: HashSet::new(),
+        })
     }
-    // Before the entries of a directory is their count.
-    let count_width = if notation.is_bigtiff { 8 } else { 2 };
-    let mut next = NonZeroU64::new(notation.read(file, notation.place_width())?);
-    let mut passed = HashSet::new();
-    let mut pages = Vec::<Page>::new();
-    while let Some(place) = next.filter(|_| pages.len() <= most) {
-        let ifd = passed.len();
-        if !passed.insert(place) {
+
+    /// The header of the file, had it the directory at `place` first.
+    fn header_at(&self, place: NonZeroU64) -> Vec<u8> {
+        [self.start.as_slice(), &self.notation.written(place)].concat()
+    }
+
+    /// The next directory, or `None` past the last.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read, or the directory is malformed or is one that
+    /// was passed.
+    fn next_link<R>(&mut self, file: &mut R) -> TiffResult<Option<Link>>
+    where
+        R: Read + Seek,
+    {
+        let Some(place) = self.next else {
+            return Ok(None);
+        };
+        let notation = self.notation;
+        let ifd = self.passed.len();
+        if !self.passed.insert(place) {
             return Err(TiffFormatError::CycleInOffsets.into());
         }
         file.seek(SeekFrom::Start(place.get()))?;
-        let entries = notation.read(file, count_width)?;
+        // Before the entries is their count.
+        let entries = notation.read(file, if notation.is_bigtiff { 8 } else { 2 })?;
         let start = file.stream_position()?;
         // The end is read first: a count of more entries than the file holds
         // fails there. One past any number is past any file.
         let length = entries.saturating_mul(notation.entry_length());
         file.seek(SeekFrom::Start(start.saturating_add(length)))?;
-        next = NonZeroU64::new(notation.read(file, notation.place_width())?);
-        if let Some(page) = pages.last_mut() {
-            file.seek(SeekFrom::Start(start))?;
-            if notation.is_marked_reduced(file, entries)? {
-                page.levels = page.levels.saturating_add(1);
-                continue;
-            }
-        }
-        pages.push(Page {
-            notation,
+        self.next = NonZeroU64::new(notation.read(file, notation.place_width())?);
+        file.seek(SeekFrom::Start(start))?;
+        Ok(Some(Link {
             place,
             ifd,
-            levels: 0,
-        });
+            is_reduced: ifd > 0 && notation.is_marked_reduced(file, entries)?,
+        }))
     }
-    if pages.is_empty() {
-        return Err(TiffFormatError::ImageFileDirectoryNotFound.into());
+
+    /// The next directory that begins a page: the first, or one that is not
+    /// marked as reduced. `None` where no other page begins.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::next_link`], for each directory up to that one.
+    fn next_page<R>(&mut self, file: &mut R) -> TiffResult<Option<Link>>
+    where
+        R: Read + Seek,
+    {
+        while let Some(link) = self.next_link(file)? {
+            if !link.is_reduced {
+                return Ok(Some(link));
+            }
+        }
+        Ok(None)
     }
-    Ok(pages)
 }
 
 /// A TIFF as one that begins with a page of it: the place of the first
 /// directory, in the header, reads as that of the page's. Every other byte is
 /// the file's own.
+///
+/// The header is answered from memory. A master in an object store is then not
+/// asked for it again, away from the directory that was just read.
 struct AtPage<R> {
     /// The file.
     file: R,
-    /// Where the next read of it starts.
+    /// Where the next read starts.
     position: u64,
-    /// Where the header has the place of the first directory.
-    field: u64,
-    /// The bytes of the page's place, which are read there.
-    place: Vec<u8>,
+    /// The header with the place of the page's directory in it.
+    header: Vec<u8>,
 }
 
-impl<R: Read + Seek> AtPage<R> {
-    /// The `file` from its start, at a `page` of it.
-    ///
-    /// # Errors
-    ///
-    /// The file cannot be read.
-    fn new(mut file: R, page: Page) -> io::Result<Self> {
-        let (field, place) = page.notation.first_directory(page.place);
-        let position = file.seek(SeekFrom::Start(0))?;
-        Ok(Self {
-            file,
-            position,
-            field,
-            place,
-        })
-    }
-}
-
-impl<R: Read> Read for AtPage<R> {
+impl<R: Read + Seek> Read for AtPage<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let count = self.file.read(buf)?;
-        for (at, own) in (self.field..).zip(&self.place) {
-            let read = at
-                .checked_sub(self.position)
-                .and_then(|past| past.to_usize());
-            if let Some(byte) = read.and_then(|index| buf.iter_mut().take(count).nth(index)) {
-                *byte = *own;
-            }
-        }
+        let rest = self
+            .position
+            .to_usize()
+            .and_then(|at| self.header.get(at..))
+            .filter(|bytes| !bytes.is_empty());
+        let count = if let Some(mut own) = rest {
+            let read = own.read(buf)?;
+            let after = self
+                .position
+                .saturating_add(read.to_u64().unwrap_or(u64::MAX));
+            self.file.seek(SeekFrom::Start(after))?;
+            read
+        } else {
+            self.file.read(buf)?
+        };
         self.position = self
             .position
             .saturating_add(count.to_u64().unwrap_or(u64::MAX));
