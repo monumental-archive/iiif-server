@@ -20,7 +20,10 @@ use std::{
 
 use http_body_util::BodyExt as _;
 use hyper::{Response, server::conn::http1, service::service_fn};
-use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    server::graceful::{GracefulConnection, GracefulShutdown},
+};
 use iiif_core::{colour::Engine, info::Limits};
 use iiif_server::{
     app::{App, SourceRoot},
@@ -31,7 +34,7 @@ use iiif_server::{
 use iiif_sources::{BlockCache, LocalRoot, ObjectRoot, store_kind};
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::{Semaphore, mpsc, watch},
+    sync::Semaphore,
     time::timeout,
 };
 use tokio_io_timeout::TimeoutStream;
@@ -154,15 +157,13 @@ fn open_root(
     }
 }
 
-/// Answer the requests of the client on `stream` with `app`, until it leaves
-/// or makes no progress for `idle_timeout`. Once `stop` changes, the request
-/// in flight is the last.
-async fn converse(
+/// The connection of the client on `stream`, whose requests `app` answers. It
+/// ends when the client leaves or makes no progress for `idle_timeout`.
+fn converse(
     stream: TcpStream,
     app: Arc<App>,
     idle_timeout: Duration,
-    mut stop: watch::Receiver<bool>,
-) {
+) -> impl GracefulConnection<Error = hyper::Error> {
     let service = service_fn(move |req| {
         let answering = Arc::clone(&app);
         async move {
@@ -176,28 +177,10 @@ async fn converse(
     // made, to notice a client that leaves.
     let mut writes_limited = TimeoutStream::new(stream);
     writes_limited.set_write_timeout(Some(idle_timeout));
-    let mut connection = pin!(
-        http1::Builder::new()
-            .timer(TokioTimer::new())
-            .header_read_timeout(idle_timeout)
-            .serve_connection(TokioIo::new(Box::pin(writes_limited)), service)
-    );
-    tokio::select! {
-        result = connection.as_mut() => {
-            if let Err(err) = result {
-                // Client disconnects are routine; log at debug level only.
-                tracing::debug!("connection ended: {err}");
-            }
-        },
-        _ = stop.changed() => {
-            // Finish the request in flight, refuse further ones on this
-            // keep-alive connection, then close.
-            connection.as_mut().graceful_shutdown();
-            if let Err(err) = connection.await {
-                tracing::debug!("connection ended during shutdown: {err}");
-            }
-        },
-    }
+    http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(idle_timeout)
+        .serve_connection(TokioIo::new(Box::pin(writes_limited)), service)
 }
 
 /// Make the stop, bind, call `ready`, serve until the stop resolves, and
@@ -247,13 +230,7 @@ where
     );
     ready();
 
-    // Shutdown plumbing. `shutdown` fans the stop request out to every live
-    // connection; `drain` is a channel nobody sends on — each connection task
-    // holds a sender, so the receiver resolving to None means the last one
-    // finished. Both are tokio primitives already in the tree.
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let (drain_tx, mut drain_rx) = mpsc::channel::<()>(1);
-
+    let connections = GracefulShutdown::new();
     loop {
         let (stream, _peer) = tokio::select! {
             () = &mut shutdown => {
@@ -268,34 +245,24 @@ where
                 },
             },
         };
-        let ended = converse(
-            stream,
-            Arc::clone(&app),
-            config.idle_timeout,
-            shutdown_rx.clone(),
-        );
-        let connection_drain = drain_tx.clone();
+        // Watched before its task starts, so a stop misses no connection.
+        let watched = connections.watch(converse(stream, Arc::clone(&app), config.idle_timeout));
         tokio::spawn(async move {
-            ended.await;
-            drop(connection_drain);
+            if let Err(err) = watched.await {
+                // Client disconnects are routine; log at debug level only.
+                tracing::debug!("connection ended: {err}");
+            }
         });
     }
 
     // Stop listening first, so nothing new is admitted while we drain.
     drop(listener);
-    // A closed receiver means every worker already stopped, which is the
-    // outcome this send is asking for.
-    #[expect(
-        clippy::let_underscore_must_use,
-        clippy::let_underscore_untyped,
-        reason = "the only error this can return is `SendError`, meaning no \
-                  receiver is left — which is the state the send is trying \
-                  to reach. `drop()` is refused in turn, because the result \
-                  is `Copy` (`dropping_copy_types`)."
-    )]
-    let _ = shutdown_tx.send(true);
-    drop(drain_tx);
-    if timeout(config.drain_timeout, drain_rx.recv()).await.is_ok() {
+    // Each connection finishes the request it has, takes no further one, and
+    // closes.
+    if timeout(config.drain_timeout, connections.shutdown())
+        .await
+        .is_ok()
+    {
         info!("drained cleanly");
     } else {
         info!(
