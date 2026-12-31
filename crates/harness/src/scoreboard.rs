@@ -27,7 +27,7 @@ use crate::{
     Run,
     audit::{self, Findings},
     container::{self, Service},
-    health,
+    git, health,
     local::{self, Spawn},
     reply, repository, value,
 };
@@ -322,9 +322,7 @@ where
     let runner = runner(run)?;
     let commit = value(
         run,
-        Command::new("git")
-            .arg("-C")
-            .arg(repository(""))
+        git::command(&repository(""))
             .args(["describe", "--always", "--exclude=*", "--abbrev=40"])
             .arg("--dirty"),
     )?;
