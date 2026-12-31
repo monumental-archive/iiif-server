@@ -171,7 +171,12 @@ fn plain_jpeg_master_serves() {
 fn a_gray_jpeg_is_decoded_to_one_channel() {
     let (header, golden) = read_ppm("gray_libjpeg.pgm").expect("the golden is a PGM");
     assert_eq!(header, ["P5", "203", "149", "255"]);
-    for name in ["gray_plain.jpg", "gray_progressive.jpg"] {
+    for name in [
+        "gray_plain.jpg",
+        "gray_progressive.jpg",
+        "gray_arithmetic.jpg",
+        "gray_arithmetic_progressive.jpg",
+    ] {
         let file = fixture(name).expect("the fixture is committed");
         let mut master = open_master(file).expect("the master opens");
         assert_eq!(master.layout(), Layout::Gray8, "{name}");

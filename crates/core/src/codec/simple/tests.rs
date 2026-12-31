@@ -425,6 +425,12 @@ fn jpegs() -> Vec<Kind> {
         files.push((format!("RGB, {what}"), said_to_be_rgb(file)));
         files.push((format!("YCbCr, {what}"), file.to_vec()));
     }
+    for (what, file) in [
+        ("arithmetic coding", GRAY_ARITHMETIC),
+        ("arithmetic coding by steps", GRAY_ARITHMETIC_PROGRESSIVE),
+    ] {
+        files.push((format!("gray, {what}"), file.to_vec()));
+    }
     files
         .into_iter()
         .map(|(what, file)| {
@@ -502,6 +508,39 @@ fn what_the_decoder_will_not_decode_is_refused_when_opened() {
         8-bit grayscale or full-resolution interleaved YCbCr/RGB is supported";
     let refusal = outside_the_matrix(planes, JPEG_INPUT).to_string();
     assert_eq!(opened(LOSSLESS), Err(refusal));
+}
+
+#[test]
+fn a_lossless_jpeg_in_arithmetic_coding_is_refused() {
+    let gray = [0xFF, 0xCB, 0, 0x0B, 8, 0, 0x10, 0, 0x10, 1, 1, 0x11, 0];
+    let mut deep = gray;
+    *deep.get_mut(4).expect("the depth of a sample") = 16;
+    let rgb = b"\xFF\xCB\0\x11\x08\0\x10\0\x10\x03R\x11\0G\x11\0B\x11\0";
+    // Each sample is predicted from the one before it.
+    let gray_scan = b"\xFF\xDA\0\x08\x01\x01\0\x01\0\0";
+    let rgb_scan = b"\xFF\xDA\0\x0C\x03R\0G\0B\0\x01\0\0";
+    for (frame, scan) in [
+        (gray.as_slice(), gray_scan.as_slice()),
+        (&deep, gray_scan),
+        (rgb, rgb_scan),
+    ] {
+        assert_eq!(
+            opened(&header(frame, scan)),
+            Err(
+                "unsupported master: a lossless JPEG in arithmetic coding \u{2014} export it \
+                again from its source"
+                    .to_owned()
+            ),
+            "{frame:X?}"
+        );
+    }
+}
+
+#[test]
+fn what_follows_a_jpeg_says_nothing_of_its_coding() {
+    let lossless = [0xFF, 0xCB, 0, 0x0B, 8, 0, 0x10, 0, 0x10, 1, 1, 0x11, 0];
+    let followed = [JPEG, &header(&lossless, b"")].concat();
+    assert_eq!(opened(&followed), Ok((nonzero(1024), nonzero(768))));
 }
 
 /// A JPEG of one component in this `coding`, of samples of so many `bits`, that
@@ -672,6 +711,13 @@ const ARITHMETIC: &[u8] = include_bytes!("../../../../../tests/fixtures/rgb_arit
 /// A 512×384 progressive JPEG in arithmetic coding, its chroma subsampled.
 const ARITHMETIC_PROGRESSIVE: &[u8] =
     include_bytes!("../../../../../tests/fixtures/rgb_arithmetic_progressive.jpg");
+
+/// A 203×149 sequential JPEG of one component in arithmetic coding.
+const GRAY_ARITHMETIC: &[u8] = include_bytes!("../../../../../tests/fixtures/gray_arithmetic.jpg");
+
+/// A 203×149 progressive JPEG of one component in arithmetic coding.
+const GRAY_ARITHMETIC_PROGRESSIVE: &[u8] =
+    include_bytes!("../../../../../tests/fixtures/gray_arithmetic_progressive.jpg");
 
 /// The refusal of a JPEG whose image data ends early.
 const CUT_SHORT: &str = "corrupt master: the JPEG's image data ends before the file says it does, \

@@ -99,6 +99,7 @@ impl SimpleMaster {
     /// [`CodecError::LimitExceeded`] when it declares too many pixels.
     #[inline]
     pub fn from_jpeg(bytes: Vec<u8>) -> Result<Self, CodecError> {
+        refuse_unread_arithmetic(&bytes)?;
         let mut decoder = JpegDecoder::new(ZCursor::new(bytes.as_slice()));
         // `decode_headers` accepts kinds of JPEG that `decode` then refuses,
         // and the decoder has no public check for them. Decoding into no
@@ -109,13 +110,7 @@ impl SimpleMaster {
             return Err(CodecError::corrupt("JPEG has no pixels"));
         };
         let Some(info) = decoder.info() else {
-            // The decoder reads the header of such a file in Huffman coding, and
-            // calls it malformed in arithmetic coding.
-            return Err(if is_arithmetic_of_12_bits(&bytes) {
-                jpeg_of_depth(12)
-            } else {
-                jpeg_refusal(&stop, "headers")
-            });
+            return Err(jpeg_refusal(&stop, "headers"));
         };
         // The header's own facts come first: the decoder calls some of these
         // malformed, or finds them only as it decodes.
@@ -371,13 +366,37 @@ fn jpeg_of_depth(bits: u8) -> CodecError {
     outside_the_matrix(format_args!("a JPEG of {bits}-bit samples"), JPEG_INPUT)
 }
 
-/// Whether the frame header of a JPEG says that it is in arithmetic coding,
-/// sequential or progressive, and of 12-bit samples (ITU-T T.81, B.2.2).
-fn is_arithmetic_of_12_bits(jpeg: &[u8]) -> bool {
+/// Refuse a JPEG in arithmetic coding that is not read, by what the decoder
+/// does not tell of its header.
+///
+/// # Errors
+///
+/// [`CodecError::Unsupported`] when it is lossless, or of 12-bit samples.
+fn refuse_unread_arithmetic(jpeg: &[u8]) -> Result<(), CodecError> {
+    match arithmetic_frame(jpeg) {
+        // The decoder reads one, but neither libjpeg-turbo nor libvips does:
+        // nothing says that its pixels are right, and no command converts it.
+        Some((0xCB, _)) => Err(CodecError::Unsupported {
+            what: "a lossless JPEG in arithmetic coding".to_owned(),
+            remedy: Remedy::words("export it again from its source"),
+        }),
+        // The decoder calls it malformed, which it is not.
+        Some((_, 12)) => Err(jpeg_of_depth(12)),
+        _ => Ok(()),
+    }
+}
+
+/// The marker of the frame header of a JPEG in arithmetic coding (sequential,
+/// progressive or lossless), and the bits to a sample it gives (ITU-T T.81,
+/// B.2.2). A JPEG in Huffman coding has none.
+fn arithmetic_frame(jpeg: &[u8]) -> Option<(u8, u8)> {
     let mut rest = jpeg;
-    while let Some((&[first, marker, high, low], body)) = rest.split_first_chunk() {
+    loop {
+        let (&[first, marker, high, low], body) = rest.split_first_chunk()?;
         let next = match (first, marker) {
-            (0xFF, 0xC9 | 0xCA) => return body.first() == Some(&12),
+            (0xFF, 0xC9..=0xCB) => return Some((marker, *body.first()?)),
+            // The first scan: the frame header comes before it.
+            (0xFF, 0xDA) => return None,
             // The start marker is alone.
             (0xFF, 0xD8) => 2,
             // A segment's length counts itself, and not its marker.
@@ -385,9 +404,8 @@ fn is_arithmetic_of_12_bits(jpeg: &[u8]) -> bool {
             // A byte between segments, which the decoder reads past too.
             _ => 1,
         };
-        rest = rest.get(next..).unwrap_or_default();
+        rest = rest.get(next..)?;
     }
-    false
 }
 
 /// Why the decoder does not read a JPEG, at this `step`: it is of a kind

@@ -377,7 +377,8 @@ full size is rejected.
 pyramid with levels of gray and of RGB · an untiled TIFF · a TIFF of 1-bit or
 CMYK samples, or with alpha · a JPEG whose height is not in its header but after
 its image data (DNL) · a lossless JPEG of three components that are not said to
-be RGB · anything else outside the matrix.
+be RGB · a lossless JPEG in arithmetic coding · anything else outside the
+matrix.
 A master's layout, every level's, is settled when it is
 opened: one outside the matrix fails `check` and has no info.json. A rejected
 master produces one error message, never a wrong image. The message says what
@@ -397,8 +398,10 @@ decode ends them in failure and not in a black copy. On Windows a message whose
 command has libvips read a JP2, or a TIFF in ZSTD, adds that the command needs
 libvips' `all` build: the `web` build, which its install page names there, reads
 neither.
-`vips` does not read the DNL JPEG either, so its message says to export it again
-from its source.
+`vips` does not read the DNL JPEG either, nor a lossless JPEG in arithmetic
+coding, so the message of each says to export it again from its source.
+`zune-jpeg` reads the second, but neither libjpeg-turbo nor `vips` does, so no
+other decoder can say that its pixels are right.
 
 Where a lossless JPEG has no marker for its colour, `zune-jpeg` takes its three
 components for luma and chroma, and libjpeg-turbo takes them for RGB. The decoder

@@ -650,6 +650,30 @@ one also by `crates/core/src/codec/tests.rs` and
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
+## `gray_arithmetic.jpg` and `gray_arithmetic_progressive.jpg`
+
+`gray_plain.jpg` in arithmetic coding, sequential and progressive: the same
+coefficients, so libjpeg's decode of each is `gray_libjpeg.pgm`. Read by
+`crates/core/tests/codec_masters.rs` and `crates/core/src/codec/simple/tests.rs`.
+
+- **Source:** `gray_plain.jpg`.
+
+- **Tool:** libjpeg-turbo 3.2.2's `jpegtran` and `djpeg`, of `conda:libvips`
+  8.19.0, on macOS arm64, on 2026-12-31. A second run wrote the same bytes.
+
+- **Commands,** from this directory:
+
+  ```bash
+  jpegtran -arithmetic gray_plain.jpg > gray_arithmetic.jpg
+  jpegtran -progressive -arithmetic gray_plain.jpg \
+    > gray_arithmetic_progressive.jpg
+  djpeg gray_arithmetic.jpg | cmp - gray_libjpeg.pgm
+  djpeg gray_arithmetic_progressive.jpg | cmp - gray_libjpeg.pgm
+  ```
+
+- **Licence:** this repository's own: the pattern is its own code's
+  output, and the files hold nothing else.
+
 ## `lossless_rgb.jpg` and `lossless_unmarked.jpg`
 
 A 64×48 lossless JPEG that its Adobe segment says is RGB, and the same samples
