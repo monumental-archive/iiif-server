@@ -23,6 +23,7 @@ use std::io;
 
 use iiif_core::{
     codec::{CodecError, DEFAULT_MAX_DECODE_PIXELS, Master, open_master},
+    colour::Engine,
     eval::{EvalError, evaluate},
     grammar::ImageRequest,
     info::Limits,
@@ -475,6 +476,7 @@ fn opened(master: &AwkwardMaster) -> Result<Box<dyn Master>, CodecError> {
     open_master(
         io::Cursor::new(master.file.clone()),
         DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
     )
 }
 

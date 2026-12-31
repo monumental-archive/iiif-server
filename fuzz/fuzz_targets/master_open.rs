@@ -6,15 +6,17 @@
 //! mirror → rotate → quality → encode).
 //!
 //! The input is a master, and its last eight bytes are also the request made
-//! of it. A TIFF, a JPEG, a PNG and a bare codestream are read the same with
-//! eight bytes after them; a JP2 file holds them in a `free` box at its end.
+//! of it. A JP2 file holds them in a `free` box at its end; a master of any
+//! other kind is read the same with eight bytes after it.
+//! Of a master of several pages, the byte before those is the page.
 #![no_main]
 
 use core::num::NonZero;
 use std::io;
 
 use iiif_core::{
-    codec::{DEFAULT_MAX_DECODE_PIXELS, open_master},
+    codec::{CodecError, DEFAULT_MAX_DECODE_PIXELS, count_pages, open_master, open_page},
+    colour::Engine,
     eval::evaluate,
     grammar::{Format, ImageRequest, Quality, Region, Rotation, Size, SizeKind},
     info::Limits,
@@ -23,9 +25,10 @@ use iiif_core::{
 use libfuzzer_sys::fuzz_target;
 
 /// The most pixels a master without tiles may have. Such a master is decoded
-/// whole, so its cost is its size by design, and the server's own ceiling for
-/// it is by default sixteen times this one. The harness's own limit, so that
-/// one input stays quick.
+/// whole, or in strips each of which may be the whole of it, so its cost is its
+/// size by design, and the server's own ceiling for it is by default sixteen
+/// times this one or more. The harness's own limit, so that one input stays
+/// quick.
 ///
 /// A master with tiles has no such limit. Its cost is meant to follow what is
 /// asked of it, which [`MAX_SIDE`] bounds, so a small file that declares a huge
@@ -37,11 +40,23 @@ const MAX_PIXELS: u64 = 16_000_000;
 const MAX_SIDE: NonZero<u32> = NonZero::<u32>::MIN.saturating_add(255);
 
 fuzz_target!(|data: &[u8]| {
-    let Some(&[x, y, across, down, wide, high, resizing, output]) = data.last_chunk() else {
+    let Some(&[place, x, y, across, down, wide, high, resizing, output]) = data.last_chunk() else {
         return;
     };
-    let Ok(mut master) = open_master(io::Cursor::new(data.to_vec()), DEFAULT_MAX_DECODE_PIXELS)
-    else {
+    let mut file = io::Cursor::new(data.to_vec());
+    let engine = Engine::default();
+    let opened = match count_pages(&mut file) {
+        Ok(count) if count > NonZero::<u32>::MIN => {
+            let page = NonZero::<u32>::MIN.saturating_add(u32::from(place) % count);
+            open_page(file, page, &engine)
+        }
+        _ => open_master(file, DEFAULT_MAX_DECODE_PIXELS, &engine),
+    };
+    assert!(
+        !matches!(opened, Err(CodecError::NoSuchPage)),
+        "a page that was counted is not there"
+    );
+    let Ok(mut master) = opened else {
         return;
     };
     let (width, height) = master.dimensions();

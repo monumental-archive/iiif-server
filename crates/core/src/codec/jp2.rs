@@ -8,7 +8,7 @@
 extern crate alloc;
 
 use alloc::collections::BTreeSet;
-use core::{fmt, num::NonZeroU32};
+use core::{fmt, iter, num::NonZeroU32, ops::Range};
 
 use j2k::{
     CodecError as _, CompressedTransferSyntax, CpuDecodeParallelism, J2kColorSpec, J2kDecoder,
@@ -18,9 +18,10 @@ use j2k::{
 
 use super::{
     Advice, CodecError, Commands, Ladder, LevelInfo, Master, MasterKind, Remedy, Scale,
-    outside_the_matrix, sides,
+    outside_the_matrix, sides, unread_colour,
 };
 use crate::{
+    colour::{Conversion, Depth, Engine, Model, Samples, Statement},
     eval::CropRect,
     image::{Layout, Raster},
     info::ImageDescription,
@@ -131,9 +132,11 @@ pub struct Jp2Master {
     /// many times it halves the full image: the codestream's, as far as the
     /// decoder reads them right.
     ladder: Ladder,
-    /// The decoder's output format, and the raster layout it fills: gray
+    /// The decoder's output format, and the raster layout it becomes: gray
     /// for a file of one channel, RGB for one of three.
     output: (PixelFormat, Layout),
+    /// How the samples of that format become sRGB.
+    colour: Conversion,
     /// Why it has no reduced level, where the codestream is not the reason.
     full_size_only: Option<FullSizeOnly>,
     /// Whether it is lossless, in the block coding that came before HTJ2K's.
@@ -156,6 +159,7 @@ impl fmt::Debug for Jp2Master {
             .field("kind", &self.kind)
             .field("ladder", &self.ladder)
             .field("output", &self.output)
+            .field("colour", &self.colour)
             .field("full_size_only", &self.full_size_only)
             .field("is_classic_lossless", &self.is_classic_lossless)
             .field("is_kept_by_htj2k", &self.is_kept_by_htj2k)
@@ -167,7 +171,8 @@ impl fmt::Debug for Jp2Master {
 }
 
 impl Jp2Master {
-    /// Parse the header and survey the codestream structure.
+    /// Parse the header and survey the codestream structure. `engine` makes what
+    /// converts the samples by the file's profile, where it has one.
     ///
     /// # Errors
     ///
@@ -178,7 +183,7 @@ impl Jp2Master {
     /// [`CodecError::Unsupported`] for a file outside the matrix: neither
     /// gray nor RGB, or of a kind the decoder does not read, or reads wrong.
     #[inline]
-    pub fn new(bytes: Vec<u8>) -> Result<Self, CodecError> {
+    pub fn new(mut bytes: Vec<u8>, engine: &Engine) -> Result<Self, CodecError> {
         let view = J2kView::parse(&bytes).map_err(|err| refusal(&err, "parse"))?;
         // No input reaches this refusal: `j2k` 0.15.1 inspects every file it
         // opens, and has its `Option` for its callers alone.
@@ -206,21 +211,28 @@ impl Jp2Master {
         let is_classic_lossless =
             support.transfer_syntax == CompressedTransferSyntax::Jpeg2000Lossless;
         let is_kept_by_htj2k = is_kept_by_htj2k(support);
-        let mut decoder = J2kDecoder::from_view(view).map_err(|err| refusal(&err, "parse"))?;
-        let grid = decoder.reference_grid();
-        let output = match channels {
-            1 => (PixelFormat::Gray8, Layout::Gray8),
-            3 => (PixelFormat::Rgb8, Layout::Rgb8),
-            _ => {
-                return Err(outside_the_matrix(
-                    format_args!("a JP2 of {channels} channels, not gray or RGB"),
-                    INPUT,
-                ));
-            }
+        let deepest = support.components.iter().map(|each| each.bit_depth).max();
+        let depth = Depth::holding(deepest.unwrap_or(8).into());
+        let profile = support
+            .file_metadata
+            .as_ref()
+            .and_then(J2kFileMetadata::icc_profile)
+            .map(|stated| Statement::Profile(stated.into()));
+        let (model, layout) = model_of(channels)?;
+        let parsed = if profile.is_some() {
+            drop(view);
+            replace_profile(&mut bytes, model);
+            J2kDecoder::new(&bytes)
+        } else {
+            J2kDecoder::from_view(view)
         };
+        let mut decoder = parsed.map_err(|err| refusal(&err, "parse"))?;
+        let grid = decoder.reference_grid();
+        let colour = engine.conversion(profile, model, depth);
+        let output = format_of(model, depth, &colour);
         // The channels may be another colour's than their number says.
         decoder
-            .region_decode_plan(output.0, Rect::full(grid.image_size), 0)
+            .region_decode_plan(output, Rect::full(grid.image_size), 0)
             .map_err(|err| refusal(&err, "plan"))?;
         let missing = missing_tiles(&bytes, tiles)?;
         if missing > 0 {
@@ -266,7 +278,8 @@ impl Jp2Master {
             bytes,
             kind,
             ladder,
-            output,
+            output: (output, layout),
+            colour,
             full_size_only,
             is_classic_lossless,
             is_kept_by_htj2k,
@@ -298,6 +311,36 @@ fn kind_of(file: &[u8]) -> MasterKind {
 fn is_high_throughput(codestream: &[u8]) -> bool {
     // The start, the segment's marker and its length are two bytes each.
     codestream.get(6).is_some_and(|high| high & 0x40 != 0)
+}
+
+/// What the samples of so many `channels` are, and the layout they are served
+/// in.
+///
+/// # Errors
+///
+/// [`CodecError::Unsupported`] when they are neither gray nor RGB.
+fn model_of(channels: usize) -> Result<(Model, Layout), CodecError> {
+    match channels {
+        1 => Ok((Model::Gray, Layout::Gray8)),
+        3 => Ok((Model::Rgb, Layout::Rgb8)),
+        _ => Err(outside_the_matrix(
+            format_args!("a JP2 of {channels} channels, not gray or RGB"),
+            INPUT,
+        )),
+    }
+}
+
+/// The decoder's format for samples of a `model`: of 16 bits where they are
+/// converted by `colour` from that `depth`, and otherwise of 8, to which the
+/// decoder rounds them.
+const fn format_of(model: Model, depth: Depth, colour: &Conversion) -> PixelFormat {
+    let is_deep = matches!(depth, Depth::Sixteen) && colour.is_needed();
+    match (model, is_deep) {
+        (Model::Gray | Model::GrayAlpha, true) => PixelFormat::Gray16,
+        (Model::Gray | Model::GrayAlpha, false) => PixelFormat::Gray8,
+        (Model::Rgb | Model::RgbAlpha | Model::Cmyk, true) => PixelFormat::Rgb16,
+        (Model::Rgb | Model::RgbAlpha | Model::Cmyk, false) => PixelFormat::Rgb8,
+    }
 }
 
 /// How many channels a palette and a component mapping make of the codestream's
@@ -401,28 +444,63 @@ pub fn codestream_of(file: &[u8]) -> Option<&[u8]> {
     if file.starts_with(&START) {
         return Some(file);
     }
-    let mut rest = file;
-    loop {
+    let codestream = place_of(file, 0..file.len(), *b"jp2c").next()?;
+    file.get(codestream)
+}
+
+/// Where the contents of each box of a `kind` are in `file`, of those directly
+/// `within` a part of it (ISO/IEC 15444-1, I.4).
+fn place_of(
+    file: &[u8],
+    within: Range<usize>,
+    kind: [u8; 4],
+) -> impl Iterator<Item = Range<usize>> {
+    let mut at = within.start;
+    iter::from_fn(move || {
+        let rest = file.get(at..within.end)?;
         let (&length, after) = rest.split_first_chunk()?;
-        let (&kind, contents) = after.split_first_chunk::<4>()?;
-        let (payload, next) = match u32::from_be_bytes(length) {
-            // The last box, to the end of the file.
-            0 => (contents, [].as_slice()),
+        let (&name, contents) = after.split_first_chunk::<4>()?;
+        let (header, size) = match u32::from_be_bytes(length) {
+            // The last box, to the end.
+            0 => (8, rest.len()),
             // The length is in the eight bytes that follow.
             1 => {
-                let (&long, held) = contents.split_first_chunk()?;
-                let size = usize::try_from(u64::from_be_bytes(long)).ok()?;
-                held.split_at_checked(size.checked_sub(16)?)?
+                let &long = contents.first_chunk()?;
+                (16, usize::try_from(u64::from_be_bytes(long)).ok()?)
             }
-            short => {
-                let size = usize::try_from(short).ok()?;
-                contents.split_at_checked(size.checked_sub(8)?)?
-            }
+            short => (8, usize::try_from(short).ok()?),
         };
-        if kind == *b"jp2c" {
-            return Some(payload);
-        }
-        rest = next;
+        let start = at;
+        rest.get(header..size)?;
+        at = start.saturating_add(size);
+        Some((name, start.saturating_add(header)..at))
+    })
+    .filter_map(move |(name, contents)| (name == kind).then_some(contents))
+}
+
+/// Replace the profile in the JP2 `file`, of samples of a `model`, by the number
+/// of sRGB, or of gray on its curve. The decoder then gives the samples as they
+/// are stored.
+///
+/// `j2k` 0.15.1 has no other way to give those of a region at a reduced level
+/// whatever the profile is
+/// (<https://github.com/monumental-archive/iiif-server/issues/460>). This goes
+/// when a release has one.
+///
+/// The first colour specification box is the one that is applied. It starts
+/// with its method, which is 2 or 3 for a profile and 1 for a number, and two
+/// bytes that say nothing here. The number has four bytes, and what follows it
+/// in the box is not read (ISO/IEC 15444-1, I.5.3.3).
+fn replace_profile(file: &mut [u8], model: Model) {
+    let number: u32 = if model == Model::Gray { 17 } else { 16 };
+    let colour = place_of(file, 0..file.len(), *b"jp2h")
+        .flat_map(|header| place_of(file, header, *b"colr"))
+        .next();
+    if let Some([method, _, _, stated @ ..]) = colour.and_then(|place| file.get_mut(place))
+        && let Some(first) = stated.first_chunk_mut()
+    {
+        *method = 1;
+        *first = number.to_be_bytes();
     }
 }
 
@@ -558,6 +636,7 @@ impl Master for Jp2Master {
     #[inline]
     fn advisories(&self) -> Vec<Advice> {
         let (_, layout) = self.output;
+        let mut advice = Vec::from_iter(unread_colour(&self.colour));
         if self.ladder.is_large_with_one_level() {
             // More resolution levels would be no use to the first two.
             let (which, remedy) = match self.full_size_only {
@@ -576,20 +655,24 @@ impl Master for Jp2Master {
                     },
                 ),
             };
-            return vec![Advice {
+            advice.push(Advice {
                 what: format!("large JP2 {which}: zoomed-out requests decode the full image"),
                 remedy,
-            }];
-        }
-        if self.ladder.is_large() && self.is_classic_lossless && self.is_kept_by_htj2k {
-            return vec![Advice {
+            });
+        } else if self.ladder.is_large() && self.is_classic_lossless && self.is_kept_by_htj2k {
+            advice.push(Advice {
                 what: "large lossless JP2 in the classic coding: an HTJ2K copy holds the same \
                     pixels and decodes faster, in a larger file"
                     .to_owned(),
                 remedy: to_htj2k(layout),
-            }];
+            });
         }
-        Vec::new()
+        advice
+    }
+
+    #[inline]
+    fn colour(&self) -> Option<&str> {
+        self.colour.followed()
     }
 
     #[inline]
@@ -622,13 +705,32 @@ impl Master for Jp2Master {
             w: width,
             h: height,
         };
-        let mut out = Raster::zeroed(region.width.get(), region.height.get(), layout)?;
-        let stride = layout.run_len(out.width());
-        let mut pool = J2kScratchPool::new();
-        decoder
-            .decode_region_scaled_pow2_into(&mut pool, out.data_mut(), stride, fmt, roi, halvings)
-            .map_err(|err| CodecError::corrupt(format!("JP2 decode: {err}")))?;
-        Ok(out)
+        let (across, down) = (region.width.get(), region.height.get());
+        let mut decode = |stored: &mut [u8], sample_bytes: usize| {
+            let stride = layout.run_len(across).saturating_mul(sample_bytes);
+            let mut pool = J2kScratchPool::new();
+            decoder
+                .decode_region_scaled_pow2_into(&mut pool, stored, stride, fmt, roi, halvings)
+                .map_err(|err| CodecError::corrupt(format!("JP2 decode: {err}")))
+        };
+        if !self.colour.is_needed() {
+            let mut out = Raster::zeroed(across, down, layout)?;
+            decode(out.data_mut(), 1)?;
+            return Ok(out);
+        }
+        let count = layout.buffer_len(across, down)?;
+        let samples = if matches!(fmt, PixelFormat::Gray16 | PixelFormat::Rgb16) {
+            let mut stored = vec![0; count.saturating_mul(2)];
+            decode(&mut stored, 2)?;
+            let (pairs, _) = stored.as_chunks();
+            Samples::Sixteen(pairs.iter().copied().map(u16::from_le_bytes).collect())
+        } else {
+            let mut stored = vec![0; count];
+            decode(&mut stored, 1)?;
+            Samples::Eight(stored)
+        };
+        let pixels = self.colour.to_srgb(samples)?;
+        Ok(Raster::new(across, down, layout, pixels)?)
     }
 }
 

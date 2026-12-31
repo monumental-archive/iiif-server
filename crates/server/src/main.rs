@@ -23,7 +23,7 @@ use hyper_util::{
     rt::{TokioIo, TokioTimer},
     server::graceful::GracefulShutdown,
 };
-use iiif_core::info::Limits;
+use iiif_core::{colour::Engine, info::Limits};
 use iiif_server::{
     app::{App, SourceRoot},
     cli::{self, Config, LogFormat},
@@ -179,6 +179,7 @@ async fn serve(
         decode_permits: Arc::new(Semaphore::new(config.pool.workers())),
         pool: config.pool,
         metrics: Arc::new(Metrics::default()),
+        colours: Arc::new(Engine::default()),
     });
     let unbound = |err| format!("bind {}: {err}", config.bind);
     let listener = TcpListener::bind(config.bind).await.map_err(unbound)?;
