@@ -438,12 +438,12 @@ where
     }
     if magic.starts_with(b"\xFF\xD8") {
         let jpeg = simple::SimpleMaster::from_jpeg(read_whole(reader)?, engine)?;
-        let stated = jpeg.orientation.clone();
+        let stated = jpeg.stated_orientation().clone();
         return Ok(as_viewed(Box::new(jpeg), &stated));
     }
     if magic.starts_with(b"\x89PNG") {
         let png = simple::SimpleMaster::from_png(read_whole(reader)?, engine)?;
-        let stated = png.orientation.clone();
+        let stated = png.stated_orientation().clone();
         return Ok(as_viewed(Box::new(png), &stated));
     }
     let supported: Vec<_> = MasterKind::VARIANTS

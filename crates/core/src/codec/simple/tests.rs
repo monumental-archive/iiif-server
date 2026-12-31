@@ -1201,16 +1201,17 @@ fn inks_in_a_jpeg_with_no_profile_are_the_decoders_own() {
 /// `stored` as it is viewed where its file states the `orientation`, pixel by
 /// pixel from the table of TIFF 6.0, page 36.
 fn turned(stored: &Raster, orientation: u16) -> Raster {
-    let (right, bottom) = (stored.width() - 1, stored.height() - 1);
+    let across = |x: u32| stored.width().saturating_sub(x).saturating_sub(1);
+    let down = |y: u32| stored.height().saturating_sub(y).saturating_sub(1);
     // Where a pixel of the viewed picture is in the stored one.
     let place = |x: u32, y: u32| match orientation {
-        2 => (right - x, y),
-        3 => (right - x, bottom - y),
-        4 => (x, bottom - y),
+        2 => (across(x), y),
+        3 => (across(x), down(y)),
+        4 => (x, down(y)),
         5 => (y, x),
-        6 => (y, bottom - x),
-        7 => (right - y, bottom - x),
-        8 => (right - y, x),
+        6 => (y, down(x)),
+        7 => (across(y), down(x)),
+        8 => (across(y), x),
         _ => (x, y),
     };
     let (width, height) = if orientation < 5 {
@@ -1223,7 +1224,8 @@ fn turned(stored: &Raster, orientation: u16) -> Raster {
         .flat_map(|y| (0..width).map(move |x| (x, y)))
         .flat_map(|(x, y)| {
             let (column, row) = place(x, y);
-            let index = usize::try_from(row * stored.width() + column).expect("it fits");
+            let index = usize::try_from(row.saturating_mul(stored.width()).saturating_add(column))
+                .expect("it fits");
             *pixels.get(index).expect("it is in the picture")
         })
         .collect();

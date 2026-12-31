@@ -2900,9 +2900,9 @@ fn unread_orientation(why: &str) -> String {
 #[case::in_exif(turned_png(9), "it is 9, and there are 1 to 8")]
 #[case::in_a_block_cut_short(
     png_with(exif_of(6).into_iter().take(20).collect()),
-    "Truncated"
+    "Truncated IFD"
 )]
-#[case::in_a_block_of_no_byte_order(png_with(b"no order".to_vec()), "Invalid")]
+#[case::in_a_block_of_no_byte_order(png_with(b"no order".to_vec()), "Invalid TIFF byte order")]
 #[case::in_exif_as_text(png_with(retagged_as_text(exif_of(6))), "it is not a whole number")]
 #[case::of_zero(turned_tiff(0), "it is 0, and there are 1 to 8")]
 #[case::that_is_text(

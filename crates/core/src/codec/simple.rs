@@ -52,7 +52,7 @@ pub struct SimpleMaster {
     /// How its samples become sRGB.
     colour: Conversion,
     /// What it says of the way up it is stored.
-    pub(super) orientation: StatedOrientation,
+    orientation: StatedOrientation,
     /// What makes a pyramid of it.
     remedy: Remedy,
     /// The whole image, from the first crop on: these formats carry no
@@ -229,6 +229,11 @@ impl SimpleMaster {
             orientation,
             ..Self::opened(size, Encoded::Png(bytes), layout, conversion, remedy)?
         })
+    }
+
+    /// What its file says of the way up it is stored.
+    pub(super) const fn stated_orientation(&self) -> &StatedOrientation {
+        &self.orientation
     }
 
     /// The master of a file whose header declares `width` × `height` pixels,
