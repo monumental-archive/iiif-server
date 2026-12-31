@@ -333,6 +333,26 @@ worker one master of a kind that is read whole, held once, with one block and
 one chunk of an answer as it arrives. A budget smaller than such a master never
 holds it, and every request for it downloads it again.
 
+## Colour
+
+Every image is served in sRGB. A master whose file says that its colours are
+others is converted as it is decoded: by its ICC profile, by a PNG's `cICP`, or
+its `gAMA` and `cHRM`, or as Adobe RGB where a JPEG's EXIF block says so. So a
+master scanned to CMYK, or photographed in Display P3 or ProPhoto, needs no copy
+made for the web. A file that says nothing is taken for sRGB. `check` prints
+what it follows, by the profile's own name, and advises where a profile cannot
+be read: such a master is served as if it had none.
+
+```text
+masters/scan.tif: OK — 512×384, 256px tiles, scale factors [1, 2]
+  colour: Chemical proof
+```
+
+A CMYK master with no profile is served by a plain formula, which knows nothing
+of the inks or the paper. Give it the profile it was made for. A PNG that the
+server writes says that it is sRGB, and no other output says what it is: an image
+with no profile is taken for sRGB on the web.
+
 ## HTJ2K copies of JPEG 2000 masters
 
 A lossless JP2 in the classic coding can be copied to HTJ2K, which holds the

@@ -175,7 +175,7 @@ mod tests {
     };
     use std::fs::File;
 
-    use iiif_core::{codec::open_master, info::Limits, v2::info_json};
+    use iiif_core::{codec::open_master, colour::Engine, info::Limits, v2::info_json};
 
     use super::*;
     use crate::{failed, failure_of, line, printed, repository};
@@ -186,7 +186,7 @@ mod tests {
     /// The document as this tree's server writes it.
     fn document() -> String {
         let file = File::open(repository("tests/fixtures/rgb_pyramid.tif")).expect("a fixture");
-        let master = open_master(file).expect("the fixture opens");
+        let master = open_master(file, &Engine::default()).expect("the fixture opens");
         let limits = Limits::new(
             NonZero::<u32>::MAX,
             NonZero::<u32>::MAX,

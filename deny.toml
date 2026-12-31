@@ -212,3 +212,13 @@ allow-globs = ["ci/**", "*.sh", "*.bat"]
 [[licenses.exceptions]]
 crate = "libfuzzer-sys"
 allow = ["NCSA"]
+
+# Reads the EXIF block of a master, under a permissive licence.
+[[licenses.exceptions]]
+crate = "kamadak-exif"
+allow = ["BSD-2-Clause"]
+
+# Under kamadak-exif, by the same author and under the same licence.
+[[licenses.exceptions]]
+crate = "mutate_once"
+allow = ["BSD-2-Clause"]
