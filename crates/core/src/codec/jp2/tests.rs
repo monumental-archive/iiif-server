@@ -15,7 +15,7 @@ use crate::{
     codec::tests::{
         Held, advice_of, assert_near, converted_by_vips, nonzero, remedied, run, whole,
     },
-    colour::tests::encoded,
+    colour::{description, tests::encoded},
     encode::encode,
     grammar::Format,
     image::Picture,
@@ -1437,6 +1437,7 @@ fn a_jp2_is_served_in_the_colours_its_profile_states(
     let file = in_colours_of(&stated, kind);
     let codestream = codestream_of(&file).expect("it has one").to_vec();
     let mut master = Jp2Master::new(file, &Engine::default()).expect("the master opens");
+    assert_eq!(master.colour(), Some(description(&profile).as_str()));
     let level = master
         .ladder
         .level(halvings.into())

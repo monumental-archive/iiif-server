@@ -2148,7 +2148,7 @@ where
         Packing::Bits
     } else if stored.color == PhotometricInterpretation::YCbCr {
         Packing::YCbCr
-    } else if has_planes && samples_to_a_pixel(model, alpha) > 1 {
+    } else if has_planes && (model != Model::Gray || alpha.is_some()) {
         let (width, height) = decoder.dimensions()?;
         let across = Scale::one_to(chunk.0).up(width);
         Packing::Planes(across.saturating_mul(Scale::one_to(chunk.1).up(height)))
@@ -2582,7 +2582,7 @@ where
     );
     let size = across.saturating_mul(down);
     // The whole of it is kept as it is.
-    if across == row && size == samples.len() {
+    if size == samples.len() {
         return samples;
     }
     let mut kept = Vec::with_capacity(size);
