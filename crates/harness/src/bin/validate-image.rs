@@ -10,7 +10,10 @@ use std::{
     process::ExitCode,
 };
 
-use iiif_harness::{container, output, repository, validator};
+use iiif_harness::{
+    container, output, repository,
+    validator::{self, Level, Version},
+};
 
 /// Validate the image the command line names, and report.
 ///
@@ -31,7 +34,14 @@ fn validate() -> io::Result<ExitCode> {
         &image,
         &[],
         &repository("tests/fixtures"),
-        |server| validator::run(&output, server.address, None),
+        |server| {
+            Version::ALL
+                .into_iter()
+                .map(|version| {
+                    validator::run(&output, server.address, version, Level::Optional, None)
+                })
+                .collect::<Result<Vec<_>, _>>()
+        },
     ) {
         Ok(reports) => reports,
         Err(failure) => {

@@ -9,40 +9,76 @@ use std::process::Command;
 
 use crate::{Run, repository, value};
 
-/// The master both suites ask for: the validator's own reference image.
+/// The master every run asks for: the validator's own reference image.
 /// `tests/fixtures/PROVENANCE.md` says how it was made.
 const REFERENCE: &str = "iiif_validator_reference.tif";
 
-/// The level both suites run at: the validator's highest, so every test
-/// it has for a version runs, the optional features' included.
-const LEVEL: &str = "3";
-
-/// One version of the Image API, and where the server serves it.
-struct Suite {
-    /// The version, as the validator names it: `2.0` is every 2.x.
-    version: &'static str,
-    /// The path the version's requests start with.
-    prefix: &'static str,
+/// A version of the Image API the server claims.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Version {
+    /// 3.0.
+    Three,
+    /// Every 2.x, which the validator calls 2.0.
+    Two,
 }
 
-/// Every version the server claims.
-const SUITES: [Suite; 2] = [
-    Suite {
-        version: "3.0",
-        prefix: "iiif/3",
-    },
-    Suite {
-        version: "2.0",
-        prefix: "iiif/2",
-    },
-];
+impl Version {
+    /// Every version the server claims.
+    pub const ALL: [Self; 2] = [Self::Three, Self::Two];
+
+    /// The version, as the validator names it.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Three => "3.0",
+            Self::Two => "2.0",
+        }
+    }
+
+    /// The path the version's requests start with.
+    const fn prefix(self) -> &'static str {
+        match self {
+            Self::Three => "iiif/3",
+            Self::Two => "iiif/2",
+        }
+    }
+}
+
+/// How much of a version a run checks. A run of a level holds every test of
+/// that level and of those below it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Level {
+    /// Compliance level 0.
+    Zero,
+    /// Compliance level 1.
+    One,
+    /// Compliance level 2, the specification's highest.
+    Two,
+    /// Every optional feature too, which the validator calls level 3.
+    Optional,
+}
+
+impl Level {
+    /// The level, as the validator takes it.
+    const fn number(self) -> &'static str {
+        match self {
+            Self::Zero => "0",
+            Self::One => "1",
+            Self::Two => "2",
+            Self::Optional => "3",
+        }
+    }
+}
 
 /// A validator test that fails because the test itself is wrong.
 struct Broken {
     /// The test, by the validator's own name.
     test: &'static str,
-    /// The versions whose suite it fails in.
-    versions: &'static [&'static str],
+    /// The versions it fails in.
+    versions: &'static [Version],
+    /// The level it is of: it is in the runs of this level and above alone.
+    level: Level,
     /// What is wrong with it.
     reason: &'static str,
 }
@@ -55,34 +91,38 @@ struct Broken {
 const BROKEN: [Broken; 4] = [
     Broken {
         test: "format_jp2",
-        versions: &["3.0", "2.0"],
+        versions: &Version::ALL,
+        level: Level::Optional,
         reason: "it uses `magic.Magic()` as a context manager, which python-magic does not provide",
     },
     Broken {
         test: "format_pdf",
-        versions: &["3.0", "2.0"],
+        versions: &Version::ALL,
+        level: Level::Optional,
         reason: "it uses `magic.Magic()` as a context manager, which python-magic does not provide",
     },
     Broken {
         test: "format_webp",
-        versions: &["3.0", "2.0"],
+        versions: &Version::ALL,
+        level: Level::Optional,
         reason: "it compares bytes with a string, which are never equal",
     },
     Broken {
         test: "size_up",
-        versions: &["3.0"],
+        versions: &[Version::Three],
+        level: Level::Optional,
         reason: "it expects `^max` at the image's own size, where the specification scales it to the server's limits",
     },
 ];
 
-/// What one suite found.
+/// What one run found.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Report {
-    /// The Image API version the suite checks, as the validator names it.
+    /// The Image API version the run checked, as the validator names it.
     pub version: &'static str,
     /// Each validator test that did not do what was expected of it, in
-    /// words that name it. Empty when the suite passes.
+    /// words that name it. Empty when the run passes.
     pub departures: Vec<String>,
     /// Everything the validator said.
     pub log: String,
@@ -111,40 +151,46 @@ import random, sys
 random.seed(int(sys.argv.pop(1)))
 ";
 
-/// Run every suite against `server`. With a `seed` the validator draws
-/// the same sizes, regions and rotations on every run.
+/// Run the tests of `version` up to `level` against `server`. With a `seed`
+/// the validator draws the same sizes, regions and rotations on every run.
 ///
 /// # Errors
 ///
-/// A suite does not run to its end. A test that fails is no error: its
-/// suite's [`Report`] says whether that was expected.
+/// The validator does not run to its end. A test that fails is no error: the
+/// [`Report`] says whether that was expected.
 #[inline]
-pub fn run(run: Run<'_>, server: SocketAddr, seed: Option<u32>) -> Result<Vec<Report>, String> {
+pub fn run(
+    run: Run<'_>,
+    server: SocketAddr,
+    version: Version,
+    level: Level,
+    seed: Option<u32>,
+) -> Result<Report, String> {
     let libmagic = value(run, Command::new("mise").args(["where", "conda:libmagic"]))?;
-    SUITES
-        .into_iter()
-        .map(|suite| {
-            let arguments = arguments(&suite, server, seed, &libmagic);
-            let ran = run(Command::new("uv")
-                .args(arguments)
-                .current_dir(repository("")))?;
-            let log = String::from_utf8_lossy(&ran.stderr).into_owned();
-            Ok(Report {
-                version: suite.version,
-                departures: departures(suite.version, &failed_tests(&log)?),
-                log,
-            })
-        })
-        .collect()
+    let ran = run(Command::new("uv")
+        .args(arguments(version, level, server, seed, &libmagic))
+        .current_dir(repository("")))?;
+    let log = String::from_utf8_lossy(&ran.stderr).into_owned();
+    Ok(Report {
+        version: version.name(),
+        departures: departures(version, level, &failed_tests(&log)?),
+        log,
+    })
 }
 
-/// The arguments that make `uv` run one suite, from the root of the
-/// repository.
+/// The arguments that make `uv` run the validator, from the root of
+/// the repository.
 ///
 /// The library path is set by `env`, inside `uv run`, and not on `uv`:
 /// macOS strips `DYLD_*` from the environment of a program signed with
 /// the hardened runtime, and `uv` is one.
-fn arguments(suite: &Suite, server: SocketAddr, seed: Option<u32>, libmagic: &str) -> Vec<String> {
+fn arguments(
+    version: Version,
+    level: Level,
+    server: SocketAddr,
+    seed: Option<u32>,
+    libmagic: &str,
+) -> Vec<String> {
     let mut arguments = vec![
         "run".to_owned(),
         "--locked".to_owned(),
@@ -161,13 +207,13 @@ fn arguments(suite: &Suite, server: SocketAddr, seed: Option<u32>, libmagic: &st
         "--server".to_owned(),
         server.to_string(),
         "--prefix".to_owned(),
-        suite.prefix.to_owned(),
+        version.prefix().to_owned(),
         "--identifier".to_owned(),
         REFERENCE.to_owned(),
         "--version".to_owned(),
-        suite.version.to_owned(),
+        version.name().to_owned(),
         "--level".to_owned(),
-        LEVEL.to_owned(),
+        level.number().to_owned(),
         "--verbose".to_owned(),
     ]);
     arguments
@@ -181,13 +227,13 @@ fn entry(seed: Option<u32>) -> Vec<String> {
     )
 }
 
-/// Compare the tests that failed in the suite of `version` with those
-/// [`BROKEN`] expects to: one line for each test in one set only.
-fn departures(version: &str, failed: &[String]) -> Vec<String> {
+/// Compare the tests that failed in the run of `version` up to `level` with
+/// those [`BROKEN`] expects to: one line for each test in one set only.
+fn departures(version: Version, level: Level, failed: &[String]) -> Vec<String> {
     let expected = || {
         BROKEN
             .iter()
-            .filter(|broken| broken.versions.contains(&version))
+            .filter(|broken| broken.versions.contains(&version) && broken.level <= level)
     };
     let unexpected = failed
         .iter()
@@ -204,7 +250,7 @@ fn departures(version: &str, failed: &[String]) -> Vec<String> {
     unexpected.chain(repaired).collect()
 }
 
-/// Read which tests a suite's log says failed.
+/// Read which tests a run's log says failed.
 ///
 /// # Errors
 ///
@@ -324,30 +370,43 @@ Done (45 tests, 5 failures)
 Done (42 tests, 3 failures)
 ";
 
-    /// What the suite of `version` departs in, by its `log`.
-    fn judged(version: &str, log: &str) -> Vec<String> {
+    /// What the run of `version` up to `level` departs in, by its `log`.
+    fn judged(version: Version, level: Level, log: &str) -> Vec<String> {
         departures(
             version,
+            level,
             &failed_tests(log).expect("the log ends in its summary"),
         )
     }
 
     #[test]
     fn the_expected_failures_alone_are_a_pass() {
-        assert_eq!(judged("3.0", EXPECTED), Vec::<String>::new());
-        assert_eq!(judged("2.0", VERSION_2), Vec::<String>::new());
+        assert_eq!(
+            judged(Version::Three, Level::Optional, EXPECTED),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            judged(Version::Two, Level::Optional, VERSION_2),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
     fn a_failure_outside_the_expectation_is_named() {
-        assert_eq!(judged("3.0", ONE_MORE), ["size_noup failed"]);
-        assert_eq!(judged("2.0", EXPECTED), ["size_up failed"]);
+        assert_eq!(
+            judged(Version::Three, Level::Optional, ONE_MORE),
+            ["size_noup failed"]
+        );
+        assert_eq!(
+            judged(Version::Two, Level::Optional, EXPECTED),
+            ["size_up failed"]
+        );
     }
 
     #[test]
     fn an_expected_failure_that_passed_is_an_entry_to_delete() {
         assert_eq!(
-            judged("3.0", VERSION_2),
+            judged(Version::Three, Level::Optional, VERSION_2),
             [
                 "size_up did not fail: delete its entry from the expected failures (it was there \
                  because it expects `^max` at the image's own size, where the specification \
@@ -356,45 +415,81 @@ Done (42 tests, 3 failures)
         );
     }
 
-    /// The 3.0 suite fails one test more than expected, and the 2.x suite
-    /// only those that are.
+    /// A run in which `format_webp` alone fails.
+    const WEBP: &str = "\
+[1] test cors PASS
+[2] test format_webp FAIL
+Done (2 tests, 1 failures)
+";
+
     #[test]
-    fn every_version_is_run_and_reported() {
-        let reports = run(
-            &|command| {
-                let asked = line(command);
-                Ok(if asked == "mise where conda:libmagic" {
-                    printed("/magic\n")
-                } else if asked.contains("LD_LIBRARY_PATH=/magic/lib") && asked.contains("iiif/3") {
-                    failed(ONE_MORE)
-                } else {
-                    failed(VERSION_2)
-                })
-            },
-            SERVER,
-            None,
-        )
-        .expect("both suites end in their summary");
-        let found: Vec<_> = reports
-            .iter()
-            .map(|report| {
-                (
-                    report.version,
-                    report.departures.join("; "),
-                    report.log.as_str(),
-                )
-            })
-            .collect();
+    fn an_expected_failure_is_of_its_level() {
+        for version in Version::ALL {
+            for level in [Level::Zero, Level::One, Level::Two] {
+                assert_eq!(judged(version, level, WEBP), ["format_webp failed"]);
+            }
+        }
+        let at_the_highest = judged(Version::Two, Level::Optional, WEBP);
+        assert!(
+            at_the_highest
+                .iter()
+                .all(|departure| !departure.starts_with("format_webp")),
+            "{at_the_highest:?}"
+        );
+        let repaired = "\
+[5] test format_jp2 FAIL
+[7] test format_pdf FAIL
+[10] test format_webp PASS
+Done (42 tests, 2 failures)
+";
         assert_eq!(
-            found,
+            judged(Version::Two, Level::Optional, repaired),
             [
-                ("3.0", "size_noup failed".to_owned(), ONE_MORE),
-                ("2.0", String::new(), VERSION_2),
+                "format_webp did not fail: delete its entry from the expected failures (it was \
+                 there because it compares bytes with a string, which are never equal)"
             ]
+        );
+        assert_eq!(
+            judged(Version::Two, Level::Two, "Done (30 tests, 0 failures)\n"),
+            Vec::<String>::new()
         );
     }
 
-    /// What every run of the 3.0 suite starts with, up to the statements.
+    #[test]
+    fn a_run_is_reported() {
+        for (version, name, prefix, log, departed) in [
+            (
+                Version::Three,
+                "3.0",
+                "iiif/3",
+                ONE_MORE,
+                &["size_noup failed"][..],
+            ),
+            (Version::Two, "2.0", "iiif/2", VERSION_2, &[]),
+        ] {
+            let report = run(
+                &|command| {
+                    let asked = line(command);
+                    if asked == "mise where conda:libmagic" {
+                        return Ok(printed("/magic\n"));
+                    }
+                    assert!(asked.contains("LD_LIBRARY_PATH=/magic/lib"), "{asked}");
+                    assert!(asked.contains(&format!("--prefix {prefix} ")), "{asked}");
+                    Ok(failed(log))
+                },
+                SERVER,
+                version,
+                Level::Optional,
+                None,
+            )
+            .expect("the log ends in its summary");
+            assert_eq!(report.version, name);
+            assert_eq!(report.departures, departed);
+            assert_eq!(report.log, log);
+        }
+    }
+
+    /// What every run starts with, up to the statements.
     const START: [&str; 9] = [
         "run",
         "--locked",
@@ -407,24 +502,29 @@ Done (42 tests, 3 failures)
         "-c",
     ];
 
-    /// What every run of the 3.0 suite hands the validator.
-    const OPTIONS: [&str; 11] = [
-        "--server",
-        "127.0.0.1:6464",
-        "--prefix",
-        "iiif/3",
-        "--identifier",
-        "iiif_validator_reference.tif",
-        "--version",
-        "3.0",
-        "--level",
-        "3",
-        "--verbose",
-    ];
+    /// What a run hands the validator, by the words that differ.
+    const fn options(
+        prefix: &'static str,
+        version: &'static str,
+        level: &'static str,
+    ) -> [&'static str; 11] {
+        [
+            "--server",
+            "127.0.0.1:6464",
+            "--prefix",
+            prefix,
+            "--identifier",
+            "iiif_validator_reference.tif",
+            "--version",
+            version,
+            "--level",
+            level,
+            "--verbose",
+        ]
+    }
 
     #[test]
     fn a_seeded_run_seeds_and_then_enters_the_validator() {
-        let [suite, _] = SUITES;
         let statements = "\
 import random, sys
 random.seed(int(sys.argv.pop(1)))
@@ -432,21 +532,38 @@ import os, runpy, sysconfig
 runpy.run_path(os.path.join(sysconfig.get_path('scripts'), 'iiif-validate.py'), run_name='__main__')
 ";
         assert_eq!(
-            arguments(&suite, SERVER, Some(7), "/magic"),
-            [&START[..], &[statements, "7"], &OPTIONS[..]].concat()
+            arguments(Version::Three, Level::Two, SERVER, Some(7), "/magic"),
+            [
+                &START[..],
+                &[statements, "7"],
+                &options("iiif/3", "3.0", "2")
+            ]
+            .concat()
         );
     }
 
     #[test]
     fn an_unseeded_run_enters_the_validator_alone() {
-        let [suite, _] = SUITES;
         let statements = "\
 import os, runpy, sysconfig
 runpy.run_path(os.path.join(sysconfig.get_path('scripts'), 'iiif-validate.py'), run_name='__main__')
 ";
         assert_eq!(
-            arguments(&suite, SERVER, None, "/magic"),
-            [&START[..], &[statements], &OPTIONS[..]].concat()
+            arguments(Version::Two, Level::Optional, SERVER, None, "/magic"),
+            [&START[..], &[statements], &options("iiif/2", "2.0", "3")].concat()
         );
+    }
+
+    #[test]
+    fn a_run_is_of_the_level_it_is_asked_for() {
+        for (level, number) in [
+            (Level::Zero, "0"),
+            (Level::One, "1"),
+            (Level::Two, "2"),
+            (Level::Optional, "3"),
+        ] {
+            let asked = arguments(Version::Three, level, SERVER, None, "/magic");
+            assert!(asked.ends_with(&options("iiif/3", "3.0", number).map(str::to_owned)));
+        }
     }
 }

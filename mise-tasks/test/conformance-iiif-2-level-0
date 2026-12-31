@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Carl Allen
+# SPDX-License-Identifier: AGPL-3.0-only
+#MISE description="The official IIIF validator, Image API 2.1, compliance level 0, against the built server"
+#MISE mise_env="rust"
+set -euo pipefail
+mise run belt -- measured cargo nextest run --workspace --all-features --locked \
+  --test conformance --filterset 'test(=iiif_2_level_0)'

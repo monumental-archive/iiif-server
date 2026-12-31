@@ -668,16 +668,19 @@ more does not open, and a request that does is refused, with the remedy that
     268,435,456 pixels, which is decoded by nobody: that is the most this server
     holds whole, unless it is told otherwise.
 - **Official IIIF validators** (v3 + v2) run in the gate on every pull request,
-  against the built server, and every week against the published image of the
-  current release (`mise run audit:iiif-validate`). Those public runs are the
-  evidence — conformance as verifiable fact, not README claim; a release carries
-  no copy of it. The validator comes from the main branch of the
-  `IIIF/image-validator` git repo, at the commit `tools/iiif-validator/uv.lock`
-  holds — the PyPI package is stale (2019). A run passes when exactly the tests
-  that are broken in the validator itself fail ([#351]). The validator is the
-  conformance *floor*: one leg of three (validator = spec conformance, goldens =
-  pixel correctness, property tests = grammar correctness, and random requests
-  on sound masters held to the size and the pixels asked for).
+  against the built server, in a job for each API version and compliance level
+  and one for the optional features (`test:conformance-iiif-*`), and every week
+  against the published image of the current release (`mise run
+  audit:iiif-validate`). Those public runs are the evidence — conformance as
+  verifiable fact, not README claim; a release carries no copy of it. The
+  validator comes from the main branch of the `IIIF/image-validator` git repo,
+  at the commit `tools/iiif-validator/uv.lock` holds — the PyPI package is stale
+  (2019). A run passes when exactly the tests that are broken in the validator
+  itself fail ([#351]), and each of those is of the optional features: at levels
+  0, 1 and 2 none is expected to. The validator is the conformance *floor*: one
+  leg of three (validator = spec conformance, goldens = pixel correctness,
+  property tests = grammar correctness, and random requests on sound masters
+  held to the size and the pixels asked for).
 - **Fuzzing as the security posture:** `cargo-fuzz` targets for the URL grammars
   of both API versions, identifier resolution, every decoder boundary with the
   image request taken from the input too, and the front door: a whole HTTP
