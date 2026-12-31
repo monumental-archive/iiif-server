@@ -35,8 +35,10 @@ tokio = { workspace = true, features = [
   "time",
   "sync",
 ] }
+# A limit on how long a write to a client may wait.
+tokio-io-timeout = "1"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # Optional allocator: C, but trusted-compute C that never parses hostile
 # bytes (design spec, Allocator). `secure_basic` turns on guard pages,
 # randomisation, encoded free lists and detection of a double free: the

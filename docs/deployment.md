@@ -197,6 +197,25 @@ stores](#object-stores). The only other knobs:
 | `--queue-depth` | `IIIF_SERVER_QUEUE_DEPTH` | 64 | admitted waiters beyond the workers; overflow → 503 + Retry-After |
 | `--endpoint` | `IIIF_SERVER_ENDPOINT` | — | S3-compatible endpoint URL, for every S3 root; needs one |
 | `--source-cache` | `IIIF_SERVER_SOURCE_CACHE` | 268435456 (256 MiB) | bytes of masters in object stores kept in memory, for all such roots together; 0 keeps none; needs an object-store root |
+| `--cache-max-age` | `IIIF_SERVER_CACHE_MAX_AGE` | 3600 (1 hour) | seconds a cache may keep an image or an info.json before it asks again: the `max-age` of `Cache-Control`; 0 has it ask each time |
+| `--drain-timeout` | `IIIF_SERVER_DRAIN_TIMEOUT` | 8 | seconds a stop waits for the requests in flight before the process ends; 0 waits for none |
+| `--max-decode-pixels` | `IIIF_SERVER_MAX_DECODE_PIXELS` | 268435456 | pixels of the largest plain JPEG or PNG that is served, at least 1; one of more is a 403 that says how to make a pyramid of it |
+| `--log-format` | `IIIF_SERVER_LOG_FORMAT` | `text` | form of the log on the standard output: `text`, or `json` for one object a line; a [Windows service](#windows) logs to the Event Log whatever it says |
+| `--idle-timeout` | `IIIF_SERVER_IDLE_TIMEOUT` | 75 | seconds, at least 1, after which a connection is closed whose client sends no whole request, or takes nothing of an answer; none run while an answer is made |
+
+- `--cache-max-age`: long where masters do not change, short where they are
+  replaced in place, since a cache serves the old picture until then.
+- `--drain-timeout`: set it below the time the platform allows a stop, which is
+  10 seconds for Docker and 30 for Kubernetes unless they are told otherwise.
+  Past that time the platform kills the server, and the requests with it.
+- `--max-decode-pixels`: a plain JPEG or PNG is decoded whole, and one request
+  holds all its pixels: three bytes of memory for each in colour, and one in
+  gray, before what the answer takes. That is about 800 MB in colour at the
+  default, for each worker. A pyramidal TIFF or a JP2 is decoded by region, and
+  is not bounded by it.
+- `--idle-timeout`: set it above the idle keep-alive of the proxy in front, so
+  that the proxy closes a connection first and sends no request down one the
+  server has just closed.
 
 Each flag can be set by its environment variable instead, and a flag given on
 the command line holds over its variable. The image's own command gives
@@ -205,6 +224,20 @@ command is replaced; every other variable takes effect there.
 
 A value the server cannot run with is refused at start, by a message that
 names the flag or the variable it came from.
+
+A line of the log as `text`:
+
+```text
+2026-12-31T02:29:32.134532Z  INFO iiif_server: drained cleanly
+```
+
+The same line as `json`, for a platform that reads fields from its logs:
+
+```json
+{"timestamp":"2026-12-31T02:29:32.134532Z","level":"INFO","fields":{"message":"drained cleanly"},"target":"iiif_server"}
+```
+
+`RUST_LOG` chooses the levels in either form, `info` where it is not set.
 
 Endpoints: `/iiif/3/…` (Image API 3.0), `/iiif/2/…` (Image API 2.1),
 `/healthz`, `/metrics` (Prometheus text).
@@ -221,13 +254,15 @@ iiif-server check ./images
 iiif-server check s3://bucket/prefix --endpoint https://objects.example.com
 ```
 
-It is `iiif-server check <root>... [--endpoint URL]`: every root given is
-checked, a file reached twice once, and the last line counts them all. The
-status is 0 only where nothing was rejected. A local path opens no connection.
-In a store it lists and reads, and changes nothing: each object under the
-address is a line that names it by the address and its key, and an address that
-is one object's is that object. The credentials, and `IIIF_SERVER_ENDPOINT`, are
-`serve`'s ([Object stores](#object-stores)). A store that does not answer, or
+It is `iiif-server check <root>... [--endpoint URL] [--max-decode-pixels N]`,
+its flags in any order: every root given is checked, a file reached twice once,
+and the last line counts them all. The status is 0 only where nothing was
+rejected. A local path opens no connection. In a store it lists and reads, and
+changes nothing: each object under the address is a line that names it by the
+address and its key, and an address that is one object's is that object. The
+credentials, both flags and their variables are `serve`'s
+([Object stores](#object-stores)): give `check` the ceiling the server has, and
+it rejects what the server would refuse. A store that does not answer, or
 refuses the listing, is one line on the error stream and counts as rejected. So
 is a folder that holds a key whose path has an empty, `.` or `..` segment, such
 as `a//b`: the client then lists none of the folder, and nothing in it or below
@@ -481,8 +516,8 @@ it: it takes no more requests, finishes the ones it has and ends.
 Stop it that way, or with the service's stop. When the console is closed or
 Windows shuts down, the server starts to finish its requests at once, but
 Windows ends it at a limit of its own: about 5 seconds for a closed console,
-less than the 8 the server allows itself. A request still running then is cut
-off, and no program can extend that limit.
+less than the 8 the server allows itself by default. A request still running
+then is cut off, and no program can extend that limit.
 
 It is also a Windows service. In Windows PowerShell, as an administrator:
 

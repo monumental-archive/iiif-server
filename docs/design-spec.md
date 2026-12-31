@@ -119,9 +119,9 @@ by deployment.
   routing *is* the IIIF grammar parser we build anyway (two endpoint families);
   CORS/HEAD/conditional-request handling are a few honest lines each; hyper and
   tokio carry real multi-year 1.x stability promises. (Note the corrected claim:
-  hyper/tokio are the *only* 1.x crates in the tracked class — avoiding axum
-  removed one churn source, not the last one. The two-class doctrine below is
-  what actually bounds churn.)
+  hyper, tokio and `tokio-io-timeout` are the *only* 1.x crates in the tracked
+  class — avoiding axum removed one churn source, not the last one. The
+  two-class doctrine below is what actually bounds churn.)
 - **Pure-Rust image pipeline — no libvips, no glib tree, no system libraries:**
   - Decode: `tiff` (pyramidal/tiled; delegates JPEG-in-TIFF to zune-jpeg),
     `zune-jpeg`, `png`, `j2k`
@@ -217,23 +217,24 @@ majors, absorbed at bump time). Sorting the tree by that metric:
 
 | Class | Members | Policy |
 | --- | --- | --- |
-| **Tracked** (security watch, forever) | `hyper`, `tokio`, `rustls`, `object_store`, `tiff`, `zune-jpeg`, `png`, `j2k` | Renovate + advisory response within the MAINTENANCE.md window. Eight crates, all Rust — memory safety demotes decoder advisories from RCE-class to mostly DoS-class. `moxcms` joins them with colour management ([#45]). `ring`, the crypto provider under `rustls`, is C and assembly, ruled on above |
+| **Tracked** (security watch, forever) | `hyper`, `tokio`, `tokio-io-timeout`, `rustls`, `object_store`, `tiff`, `zune-jpeg`, `png`, `j2k` | Renovate + advisory response within the MAINTENANCE.md window. Nine crates, all Rust — memory safety demotes decoder advisories from RCE-class to mostly DoS-class. `moxcms` joins them with colour management ([#45]). `ring`, the crypto provider under `rustls`, is C and assembly, ruled on above |
 | **Pin-forever** (no hostile bytes, pure compute) | `fast_image_resize`, `jpeg-encoder`, `gif`, `color_quant`, `image-webp`, PDF writer, all geometry/rotation/canonicalization math, `lru` (which block of a master to evict) | Pinned at known-good versions; never forced to update, and moved by a release that corrects what the crate computes. `fast_image_resize` being at major v6 is irrelevant — nobody sends an attack payload through a resampler |
 
-Honesty note, on the record: apart from hyper/tokio, the tracked class is 0.x
-(versions as inspected 2026-07-26: tiff 0.11.3, zune-jpeg 0.5.15, png 0.18.1,
-j2k 0.7.5, moxcms 0.9.0, object_store 0.14.1). The committed lockfile makes
-churn opt-in; the steady state is a handful of interventions a year, mostly
-auto-merged. That — not "zero maintenance" — is the claim, and it survives
-audit.
+Honesty note, on the record: apart from `hyper`, `tokio` and `tokio-io-timeout`,
+the tracked class is 0.x (versions as inspected 2026-07-26: tiff 0.11.3,
+zune-jpeg 0.5.15, png 0.18.1, j2k 0.7.5, moxcms 0.9.0, object_store 0.14.1). The
+committed lockfile makes churn opt-in; the steady state is a handful of
+interventions a year, mostly auto-merged. That — not "zero maintenance" — is the
+claim, and it survives audit.
 
 ## Architecture
 
 - **Stateless; no derivative cache.** Every info.json and image carries a strong
-  `ETag` and `Cache-Control: public, max-age=3600`, and `If-None-Match` is
-  answered with a 304 that repeats them and, for info.json, `Vary`. Derivative
-  caching is the CDN/reverse-proxy's job. (Cantaloupe's derivative-cache
-  machinery is a pre-CDN artifact.)
+  `ETag` and `Cache-Control: public, max-age=3600`, or the seconds that
+  `--cache-max-age` gives, and `If-None-Match` is answered with a 304 that
+  repeats them and, for info.json, `Vary`. Derivative caching is the
+  CDN/reverse-proxy's job. (Cantaloupe's derivative-cache machinery is a pre-CDN
+  artifact.)
   - **One precise carve-out, decided now so it can't be lawyered later:** a
     **bounded in-memory source cache** is allowed. It holds blocks of 65,536
     bytes of the masters in object stores, whatever is in them: TIFF headers,
@@ -263,11 +264,12 @@ audit.
   `Retry-After`. Pool size and queue depth are the two tuning knobs of the DoS
   posture, alongside always-published `maxWidth`/`maxHeight`/`maxArea` and the
   decompression-bomb guards: a pixel ceiling on plain JPEG and PNG, which decode
-  whole, and the TIFF and JP2 decoders' own allocation limits. `j2k` may use its
-  internal threads while a worker is free and runs serially when the pool is
-  full. An info.json request takes a worker as an image does, since opening a
-  JP2, a JPEG or a PNG reads the whole file, though it decodes no pixel. One
-  that `If-None-Match` answers with a 304 opens no master and takes none.
+  whole (`--max-decode-pixels`), and the TIFF and JP2 decoders' own allocation
+  limits. `j2k` may use its internal threads while a worker is free and runs
+  serially when the pool is full. An info.json request takes a worker as an
+  image does, since opening a JP2, a JPEG or a PNG reads the whole file, though
+  it decodes no pixel. One that `If-None-Match` answers with a 304 opens no
+  master and takes none.
 - **Threat model, explicit:** source masters are operator-curated (semi-trusted;
   a malicious master is an availability problem, not RCE, because every decoder
   is memory-safe Rust) · request URLs are hostile (fuzzed grammar + identifier
@@ -476,7 +478,7 @@ the image's.
     colour from an ICC profile alone. The other then judges alone, or the audit
     says that there is no opinion. It says so too of a master of more than
     268,435,456 pixels, which is decoded by nobody: that is the most this server
-    holds whole.
+    holds whole, unless it is told otherwise.
 - **Official IIIF validators** (v3 + v2) run in the gate on every pull request,
   against the built server, and every week against the published image of the
   current release (`mise run audit:iiif-validate`). Those public runs are the

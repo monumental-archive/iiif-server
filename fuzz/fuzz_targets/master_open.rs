@@ -14,7 +14,7 @@ use core::num::NonZero;
 use std::io;
 
 use iiif_core::{
-    codec::open_master,
+    codec::{DEFAULT_MAX_DECODE_PIXELS, open_master},
     eval::evaluate,
     grammar::{Format, ImageRequest, Quality, Region, Rotation, Size, SizeKind},
     info::Limits,
@@ -24,8 +24,8 @@ use libfuzzer_sys::fuzz_target;
 
 /// The most pixels a master without tiles may have. Such a master is decoded
 /// whole, so its cost is its size by design, and the server's own ceiling for
-/// it is sixteen times this one. The harness's own limit, so that one input
-/// stays quick.
+/// it is by default sixteen times this one. The harness's own limit, so that
+/// one input stays quick.
 ///
 /// A master with tiles has no such limit. Its cost is meant to follow what is
 /// asked of it, which [`MAX_SIDE`] bounds, so a small file that declares a huge
@@ -40,7 +40,8 @@ fuzz_target!(|data: &[u8]| {
     let Some(&[x, y, across, down, wide, high, resizing, output]) = data.last_chunk() else {
         return;
     };
-    let Ok(mut master) = open_master(io::Cursor::new(data.to_vec())) else {
+    let Ok(mut master) = open_master(io::Cursor::new(data.to_vec()), DEFAULT_MAX_DECODE_PIXELS)
+    else {
         return;
     };
     let (width, height) = master.dimensions();

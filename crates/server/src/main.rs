@@ -19,16 +19,19 @@ use std::{
 };
 
 use hyper::{server::conn::http1, service::service_fn};
-use hyper_util::{rt::TokioIo, server::graceful::GracefulShutdown};
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    server::graceful::GracefulShutdown,
+};
 use iiif_core::info::Limits;
 use iiif_server::{
     app::{App, SourceRoot},
-    cli::{self, Config},
-    lifecycle::DRAIN_TIMEOUT,
+    cli::{self, Config, LogFormat},
     metrics::Metrics,
 };
 use iiif_sources::{BlockCache, LocalRoot, ObjectRoot, store_kind};
 use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
+use tokio_io_timeout::TimeoutStream;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
@@ -71,14 +74,19 @@ fn levels() -> EnvFilter {
     EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
 }
 
-/// Log to the standard output.
-fn log_to_output() {
+/// Log to the standard output, in the form `format`.
+fn log_to_output(format: LogFormat) {
     let log = tracing_subscriber::fmt().with_env_filter(levels());
-    if io::stdout().is_terminal() {
-        // In colour, unless `NO_COLOR` is set.
-        log.init();
-    } else {
-        log.with_ansi(false).init();
+    match format {
+        LogFormat::Json => log.json().init(),
+        LogFormat::Text => {
+            if io::stdout().is_terminal() {
+                // In colour, unless `NO_COLOR` is set.
+                log.init();
+            } else {
+                log.with_ansi(false).init();
+            }
+        }
     }
 }
 
@@ -104,7 +112,13 @@ fn run(config: &Config, stop: impl Future<Output = ()>, ready: impl FnOnce()) ->
         .pool
         .runtime()
         .map_err(|err| format!("runtime startup failed: {err}"))
-        .and_then(|runtime| runtime.block_on(serve(config, stop, ready)));
+        .and_then(|runtime| {
+            let ended = runtime.block_on(serve(config, stop, ready));
+            // Dropped, it would wait for a decode that runs, which has had the
+            // time it is given.
+            runtime.shutdown_background();
+            ended
+        });
     match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
@@ -158,6 +172,8 @@ async fn serve(
     let app = Arc::new(App {
         roots,
         limits: Limits::new(config.max_width, config.max_height, config.max_area),
+        max_decode_pixels: config.max_decode_pixels,
+        cache_max_age: config.cache_max_age,
         public_base: config.public_base.clone(),
         admission,
         decode_permits: Arc::new(Semaphore::new(config.pool.workers())),
@@ -197,11 +213,19 @@ async fn serve(
             let app = Arc::clone(&app);
             async move { Ok::<_, Infallible>(app.handle(req).await) }
         });
+        // The one limit covers a client that sends no request and one that
+        // takes no answer. Nothing limits the reads: hyper reads on while an
+        // answer is made, to notice a client that leaves.
+        let mut writes_limited = TimeoutStream::new(stream);
+        writes_limited.set_write_timeout(Some(config.idle_timeout));
+        let connection = http1::Builder::new()
+            .timer(TokioTimer::new())
+            .header_read_timeout(config.idle_timeout)
+            .serve_connection(TokioIo::new(Box::pin(writes_limited)), service);
         // Watched before its task starts, so a stop misses no connection.
-        let connection = connections
-            .watch(http1::Builder::new().serve_connection(TokioIo::new(stream), service));
+        let watched = connections.watch(connection);
         tokio::spawn(async move {
-            if let Err(err) = connection.await {
+            if let Err(err) = watched.await {
                 // Client disconnects are routine; log at debug level only.
                 tracing::debug!("connection ended: {err}");
             }
@@ -212,10 +236,16 @@ async fn serve(
     drop(listener);
     // Each connection finishes the request it has, takes no further one, and
     // closes.
-    if timeout(DRAIN_TIMEOUT, connections.shutdown()).await.is_ok() {
+    if timeout(config.drain_timeout, connections.shutdown())
+        .await
+        .is_ok()
+    {
         info!("drained cleanly");
     } else {
-        info!("drain timed out after {DRAIN_TIMEOUT:?}; exiting anyway");
+        info!(
+            "drain timed out after {:?}; exiting anyway",
+            config.drain_timeout
+        );
     }
     Ok(())
 }
