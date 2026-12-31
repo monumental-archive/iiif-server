@@ -393,10 +393,10 @@ with alpha or without, in WebP · BigTIFF: supported, as TIFF is ·
 JP2 and HTJ2K via `j2k`, one or three channels, incl. 16-bit, subsampled
 components, a palette and a colour profile, in a JP2 file, in a JPH file or as a
 bare codestream of either coding, which holds no palette · plain JPEG in Huffman
-or in arithmetic coding, with loss or without, incl. CMYK/YCCK (zune-jpeg) · PNG of every colour type
-and depth · GIF, its first frame on the logical screen · WebP, lossy and
-lossless, the first frame of an animation · BMP of 1, 4, 8, 16, 24 and 32 bits
-to a pixel and in run lengths · PNM, which is binary PGM and PPM (P5 and P6), of
+or in arithmetic coding, with loss or without, incl. CMYK/YCCK (zune-jpeg) · PNG
+of every colour type and depth · GIF, its first frame on the logical screen · WebP,
+lossy and lossless, the first frame of an animation · BMP of 1, 4, 8, 16, 24 and
+32 bits to a pixel and in run lengths · PNM, which is binary PGM and PPM (P5 and P6), of
 8 or 16 bits · JPEG XL, lossy and lossless, as a bare codestream or in boxes, the
 first frame of an animation.
 
@@ -478,9 +478,9 @@ whose zero is white, or beside another sample after gray · a TIFF whose alpha i
 not the one sample after its colour that is said to be alpha, and the first · a
 JPEG whose height is not in its header but after its image data (DNL) · a
 lossless JPEG of three components that are not said to be RGB · a JPEG of 12 bits
-a sample · a hierarchical JPEG · a BMP of 1 or 4 bits to a pixel whose rows end in
-padding, and not in run lengths · a BMP of 8 bits, or in run lengths, without a
-palette · anything else outside the matrix. A tile or a strip of a TIFF that is
+a sample · a hierarchical JPEG · a BMP of 1 or 4 bits to a pixel whose rows end
+in padding, and not in run lengths · a BMP of 8 bits, or in run lengths, without
+a palette · anything else outside the matrix. A tile or a strip of a TIFF that is
 a lossless JPEG in arithmetic coding, a JPEG of more than 8 bits a sample or a
 hierarchical one, or a JPEG or a WebP of other sides than its own (but that the
 last strip may be a JPEG as high as any other, whose rows past the image are
