@@ -12,7 +12,10 @@ pub mod s3_endpoint;
 pub mod server;
 
 use core::{error::Error, net::SocketAddr, time::Duration};
-use std::{collections::HashMap, fs, io, net::TcpListener, path::MAIN_SEPARATOR, process::Command};
+use std::{
+    collections::HashMap, fs, io, net::TcpListener, path::MAIN_SEPARATOR, process::Command,
+    time::Instant,
+};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Empty};
@@ -715,4 +718,40 @@ async fn check_of_a_directory_makes_no_connection() {
         "{printed}"
     );
     assert_eq!(endpoint.served(), (0, 0, 0));
+}
+
+#[tokio::test]
+async fn a_store_that_never_answers_holds_nothing_past_the_limit() {
+    // The system accepts for it, and nothing is ever sent.
+    let silent = TcpListener::bind("127.0.0.1:0").expect("a free local port");
+    let address = silent.local_addr().expect("the port is known");
+    let endpoint = collection_endpoint().await.expect("the endpoint starts");
+    let mut settings = s3_settings(&endpoint, SECRET_KEY);
+    settings[3].1 = format!("http://{address}");
+    // Less than the 30 seconds that hold where the flag is not read.
+    let within = |started: Instant| started.elapsed() < Duration::from_secs(20);
+    let checking = Instant::now();
+    let (sound, printed, said) = check(
+        &["s3://masters/collection", "--store-timeout", "1"],
+        &settings,
+    )
+    .await
+    .expect("check runs");
+    assert!(within(checking), "{:?}", checking.elapsed());
+    assert!(!sound, "{printed}");
+    // The client's own limit is as long, so either of the two can say why.
+    assert!(
+        said.starts_with("s3://masters/collection: unreadable directory: "),
+        "{said}"
+    );
+    assert_eq!(said.lines().count(), 1, "{said}");
+    let mut command = serve("s3://masters/collection");
+    command
+        .args(["--store-timeout", "1"])
+        .envs(settings.iter().cloned());
+    let server = start(&spawn, &mut command, health::LIMIT).expect("the server starts");
+    let asking = Instant::now();
+    let status = tile_status(server.address(), "a.tif").await;
+    assert_eq!(status, Ok(StatusCode::INTERNAL_SERVER_ERROR));
+    assert!(within(asking), "{:?}", asking.elapsed());
 }

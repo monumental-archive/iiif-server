@@ -129,18 +129,21 @@ fn run(config: &Config, stop: impl Future<Output = ()>, ready: impl FnOnce()) ->
 }
 
 /// Open the root at `location`, in the backend its form names. An object
-/// store's blocks are kept in `cache`.
+/// store's blocks are kept in `cache`, and `config` has the rest of what its
+/// client is told.
 ///
 /// # Errors
 ///
 /// `location` is no directory, or no object store a client can be built for.
 fn open_root(
     location: &str,
-    endpoint: Option<&str>,
+    config: &Config,
     cache: &Arc<BlockCache>,
 ) -> Result<SourceRoot, String> {
     if store_kind(location)?.is_some() {
-        ObjectRoot::new(location, endpoint, Arc::clone(cache)).map(SourceRoot::Object)
+        let endpoint = config.endpoint.as_deref();
+        ObjectRoot::new(location, endpoint, config.store_timeout, Arc::clone(cache))
+            .map(SourceRoot::Object)
     } else {
         LocalRoot::new(Path::new(location))
             .map(SourceRoot::Local)
@@ -167,7 +170,7 @@ async fn serve(
     let cache = Arc::new(BlockCache::new(config.source_cache));
     let roots = config
         .roots
-        .try_map(|location| open_root(location, config.endpoint.as_deref(), &cache))?;
+        .try_map(|location| open_root(location, config, &cache))?;
     let admission = Arc::new(Semaphore::new(config.pool.admitted()));
     let app = Arc::new(App {
         roots,

@@ -7,7 +7,7 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::{error::Error, mem};
+use core::{error::Error, mem, time::Duration};
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 use bytes::Bytes;
@@ -107,7 +107,7 @@ fn resolved(
     runtime.block_on(async {
         let store = InMemory::new();
         store.put(&Path::parse("master")?, object.into()).await?;
-        let root = ObjectRoot::from_store(Arc::new(store), Path::default(), cache);
+        let root = ObjectRoot::from_store(Arc::new(store), Path::default(), Duration::MAX, cache);
         Ok(root.resolve(&Identifier::decode("master")?).await?)
     })
 }
@@ -120,6 +120,7 @@ proptest! {
         steps in vec(step_strategy(), 1..24),
     ) {
         let runtime = runtime::Builder::new_current_thread()
+            .enable_time()
             .build()
             .expect("the runtime starts");
         let cache = Arc::new(BlockCache::new(blocks.saturating_mul(0x1_0000)));

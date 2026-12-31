@@ -202,6 +202,7 @@ stores](#object-stores). The only other knobs:
 | `--max-decode-pixels` | `IIIF_SERVER_MAX_DECODE_PIXELS` | 268435456 | pixels of the largest plain JPEG or PNG that is served, at least 1; one of more is a 403 that says how to make a pyramid of it |
 | `--log-format` | `IIIF_SERVER_LOG_FORMAT` | `text` | form of the log on the standard output: `text`, or `json` for one object a line; a [Windows service](#windows) logs to the Event Log whatever it says |
 | `--idle-timeout` | `IIIF_SERVER_IDLE_TIMEOUT` | 75 | seconds, at least 1, after which a connection is closed whose client sends no whole request, or takes nothing of an answer; none run while an answer is made |
+| `--store-timeout` | `IIIF_SERVER_STORE_TIMEOUT` | 30 | seconds one read of a master from an object store may take, tries included, at least 1; needs an object-store root |
 
 - `--cache-max-age`: long where masters do not change, short where they are
   replaced in place, since a cache serves the old picture until then.
@@ -254,13 +255,13 @@ iiif-server check ./images
 iiif-server check s3://bucket/prefix --endpoint https://objects.example.com
 ```
 
-It is `iiif-server check <root>... [--endpoint URL] [--max-decode-pixels N]`,
-its flags in any order: every root given is checked, a file reached twice once,
-and the last line counts them all. The status is 0 only where nothing was
-rejected. A local path opens no connection. In a store it lists and reads, and
-changes nothing: each object under the address is a line that names it by the
-address and its key, and an address that is one object's is that object. The
-credentials, both flags and their variables are `serve`'s
+It is `iiif-server check <root>... [--endpoint URL] [--max-decode-pixels N]
+[--store-timeout SECONDS]`, its flags in any order: every root given is checked,
+a file reached twice once, and the last line counts them all. The status is 0
+only where nothing was rejected. A local path opens no connection. In a store it
+lists and reads, and changes nothing: each object under the address is a line
+that names it by the address and its key, and an address that is one object's is
+that object. The credentials, the flags and their variables are `serve`'s
 ([Object stores](#object-stores)): give `check` the ceiling the server has, and
 it rejects what the server would refuse. A store that does not answer, or
 refuses the listing, is one line on the error stream and counts as rejected. So
@@ -362,6 +363,13 @@ The blocks read last are kept for the next request, up to `--source-cache`
 bytes. Each request still asks the store once whether the master changed; one
 that did is read anew. A master that is replaced while a request reads it is a
 500 for that request, and the next is answered from the new one.
+
+A store that fails, or cannot be reached, is asked again, at most ten times and
+for no longer than `--store-timeout`, 30 seconds unless told otherwise. That
+bounds each look at a master, each read of one and each listing `check` makes,
+from its first try to the last byte of the answer. A request whose store has not
+answered by then is a 500, and the worker it held is free again; `check` counts
+that master or folder as rejected and goes on.
 
 Memory for masters in object stores is bounded by the source cache, and for each
 worker one master of a kind that is read whole, held once, with one block and
