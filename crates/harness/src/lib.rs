@@ -52,7 +52,7 @@ use self::unix as platform;
 use self::windows as platform;
 
 /// A path of this repository, from its root.
-#[must_use]
+#[must_use = "this only joins the path: nothing is opened at it"]
 #[inline]
 pub fn repository(path: &str) -> PathBuf {
     let mut whole = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

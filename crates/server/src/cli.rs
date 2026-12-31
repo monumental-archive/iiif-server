@@ -83,7 +83,7 @@ impl Verb {
     pub const VARIANTS: &[Self] = <Self as VariantArray>::VARIANTS;
 
     /// The words that name it.
-    #[must_use]
+    #[must_use = "this only lists the words, and runs no command"]
     #[inline]
     pub const fn names(self) -> &'static [&'static str] {
         match self {
@@ -97,7 +97,7 @@ impl Verb {
 
     /// The flags it takes. One that several commands take means the same to
     /// each.
-    #[must_use]
+    #[must_use = "this only lists the flags, and reads none"]
     #[inline]
     pub const fn flags(self) -> &'static [Flag] {
         match self {
@@ -167,7 +167,7 @@ impl Flag {
     pub const VARIANTS: &[Self] = <Self as VariantArray>::VARIANTS;
 
     /// The flag as it is written.
-    #[must_use]
+    #[must_use = "this only spells the flag, and has no other effect"]
     #[inline]
     pub const fn name(self) -> &'static str {
         match self {
@@ -211,7 +211,7 @@ impl Flag {
     }
 
     /// The environment variable that sets what this flag sets.
-    #[must_use]
+    #[must_use = "this only spells the name: the variable is not read"]
     #[inline]
     pub fn variable(self) -> String {
         let name = self.name().trim_start_matches('-').replace('-', "_");
@@ -220,7 +220,7 @@ impl Flag {
 
     /// What holds where nothing sets it: a value as it would be given, `none`,
     /// or what the machine decides, in words.
-    #[must_use]
+    #[must_use = "this only writes the default as text: no setting takes it from here"]
     #[inline]
     pub fn default_value(self) -> String {
         let unset = Settings::default();
@@ -548,7 +548,7 @@ impl PublicBase {
     }
 
     /// The address as text.
-    #[must_use]
+    #[must_use = "this only lends the text, and has no other effect"]
     #[inline]
     pub fn as_str(&self) -> &str {
         &self.0

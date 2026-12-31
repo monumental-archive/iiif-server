@@ -152,7 +152,7 @@ impl Metrics {
 
     /// Render the Prometheus text format. `in_flight` and `queued` are
     /// point-in-time gauges the caller derives from its semaphores.
-    #[must_use]
+    #[must_use = "this only reads the counters: none is reset, and the text is not sent"]
     #[inline]
     pub fn render(&self, in_flight: usize, queued: usize) -> String {
         let mut out = String::with_capacity(2048);

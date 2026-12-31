@@ -419,7 +419,7 @@ fn best_fit(
 
 impl Plan {
     /// Whether the extracted region is the entire image.
-    #[must_use]
+    #[must_use = "this only compares the region with the image, and has no other effect"]
     #[inline]
     pub const fn is_full_region(&self) -> bool {
         self.crop.x == 0
@@ -441,7 +441,7 @@ impl Plan {
     /// The canonical request path (region/size/rotation/quality.format)
     /// per the spec's canonical-form rules, used for the `Link
     /// rel="canonical"` header.
-    #[must_use]
+    #[must_use = "this only writes the path as text: no `Link` header is set from it here"]
     #[inline]
     pub fn canonical_path(&self) -> String {
         let kind = if self.is_largest {

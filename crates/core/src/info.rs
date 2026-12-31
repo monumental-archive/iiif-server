@@ -28,7 +28,7 @@ pub(crate) const LEVEL: &str = "level2";
 
 /// The URI of the document that says what this server's compliance level is
 /// in a version of the API, `2` or `3`.
-#[must_use]
+#[must_use = "this only writes the address as text: no `Link` header is set from it here"]
 #[inline]
 pub fn profile_uri(major: &str) -> String {
     format!("{PROTOCOL}/{major}/{LEVEL}.json")
@@ -51,7 +51,7 @@ pub struct Capabilities {
 
 /// What a 3.0 info.json says of the server: beside its level, what it has
 /// beyond that.
-#[must_use]
+#[must_use = "this only gathers what a document lists: none is written"]
 #[inline]
 pub fn capabilities() -> Capabilities {
     Capabilities {
@@ -118,7 +118,7 @@ pub struct Limits {
 impl Limits {
     /// The published ceilings a deployment enforces.
     #[inline]
-    #[must_use]
+    #[must_use = "limits bound nothing until a request or a document is given them"]
     pub const fn new(width: NonZero<u32>, height: NonZero<u32>, area: NonZero<u64>) -> Self {
         Self {
             width,
@@ -129,21 +129,21 @@ impl Limits {
 
     /// Maximum output width in pixels.
     #[inline]
-    #[must_use]
+    #[must_use = "this only reads the limit on the width, and has no other effect"]
     pub const fn width(self) -> u32 {
         self.width.get()
     }
 
     /// Maximum output height in pixels.
     #[inline]
-    #[must_use]
+    #[must_use = "this only reads the limit on the height, and has no other effect"]
     pub const fn height(self) -> u32 {
         self.height.get()
     }
 
     /// Maximum output area in pixels.
     #[inline]
-    #[must_use]
+    #[must_use = "this only reads the limit on the area, and has no other effect"]
     pub const fn area(self) -> u64 {
         self.area.get()
     }
@@ -308,7 +308,7 @@ pub(crate) fn features_beyond_level_2_1() -> Vec<&'static str> {
 impl Info {
     /// Assemble the document for one image. `id` is the full base URI of
     /// the image (scheme, server, prefix, identifier — no trailing slash).
-    #[must_use]
+    #[must_use = "this only gathers what the document says: `to_json` writes it"]
     #[inline]
     pub fn new(id: String, image: &ImageDescription, limits: Limits) -> Self {
         let ImageDescription {
@@ -349,7 +349,7 @@ impl Info {
     /// Panics only if `serde_json` breaks its own contract: serialization
     /// of this struct is structurally infallible (no maps, no non-string
     /// keys, no fallible `Serialize` impls).
-    #[must_use]
+    #[must_use = "this only writes the document as text: nothing is sent"]
     #[inline]
     pub fn to_json(&self) -> String {
         #[expect(

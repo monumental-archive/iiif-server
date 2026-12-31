@@ -138,7 +138,7 @@ impl Refusal {
     pub const VARIANTS: &[Self] = <Self as VariantArray>::VARIANTS;
 
     /// The status it is answered with.
-    #[must_use]
+    #[must_use = "this only names the status: nothing is answered with it here"]
     #[inline]
     pub const fn status(self) -> StatusCode {
         match self {
@@ -581,7 +581,7 @@ impl Version {
     pub const VARIANTS: &[Self] = <Self as VariantArray>::VARIANTS;
 
     /// The version as the specification numbers it.
-    #[must_use]
+    #[must_use = "this only spells the version, and has no other effect"]
     #[inline]
     pub const fn number(self) -> &'static str {
         match self {
@@ -591,7 +591,7 @@ impl Version {
     }
 
     /// What this version's info.json says of the server, whatever the image.
-    #[must_use]
+    #[must_use = "this only gathers what a document lists: none is written"]
     #[inline]
     pub fn capabilities(self) -> Capabilities {
         match self {
@@ -665,7 +665,7 @@ impl Resource {
     ];
 
     /// The pattern of its path. A segment in braces is any one segment.
-    #[must_use]
+    #[must_use = "this only spells the pattern: no path is matched with it here"]
     #[inline]
     pub const fn pattern(self) -> &'static str {
         match self {

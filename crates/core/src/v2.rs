@@ -62,7 +62,7 @@ fn parse_size(input: &str) -> Result<Size, ParseError> {
 /// Region `full` or pixels; size `full` where the result is what `full`
 /// gives, `w,` where that names the same height, or `w,h`; rotation and
 /// quality as literals.
-#[must_use]
+#[must_use = "this only writes the path as text: no `Link` header is set from it here"]
 #[inline]
 pub fn canonical_path(plan: &Plan) -> String {
     let size = if plan.is_max() {
@@ -80,7 +80,7 @@ pub const CONTEXT: &str = "http://iiif.io/api/image/2/context.json";
 
 /// What a 2.1 info.json says of the server: its level, every format and
 /// quality, and the features beyond that level.
-#[must_use]
+#[must_use = "this only gathers what a document lists: none is written"]
 #[inline]
 pub fn capabilities() -> Capabilities {
     Capabilities {
@@ -103,7 +103,7 @@ pub fn capabilities() -> Capabilities {
 ///
 /// Panics only if `serde_json` breaks its own contract: the document is
 /// a static shape with string keys throughout.
-#[must_use]
+#[must_use = "this only writes the document as text: nothing is sent"]
 #[inline]
 pub fn info_json(id: &str, image: &ImageDescription, limits: Limits) -> String {
     let published = image.within(limits);

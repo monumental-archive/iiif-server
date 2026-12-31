@@ -438,7 +438,7 @@ fn tiles_present(mut rest: &[u8]) -> Option<u32> {
 
 /// The codestream in `file`: all of it, or the contents of its first `jp2c`
 /// box (ISO/IEC 15444-1, I.4 and I.5.4). `None` where there is none.
-#[must_use]
+#[must_use = "this only finds the codestream: nothing in it is checked or decoded"]
 #[inline]
 pub fn codestream_of(file: &[u8]) -> Option<&[u8]> {
     if file.starts_with(&START) {

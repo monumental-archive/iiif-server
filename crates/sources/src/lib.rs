@@ -90,7 +90,7 @@ pub struct LocalFile {
 
 impl LocalFile {
     /// The open handle itself, which a decoder reads.
-    #[must_use]
+    #[must_use = "this takes the open file, so dropping the handle closes it"]
     #[inline]
     pub fn into_std_file(self) -> File {
         self.file
@@ -137,7 +137,7 @@ impl LocalFile {
 
     /// The source-version pair (mtime seconds, byte length) that the `ETag`
     /// definition hashes: cheap, correct, no state.
-    #[must_use]
+    #[must_use = "this only pairs what was read at the opening: the file is not asked again"]
     #[inline]
     pub const fn source_version(&self) -> (u64, u64) {
         (self.modified_secs, self.len)
@@ -149,7 +149,7 @@ impl LocalFile {
 ///
 /// `a.tif::$DATA` is there another name of `a.tif`, whatever the form of the
 /// path. Elsewhere a colon is a letter like another.
-#[must_use]
+#[must_use = "this only tests the name: a caller refuses the path, or nothing does"]
 #[inline]
 pub fn names_a_stream(segment: &str) -> bool {
     segment.contains(':')
@@ -329,7 +329,7 @@ pub struct BlockCache {
 impl BlockCache {
     /// A cache that holds at most `budget` bytes of blocks. With less than
     /// one block's worth, 65,536 bytes, it holds none.
-    #[must_use]
+    #[must_use = "a cache holds no block until a root that is given it reads one"]
     #[inline]
     pub fn new(budget: u64) -> Self {
         let capacity = usize::try_from(budget / BLOCK_BYTES).unwrap_or(usize::MAX);
@@ -513,7 +513,7 @@ impl fmt::Debug for ObjectMaster {
 impl ObjectMaster {
     /// The source-version pair for the `ETag`: a hash of the version its
     /// store names, and the byte length.
-    #[must_use]
+    #[must_use = "this only computes the pair: the store is not asked again"]
     #[inline]
     pub fn source_version(&self) -> (u64, u64) {
         let mut hasher = DefaultHasher::new();
@@ -649,7 +649,7 @@ pub struct ObjectEntry {
 
 impl ObjectEntry {
     /// Whether it is a folder, which [`ObjectRoot::list`] lists.
-    #[must_use]
+    #[must_use = "this only reads what the entry is, and has no other effect"]
     #[inline]
     pub const fn is_folder(&self) -> bool {
         self.is_folder
@@ -727,7 +727,7 @@ impl ObjectRoot {
     /// The masters under `prefix` in `store`, their blocks kept in `cache`.
     /// One call to the store fails once it has taken `limit`, its tries and
     /// the body of its answer included.
-    #[must_use]
+    #[must_use = "this only sets the root up: the store is not asked for anything yet"]
     #[inline]
     pub fn from_store(
         store: Arc<dyn ObjectStore>,
@@ -855,7 +855,7 @@ impl ObjectRoot {
     }
 
     /// The root itself, as the folder that its masters are under.
-    #[must_use]
+    #[must_use = "this only names the folder: `list` is what asks the store"]
     #[inline]
     pub fn folder(&self) -> ObjectEntry {
         ObjectEntry {
@@ -866,7 +866,7 @@ impl ObjectRoot {
 
     /// The key of `entry` under this root, which is empty for the root
     /// itself.
-    #[must_use]
+    #[must_use = "this only writes the key as text: the store is not asked for it"]
     #[inline]
     pub fn key_of(&self, entry: &ObjectEntry) -> String {
         entry

@@ -388,7 +388,7 @@ impl Size {
     /// `#[non_exhaustive]`; the parser is the usual producer, and this is
     /// for callers that build one directly.
     #[inline]
-    #[must_use]
+    #[must_use = "a size scales nothing until a request that holds it is served"]
     pub const fn new(upscale: bool, kind: SizeKind) -> Self {
         Self { upscale, kind }
     }
@@ -463,7 +463,7 @@ impl Rotation {
     /// `#[non_exhaustive]`; the parser is the usual producer, and this is
     /// for callers that build one directly.
     #[inline]
-    #[must_use]
+    #[must_use = "a rotation turns nothing until a request that holds it is served"]
     pub const fn new(mirror: bool, degrees: f64) -> Self {
         Self { mirror, degrees }
     }
@@ -493,7 +493,7 @@ impl Rotation {
     /// Whether this rotation is a quarter-turn (0/90/180/270/360), the set
     /// core milestones implement natively; anything else is arbitrary
     /// rotation.
-    #[must_use]
+    #[must_use = "this only tests the angle, and has no other effect"]
     #[inline]
     pub fn is_quarter_turn(&self) -> bool {
         self.degrees % 90.0 == 0.0
@@ -528,7 +528,7 @@ impl Quality {
     }
 
     /// The spec's lowercase parameter spelling.
-    #[must_use]
+    #[must_use = "this only spells the quality, and has no other effect"]
     #[inline]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -565,7 +565,7 @@ impl Format {
     }
 
     /// The spec's lowercase extension spelling.
-    #[must_use]
+    #[must_use = "this only spells the format, and has no other effect"]
     #[inline]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -580,7 +580,7 @@ impl Format {
     }
 
     /// The Content-Type this format is served with.
-    #[must_use]
+    #[must_use = "this only names the type: no `Content-Type` header is set from it here"]
     #[inline]
     pub const fn media_type(self) -> &'static str {
         match self {
@@ -610,7 +610,7 @@ impl ImageRequest {
     /// `#[non_exhaustive]`; [`ImageRequest::parse`] is the usual
     /// producer, and this is for callers that build one directly.
     #[inline]
-    #[must_use]
+    #[must_use = "a request makes no picture until it is evaluated and served"]
     pub const fn new(
         region: Region,
         size: Size,

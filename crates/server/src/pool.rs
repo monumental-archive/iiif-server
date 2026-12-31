@@ -56,14 +56,14 @@ impl Pool {
     }
 
     /// How many decodes run at once.
-    #[must_use]
+    #[must_use = "this only reads the number: no worker is started"]
     #[inline]
     pub const fn workers(self) -> usize {
         self.workers.get()
     }
 
     /// How many requests are admitted beyond the workers.
-    #[must_use]
+    #[must_use = "this only reads the number: no request is admitted"]
     #[inline]
     pub const fn queue_depth(self) -> usize {
         self.queue_depth
@@ -71,7 +71,7 @@ impl Pool {
 
     /// How many requests that read a master are admitted at once, reading or
     /// waiting; the next one answers 503.
-    #[must_use]
+    #[must_use = "this only adds up the number: no request is admitted"]
     #[inline]
     pub const fn admitted(self) -> usize {
         self.workers().saturating_add(self.queue_depth)
