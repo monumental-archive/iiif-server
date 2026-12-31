@@ -29,7 +29,7 @@ const WRITE: &str = "IIIF_WRITE_SURFACE";
 
 /// Everything the server offers that a user relies on, a line each.
 fn surface() -> BTreeSet<String> {
-    let commands = Verb::ALL.into_iter().flat_map(|verb| {
+    let commands = Verb::VARIANTS.iter().flat_map(|verb| {
         verb.names().iter().flat_map(move |name| {
             let flags = verb.flags().iter().map(move |flag| {
                 format!(
@@ -45,11 +45,11 @@ fn surface() -> BTreeSet<String> {
     let routes = Resource::ALL.into_iter().flat_map(|resource| {
         METHODS.map(|method| format!("route {method} {}", resource.pattern()))
     });
-    let refusals = Refusal::ALL.iter().map(|refusal| {
+    let refusals = Refusal::VARIANTS.iter().map(|refusal| {
         let status = refusal.status();
-        format!("refusal {} status {}", refusal.kind(), status.as_str())
+        format!("refusal {refusal} status {}", status.as_str())
     });
-    let versions = Version::ALL.into_iter().flat_map(|version| {
+    let versions = Version::VARIANTS.iter().flat_map(|version| {
         let api = version.number();
         let capabilities = version.capabilities();
         [

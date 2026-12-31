@@ -52,6 +52,7 @@ use iiif_core::{
 use iiif_sources::{
     BlockCache, ListError, LocalFile, ObjectEntry, ObjectRoot, StoreKind, store_kind,
 };
+use strum::VariantArray;
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     net::TcpStream,
@@ -123,7 +124,7 @@ flag holds over its variable, for `check` too, whose flags are --endpoint,
 --bind, so IIIF_SERVER_BIND does nothing there unless that command is replaced.";
 
 /// A command, by the word a command line starts with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::VariantArray)]
 #[non_exhaustive]
 pub enum Verb {
     /// Run the server.
@@ -139,14 +140,8 @@ pub enum Verb {
 }
 
 impl Verb {
-    /// Every command there is. One that is not here is not read.
-    pub const ALL: [Self; 5] = [
-        Self::Serve,
-        Self::Check,
-        Self::Healthcheck,
-        Self::Version,
-        Self::Help,
-    ];
+    /// Every command there is.
+    pub const VARIANTS: &[Self] = <Self as VariantArray>::VARIANTS;
 
     /// The words that name it.
     #[must_use]
@@ -167,7 +162,7 @@ impl Verb {
     #[inline]
     pub const fn flags(self) -> &'static [Flag] {
         match self {
-            Self::Serve => &Flag::ALL,
+            Self::Serve => Flag::VARIANTS,
             Self::Check => &[Flag::Endpoint, Flag::MaxDecodePixels, Flag::StoreTimeout],
             Self::Healthcheck | Self::Version | Self::Help => &[],
         }
@@ -175,8 +170,9 @@ impl Verb {
 
     /// The command that `word` names.
     fn named(word: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
+        Self::VARIANTS
+            .iter()
+            .copied()
             .find(|verb| verb.names().contains(&word))
     }
 
@@ -190,7 +186,7 @@ impl Verb {
 }
 
 /// A flag, which is followed by its value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::VariantArray)]
 #[non_exhaustive]
 pub enum Flag {
     /// Sets [`Config::bind`].
@@ -228,25 +224,8 @@ pub enum Flag {
 }
 
 impl Flag {
-    /// Every flag there is. One that is not here is not read.
-    const ALL: [Self; 16] = [
-        Self::Bind,
-        Self::MaxWidth,
-        Self::MaxHeight,
-        Self::MaxArea,
-        Self::JpegQuality,
-        Self::Workers,
-        Self::QueueDepth,
-        Self::PublicBase,
-        Self::Endpoint,
-        Self::SourceCache,
-        Self::CacheMaxAge,
-        Self::DrainTimeout,
-        Self::MaxDecodePixels,
-        Self::LogFormat,
-        Self::IdleTimeout,
-        Self::StoreTimeout,
-    ];
+    /// Every flag there is.
+    pub const VARIANTS: &[Self] = <Self as VariantArray>::VARIANTS;
 
     /// The flag as it is written.
     #[must_use]

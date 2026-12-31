@@ -49,6 +49,7 @@ use iiif_core::{
     v2,
 };
 use iiif_sources::{LocalFile, LocalRoot, ObjectMaster, ObjectRoot};
+use strum::VariantArray;
 use tokio::{sync::Semaphore, task};
 
 use crate::{
@@ -79,90 +80,90 @@ fn allowed_methods() -> String {
     METHODS.each_ref().map(Method::as_str).join(", ")
 }
 
-/// Declare [`Refusal`] from one table, so that there is no kind without its
-/// name, its status and its place in [`Refusal::ALL`].
-macro_rules! refusals {
-    ($($(#[$doc:meta])* $variant:ident = $kind:literal, $status:ident;)+) => {
-        /// A kind of refusal: what a client is told by the status, and, beside
-        /// the words of the answer, all that holds from one release to the
-        /// next.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        #[non_exhaustive]
-        pub enum Refusal {
-            $($(#[$doc])* $variant,)+
-        }
-
-        impl Refusal {
-            /// Every kind there is.
-            pub const ALL: &[Self] = &[$(Self::$variant,)+];
-
-            /// The name of the kind.
-            #[must_use]
-            #[inline]
-            pub const fn kind(self) -> &'static str {
-                match self {
-                    $(Self::$variant => $kind,)+
-                }
-            }
-
-            /// The status it is answered with.
-            #[must_use]
-            #[inline]
-            pub const fn status(self) -> StatusCode {
-                match self {
-                    $(Self::$variant => StatusCode::$status,)+
-                }
-            }
-        }
-    };
-}
-
-refusals! {
+/// A kind of refusal: what a client is told by the status, and, beside the
+/// words of the answer, all that holds from one release to the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display, strum::VariantArray)]
+#[strum(serialize_all = "kebab-case")]
+#[non_exhaustive]
+pub enum Refusal {
     /// The request breaks the rule on `Host`.
-    Host = "host", BAD_REQUEST;
+    Host,
     /// The request gives no address to build the document's from, or one that
     /// is none.
-    Address = "address", BAD_REQUEST;
+    Address,
     /// The method is none of [`METHODS`].
-    Method = "method", METHOD_NOT_ALLOWED;
+    Method,
     /// The path is that of no [`Resource`].
-    Resource = "resource", NOT_FOUND;
+    Resource,
     /// The identifier names no master, or no page of one.
-    Identifier = "identifier", NOT_FOUND;
+    Identifier,
     /// What follows the identifier has not the four parts of an image request.
-    Path = "path", BAD_REQUEST;
+    Path,
     /// The region is none, or has no pixels.
-    Region = "region", BAD_REQUEST;
+    Region,
     /// The size is none, or has no pixels.
-    Size = "size", BAD_REQUEST;
+    Size,
     /// The rotation is none.
-    Rotation = "rotation", BAD_REQUEST;
+    Rotation,
     /// The quality is none that there is.
-    Quality = "quality", BAD_REQUEST;
+    Quality,
     /// The format is none that there is.
-    Format = "format", BAD_REQUEST;
+    Format,
     /// The region is outside this image.
-    RegionOutOfBounds = "region-out-of-bounds", BAD_REQUEST;
+    RegionOutOfBounds,
     /// The size is past that of the region, and no `^` asks for that.
-    UpscaleWithoutFlag = "upscale-without-flag", BAD_REQUEST;
+    UpscaleWithoutFlag,
     /// The size comes to less than a pixel of this region.
-    BelowOnePixel = "size-below-one-pixel", BAD_REQUEST;
+    SizeBelowOnePixel,
     /// The size is past the published limits.
-    ExceedsLimits = "size-past-limits", BAD_REQUEST;
+    SizePastLimits,
     /// The output is larger than its format can hold.
-    OutputPastFormat = "output-past-format", BAD_REQUEST;
+    OutputPastFormat,
     /// The master is sound, and would take more than the ceiling on a decode.
-    MasterPastCeiling = "master-past-ceiling", FORBIDDEN;
+    MasterPastCeiling,
     /// The master is of a kind, or has a feature, that is not served.
-    MasterUnsupported = "master-unsupported", INTERNAL_SERVER_ERROR;
+    MasterUnsupported,
     /// The master is malformed.
-    MasterCorrupt = "master-corrupt", INTERNAL_SERVER_ERROR;
+    MasterCorrupt,
     /// What holds the master cannot be read.
-    Source = "source", INTERNAL_SERVER_ERROR;
+    Source,
     /// The server failed at its own work.
-    Failure = "failure", INTERNAL_SERVER_ERROR;
+    Failure,
     /// As many requests wait as may.
-    Overload = "overload", SERVICE_UNAVAILABLE;
+    Overload,
+}
+
+impl Refusal {
+    /// Every kind there is.
+    pub const VARIANTS: &[Self] = <Self as VariantArray>::VARIANTS;
+
+    /// The status it is answered with.
+    #[must_use]
+    #[inline]
+    pub const fn status(self) -> StatusCode {
+        match self {
+            Self::Host
+            | Self::Address
+            | Self::Path
+            | Self::Region
+            | Self::Size
+            | Self::Rotation
+            | Self::Quality
+            | Self::Format
+            | Self::RegionOutOfBounds
+            | Self::UpscaleWithoutFlag
+            | Self::SizeBelowOnePixel
+            | Self::SizePastLimits
+            | Self::OutputPastFormat => StatusCode::BAD_REQUEST,
+            Self::Method => StatusCode::METHOD_NOT_ALLOWED,
+            Self::Resource | Self::Identifier => StatusCode::NOT_FOUND,
+            Self::MasterPastCeiling => StatusCode::FORBIDDEN,
+            Self::MasterUnsupported | Self::MasterCorrupt | Self::Source | Self::Failure => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+            Self::Overload => StatusCode::SERVICE_UNAVAILABLE,
+        }
+    }
 }
 
 /// One document, by everything its bytes depend on beside the binary.
@@ -566,7 +567,7 @@ fn built(res: HttpResult<Response<Full<Bytes>>>) -> Response<Full<Bytes>> {
 
 /// Which API family a request addresses. Both mount over the same engine
 /// (design spec: the v2.1 endpoint is a translation layer, M3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::VariantArray)]
 #[non_exhaustive]
 pub enum Version {
     /// Image API 2.1.
@@ -577,7 +578,7 @@ pub enum Version {
 
 impl Version {
     /// Every version there is.
-    pub const ALL: [Self; 2] = [Self::V2, Self::V3];
+    pub const VARIANTS: &[Self] = <Self as VariantArray>::VARIANTS;
 
     /// The version as the specification numbers it.
     #[must_use]
@@ -1433,8 +1434,8 @@ fn eval_error(err: EvalError) -> Response<Full<Bytes>> {
     let refusal = match err {
         EvalError::RegionOutOfBounds => Refusal::RegionOutOfBounds,
         EvalError::UpscaleWithoutFlag => Refusal::UpscaleWithoutFlag,
-        EvalError::BelowOnePixel => Refusal::BelowOnePixel,
-        EvalError::ExceedsLimits => Refusal::ExceedsLimits,
+        EvalError::BelowOnePixel => Refusal::SizeBelowOnePixel,
+        EvalError::ExceedsLimits => Refusal::SizePastLimits,
     };
     error(refusal, &err.to_string())
 }
