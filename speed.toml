@@ -113,6 +113,10 @@ name = "JPEG info.json"
 get = "/iiif/3/rgb_plain.jpg/info.json"
 
 [[case]]
+name = "JPEG in arithmetic coding, full to 256"
+get = "/iiif/3/rgb_arithmetic.jpg/full/256,/0/default.jpg"
+
+[[case]]
 name = "PNG tile, native"
 get = "/iiif/3/rgb_plain.png/128,64,256,256/max/0/default.jpg"
 

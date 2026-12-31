@@ -1260,6 +1260,13 @@ mod tests {
             ("jpeg_tiff_ycbcr420.tif", MasterKind::Tiff, false, true),
             ("rgb_plain.jpg", MasterKind::Jpeg, false, true),
             ("rgb_progressive.jpg", MasterKind::Jpeg, false, true),
+            ("rgb_arithmetic.jpg", MasterKind::Jpeg, false, true),
+            (
+                "rgb_arithmetic_progressive.jpg",
+                MasterKind::Jpeg,
+                false,
+                true,
+            ),
             ("lossless_rgb.jpg", MasterKind::Jpeg, true, false),
             ("cut_lossless_gray.jpg", MasterKind::Jpeg, true, false),
             ("rgb_plain.png", MasterKind::Png, true, false),

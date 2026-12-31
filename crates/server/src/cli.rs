@@ -2096,6 +2096,8 @@ mod tests {
         for (name, width, height) in [
             ("rgb_plain.jpg", 1024_u32, 768_u32),
             ("rgb_progressive.jpg", 512_u32, 384_u32),
+            ("rgb_arithmetic.jpg", 512_u32, 384_u32),
+            ("rgb_arithmetic_progressive.jpg", 512_u32, 384_u32),
             ("rgb_plain.png", 512_u32, 384_u32),
         ] {
             let path = repository("tests/fixtures").join(name);

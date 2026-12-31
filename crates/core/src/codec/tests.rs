@@ -87,7 +87,7 @@ fn copied(what: &str, master: &[u8], remedy: &Remedy) -> Remedied {
         input,
         in_order,
         output,
-        is_past_web_build: _,
+        windows: _,
     } = remedy.commands.as_ref().expect("the remedy has commands");
     let file = run((input, master), in_order, output)
         .map_err(|err| format!("{what}: {err}"))
@@ -593,22 +593,12 @@ fn the_whole_decode_ceiling_admits_its_own_size() {
 /// With commands alone, and after either of the words that come before them.
 #[test]
 fn a_command_on_a_tiff_in_zstd_names_the_build_it_needs_on_windows() {
-    let stored = |samples, compression| Stored {
-        color: RGB,
-        samples,
-        extra: Vec::new(),
-        bits: 8,
-        format: SampleFormat::Uint,
-        planes: Chunky,
-        compression,
-        predictor: Predictor::None,
-    };
     for (samples, tile, words) in [
         (3, (256, 256), None),
         (3, (100, 100), Some(STORED_PLAINLY)),
         (4, (256, 256), Some(MADE_PLAIN)),
     ] {
-        let of = |compression| stored(samples, compression).remedy((512, 512), Some(tile));
+        let of = |compression| of_a_large_tiff(samples, tile, compression);
         let [zstd, lzw] = [CompressionMethod::ZSTD, CompressionMethod::LZW].map(of);
         assert_eq!(zstd.first, words);
         assert_eq!(zstd.told(false), lzw.told(false));
@@ -620,6 +610,121 @@ fn a_command_on_a_tiff_in_zstd_names_the_build_it_needs_on_windows() {
                 zstd.told(false)
             )
         );
+    }
+}
+
+/// The remedy of the JPEG `file` once its frame header, whose `marker` is this,
+/// says that it is large.
+fn of_a_large_jpeg(file: &[u8], marker: u8) -> Remedy {
+    let mut large = file.to_vec();
+    let frame = large.windows(2).position(|pair| *pair == [0xFF, marker]);
+    // The height and the width follow the marker, the length and the depth.
+    large
+        .get_mut(frame.expect("a frame header")..)
+        .and_then(|header| header.get_mut(5..9))
+        .expect("a height and a width")
+        .copy_from_slice(&[0x07, 0xD1, 0x07, 0xD1]);
+    let master = open_master(Cursor::new(large)).expect("its header is read");
+    advice_of(master.as_ref()).remedy
+}
+
+/// The remedy of a large TIFF of so many `samples` to a pixel, in tiles of the
+/// sides `tile` and in this `compression`.
+fn of_a_large_tiff(samples: u16, tile: (u32, u32), compression: CompressionMethod) -> Remedy {
+    let stored = Stored {
+        color: RGB,
+        samples,
+        extra: Vec::new(),
+        bits: 8,
+        format: SampleFormat::Uint,
+        planes: Chunky,
+        compression,
+        predictor: Predictor::None,
+    };
+    stored.remedy((2001, 2001), Some(tile))
+}
+
+/// A JPEG in arithmetic coding of 12-bit samples, which ends after its frame
+/// header.
+const DEEP: &[u8] = b"\xFF\xD8\xFF\xC9\0\x0B\x0C\0\x10\0\x10\x01\x01\x11\0";
+
+/// Of a plain JPEG it is known, and of a TIFF's tiles no tag says it. The last
+/// row of a plain one, and the last two of a TIFF, have words before their
+/// command on every system.
+#[rstest]
+#[case(
+    of_a_large_jpeg(include_bytes!("../../../../tests/fixtures/rgb_arithmetic.jpg"), 0xC9),
+    "",
+    "save it again as a JPEG without arithmetic coding first, then "
+)]
+#[case(
+    of_a_large_jpeg(
+        include_bytes!("../../../../tests/fixtures/rgb_arithmetic_progressive.jpg"),
+        0xCA
+    ),
+    "",
+    "save it again as a JPEG without arithmetic coding first, then "
+)]
+#[case(
+    of_a_large_jpeg(include_bytes!("../../../../tests/fixtures/gray_arithmetic.jpg"), 0xC9),
+    "",
+    "save it again as a JPEG without arithmetic coding first, then "
+)]
+#[case(
+    of_a_large_jpeg(
+        include_bytes!("../../../../tests/fixtures/gray_arithmetic_progressive.jpg"),
+        0xCA
+    ),
+    "",
+    "save it again as a JPEG without arithmetic coding first, then "
+)]
+#[case(
+    remedy_of(refused(DEEP)),
+    "make it 8-bit gray or sRGB first, then ",
+    "make it 8-bit gray or sRGB first, and save it again as a JPEG without arithmetic coding, then "
+)]
+#[case(
+    of_a_large_tiff(3, (256, 256), CompressionMethod::ModernJPEG),
+    "",
+    "if its tiles are in arithmetic coding, save it again without that first, then "
+)]
+#[case(
+    of_a_large_tiff(3, (100, 100), CompressionMethod::ModernJPEG),
+    "store it with its planes together, in 256 px tiles, first, then ",
+    "store it with its planes together, in 256 px tiles, first, and if its tiles are in \
+    arithmetic coding, save it again without that, then "
+)]
+#[case(
+    of_a_large_tiff(4, (256, 256), CompressionMethod::ModernJPEG),
+    "make it 8-bit gray or sRGB first, then ",
+    "make it 8-bit gray or sRGB first, and if its tiles are in arithmetic coding, save it again \
+    without that, then "
+)]
+fn a_command_for_arithmetic_coding_says_where_it_runs(
+    #[case] remedy: Remedy,
+    #[case] elsewhere: &str,
+    #[case] on_windows: &str,
+) {
+    let input = remedy.commands.as_ref().expect("there is one").input;
+    // The message names no other system: this is all of it.
+    let told = |words: &str| {
+        format!(
+            "{words}convert with: vips tiffsave \"{input}[fail_on=warning]\" out.tif --tile \
+            --pyramid --compression deflate"
+        )
+    };
+    assert_eq!(remedy.told(false), told(elsewhere));
+    assert_eq!(remedy.told(true), told(on_windows));
+}
+
+#[test]
+fn a_command_for_any_other_coding_runs_on_windows() {
+    let file = include_bytes!("../../../../tests/fixtures/gray_plain.jpg");
+    for remedy in [
+        of_a_large_jpeg(file, 0xC0),
+        of_a_large_tiff(3, (256, 256), CompressionMethod::Deflate),
+    ] {
+        assert_eq!(remedy.told(true), remedy.told(false));
     }
 }
 
@@ -686,11 +791,12 @@ fn a_remedy_prints_its_words_its_commands_or_both() {
 fn a_pyramid_debugs_as_its_levels_and_not_its_file() {
     let tiff = TiffPyramid::open(Cursor::new(PYRAMID)).expect("the pyramid opens");
     let ladder = ladder((1024, 768), &[(512, 384), (256, 192)]).expect("each is a level");
-    let tilings = [Tiling {
+    let tilings = [(); 3].map(|()| Tiling {
         tile: (nonzero(256), nonzero(256)),
         packing: Packing::Pixels,
         row_bytes: 768,
-    }; 3];
+        jpegs: Arc::default(),
+    });
     assert_eq!(
         format!("{tiff:?}"),
         format!(
@@ -1727,9 +1833,11 @@ fn told_in_words() -> Remedy {
 }
 
 /// Check that a TIFF is told to be made plain first, and then the commands that
-/// [`the_command_after_the_words_is_run`] runs.
+/// [`the_command_after_the_words_is_run`] runs. What Windows adds is
+/// [`a_command_for_arithmetic_coding_says_where_it_runs`]'s.
 fn assert_told_in_words(file: &[u8], what: &str) {
-    assert_eq!(remedy_of(refused(file)), told_in_words(), "{what}");
+    let told = remedy_of(refused(file)).told(false);
+    assert_eq!(told, told_in_words().told(false), "{what}");
 }
 
 /// Files of kinds that are named, but not as these are compressed, and what
@@ -2043,7 +2151,7 @@ fn a_master_libvips_cannot_decode_ends_its_command_in_failure(
         input,
         in_order,
         output,
-        is_past_web_build: _,
+        windows: _,
     } = Commands::direct(TIFF_INPUT);
     let converted = |file: &[u8]| run((input, file), &in_order, output);
     converted(&sound()).expect("the sound file is converted");
@@ -2051,6 +2159,167 @@ fn a_master_libvips_cannot_decode_ends_its_command_in_failure(
     // past its end.
     let cut = retagged(sound(), tag, &[8, 0, 0, 0], &[0, 0, 0, 1]);
     converted(&cut).expect_err("the cut file is not converted");
+}
+
+/// A 16×16 gray image in one tile, which is a JPEG that ends after its frame
+/// header, the `marker` and the `bits` to a sample of which are these.
+fn of_a_frame(marker: u8, bits: u8) -> TiledImage {
+    let jpeg = [
+        0xFF, 0xD8, 0xFF, marker, 0, 0x0B, bits, 0, 0x10, 0, 0x10, 1, 1, 0x11, 0,
+    ];
+    TiledImage {
+        compression: CompressionMethod::ModernJPEG,
+        tiles: vec![jpeg.to_vec()],
+        ..TiledImage::gray((16, 16), |_, _| 0)
+    }
+}
+
+/// The refusal of a tile of image `ifd` for this `fault`.
+fn refusal_of_tiles(ifd: usize, fault: &str) -> String {
+    format!(
+        "unsupported master: IFD {ifd} has tiles of {fault}, which is not read \u{2014} export it \
+        again from its source"
+    )
+}
+
+/// Check that these `images` open as a pyramid, and that a request for the first
+/// tile of the last of them is refused for the `fault` of that tile.
+fn assert_never_served(images: &[TiledImage], fault: &str) {
+    let mut tiff = TiffPyramid::open(Cursor::new(file_of(images))).expect("no tile is read");
+    let ifd = images.len().saturating_sub(1);
+    let answer = tiff.decode_region(ifd, 0, 0, NonZeroU32::MIN, NonZeroU32::MIN);
+    assert_eq!(
+        answer.map_err(|err| err.to_string()),
+        Err(refusal_of_tiles(ifd, fault))
+    );
+}
+
+#[test]
+fn a_tiff_of_lossless_arithmetic_tiles_is_never_served() {
+    let fault = "lossless JPEG in arithmetic coding";
+    assert_never_served(&[of_a_frame(0xCB, 8)], fault);
+}
+
+#[rstest]
+fn a_tiff_of_hierarchical_tiles_is_never_served(
+    #[values(0xC5, 0xC6, 0xC7, 0xCD, 0xCE, 0xCF, 0xDE)] marker: u8,
+) {
+    assert_never_served(&[of_a_frame(marker, 8)], "hierarchical JPEG");
+}
+
+#[rstest]
+#[case(0xC1, 12)]
+#[case(0xC3, 9)]
+#[case(0xCA, 12)]
+fn a_tiff_of_tiles_of_more_than_8_bits_is_never_served(#[case] marker: u8, #[case] bits: u8) {
+    let fault = format!("JPEG of {bits}-bit samples");
+    assert_never_served(&[of_a_frame(marker, bits)], &fault);
+}
+
+#[test]
+fn a_refused_tile_of_a_level_is_named_by_its_image() {
+    let level = TiledImage {
+        kind: Some(1),
+        size: (8, 8),
+        ..of_a_frame(0xCB, 8)
+    };
+    let fault = "lossless JPEG in arithmetic coding";
+    assert_never_served(&[of_a_frame(0xC0, 8), level], fault);
+}
+
+/// The second tile is the right half of a gray image, or the green of an RGB
+/// one, whose planes have a tile each.
+#[rstest]
+#[case::of_pixels(BlackIsZero, 1, 32, 2)]
+#[case::of_a_plane(RGB, 3, 16, 3)]
+fn a_refused_tile_behind_another_first_tile_is_not_served(
+    #[case] color: PhotometricInterpretation,
+    #[case] samples: u16,
+    #[case] width: u16,
+    #[case] count: usize,
+) {
+    let mut sound = Vec::new();
+    jpeg_encoder::Encoder::new(&mut sound, 90)
+        .encode(&[7; 256], 16, 16, jpeg_encoder::ColorType::Luma)
+        .expect("the samples encode");
+    let [refused] = <[_; 1]>::try_from(of_a_frame(0xCB, 8).tiles).expect("one tile");
+    let file = file_of(&[TiledImage {
+        size: (width, 16),
+        color,
+        samples,
+        planes: Planar,
+        tiles: [sound.clone(), refused, sound]
+            .into_iter()
+            .take(count)
+            .collect(),
+        ..of_a_frame(0xC0, 8)
+    }]);
+    let mut tiff = TiffPyramid::open(Cursor::new(file)).expect("no tile is read");
+    assert_eq!(
+        tiff.decode_region(0, 0, 0, nonzero(width.into()), nonzero(16))
+            .map_err(|err| err.to_string()),
+        Err(refusal_of_tiles(0, "lossless JPEG in arithmetic coding"))
+    );
+}
+
+/// A file that says it is a TiB long, and whose tile, right after its header,
+/// is not to be read.
+struct Vast(Cursor<Vec<u8>>);
+
+impl Read for Vast {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.0.position() == 8 {
+            return Err(io::Error::other("the tile is read"));
+        }
+        self.0.read(buf)
+    }
+}
+
+impl Seek for Vast {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        if pos == SeekFrom::End(0) {
+            return Ok(1 << 40_i32);
+        }
+        self.0.seek(pos)
+    }
+}
+
+#[rstest]
+#[case::at_the_limit(0, "the tile is read")]
+#[case::past_it(1, "decoder limits exceeded")]
+fn a_tile_past_the_readers_limit_is_refused_unread(#[case] past: usize, #[case] refusal: &str) {
+    let limit = Limits::default().intermediate_buffer_size;
+    let length = u32::try_from(limit.saturating_add(past)).expect("a TIFF can state it");
+    let file = retagged(
+        file_of(&[of_a_frame(0xCB, 8)]),
+        Tag::TileByteCounts,
+        &[15, 0, 0, 0],
+        &length.to_le_bytes(),
+    );
+    let mut tiff = TiffPyramid::open(Vast(Cursor::new(file))).expect("no tile is read");
+    let answer = tiff.decode_region(0, 0, 0, NonZeroU32::MIN, NonZeroU32::MIN);
+    assert_eq!(
+        answer.map_err(|err| err.to_string()),
+        Err(format!("corrupt master: {refusal}"))
+    );
+}
+
+/// It is advised where the image is large.
+#[rstest]
+#[case::sequential(include_bytes!("../../../../tests/fixtures/jpeg_tiff_arithmetic.tif"))]
+#[case::progressive(include_bytes!(
+    "../../../../tests/fixtures/jpeg_tiff_arithmetic_progressive.tif"
+))]
+#[cfg_attr(windows, ignore = "libvips' builds for Windows have no such decoder")]
+fn the_command_of_a_tiff_of_arithmetic_tiles_copies_its_pixels(#[case] file: &[u8]) {
+    let mut tiff = TiffPyramid::open(Cursor::new(file)).expect("the master opens");
+    let pixels = whole(&mut tiff);
+    remedied(
+        "arithmetic tiles",
+        file,
+        &tiff.remedy,
+        &Held::Whole(&pixels),
+    );
 }
 
 /// An image that is not said to be a version of the one before it.

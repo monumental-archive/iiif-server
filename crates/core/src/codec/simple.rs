@@ -8,11 +8,11 @@
 //! `check` advises converting large ones to pyramids; small images are fine
 //! here.
 
-use core::num::NonZeroU32;
+use core::{fmt, num::NonZeroU32};
 use std::io;
 
 use super::{
-    Advice, CodecError, Commands, Ladder, Master, MasterKind, Preparation, Remedy,
+    Advice, CodecError, Commands, Ladder, Master, MasterKind, Preparation, Remedy, frame_header,
     guard_resident_pixels, outside_the_matrix, sides,
 };
 use zune_jpeg::{
@@ -99,6 +99,11 @@ impl SimpleMaster {
     /// [`CodecError::LimitExceeded`] when it declares too many pixels.
     #[inline]
     pub fn from_jpeg(bytes: Vec<u8>) -> Result<Self, CodecError> {
+        let frame = frame_header(&bytes);
+        if let Some((marker, bits)) = frame {
+            refuse_unread_arithmetic(marker, bits)?;
+        }
+        let is_arithmetic = matches!(frame, Some((0xC9 | 0xCA, _)));
         let mut decoder = JpegDecoder::new(ZCursor::new(bytes.as_slice()));
         // `decode_headers` accepts kinds of JPEG that `decode` then refuses,
         // and the decoder has no public check for them. Decoding into no
@@ -113,7 +118,7 @@ impl SimpleMaster {
         };
         // The header's own facts come first: the decoder calls some of these
         // malformed, or finds them only as it decodes.
-        refuse_unread(&info)?;
+        refuse_unread(&info, is_arithmetic)?;
         if !matches!(stop, DecodeErrors::TooSmallOutput(..)) {
             return Err(jpeg_refusal(&stop, "headers"));
         }
@@ -133,7 +138,8 @@ impl SimpleMaster {
             Remedy::commands(Preparation::of(JPEG_INPUT).pyramid())
         } else {
             Remedy::made_plain_first(JPEG_INPUT)
-        };
+        }
+        .of_a_jpeg(is_arithmetic);
         let layout = if colour == Some(ColorSpace::Luma) {
             Layout::Gray8
         } else {
@@ -335,13 +341,14 @@ fn undecoded_jpeg(err: &DecodeErrors) -> CodecError {
     }
 }
 
-/// Refuse a JPEG whose header alone says that it is not read.
+/// Refuse a JPEG whose header alone says that it is not read, in arithmetic
+/// coding where it `is_arithmetic`.
 ///
 /// # Errors
 ///
 /// [`CodecError::Unsupported`] when the header gives no height, samples that
 /// are not of 8 bits, or two components, which are no colour.
-fn refuse_unread(info: &ImageInfo) -> Result<(), CodecError> {
+fn refuse_unread(info: &ImageInfo, is_arithmetic: bool) -> Result<(), CodecError> {
     // The height is left to a marker after the first scan (DNL, ITU-T T.81
     // B.2.5). libvips does not read such a file either.
     if info.height == 0 {
@@ -352,15 +359,43 @@ fn refuse_unread(info: &ImageInfo) -> Result<(), CodecError> {
         });
     }
     if info.pixel_density != 8 {
-        return Err(outside_the_matrix(
+        return Err(outside_as_a_jpeg(
             format_args!("a JPEG of {}-bit samples", info.pixel_density),
-            JPEG_INPUT,
+            is_arithmetic,
         ));
     }
     if info.components == 2 {
-        return Err(outside_the_matrix("a JPEG of 2 components", JPEG_INPUT));
+        return Err(outside_as_a_jpeg("a JPEG of 2 components", is_arithmetic));
     }
     Ok(())
+}
+
+/// Refuse a JPEG in arithmetic coding that is not read, by its frame header's
+/// `marker` and `bits` to a sample, which the decoder does not tell.
+///
+/// # Errors
+///
+/// [`CodecError::Unsupported`] when it is lossless, or of 12-bit samples.
+fn refuse_unread_arithmetic(marker: u8, bits: u8) -> Result<(), CodecError> {
+    match (marker, bits) {
+        // The decoder reads one, but neither libjpeg-turbo nor libvips does:
+        // nothing says that its pixels are right, and no command converts it.
+        (0xCB, _) => Err(CodecError::Unsupported {
+            what: "a lossless JPEG in arithmetic coding".to_owned(),
+            remedy: Remedy::words("export it again from its source"),
+        }),
+        // The decoder calls it malformed, which it is not.
+        (0xC9 | 0xCA, 12) => Err(outside_as_a_jpeg("a JPEG of 12-bit samples", true)),
+        _ => Ok(()),
+    }
+}
+
+/// The refusal of a JPEG for `what` it is, `in_arithmetic_coding` where it is.
+fn outside_as_a_jpeg(what: impl fmt::Display, in_arithmetic_coding: bool) -> CodecError {
+    CodecError::Unsupported {
+        what: what.to_string(),
+        remedy: Remedy::made_plain_first(JPEG_INPUT).of_a_jpeg(in_arithmetic_coding),
+    }
 }
 
 /// Why the decoder does not read a JPEG, at this `step`: it is of a kind

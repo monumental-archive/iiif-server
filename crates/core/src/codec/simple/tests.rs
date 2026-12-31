@@ -261,6 +261,10 @@ const EXTENDED: u8 = 0xC1;
 const BY_STEPS: u8 = 0xC2;
 /// See [`BASELINE`].
 const WITHOUT_LOSS: u8 = 0xC3;
+/// See [`BASELINE`].
+const ARITHMETIC_IN_ORDER: u8 = 0xC9;
+/// See [`BASELINE`].
+const ARITHMETIC_BY_STEPS: u8 = 0xCA;
 
 /// The segment that says that the three components of a JPEG are RGB: Adobe's,
 /// its transform 0.
@@ -441,6 +445,23 @@ fn a_command_makes_a_copy_of_a_jpeg_of_colours(
     assert_copied("three components", SimpleMaster::from_jpeg, &file);
 }
 
+/// Luma and chroma, the same said to be RGB, and gray.
+#[rstest]
+#[cfg_attr(windows, ignore = "libvips' builds for Windows have no such decoder")]
+fn a_command_makes_a_copy_of_a_jpeg_in_arithmetic_coding(
+    #[values(
+        ARITHMETIC,
+        ARITHMETIC_PROGRESSIVE,
+        &said_to_be_rgb(ARITHMETIC),
+        &said_to_be_rgb(ARITHMETIC_PROGRESSIVE),
+        GRAY_ARITHMETIC,
+        GRAY_ARITHMETIC_PROGRESSIVE
+    )]
+    file: &[u8],
+) {
+    assert_copied("arithmetic coding", SimpleMaster::from_jpeg, file);
+}
+
 #[test]
 fn a_plain_kind_with_no_proven_conversion_is_told_in_words() {
     let one_to_one = F_1_1;
@@ -480,7 +501,7 @@ fn opened(bytes: &[u8]) -> Result<(NonZeroU32, NonZeroU32), String> {
 /// A JPEG that ends where its image data would start: a Huffman table, then
 /// the segments `frame` and `scan`.
 fn header(frame: &[u8], scan: &[u8]) -> Vec<u8> {
-    let table = b"\xFF\xC4\0\x15\0\x01\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01";
+    let table = b"\xFF\xC4\0\x15\0\x01\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01";
     [b"\xFF\xD8", table.as_slice(), frame, scan].concat()
 }
 
@@ -491,16 +512,79 @@ const GRAY_SCAN: &[u8] = b"\xFF\xDA\0\x08\x01\x01\0\0\x3F\0";
 fn what_the_decoder_will_not_decode_is_refused_when_opened() {
     let planes = "a JPEG that is not read: Unsupported lossless Huffman JPEG configuration: only \
         8-bit grayscale or full-resolution interleaved YCbCr/RGB is supported";
-    let twelve_bit = header(b"\xFF\xC1\0\x0B\x0C\0\x10\0\x10\x01\x01\x11\0", GRAY_SCAN);
-    for (jpeg, refusal) in [
-        (LOSSLESS, outside_the_matrix(planes, JPEG_INPUT).to_string()),
-        (
-            &twelve_bit,
-            outside_the_matrix("a JPEG of 12-bit samples", JPEG_INPUT).to_string(),
-        ),
-    ] {
-        assert_eq!(opened(jpeg), Err(refusal));
-    }
+    let refusal = outside_the_matrix(planes, JPEG_INPUT).to_string();
+    assert_eq!(opened(LOSSLESS), Err(refusal));
+}
+
+/// The frame header and the first scan of gray samples of 8 bits and of 16, and
+/// of RGB. Each sample is predicted from the one before it.
+#[rstest]
+#[case(
+    b"\xFF\xCB\0\x0B\x08\0\x10\0\x10\x01\x01\x11\0",
+    b"\xFF\xDA\0\x08\x01\x01\0\x01\0\0"
+)]
+#[case(
+    b"\xFF\xCB\0\x0B\x10\0\x10\0\x10\x01\x01\x11\0",
+    b"\xFF\xDA\0\x08\x01\x01\0\x01\0\0"
+)]
+#[case(
+    b"\xFF\xCB\0\x11\x08\0\x10\0\x10\x03R\x11\0G\x11\0B\x11\0",
+    b"\xFF\xDA\0\x0C\x03R\0G\0B\0\x01\0\0"
+)]
+fn a_lossless_jpeg_in_arithmetic_coding_is_refused(#[case] frame: &[u8], #[case] scan: &[u8]) {
+    assert_eq!(
+        opened(&header(frame, scan)),
+        Err(
+            "unsupported master: a lossless JPEG in arithmetic coding \u{2014} export it again \
+            from its source"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn what_follows_a_jpeg_says_nothing_of_its_coding() {
+    let lossless = [0xFF, 0xCB, 0, 0x0B, 8, 0, 0x10, 0, 0x10, 1, 1, 0x11, 0];
+    let followed = [JPEG, &header(&lossless, b"")].concat();
+    assert_eq!(opened(&followed), Ok((nonzero(1024), nonzero(768))));
+}
+
+/// A JPEG of one component in this `coding`, of samples of so many `bits`, that
+/// ends where its image data would start. Its frame header follows `before`.
+fn of_depth(before: &[u8], coding: u8, bits: u8) -> Vec<u8> {
+    let frame = [0xFF, coding, 0, 0x0B, bits, 0, 0x10, 0, 0x10, 1, 1, 0x11, 0];
+    header(&[before, &frame].concat(), GRAY_SCAN)
+}
+
+/// Bytes that fill up the space before a marker, and stray ones, are read past.
+#[rstest]
+fn a_jpeg_of_12_bit_samples_is_refused_as_that_in_each_coding(
+    #[values(EXTENDED, BY_STEPS, ARITHMETIC_IN_ORDER, ARITHMETIC_BY_STEPS)] coding: u8,
+    #[values(b"", b"\xFF", b"\xFF\xFF", b"\0\0\0")] before: &[u8],
+) {
+    let is_arithmetic = matches!(coding, ARITHMETIC_IN_ORDER | ARITHMETIC_BY_STEPS);
+    let refusal = outside_as_a_jpeg("a JPEG of 12-bit samples", is_arithmetic).to_string();
+    assert_eq!(opened(&of_depth(before, coding, 12)), Err(refusal));
+}
+
+#[rstest]
+#[case(BASELINE, 12, "Baseline DCT")]
+#[case(ARITHMETIC_IN_ORDER, 9, "Extended sequential DCT, arithmetic coding")]
+#[case(ARITHMETIC_BY_STEPS, 16, "Progressive DCT, arithmetic coding")]
+fn a_jpeg_of_a_depth_its_coding_does_not_have_is_corrupt(
+    #[case] coding: u8,
+    #[case] bits: u8,
+    #[case] named: &str,
+) {
+    // Within a comment, the start of a frame header is none.
+    let comment = b"\xFF\xFE\0\x08\xFF\xC9\0\x0B\x0C\0";
+    assert_eq!(
+        opened(&of_depth(comment, coding, bits)),
+        Err(format!(
+            "corrupt master: JPEG headers: Error parsing SOF segment. Reason:Unsupported \
+            {bits}-bit sample precision for {named}"
+        ))
+    );
 }
 
 /// A 64×48 crop of [`PNG`] from 224, 232 as a lossless JPEG, which an Adobe
@@ -558,7 +642,7 @@ fn a_lossless_jpeg_marked_ycbcr_is_refused_and_not_converted() {
         input,
         in_order,
         output,
-        is_past_web_build: _,
+        windows: _,
     } = remedy_of_an_unsaid_colour(&marked)
         .commands
         .expect("the remedy has commands");
@@ -571,8 +655,15 @@ fn a_lossless_jpeg_marked_ycbcr_is_refused_and_not_converted() {
 
 #[test]
 fn a_jpeg_with_no_height_in_its_header_is_refused() {
-    // Baseline, which the decoder reads, and progressive, which it does not.
-    for (kind, scan) in [(0xC0, GRAY_SCAN), (0xC2, b"\xFF\xDA\0\x08\x01\x01\0\0\0\0")] {
+    // Sequential, which the decoder reads, and progressive, which it does not,
+    // in either coding.
+    let first_of_steps = b"\xFF\xDA\0\x08\x01\x01\0\0\0\0";
+    for (kind, scan) in [
+        (BASELINE, GRAY_SCAN),
+        (BY_STEPS, first_of_steps),
+        (ARITHMETIC_IN_ORDER, GRAY_SCAN),
+        (ARITHMETIC_BY_STEPS, first_of_steps),
+    ] {
         let frame = [0xFF, kind, 0, 0x0B, 8, 0, 0, 0, 0x10, 1, 1, 0x11, 0];
         assert_eq!(
             opened(&header(&frame, scan)),
@@ -609,6 +700,20 @@ const JPEG: &[u8] = include_bytes!("../../../../../tests/fixtures/rgb_plain.jpg"
 /// A 512×384 progressive JPEG.
 const PROGRESSIVE: &[u8] = include_bytes!("../../../../../tests/fixtures/rgb_progressive.jpg");
 
+/// A 512×384 sequential JPEG in arithmetic coding.
+const ARITHMETIC: &[u8] = include_bytes!("../../../../../tests/fixtures/rgb_arithmetic.jpg");
+
+/// A 512×384 progressive JPEG in arithmetic coding, its chroma subsampled.
+const ARITHMETIC_PROGRESSIVE: &[u8] =
+    include_bytes!("../../../../../tests/fixtures/rgb_arithmetic_progressive.jpg");
+
+/// A 203×149 sequential JPEG of one component in arithmetic coding.
+const GRAY_ARITHMETIC: &[u8] = include_bytes!("../../../../../tests/fixtures/gray_arithmetic.jpg");
+
+/// A 203×149 progressive JPEG of one component in arithmetic coding.
+const GRAY_ARITHMETIC_PROGRESSIVE: &[u8] =
+    include_bytes!("../../../../../tests/fixtures/gray_arithmetic_progressive.jpg");
+
 /// The refusal of a JPEG whose image data ends early.
 const CUT_SHORT: &str = "corrupt master: the JPEG's image data ends before the file says it does, \
     so the file may be cut short, or lack only its end, which can be written without loss \
@@ -641,11 +746,17 @@ fn jpeg(bytes: &[u8]) -> SimpleMaster {
 #[test]
 fn a_jpeg_cut_short_is_an_error_and_never_a_picture() {
     assert_eq!((JPEG.len(), PROGRESSIVE.len()), (97_465, 7_788));
+    assert_eq!(
+        (ARITHMETIC.len(), ARITHMETIC_PROGRESSIVE.len()),
+        (11_370, 5_489)
+    );
     for (whole, kept) in [
         (JPEG, 24_366),
         (JPEG, 48_732),
         (JPEG, 73_098),
         (PROGRESSIVE, 3_894),
+        (ARITHMETIC, 5_685),
+        (ARITHMETIC_PROGRESSIVE, 2_744),
     ] {
         let cut = whole.get(..kept).expect("the fixture is longer");
         assert_eq!(
@@ -658,14 +769,16 @@ fn a_jpeg_cut_short_is_an_error_and_never_a_picture() {
 
 #[test]
 fn a_jpeg_without_its_end_marker_is_refused_like_a_cut_one() {
-    for file in [JPEG, PROGRESSIVE] {
+    for file in [JPEG, PROGRESSIVE, ARITHMETIC, ARITHMETIC_PROGRESSIVE] {
         let endless = file.strip_suffix(b"\xFF\xD9").expect("an end marker");
         assert_eq!(decoded(jpeg(endless)), Err(CUT_SHORT.to_owned()));
     }
 }
 
 #[rstest]
-fn a_jpeg_without_its_end_is_made_whole_by_its_command(#[values(JPEG, PROGRESSIVE)] file: &[u8]) {
+fn a_jpeg_without_its_end_is_made_whole_by_its_command(
+    #[values(JPEG, PROGRESSIVE, ARITHMETIC, ARITHMETIC_PROGRESSIVE)] file: &[u8],
+) {
     let endless = file.strip_suffix(b"\xFF\xD9").expect("an end marker");
     let err = jpeg(endless)
         .encoded
@@ -679,7 +792,7 @@ fn a_jpeg_without_its_end_is_made_whole_by_its_command(#[values(JPEG, PROGRESSIV
 
 #[test]
 fn stray_bytes_between_header_segments_are_read_past() {
-    for file in [JPEG, PROGRESSIVE] {
+    for file in [JPEG, PROGRESSIVE, ARITHMETIC, ARITHMETIC_PROGRESSIVE] {
         let whole = decoded(jpeg(file)).expect("the fixture is whole");
         // The first segment follows the start marker.
         let segments = file.strip_prefix(b"\xFF\xD8").expect("a start marker");

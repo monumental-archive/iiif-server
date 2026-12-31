@@ -347,11 +347,12 @@ matrix is stated and closed:
 **Supported:** tiled/pyramidal TIFF — none/deflate/LZW/PackBits/ModernJPEG(tag 7)
 compression, shared `JPEGTables` (the JPEG path delegates to the zune-jpeg we
 ship anyway — zero added deps), 8-bit and 16-bit gray and RGB, chunky and
-planar, chunky 8-bit YCbCr incl. subsampled · BigTIFF: supported, as TIFF is ·
+planar, chunky 8-bit YCbCr incl. subsampled, and JPEG tiles in Huffman or in
+arithmetic coding · BigTIFF: supported, as TIFF is ·
 JP2 and HTJ2K via `j2k`, one or three channels, incl. 16-bit, subsampled
 components and a palette, in a JP2 file, in a JPH file or as a bare codestream of
-either coding, which holds no palette · plain JPEG incl. CMYK/YCCK (zune-jpeg) ·
-PNG of every colour type and depth.
+either coding, which holds no palette · plain JPEG in Huffman or in arithmetic
+coding, incl. CMYK/YCCK (zune-jpeg) · PNG of every colour type and depth.
 
 A TIFF pyramid is one picture and its reduced levels. A level is an image marked
 reduced (`NewSubfileType`), smaller than the one above it, of the same shape, and
@@ -378,7 +379,10 @@ full size is rejected.
 pyramid with levels of gray and of RGB · an untiled TIFF · a TIFF of 1-bit or
 CMYK samples, or with alpha · a JPEG whose height is not in its header but after
 its image data (DNL) · a lossless JPEG of three components that are not said to
-be RGB · anything else outside the matrix.
+be RGB · a lossless JPEG in arithmetic coding · anything else outside the
+matrix. A tile of a TIFF that is a lossless JPEG in arithmetic coding, a JPEG of
+more than 8 bits a sample or a hierarchical one is rejected when it is read, as
+said below.
 A master's layout, every level's, is settled when it is
 opened: one outside the matrix fails `check` and has no info.json. A rejected
 master produces one error message, never a wrong image. The message says what
@@ -398,8 +402,14 @@ decode ends them in failure and not in a black copy. On Windows a message whose
 command has libvips read a JP2, or a TIFF in ZSTD, adds that the command needs
 libvips' `all` build: the `web` build, which its install page names there, reads
 neither.
-`vips` does not read the DNL JPEG either, so its message says to export it again
-from its source.
+Neither build reads a JPEG in arithmetic coding, so there the message for a plain
+one says to save it again without that before the command. No tag of a TIFF says
+how its JPEG tiles are coded, so the message for one of compression 7 says the
+same as a condition.
+`vips` does not read the DNL JPEG either, nor a lossless JPEG in arithmetic
+coding, so the message of each says to export it again from its source.
+`zune-jpeg` reads the second, but neither libjpeg-turbo nor `vips` does, so no
+other decoder can say that its pixels are right.
 
 Where a lossless JPEG has no marker for its colour, `zune-jpeg` takes its three
 components for luma and chroma, and libjpeg-turbo takes them for RGB. The decoder
@@ -411,6 +421,11 @@ A plain JPEG or PNG whose image data is cut short opens, because its header is
 whole, and every image request for it is an error, never a picture with the
 missing part filled in. A JPEG that lacks only its end marker is refused with
 it: the decoder does not tell the two apart.
+
+A TIFF opens by its tags, and none says what kind of JPEG a tile is. So one with
+tiles that are rejected opens and passes `check`, as one with a damaged tile
+does. Each tile's frame header is read before the tile is decoded, and a request
+that needs a rejected one is an error, never a picture.
 
 A JP2 that lacks a whole tile is rejected when it is opened, though its
 codestream ends as it should: the decoder would make the tile gray and not say

@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! JPEG-in-TIFF pyramids, subsampled YCbCr among them, compared with
+//! JPEG-in-TIFF pyramids, subsampled YCbCr among them, and plain JPEGs
+//! and tiles of a TIFF in arithmetic coding, compared with
 //! libvips/libjpeg golden decodes of the same files.
 //!
 //! `tests/fixtures/PROVENANCE.md` records how the masters and goldens
@@ -9,13 +10,22 @@
 
 #[path = "support/golden.rs"]
 pub mod golden;
+#[path = "support/png_image.rs"]
+pub mod png_image;
+#[path = "support/serving.rs"]
+pub mod serving;
 
 use core::{error::Error, num::NonZeroU32};
-use std::fs::File;
+use std::{fs::File, io};
 
 use iiif_core::codec::{Master as _, TiffPyramid};
+use rstest::rstest;
 
-use crate::golden::{difference, fixture_path, read_ppm};
+use crate::{
+    golden::{difference, fixture_path, read_ppm},
+    png_image::decode_png,
+    serving::serve,
+};
 
 /// A master, and its regions decoded beside their goldens.
 struct Comparison {
@@ -26,7 +36,7 @@ struct Comparison {
 
 struct Region {
     /// The variant, `x`, `y`, width and height, as the golden's file name
-    /// spells them.
+    /// spells them, or the file name of a master served whole.
     name: String,
     size: (u32, u32),
     golden_header: [String; 4],
@@ -129,4 +139,53 @@ fn full_level_decodes_at_native_size() {
         )
         .expect("the level decodes");
     assert_eq!((raster.width(), raster.height()), (2048, 1536));
+}
+
+/// Serve a master whole, and compare it with its golden.
+///
+/// # Errors
+///
+/// The master is not served, or the golden is missing.
+fn compare_whole(master: &str, golden: &str) -> Result<Region, Box<dyn Error>> {
+    let answer = serve(master, "full/max/0/default.png")?;
+    let (info, samples) = decode_png(io::Cursor::new(answer))?;
+    let (golden_header, wanted) = read_ppm(golden)?;
+    Ok(Region {
+        name: master.to_owned(),
+        size: (info.width, info.height),
+        golden_header,
+        difference: difference(&samples, &wanted).ok_or("an empty picture")?,
+    })
+}
+
+/// Check that a master of 512×384 pixels has those of its golden.
+fn assert_exact(whole: &Region) {
+    let name = &whole.name;
+    assert_eq!(whole.size, (512, 384), "{name}");
+    assert_eq!(whole.golden_header, ["P6", "512", "384", "255"], "{name}");
+    let (_, largest) = whole.difference;
+    assert_eq!(largest, 0, "{name}: the largest difference of a sample");
+}
+
+#[rstest]
+#[case::sequential("rgb_arithmetic.jpg", "rgb_arithmetic_libjpeg.ppm")]
+#[case::progressive(
+    "rgb_arithmetic_progressive.jpg",
+    "rgb_arithmetic_progressive_libjpeg.ppm"
+)]
+fn an_arithmetic_coded_jpeg_decodes_to_libjpegs_pixels(#[case] master: &str, #[case] golden: &str) {
+    assert_exact(&compare_whole(master, golden).expect("the master is served whole"));
+}
+
+#[rstest]
+#[case::sequential("jpeg_tiff_arithmetic.tif", "jpeg_tiff_libvips_arithmetic.ppm")]
+#[case::progressive(
+    "jpeg_tiff_arithmetic_progressive.tif",
+    "jpeg_tiff_libvips_arithmetic_progressive.ppm"
+)]
+fn a_tiff_of_arithmetic_tiles_decodes_to_libvips_pixels(
+    #[case] master: &str,
+    #[case] golden: &str,
+) {
+    assert_exact(&compare_whole(master, golden).expect("the master is served whole"));
 }
