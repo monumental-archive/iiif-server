@@ -1016,25 +1016,41 @@ fn a_component_that_starts_late_at_full_size_is_refused() {
 }
 
 #[test]
-fn a_header_with_a_wrong_coding_style_length_is_served() {
-    // A fault, not the wanted answer: OpenJPEG and JasPer refuse the file.
-    // `j2k` 0.15.1 reads the segment by its content and ignores its length
-    // (https://github.com/frames-sg/j2k/issues/500), so nothing here can
-    // tell. It becomes a refusal with a release that refuses the file.
+fn a_header_with_a_wrong_coding_style_length_is_refused() {
     let [_, _, at_8_8] = CORNERS;
-    for (what, sound) in [("a palette", PALETTE), ("from 8,8", at_8_8)] {
-        // One more than the segment's length (COD, ITU-T T.800, A.6.1).
-        let longer = patched(sound, &[0xFF, 0x52, 0], &[13]);
-        assert_ne!(longer, sound, "{what}");
-        let [(shown, pixels), (sound_shown, sound_pixels)] =
-            [longer, sound.to_vec()].map(|bytes| {
-                let mut master = Jp2Master::new(bytes).expect("the master opens");
-                (format!("{master:?}"), whole(&mut master))
-            });
-        assert_eq!(shown, sound_shown, "{what}");
-        assert!(pixels == sound_pixels, "{what}: the sound file's pixels");
+    let palette_golden = include_bytes!("../../../../../tests/fixtures/jp2_openjpeg_palette.ppm");
+    let at_8_8_golden =
+        include_bytes!("../../../../../tests/fixtures/jp2_openjpeg_subsampled_corner_8_8.ppm");
+    for (what, sound, golden) in [
+        ("a palette", PALETTE, palette_golden.as_slice()),
+        ("from 8,8", at_8_8, at_8_8_golden),
+    ] {
+        // The segment is 12 bytes long (COD, ITU-T T.800, A.6.1).
+        let coding_style = [0xFF, 0x52, 0];
+        assert!(patched(sound, &coding_style, &[12]) == sound, "{what}");
+        for length in [11, 13] {
+            assert_eq!(
+                opened(patched(sound, &coding_style, &[length])),
+                Err(HEADER_ASTRAY.to_owned()),
+                "{what}, its length {length}"
+            );
+        }
+        let pixels = served(sound.to_vec());
+        let (_, wanted) = golden
+            .split_at_checked(golden.len().saturating_sub(pixels.len()))
+            .expect("the golden holds as many samples");
+        let furthest = pixels.iter().zip(wanted).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(furthest <= Some(1), "{what}: {furthest:?}");
     }
 }
+
+/// The words of a codestream whose main header cannot be walked.
+const HEADER_ASTRAY: &str = "corrupt master: JP2 plan: the segments of the codestream's main \
+    header do not lead to its first tile-part";
+
+/// The words of a codestream whose tile-parts cannot be walked.
+const TILE_PART_ASTRAY: &str = "corrupt master: JP2 plan: the length of a tile-part does not lead \
+    to the next, or to the codestream's end";
 
 /// The end marker of a codestream.
 const EOC: &[u8] = &[0xFF, 0xD9];
@@ -1271,20 +1287,47 @@ fn a_codestream_is_found_whichever_way_its_box_states_its_length() {
     }
 }
 
-/// The decoder refuses such files when it opens them, but for one whose header
-/// states a wrong length, which it does not read.
+/// The decoder refuses such files itself when it opens them, but for one whose
+/// header states a wrong length, which it does not read.
 #[test]
-fn what_cannot_be_followed_is_left_to_the_decoder() {
+fn what_cannot_be_followed_is_refused() {
     let tile = tile_part(0, &[0xFF, 0x93, 1]);
-    let past = patched(&tile, &[0xFF, 0x90, 0, 10, 0, 0], &16_u32.to_be_bytes());
-    for (what, rest) in [
-        ("a segment past the end", vec![0xFF, 0x52, 0, 90]),
-        ("a segment cut in its length", vec![0xFF, 0x52, 0]),
-        ("no marker", vec![0, 0xFF, 0x90]),
-        ("no tile-part", vec![]),
-        ("a tile-part past the end", past),
+    let stating = |length: u32| patched(&tile, &[0xFF, 0x90, 0, 10, 0, 0], &length.to_be_bytes());
+    for (what, rest, refused) in [
+        (
+            "a segment past the end",
+            vec![0xFF, 0x52, 0, 90],
+            HEADER_ASTRAY,
+        ),
+        (
+            "a segment cut in its length",
+            vec![0xFF, 0x52, 0],
+            HEADER_ASTRAY,
+        ),
+        ("no marker", vec![0, 0xFF, 0x90], HEADER_ASTRAY),
+        ("no tile-part", vec![], HEADER_ASTRAY),
+        ("a tile-part past the end", stating(16), TILE_PART_ASTRAY),
+        (
+            "a tile-part one byte short of the end marker",
+            [&stating(14), EOC].concat(),
+            TILE_PART_ASTRAY,
+        ),
+        (
+            "a tile-part one byte short of the next",
+            [&stating(14), tile.as_slice(), EOC].concat(),
+            TILE_PART_ASTRAY,
+        ),
+        ("no end marker", tile.clone(), TILE_PART_ASTRAY),
+        (
+            "a tile-part cut in its length",
+            vec![0xFF, 0x90, 0, 10, 0, 0, 0],
+            TILE_PART_ASTRAY,
+        ),
     ] {
         let codestream = [[0xFF, 0x4F].as_slice(), &rest].concat();
-        assert_eq!(missing_tiles(&codestream, 1), None, "{what}");
+        let words = missing_tiles(&codestream, 1).map_err(|err| err.to_string());
+        assert_eq!(words, Err(refused.to_owned()), "{what}");
     }
+    let no_codestream = missing_tiles(&[], 1).map_err(|err| err.to_string());
+    assert_eq!(no_codestream, Err(HEADER_ASTRAY.to_owned()));
 }
