@@ -481,46 +481,47 @@ of 12 bits a sample · a hierarchical JPEG · a BMP of 1 or 4 bits to a pixel
 whose rows end in padding, and not in run lengths · a BMP of 8 bits, or in run
 lengths, without a palette · anything else outside the matrix. A tile or a strip
 of a TIFF that is a lossless JPEG in arithmetic coding, or in Huffman coding of
-luma and chroma, of two components or four, of subsampled ones or of ones in a
-scan each, a JPEG of more than 8 bits a sample or a hierarchical one, or a JPEG
-or a WebP of other sides than its own (but that the last strip may be a JPEG as
-high as any other, whose rows past the image are dropped), is rejected when it
-is read, as said below. A master's layout, every level's, is settled when it is
-opened: one outside the matrix fails `check` and has no info.json. A rejected
-master produces one error message, never a wrong image. The message says what
-the master is and how to make a servable copy. It names commands alone only for
-a kind of file whose copy the tests make by those commands and compare with the
-right pixels, every one. For any other it says to make the image 8-bit gray or
-sRGB first, and for a TIFF in tiles that libvips does not read, to store it anew
-first. The same rule holds for a master that decodes whole and is served but
-large, or is past the whole-decode ceiling. These are told to be made plain
-first: a JPEG in CMYK or YCCK, a GIF whose frame does not cover its screen or
-whose profile is followed, an animated WebP that says it has no alpha, a BMP of
-16 bits to a pixel or with masks for its colours, and a PNM whose white is
-neither 255 nor 65535. A command that lays alpha over white rounds to the
-nearest, as the server does. A TIFF that libvips makes has a master's profile,
-bar a GIF's, and nothing else that says what the colours are, so a PNG converted
-by its gamma or a JPEG by its EXIF block is told to be made plain first; so is a
-master with a profile whose alpha a command would lay over white before the
-colours are converted. Where a command changes the colour, as from Lab, the
-right pixels are what libvips makes of the same colours stored at the greatest
-depth a TIFF gives them. So Lab is named in 32-bit floats and as 8-bit ICCLab,
-and CIELab of 8 or 16 bits is told to be made plain first. The commands have
-libvips read the master strictly, so that a part it cannot decode ends them in
-failure and not in a black copy. On Windows a message whose command has libvips
-read a JP2, a BMP, a PNM, a JPEG XL, or a TIFF in ZSTD, adds that the command
-needs libvips' `all` build: the `web` build, which its install page names there,
-reads none of them. Neither build reads a JPEG in arithmetic coding, so there
-the message for a plain one says to save it again without that before the
-command. No tag of a TIFF says how its JPEG tiles are coded, so the message for
-one of compression 7 says the same as a condition. `vips` does not read the DNL
-JPEG either, nor a lossless JPEG in arithmetic coding, and no test converts a
-JPEG of 12 bits a sample or a hierarchical one, so where one of these is refused
-or is too large, its message says to export it again from its source. The
-reference software of ISO/IEC 10918 reads the lossless one in arithmetic coding,
-and the tests hold this server to pictures which that software wrote. In a tile
-of a TIFF it is rejected: the judge of a TIFF is libvips, which does not read
-it.
+luma and chroma, of two components or four, of subsampled ones, of ones in a
+scan each, of several samples of each to a unit, or of more than the ten to a
+unit that a scan may have, a JPEG of more than 8 bits a sample or a hierarchical
+one, or a JPEG or a WebP of other sides than its own (but that the last strip
+may be a JPEG as high as any other, whose rows past the image are dropped), is
+rejected when it is read, as said below. A master's layout, every level's, is
+settled when it is opened: one outside the matrix fails `check` and has no
+info.json. A rejected master produces one error message, never a wrong image.
+The message says what the master is and how to make a servable copy. It names
+commands alone only for a kind of file whose copy the tests make by those
+commands and compare with the right pixels, every one. For any other it says to
+make the image 8-bit gray or sRGB first, and for a TIFF in tiles that libvips
+does not read, to store it anew first. The same rule holds for a master that
+decodes whole and is served but large, or is past the whole-decode ceiling.
+These are told to be made plain first: a JPEG in CMYK or YCCK, a GIF whose frame
+does not cover its screen or whose profile is followed, an animated WebP that
+says it has no alpha, a BMP of 16 bits to a pixel or with masks for its colours,
+and a PNM whose white is neither 255 nor 65535. A command that lays alpha over
+white rounds to the nearest, as the server does. A TIFF that libvips makes has a
+master's profile, bar a GIF's, and nothing else that says what the colours are,
+so a PNG converted by its gamma or a JPEG by its EXIF block is told to be made
+plain first; so is a master with a profile whose alpha a command would lay over
+white before the colours are converted. Where a command changes the colour, as
+from Lab, the right pixels are what libvips makes of the same colours stored at
+the greatest depth a TIFF gives them. So Lab is named in 32-bit floats and as
+8-bit ICCLab, and CIELab of 8 or 16 bits is told to be made plain first. The
+commands have libvips read the master strictly, so that a part it cannot decode
+ends them in failure and not in a black copy. On Windows a message whose command
+has libvips read a JP2, a BMP, a PNM, a JPEG XL, or a TIFF in ZSTD, adds that
+the command needs libvips' `all` build: the `web` build, which its install page
+names there, reads none of them. Neither build reads a JPEG in arithmetic
+coding, so there the message for a plain one says to save it again without that
+before the command. No tag of a TIFF says how its JPEG tiles are coded, so the
+message for one of compression 7 says the same as a condition. `vips` does not
+read the DNL JPEG either, nor a lossless JPEG in arithmetic coding, and no test
+converts a JPEG of 12 bits a sample or a hierarchical one, so where one of these
+is refused or is too large, its message says to export it again from its source.
+The reference software of ISO/IEC 10918 reads the lossless one in arithmetic
+coding, and the tests hold this server to pictures which that software wrote. In
+a tile of a TIFF it is rejected: the judge of a TIFF is libvips, which does not
+read it.
 
 Where a lossless JPEG has no marker for its colour, `zune-jpeg` takes its three
 components for luma and chroma, and libjpeg-turbo takes them for RGB. The decoder
@@ -549,12 +550,14 @@ before the tile is decoded, and a request that needs a rejected one is an error,
 never a picture. The same holds of strips.
 
 `zune-jpeg` reads a lossless tile of any three components at full resolution in
-one scan, and calls every other but gray corrupt. Of luma and chroma nothing says
-that its colours are right, for libvips does not read it. So a lossless tile is
-served in the shapes held to libvips's pixels, and refused by name in any other.
-Where libvips reads it, as it does CMYK, and RGB subsampled or in a scan to each
-component, the message has the command. Where it does not, as luma and chroma, or
-alpha after a colour, the message says to export the master again from its source.
+one scan, and calls every other but gray corrupt. Of luma and chroma nothing
+says that its colours are right, for libvips does not read it. So a lossless
+tile is served in the shapes held to libvips's pixels, and refused by name in
+any other. Where libvips reads it, as it does CMYK, and RGB subsampled, in a
+scan to each component or with several samples of each to a unit, the message
+has the command. Where it does not, as luma and chroma, alpha after a colour, or
+more samples to a unit than a scan may have (ITU-T T.81, B.2.3), the message
+says to export the master again from its source.
 
 A JP2 that lacks a whole tile is rejected when it is opened, though its
 codestream ends as it should: the decoder would make the tile gray and not say

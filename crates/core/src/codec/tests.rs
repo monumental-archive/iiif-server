@@ -2353,8 +2353,9 @@ fn a_refused_tile_behind_another_first_tile_is_not_served(
     );
 }
 
-/// A 16×16 lossless JPEG whose components are of these `samplings`, 0x22 or
-/// 0x11, and are in one scan, or in one each where they `are_apart`.
+/// A 16×16 lossless JPEG whose components are of these `samplings`, each factor
+/// 1 or 2, and are in one scan, or in one each where they `are_apart` and their
+/// samplings are equal.
 ///
 /// Every sample is 4 to 7 more or less than the one it is predicted from, the
 /// one before it in its row, or above it where it is the first. So each is coded
@@ -2391,7 +2392,21 @@ fn lossless_jpeg(samplings: &[u8], are_apart: bool) -> Vec<u8> {
         segment(0xC3, &frame),
     ]
     .concat();
-    let units = if samplings.contains(&0x22) { 8 } else { 16 };
+    // A scan of one component has one sample to a unit, however it is sampled.
+    let factors = |sampling: u8| {
+        if are_apart {
+            (1, 1)
+        } else {
+            (sampling >> 4_i32, sampling & 15)
+        }
+    };
+    let units = |factor: fn((u8, u8)) -> u8| {
+        let is_doubled = samplings
+            .iter()
+            .any(|sampling| factor(factors(*sampling)) == 2);
+        if is_doubled { 8 } else { 16 }
+    };
+    let (columns, rows) = (units(|(across, _)| across), units(|(_, down)| down));
     let together = if are_apart { 1 } else { components.len() };
     for scan in components.chunks(together) {
         let mut header = vec![u8::try_from(scan.len()).expect("they are few")];
@@ -2399,12 +2414,12 @@ fn lossless_jpeg(samplings: &[u8], are_apart: bool) -> Vec<u8> {
         header.extend([1, 0, 0]);
         jpeg.extend(segment(0xDA, &header));
         let mut coded = Vec::new();
-        for (top, left) in (0..units).flat_map(|top| (0..units).map(move |left| (top, left))) {
+        for (top, left) in (0..rows).flat_map(|top| (0..columns).map(move |left| (top, left))) {
             for (number, sampling) in scan {
-                let side: u8 = if *sampling == 0x22 { 2 } else { 1 };
-                for (down, across) in (0..side).flat_map(|y| (0..side).map(move |x| (y, x))) {
-                    let x = side.wrapping_mul(left).wrapping_add(across);
-                    let y = side.wrapping_mul(top).wrapping_add(down);
+                let (wide, high) = factors(*sampling);
+                for (down, across) in (0..high).flat_map(|y| (0..wide).map(move |x| (y, x))) {
+                    let x = wide.wrapping_mul(left).wrapping_add(across);
+                    let y = high.wrapping_mul(top).wrapping_add(down);
                     coded.push(difference(*number, x, y));
                 }
             }
@@ -2450,6 +2465,8 @@ fn refusal_of_a_pixel(master: &mut dyn Master) -> CodecError {
 const LUMA_AND_CHROMA: &str = "whose components are luma and chroma";
 const SUBSAMPLED: &str = "whose components are subsampled";
 const APART: &str = "whose components are not in one scan";
+const OVERFULL: &str = "with more samples to a unit than a scan may have";
+const SEVERAL: &str = "with several samples of each component to a unit";
 
 /// libvips reads some of them. Those are copied by the command, and the copy has
 /// the pixels that libvips reads.
@@ -2463,6 +2480,11 @@ const APART: &str = "whose components are not in one scan";
 #[case::four_not_in_inks(RGB, &[0x11; 4], false, "of 4 components", false)]
 #[case::subsampled(RGB, &[0x22, 0x11, 0x11], false, SUBSAMPLED, true)]
 #[case::a_scan_to_each(RGB, &[0x11; 3], true, APART, true)]
+#[case::a_scan_to_each_of_equal_factors(RGB, &[0x22; 3], true, APART, true)]
+#[case::two_samples_of_each(RGB, &[0x21; 3], false, SEVERAL, true)]
+#[case::twelve_samples_to_a_unit(RGB, &[0x22; 3], false, OVERFULL, false)]
+#[case::sixteen_samples_of_inks_to_a_unit(CMYK, &[0x22; 4], false, OVERFULL, false)]
+#[case::ten_samples_of_inks_to_a_unit(CMYK, &[0x22, 0x22, 0x11, 0x11], false, "of 4 components", true)]
 fn a_lossless_tile_outside_the_served_shapes_is_refused_by_name(
     #[case] color: PhotometricInterpretation,
     #[case] samplings: &[u8],

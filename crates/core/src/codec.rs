@@ -2508,8 +2508,9 @@ struct Components {
     /// How often each is sampled, across in the high four bits and down in the
     /// low.
     samplings: Vec<u8>,
-    /// How many of them the first scan has, where there is a scan.
-    scanned: Option<u8>,
+    /// The samplings of those the first scan has, where there is a scan and the
+    /// frame has each of them.
+    scanned: Option<Vec<u8>>,
 }
 
 impl Frame {
@@ -2523,19 +2524,29 @@ impl Frame {
         let (marker, header) = frame_segment(coded)?;
         let (&[bits, top, bottom, left, right, count], listed) = header.split_first_chunk()?;
         let side = |high, low| u16::from_be_bytes([high, low]).into();
-        let (components, _) = listed.as_chunks();
-        let scan = segment(coded, |found| found == 0xDA);
+        let components = listed.as_chunks().0.get(..count.into())?;
+        let sampling_of = |wanted: u8| {
+            let mut named = components.iter();
+            named.find_map(|[name, sampling, _]| (*name == wanted).then_some(*sampling))
+        };
+        let scanned = segment(coded, |found| found == 0xDA).and_then(|(_, body)| {
+            let (among, selected) = body.split_first()?;
+            let selectors = selected.as_chunks().0.get(..usize::from(*among))?;
+            selectors
+                .iter()
+                .map(|[name, _]| sampling_of(*name))
+                .collect()
+        });
         Some(Self::Jpeg(
             marker,
             bits,
             (side(left, right), side(top, bottom)),
             Components {
                 samplings: components
-                    .get(..count.into())?
                     .iter()
                     .map(|[_, sampling, _]| *sampling)
                     .collect(),
-                scanned: scan.and_then(|(_, body)| body.first().copied()),
+                scanned,
             },
         ))
     }
@@ -2593,6 +2604,12 @@ impl Components {
     /// read corrupt.
     fn fault_of_lossless(&self, stated: PhotometricInterpretation) -> Option<Fault> {
         let count = self.samplings.len();
+        let scanned = self.scanned.as_deref();
+        let samples = |sampling: &u8| u32::from((sampling >> 4_i32).saturating_mul(sampling & 15));
+        // The most a scan of several may have to a unit (ITU-T T.81, B.2.3).
+        let is_overfull = scanned
+            .is_some_and(|scan| scan.len() > 1 && scan.iter().map(samples).sum::<u32>() > 10);
+        let is_apart = scanned.is_some_and(|scan| scan.len() != count);
         let what = match (count, stated) {
             (1, _) => return None,
             // The decoder reads one, but libvips does not: nothing says that its
@@ -2600,26 +2617,30 @@ impl Components {
             (_, PhotometricInterpretation::YCbCr) => {
                 "lossless JPEG whose components are luma and chroma".to_owned()
             }
+            _ if is_overfull => {
+                "lossless JPEG with more samples to a unit than a scan may have".to_owned()
+            }
             (3, PhotometricInterpretation::RGB) => {
-                if self.samplings.iter().any(|sampling| *sampling != 0x11) {
-                    "lossless JPEG whose components are subsampled".to_owned()
-                } else if self
-                    .scanned
-                    .is_some_and(|together| usize::from(together) != count)
-                {
+                if is_apart {
                     "lossless JPEG whose components are not in one scan".to_owned()
-                } else {
+                } else if self.samplings.iter().all(|sampling| *sampling == 0x11) {
                     return None;
+                } else if self.samplings.iter().min() == self.samplings.iter().max() {
+                    "lossless JPEG with several samples of each component to a unit".to_owned()
+                } else {
+                    "lossless JPEG whose components are subsampled".to_owned()
                 }
             }
             _ => format!("lossless JPEG of {count} components"),
         };
-        Some(Fault {
-            what,
-            is_read_by_vips: matches!(
+        let is_read_by_vips = !is_overfull
+            && matches!(
                 (count, stated),
                 (3, PhotometricInterpretation::RGB) | (4, PhotometricInterpretation::CMYK)
-            ),
+            );
+        Some(Fault {
+            what,
+            is_read_by_vips,
         })
     }
 }
