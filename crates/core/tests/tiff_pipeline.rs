@@ -20,6 +20,7 @@ use std::{fs::File, io};
 
 use iiif_core::{
     codec::{Master as _, TiffPyramid},
+    colour::Engine,
     eval::evaluate,
     grammar::ImageRequest,
     image::Layout,
@@ -44,7 +45,7 @@ const MASTER: &str = "rgb_pyramid.tif";
 ///
 /// The fixture is missing, or is not a pyramid.
 fn pyramid() -> Result<TiffPyramid<File>, Box<dyn Error>> {
-    Ok(TiffPyramid::open(fixture(MASTER)?)?)
+    Ok(TiffPyramid::open(fixture(MASTER)?, &Engine::default())?)
 }
 
 /// Open a pyramid of `images`, largest first.
@@ -55,7 +56,10 @@ fn pyramid() -> Result<TiffPyramid<File>, Box<dyn Error>> {
 fn built_pyramid(
     images: &[TiledImage],
 ) -> Result<TiffPyramid<io::Cursor<Vec<u8>>>, Box<dyn Error>> {
-    Ok(TiffPyramid::open(io::Cursor::new(tiled_tiff(images)?))?)
+    Ok(TiffPyramid::open(
+        io::Cursor::new(tiled_tiff(images)?),
+        &Engine::default(),
+    )?)
 }
 
 #[test]

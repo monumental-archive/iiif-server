@@ -39,6 +39,7 @@ use tiff::{
 };
 
 use crate::{
+    colour::{Conversion, Depth, Engine, Model, OTHER_DEPTH, Samples, Statement, profile_limit},
     eval::CropRect,
     image::{AlphaRaster, CopyRect, Layout, Raster, RasterError, pixel_count},
     info::{ImageDescription, SizeEntry, TileSet},
@@ -172,8 +173,13 @@ pub trait Master: Send {
         output: (NonZeroU32, NonZeroU32),
     ) -> Result<Raster, CodecError>;
 
-    /// `check`-subcommand advice: serving-performance caveats this master
-    /// carries, each with its remedy. Empty means "serves well".
+    /// What the file says its colours are, by name, where it says so and the
+    /// server converts them by it to sRGB.
+    fn colour(&self) -> Option<&str>;
+
+    /// `check`-subcommand advice: what keeps this master from being served
+    /// quickly or in its own colours, each with its remedy. Empty means
+    /// "serves well".
     fn advisories(&self) -> Vec<Advice>;
 
     /// Whether this decode may use the codec's own internal thread
@@ -184,14 +190,220 @@ pub trait Master: Send {
     /// idle 39 ms vs 66 ms serial; saturated 68 ops/s parallel vs 81 ops/s
     /// serial. A codec without an internal pool has nothing to set.
     fn set_internal_parallelism(&mut self, allow: bool);
+
+    /// How the stored picture is turned to be the one this master is, where
+    /// the file says that it is stored turned. None where it is stored as it
+    /// is viewed, or the file does not say.
+    #[inline]
+    fn orientation(&self) -> Option<Orientation> {
+        None
+    }
 }
 
-/// Sniff the container format and open the right decoder.
+/// How a picture that is stored turned or mirrored is brought to the way it
+/// is viewed: mirrored left to right where it is mirrored at all, and then
+/// turned clockwise by quarters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Orientation {
+    /// The number the file gives it.
+    value: u32,
+    /// Whether it is mirrored.
+    is_mirrored: bool,
+    /// The quarter turns after that.
+    quarters: u8,
+}
+
+/// What a file says of the way up it is stored: how it is turned, nothing
+/// where it is stored as it is viewed, or why that cannot be read.
+type StatedOrientation = Result<Option<Orientation>, String>;
+
+impl Orientation {
+    /// What the `value` of an orientation tag says (TIFF 6.0, page 36, which
+    /// EXIF takes over).
+    ///
+    /// # Errors
+    ///
+    /// It is none of the eight there are.
+    fn stated(value: u32) -> StatedOrientation {
+        let (is_mirrored, quarters) = match value {
+            1 => return Ok(None),
+            2 => (true, 0),
+            3 => (false, 2),
+            4 => (true, 2),
+            5 => (true, 3),
+            6 => (false, 1),
+            7 => (true, 1),
+            8 => (false, 3),
+            _ => return Err(format!("it is {value}, and there are 1 to 8")),
+        };
+        Ok(Some(Self {
+            value,
+            is_mirrored,
+            quarters,
+        }))
+    }
+
+    /// The number the file gives it, from 2 to 8.
+    #[inline]
+    #[must_use]
+    pub const fn value(self) -> u32 {
+        self.value
+    }
+
+    /// `(across, down)` of the stored picture, as they are of the viewed one,
+    /// or the other way round: a quarter turn exchanges them.
+    const fn exchanged<T>(self, (across, down): (T, T)) -> (T, T)
+    where
+        T: Copy,
+    {
+        if matches!(self.quarters, 1 | 3) {
+            (down, across)
+        } else {
+            (across, down)
+        }
+    }
+
+    /// The region of the stored picture, of this `size`, that is `crop` of the
+    /// viewed one.
+    fn stored(self, crop: CropRect, size: (NonZeroU32, NonZeroU32)) -> CropRect {
+        let (x, y) = self.exchanged((crop.x, crop.y));
+        let (width, height) = self.exchanged((crop.width, crop.height));
+        // Counted from the far edge, where the stored side runs the other way.
+        let far = |start: u32, length: NonZeroU32, side: NonZeroU32| {
+            side.get()
+                .saturating_sub(length.get())
+                .saturating_sub(start)
+        };
+        let runs_left = matches!(self.quarters, 2 | 3) != self.is_mirrored;
+        let runs_up = matches!(self.quarters, 1 | 2);
+        CropRect {
+            x: if runs_left { far(x, width, size.0) } else { x },
+            y: if runs_up { far(y, height, size.1) } else { y },
+            width,
+            height,
+        }
+    }
+
+    /// A region of the stored picture, `raster`, as it is viewed.
+    fn viewed(self, raster: Raster) -> Raster {
+        let unmirrored = if self.is_mirrored {
+            raster.mirror()
+        } else {
+            raster
+        };
+        unmirrored.rotate_quarters(self.quarters)
+    }
+}
+
+/// A master whose file says that it is stored turned, as it is viewed.
+struct Viewed {
+    /// The picture as it is stored.
+    stored: Box<dyn Master>,
+    /// How that is turned to be viewed.
+    orientation: Orientation,
+}
+
+impl Master for Viewed {
+    #[inline]
+    fn kind(&self) -> MasterKind {
+        self.stored.kind()
+    }
+
+    #[inline]
+    fn dimensions(&self) -> (NonZeroU32, NonZeroU32) {
+        self.orientation.exchanged(self.stored.dimensions())
+    }
+
+    #[inline]
+    fn layout(&self) -> Layout {
+        self.stored.layout()
+    }
+
+    #[inline]
+    fn describe(&self) -> ImageDescription {
+        let mut description = self.stored.describe();
+        (description.width, description.height) = self
+            .orientation
+            .exchanged((description.width, description.height));
+        for size in &mut description.sizes {
+            (size.width, size.height) = self.orientation.exchanged((size.width, size.height));
+        }
+        for tile in &mut description.tiles {
+            // A tile that states no height is square.
+            if let Some(height) = &mut tile.height {
+                (tile.width, *height) = self.orientation.exchanged((tile.width, *height));
+            }
+        }
+        description
+    }
+
+    #[inline]
+    fn decode_crop(
+        &mut self,
+        crop: CropRect,
+        output: (NonZeroU32, NonZeroU32),
+    ) -> Result<Raster, CodecError> {
+        let region = self.orientation.stored(crop, self.stored.dimensions());
+        let raster = self
+            .stored
+            .decode_crop(region, self.orientation.exchanged(output))?;
+        Ok(self.orientation.viewed(raster))
+    }
+
+    #[inline]
+    fn advisories(&self) -> Vec<Advice> {
+        self.stored.advisories()
+    }
+
+    #[inline]
+    fn colour(&self) -> Option<&str> {
+        self.stored.colour()
+    }
+
+    #[inline]
+    fn set_internal_parallelism(&mut self, allow: bool) {
+        self.stored.set_internal_parallelism(allow);
+    }
+
+    #[inline]
+    fn orientation(&self) -> Option<Orientation> {
+        Some(self.orientation)
+    }
+}
+
+/// The master `stored`, as it is viewed by what its file has `stated`.
+fn as_viewed(stored: Box<dyn Master>, stated: &StatedOrientation) -> Box<dyn Master> {
+    match *stated {
+        Ok(Some(orientation)) => Box::new(Viewed {
+            stored,
+            orientation,
+        }),
+        Ok(None) | Err(_) => stored,
+    }
+}
+
+/// The advice on a master whose file has `stated` an orientation that cannot
+/// be read, where it has.
+fn advice_on_orientation(stated: &StatedOrientation) -> Option<Advice> {
+    let why = stated.as_ref().err()?;
+    Some(Advice {
+        what: format!("its orientation cannot be read, so it is served as stored: {why}"),
+        remedy: Remedy::words(
+            "if it is shown turned, write its orientation tag again, from 1 to 8",
+        ),
+    })
+}
+
+/// Sniff the container format and open the right decoder. Where the file says
+/// that its picture is stored turned, the master is the picture as viewed.
 ///
 /// A TIFF is read as it is decoded, only where a request needs it. A JP2, a
 /// JPEG or a PNG is read whole here, in one read: their decoders take
 /// `&[u8]`, the design spec's acknowledged model for JP2. A file of no
 /// supported kind is read no further than its first bytes.
+///
+/// `engine` makes what converts the master's samples to sRGB, where the file
+/// says what its colours are.
 ///
 /// # Errors
 ///
@@ -199,7 +411,7 @@ pub trait Master: Send {
 /// outside the supported matrix; [`CodecError::Corrupt`] where the master
 /// cannot be read, or is malformed.
 #[inline]
-pub fn open_master<R>(mut reader: R) -> Result<Box<dyn Master>, CodecError>
+pub fn open_master<R>(mut reader: R, engine: &Engine) -> Result<Box<dyn Master>, CodecError>
 where
     R: Read + Seek + Send + 'static,
 {
@@ -215,22 +427,24 @@ where
         .iter()
         .any(|signature| magic.starts_with(*signature))
     {
-        return Ok(Box::new(TiffPyramid::open(reader)?));
+        let pyramid = TiffPyramid::open(reader, engine)?;
+        let stated = pyramid.orientation.clone();
+        return Ok(as_viewed(Box::new(pyramid), &stated));
     }
     if magic.get(4..12) == Some(b"jP  \r\n\x87\n".as_slice())
         || magic.starts_with(b"\xFF\x4F\xFF\x51")
     {
-        return Ok(Box::new(jp2::Jp2Master::new(read_whole(reader)?)?));
+        return Ok(Box::new(jp2::Jp2Master::new(read_whole(reader)?, engine)?));
     }
     if magic.starts_with(b"\xFF\xD8") {
-        return Ok(Box::new(simple::SimpleMaster::from_jpeg(read_whole(
-            reader,
-        )?)?));
+        let jpeg = simple::SimpleMaster::from_jpeg(read_whole(reader)?, engine)?;
+        let stated = jpeg.orientation.clone();
+        return Ok(as_viewed(Box::new(jpeg), &stated));
     }
     if magic.starts_with(b"\x89PNG") {
-        return Ok(Box::new(simple::SimpleMaster::from_png(read_whole(
-            reader,
-        )?)?));
+        let png = simple::SimpleMaster::from_png(read_whole(reader)?, engine)?;
+        let stated = png.orientation.clone();
+        return Ok(as_viewed(Box::new(png), &stated));
     }
     let supported: Vec<_> = MasterKind::VARIANTS
         .iter()
@@ -459,7 +673,8 @@ fn strictly(input: &str) -> String {
     format!("\"{input}[fail_on=warning]\"")
 }
 
-/// What makes a master that is served serve slowly.
+/// What keeps a master that is served from being served quickly, or in its own
+/// colours.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Advice {
@@ -474,6 +689,19 @@ impl fmt::Display for Advice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} \u{2014} {}", self.what, self.remedy)
     }
+}
+
+/// The advice on a master whose `colour` its file states in a way that cannot be
+/// read, where that is so.
+fn unread_colour(colour: &Conversion) -> Option<Advice> {
+    colour.unread().map(|why| Advice {
+        what: format!(
+            "the colour profile cannot be read, and the master is served as sRGB ({why})"
+        ),
+        remedy: Remedy::words(
+            "store it with a profile that can be read, or as sRGB if that is what it is",
+        ),
+    })
 }
 
 /// The refusal of a master for `what` it is, when no one command makes a
@@ -1034,6 +1262,8 @@ struct Tiling {
     chunk: (NonZeroU32, NonZeroU32),
     /// How the chunks hold the pixels.
     packing: Packing,
+    /// How the samples of a colour become sRGB.
+    colour: Conversion,
     /// The alpha after each colour.
     alpha: Option<Alpha>,
     /// Bytes in one row of a whole chunk, as the decoder writes it.
@@ -1058,6 +1288,9 @@ pub struct TiffPyramid<R: Read + Seek> {
     tilings: Vec<Tiling>,
     /// What makes a pyramid of the first image.
     remedy: Remedy,
+    /// What the first image says of the way up it is stored. Every level is
+    /// the same picture, so none is asked.
+    orientation: StatedOrientation,
     /// IFD index the decoder currently points at, to avoid useless seeks.
     current_ifd: usize,
 }
@@ -1075,28 +1308,37 @@ impl<R: Read + Seek> fmt::Debug for TiffPyramid<R> {
 }
 
 impl<R: Read + Seek> TiffPyramid<R> {
-    /// Open a TIFF and state its levels, and how each is stored.
+    /// Open a TIFF and state its levels, and how each is stored. `engine` makes
+    /// what converts their samples, by the first image's profile: a pyramid is
+    /// one picture.
     ///
     /// # Errors
     ///
     /// [`CodecError::Unsupported`] for masters outside the supported
-    /// matrix (of other samples than 1-bit gray and 8-bit or 16-bit gray and
-    /// RGB, with alpha or not, or holding an image that is not a level);
+    /// matrix (of other samples than 1-bit gray and 8-bit or 16-bit gray, RGB
+    /// and CMYK, with alpha or not, or holding an image that is not a level);
     /// [`CodecError::Corrupt`] for malformed files.
     #[inline]
-    pub fn open(reader: R) -> Result<Self, CodecError> {
+    pub fn open(reader: R, engine: &Engine) -> Result<Self, CodecError> {
         let mut limits = Limits::default();
         // One limit for a chunk, whether or not it is compressed: an image in a
         // single strip that is not would otherwise be held to half of it.
         limits.intermediate_buffer_size = limits.decoding_buffer_size;
         let mut decoder = Decoder::new(reader)?.with_limits(limits.clone());
         let base = Stored::read(&mut decoder)?;
+        let orientation = decoder
+            .find_tag_unsigned(Tag::Orientation)
+            .map_err(|err| err.to_string())
+            .and_then(|value| value.map_or(Ok(None), Orientation::stated));
         let (width, height) = decoder.dimensions()?;
         let size = sides(width, height)?;
         let tile =
             (decoder.get_chunk_type() == ChunkType::Tile).then(|| decoder.chunk_dimensions());
         let remedy = base.remedy((width, height), tile);
-        let (layout, first) = tiling_of(&mut decoder, 0, &base, &remedy, &limits)?;
+        let profile = profile_of(&mut decoder)?;
+        let colours = (engine, profile.as_ref());
+        let first = tiling_of(&mut decoder, 0, &base, &remedy, (&limits, colours))?;
+        let model = first.colour.model();
         let mut tilings = vec![first];
         let mut ladder = Ladder::new(size);
         while decoder.more_images() {
@@ -1117,13 +1359,13 @@ impl<R: Read + Seek> TiffPyramid<R> {
                 });
             };
             let stored = Stored::read(&mut decoder)?;
-            let (level_layout, tiling) = tiling_of(&mut decoder, ifd, &stored, &remedy, &limits)?;
-            if level_layout != layout {
+            let tiling = tiling_of(&mut decoder, ifd, &stored, &remedy, (&limits, colours))?;
+            if tiling.colour.model() != model {
                 return Err(CodecError::Unsupported {
                     what: format!(
                         "IFD {ifd} is marked as a reduced version of the image before it, and is \
-                        another kind of picture; the images of a pyramid are all gray or all RGB, \
-                        and a copy holds the first image alone"
+                        another kind of picture; the images of a pyramid are all gray, all RGB or \
+                        all CMYK, and a copy holds the first image alone"
                     ),
                     remedy,
                 });
@@ -1136,9 +1378,10 @@ impl<R: Read + Seek> TiffPyramid<R> {
             decoder,
             limits,
             ladder,
-            layout,
+            layout: layout_of(model),
             tilings,
             remedy,
+            orientation,
             current_ifd,
         })
     }
@@ -1264,8 +1507,8 @@ impl<R: Read + Seek> TiffPyramid<R> {
         }
     }
 
-    /// The samples of `part` of one chunk of the current level, at eight bits,
-    /// tightly packed.
+    /// The samples of `part` of one chunk of the current level, as they are
+    /// stored, tightly packed.
     ///
     /// # Errors
     ///
@@ -1276,7 +1519,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
         tiling: &Tiling,
         index: u32,
         part: CopyRect,
-    ) -> Result<Vec<u8>, CodecError> {
+    ) -> Result<Samples, CodecError> {
         self.refuse_unread_frame(tiling, index)?;
         let mut chunk = DecodingResult::U8(Vec::new());
         // Asked for less than a whole tile's width, tiff 0.11.3 reads row by
@@ -1284,7 +1527,7 @@ impl<R: Read + Seek> TiffPyramid<R> {
         // tiles for cut short (image-rs/image-tiff issue 395).
         self.decoder
             .read_chunk_to_buffer(&mut chunk, index, tiling.row_bytes)?;
-        eight_bit(chunk, tiling, part)
+        samples_of(chunk, tiling, part)
     }
 
     /// Decode `part` of one chunk of the current level into a raster.
@@ -1301,38 +1544,47 @@ impl<R: Read + Seek> TiffPyramid<R> {
         index: u32,
         part: CopyRect,
     ) -> Result<Raster, CodecError> {
-        let layout = self.layout;
-        let data = match tiling.packing {
+        let (layout, colour) = (self.layout, &tiling.colour);
+        let samples = match tiling.packing {
             Packing::Bits | Packing::Pixels => self.read_samples(tiling, index, part)?,
             Packing::YCbCr => rgb_from_ycbcr(self.read_samples(tiling, index, part)?),
             Packing::Planes(apart) => {
                 let planes = iter::successors(Some(index), |plane| plane.checked_add(apart))
-                    .take(samples_of(layout, tiling.alpha))
+                    .take(samples_to_a_pixel(colour.model(), tiling.alpha))
                     .map(|plane| self.read_samples(tiling, plane, part))
                     .collect::<Result<Vec<_>, _>>()?;
-                interleaved(&planes)
+                interleaved(planes)?
             }
         };
         let CopyRect { width, height, .. } = part;
-        Ok(match tiling.alpha {
-            None => Raster::new(width, height, layout, data)?,
-            Some(alpha) => {
-                let picture = AlphaRaster::new(width, height, layout, data)?;
-                match alpha {
-                    Alpha::Associated => picture.flatten_multiplied_over_white(),
-                    Alpha::Unassociated => picture.flatten_over_white(),
-                }
-            }
+        let Some(alpha) = tiling.alpha else {
+            let pixels = colour.to_srgb(samples)?;
+            return Ok(Raster::new(width, height, layout, pixels)?);
+        };
+        // A conversion is of the colours themselves, and not of what their
+        // alpha leaves of them.
+        let is_converted = colour.is_needed() || colour.model() == Model::Cmyk;
+        let is_divided = alpha == Alpha::Associated && is_converted;
+        let (stored, covering) = parted(samples, colour.model().samples().into(), is_divided);
+        let colours = colour.to_srgb(stored)?;
+        let pixels = colours
+            .chunks(layout.channels())
+            .zip(covering.at_8_bits())
+            .flat_map(|(one, over)| one.iter().copied().chain([over]))
+            .collect();
+        let picture = AlphaRaster::new(width, height, layout, pixels)?;
+        Ok(if alpha == Alpha::Associated && !is_divided {
+            picture.flatten_multiplied_over_white()
+        } else {
+            picture.flatten_over_white()
         })
     }
 }
 
-/// How many samples of a pixel are served: its colour, of this `layout`, and
-/// its `alpha`.
-fn samples_of(layout: Layout, alpha: Option<Alpha>) -> usize {
-    layout
-        .channels()
-        .saturating_add(usize::from(alpha.is_some()))
+/// How many samples of a pixel are served: its colour, of this `model`, and its
+/// `alpha`.
+fn samples_to_a_pixel(model: Model, alpha: Option<Alpha>) -> usize {
+    usize::from(model.samples()).saturating_add(usize::from(alpha.is_some()))
 }
 
 /// What a refusal calls the chunks of a `kind`.
@@ -1366,6 +1618,8 @@ struct Stored {
     /// The order of the bits in each byte: 1 is from the highest to the lowest,
     /// and 2 the other way (`FillOrder`; TIFF 6.0, page 32).
     fill_order: u16,
+    /// Whether a profile says what the colours are.
+    has_profile: bool,
 }
 
 impl Stored {
@@ -1413,6 +1667,7 @@ impl Stored {
                 .and_then(Predictor::from_u16)
                 .unwrap_or(Predictor::None),
             fill_order: decoder.find_tag_unsigned(Tag::FillOrder)?.unwrap_or(1),
+            has_profile: decoder.image_ifd().find_entry(Tag::IccProfile).is_some(),
         })
     }
 
@@ -1587,11 +1842,15 @@ impl Stored {
                 .skip(is_alpha.into())
                 .all(|sample| *sample == 0);
         // It divides a colour that is multiplied by its alpha as it loads it.
-        // Gray whose zero is white comes out white, and ink is rounded to
-        // whole numbers before it is converted.
-        let is_divided_wrong = self.alpha() == Some(Alpha::Associated)
-            && matches!(self.color, Colour::WhiteIsZero | Colour::CMYK);
-        if !is_stated || is_divided_wrong || !self.is_decoded_by_vips(further) {
+        // Gray whose zero is white comes out white.
+        let is_divided_wrong =
+            self.alpha() == Some(Alpha::Associated) && self.color == Colour::WhiteIsZero;
+        // A step that changes the colours leaves the profile of the ones there
+        // were, by which the copy would be converted again. Alpha is laid over
+        // white in the colours that are stored.
+        let is_lab = matches!(self.color, Colour::CIELab | Colour::IccLab);
+        let is_mislabelled = self.has_profile && (is_alpha || is_lab);
+        if !is_stated || is_divided_wrong || is_mislabelled || !self.is_decoded_by_vips(further) {
             return None;
         }
         let source = Preparation::of(TIFF_INPUT);
@@ -1613,11 +1872,10 @@ impl Stored {
                     Some(Alpha::Associated) => picture.high_bytes_as_stored().over_white(true, 8),
                 })
             }
-            // `vips colourspace` leaves a 16-bit alpha past the range of the
-            // 8-bit colours it makes.
-            (Colour::CMYK, SampleFormat::Uint, 8 | 16) if self.bits == 8 || !is_alpha => {
-                let inked = source.keeping(kept, self.samples);
-                Some(inked.into_srgb().over_white(is_alpha, 8))
+            // Inks laid over white are not of the colours that white paper
+            // leaves them.
+            (Colour::CMYK, SampleFormat::Uint, 8 | 16) if !is_alpha => {
+                Some(source.keeping(kept, self.samples))
             }
             // libvips rounds samples of 8 or of 16 bits to other numbers as it
             // loads them, and their sRGB is not that of the colours stored.
@@ -1739,9 +1997,54 @@ impl Preparation {
     }
 }
 
-/// The layout of the image the decoder points at, IFD number `ifd`, and how it
-/// is to be decoded. `remedy` is a refusal's: the first image's, which is the
-/// one vips reads.
+/// The layout that samples of a `model` are served in, over white where they have
+/// alpha.
+const fn layout_of(model: Model) -> Layout {
+    match model {
+        Model::Gray | Model::GrayAlpha => Layout::Gray8,
+        Model::Rgb | Model::RgbAlpha | Model::Cmyk => Layout::Rgb8,
+    }
+}
+
+/// The colour profile of the image the decoder points at, or `None` where it
+/// has none.
+///
+/// One longer than the engine reads is not read past that, and one that the
+/// file ends within is cut there: the engine then says what it lacks.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] when the file cannot be read.
+fn profile_of<R>(decoder: &mut Decoder<R>) -> Result<Option<Statement>, CodecError>
+where
+    R: Read + Seek,
+{
+    let mut tags = decoder.image_ifd();
+    let Some(entry) = tags.find_entry(Tag::IccProfile) else {
+        return Ok(None);
+    };
+    let held = entry
+        .count()
+        .to_usize()
+        .map_or(profile_limit(), |count| count.min(profile_limit()));
+    let mut bytes = vec![0; held];
+    let read = tags.find_tag_bytes(Tag::IccProfile, &mut bytes, 0);
+    match read {
+        Ok(_) => {}
+        // The file ends before the profile does.
+        Err(tiff::TiffError::IoError(err)) if err.kind() != io::ErrorKind::UnexpectedEof => {
+            return Err(CodecError::corrupt(format!(
+                "cannot read the profile: {err}"
+            )));
+        }
+        Err(_) => bytes.clear(),
+    }
+    Ok(Some(Statement::Profile(bytes.into())))
+}
+
+/// How the image the decoder points at, IFD number `ifd`, is to be decoded.
+/// `remedy` is a refusal's: the first image's, which is the one vips reads. The
+/// engine converts its samples by the profile beside it.
 ///
 /// # Errors
 ///
@@ -1753,8 +2056,8 @@ fn tiling_of<R>(
     ifd: usize,
     stored: &Stored,
     remedy: &Remedy,
-    limits: &Limits,
-) -> Result<(Layout, Tiling), CodecError>
+    (limits, (engine, profile)): (&Limits, (&Engine, Option<&Statement>)),
+) -> Result<Tiling, CodecError>
 where
     R: Read + Seek,
 {
@@ -1771,12 +2074,9 @@ where
         )));
     }
     let alpha = stored.alpha();
-    let kind = (stored.format, decoder.colortype().ok(), alpha);
-    let (layout, together) = match kind {
-        (SampleFormat::Uint, Some(ColorType::Gray(1)), None) => (Layout::Gray8, Packing::Bits),
-        (SampleFormat::Uint, Some(ColorType::Gray(8 | 16)), None) => {
-            (Layout::Gray8, Packing::Pixels)
-        }
+    let has_planes = stored.planes == PlanarConfiguration::Planar;
+    let model = match (stored.format, decoder.colortype().ok(), alpha) {
+        (SampleFormat::Uint, Some(ColorType::Gray(1 | 8 | 16)), None) => Some(Model::Gray),
         // The decoder does not invert gray whose zero is white beside alpha.
         (
             SampleFormat::Uint,
@@ -1785,35 +2085,32 @@ where
                 num_samples: 2,
             }),
             Some(_),
-        ) if stored.color == PhotometricInterpretation::BlackIsZero => {
-            (Layout::Gray8, Packing::Pixels)
-        }
+        ) if stored.color == PhotometricInterpretation::BlackIsZero => Some(Model::Gray),
         (SampleFormat::Uint, Some(ColorType::RGB(8 | 16)), None)
-        | (SampleFormat::Uint, Some(ColorType::RGBA(8 | 16)), Some(_)) => {
-            (Layout::Rgb8, Packing::Pixels)
-        }
-        (SampleFormat::Uint, Some(ColorType::YCbCr(8)), None)
-            if stored.planes == PlanarConfiguration::Chunky =>
-        {
-            (Layout::Rgb8, Packing::YCbCr)
-        }
-        _ => {
-            return Err(refused(format_args!(
-                "is {:?}, {}\u{d7}{}-bit ({:?}, {:?}), where gray of 1, 8 and 16 bits and RGB of \
-                8 and 16 bits are served",
-                stored.color, stored.samples, stored.bits, stored.format, stored.planes
-            )));
-        }
+        | (SampleFormat::Uint, Some(ColorType::RGBA(8 | 16)), Some(_)) => Some(Model::Rgb),
+        (SampleFormat::Uint, Some(ColorType::YCbCr(8)), None) if !has_planes => Some(Model::Rgb),
+        (SampleFormat::Uint, Some(ColorType::CMYK(8 | 16)), None)
+        | (SampleFormat::Uint, Some(ColorType::CMYKA(8 | 16)), Some(_)) => Some(Model::Cmyk),
+        _ => None,
     };
-    // One plane is the same either way.
-    let has_planes =
-        stored.planes == PlanarConfiguration::Planar && (layout == Layout::Rgb8 || alpha.is_some());
-    let packing = if has_planes {
+    let Some(model) = model else {
+        return Err(refused(format_args!(
+            "is {:?}, {}\u{d7}{}-bit ({:?}, {:?}), where gray of 1, 8 and 16 bits, and RGB and \
+            CMYK of 8 and 16 bits, are served",
+            stored.color, stored.samples, stored.bits, stored.format, stored.planes
+        )));
+    };
+    let packing = if stored.bits == 1 {
+        Packing::Bits
+    } else if stored.color == PhotometricInterpretation::YCbCr {
+        Packing::YCbCr
+    } else if has_planes && samples_to_a_pixel(model, alpha) > 1 {
         let (width, height) = decoder.dimensions()?;
         let across = Scale::one_to(chunk.0).up(width);
         Packing::Planes(across.saturating_mul(Scale::one_to(chunk.1).up(height)))
     } else {
-        together
+        // One plane is the same either way.
+        Packing::Pixels
     };
     // Whether the crate can lay these samples out at all: it cannot where
     // chroma is subsampled outside a JPEG.
@@ -1828,16 +2125,22 @@ where
     // A chunk of one plane holds one sample of each pixel.
     let held = match packing {
         Packing::Planes(_) => 1,
-        Packing::Bits | Packing::Pixels | Packing::YCbCr => samples_of(layout, alpha),
+        Packing::Bits | Packing::Pixels | Packing::YCbCr => samples_to_a_pixel(model, alpha),
     };
     let row_bits = Layout::Gray8
         .run_len(chunk.0.get())
         .saturating_mul(held)
         .saturating_mul(stored.bits.into());
+    let depth = if stored.bits > 8 {
+        Depth::Sixteen
+    } else {
+        Depth::Eight
+    };
     let tiling = Tiling {
         kind: decoder.get_chunk_type(),
         chunk,
         packing,
+        colour: engine.conversion(profile.cloned(), model, depth),
         alpha,
         row_bytes: row_bits.div_ceil(8),
         framed: if is_framed {
@@ -1849,7 +2152,7 @@ where
     if let Some(fault) = fault_of_the_decoder(decoder, stored, &tiling, limits) {
         return Err(refused(format_args!("{fault}")));
     }
-    Ok((layout, tiling))
+    Ok(tiling)
 }
 
 /// Where each chunk of the image the decoder points at starts, and its length:
@@ -2134,50 +2437,89 @@ fn rgb_of([luma, blue_chroma, red_chroma]: [u8; 3]) -> [u8; 3] {
     })
 }
 
-/// Interleaved Y′CbCr samples as RGB.
+/// Interleaved Y′CbCr samples as RGB. They are of 8 bits, or their image was
+/// refused.
 ///
 /// For JPEG-compressed tiles the tiff crate keeps the JPEG decoder's *input*
 /// colorspace, so a chunk holds interleaved, already-upsampled Y′CbCr and
 /// the conversion is ours. SPIKE 1 caught exactly this: treating these
 /// samples as RGB produced a mean channel error of 89/255 against the
 /// libjpeg golden.
-fn rgb_from_ycbcr(mut samples: Vec<u8>) -> Vec<u8> {
-    for pixel in samples.as_chunks_mut::<3>().0 {
-        *pixel = rgb_of(*pixel);
+fn rgb_from_ycbcr(mut samples: Samples) -> Samples {
+    if let Samples::Eight(stored) = &mut samples {
+        for pixel in stored.as_chunks_mut::<3>().0 {
+            *pixel = rgb_of(*pixel);
+        }
     }
     samples
 }
 
-/// The samples of `part` of a decoded chunk, one of a `tiling`, at eight bits
-/// and tightly packed. A 16-bit sample is its high byte, as the `png` crate has
-/// it, so that an image is served the same from either format, and a bit is
-/// black or white.
+/// The samples of `part` of a decoded chunk, one of a `tiling`, tightly packed.
+/// A bit is black or white.
 ///
 /// # Errors
 ///
 /// [`CodecError::Corrupt`] for samples of a depth that opening refuses.
-fn eight_bit(
+fn samples_of(
     chunk: DecodingResult,
     tiling: &Tiling,
     part: CopyRect,
-) -> Result<Vec<u8>, CodecError> {
+) -> Result<Samples, CodecError> {
+    let (row, wide) = (tiling.row_bytes, tiling.chunk.0);
     match (chunk, tiling.packing) {
-        (DecodingResult::U8(bits), Packing::Bits) => Ok(unpacked(&bits, tiling.row_bytes, part)),
-        (DecodingResult::U8(samples), _) => {
-            Ok(cut(samples, tiling.row_bytes, tiling.chunk.0, part))
-        }
+        (DecodingResult::U8(bits), Packing::Bits) => Ok(Samples::Eight(unpacked(&bits, row, part))),
+        (DecodingResult::U8(samples), _) => Ok(Samples::Eight(cut(samples, row, wide, part))),
         (DecodingResult::U16(samples), _) => {
-            let high = |sample: u16| {
-                let [high, _] = sample.to_be_bytes();
-                high
-            };
-            let kept = cut(samples, tiling.row_bytes / 2, tiling.chunk.0, part);
-            Ok(kept.into_iter().map(high).collect())
+            Ok(Samples::Sixteen(cut(samples, row / 2, wide, part)))
         }
-        _ => Err(CodecError::corrupt(
-            "a tile is not of the depth its image was opened with",
-        )),
+        _ => Err(CodecError::corrupt(OTHER_DEPTH)),
     }
+}
+
+/// The colours of pixels, so many `colours` samples to each, and the alpha after
+/// each. A colour is divided by its alpha where it `is_divided`.
+fn parted(samples: Samples, colours: usize, is_divided: bool) -> (Samples, Samples) {
+    match samples {
+        Samples::Eight(stored) => {
+            let (kept, covering) = split(&stored, colours, is_divided.then_some(u8::MAX));
+            (Samples::Eight(kept), Samples::Eight(covering))
+        }
+        Samples::Sixteen(stored) => {
+            let (kept, covering) = split(&stored, colours, is_divided.then_some(u16::MAX));
+            (Samples::Sixteen(kept), Samples::Sixteen(covering))
+        }
+    }
+}
+
+/// [`parted`] at one depth, whose `white` is given where the colours are divided:
+/// each is what it was before it was multiplied, rounded to the nearest. Where
+/// the alpha is none, nothing is left of the colour, and nothing is seen of it.
+fn split<S>(samples: &[S], colours: usize, white: Option<S>) -> (Vec<S>, Vec<S>)
+where
+    S: Copy + Into<u64> + TryFrom<u64>,
+{
+    let (mut kept, mut covering) = (Vec::new(), Vec::new());
+    for pixel in samples.chunks(colours.saturating_add(1)) {
+        let Some((&alpha, colour)) = pixel.split_last() else {
+            continue;
+        };
+        covering.push(alpha);
+        let Some(most) = white else {
+            kept.extend(colour);
+            continue;
+        };
+        kept.extend(colour.iter().map(|&sample| {
+            let over: u64 = alpha.into();
+            sample
+                .into()
+                .saturating_mul(most.into())
+                .saturating_add(over >> 1_u32)
+                .checked_div(over)
+                .and_then(|whole| S::try_from(whole).ok())
+                .unwrap_or(most)
+        }));
+    }
+    (kept, covering)
 }
 
 /// The samples of `part` of a chunk so many pixels `wide`, each of whose rows is
@@ -2217,17 +2559,40 @@ fn unpacked(bits: &[u8], row_bytes: usize, part: CopyRect) -> Vec<u8> {
     pixels
 }
 
-/// The samples of `planes`, as many in each, one of each in turn.
-fn interleaved(planes: &[Vec<u8>]) -> Vec<u8> {
-    let samples = planes.iter().map(Vec::len).sum();
-    let mut pixels = vec![0; samples];
+/// The planes of a part of a chunk as pixels.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] when they are not all of one depth.
+fn interleaved(planes: Vec<Samples>) -> Result<Samples, CodecError> {
+    let (mut of_8_bits, mut of_16_bits) = (Vec::new(), Vec::new());
+    for plane in planes {
+        match plane {
+            Samples::Eight(samples) => of_8_bits.push(samples),
+            Samples::Sixteen(samples) => of_16_bits.push(samples),
+        }
+    }
+    match (of_8_bits.as_slice(), of_16_bits.as_slice()) {
+        (planes, []) => Ok(Samples::Eight(woven(planes))),
+        ([], planes) => Ok(Samples::Sixteen(woven(planes))),
+        _ => Err(CodecError::corrupt(OTHER_DEPTH)),
+    }
+}
+
+/// The samples of `planes`, one of each in turn, as many as the shortest has.
+fn woven<S>(planes: &[Vec<S>]) -> Vec<S>
+where
+    S: Copy + Default,
+{
+    let pixels = planes.iter().map(Vec::len).min().unwrap_or(0);
+    let mut made = vec![S::default(); pixels.saturating_mul(planes.len())];
     for (place, plane) in planes.iter().enumerate() {
-        let places = pixels.iter_mut().skip(place).step_by(planes.len());
+        let places = made.iter_mut().skip(place).step_by(planes.len());
         for (sample, stored) in places.zip(plane) {
             *sample = *stored;
         }
     }
-    pixels
+    made
 }
 
 impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
@@ -2238,18 +2603,32 @@ impl<R: Read + Seek + Send> Master for TiffPyramid<R> {
 
     #[inline]
     fn advisories(&self) -> Vec<Advice> {
-        let what = if self.tile().is_none() && self.ladder.is_large() {
-            "large untiled TIFF: each request decodes every strip it touches, and each strip is \
-            as wide as the image"
+        let base = self.tilings.first();
+        let mut advice: Vec<_> = base
+            .and_then(|tiling| unread_colour(&tiling.colour))
+            .into_iter()
+            .chain(advice_on_orientation(&self.orientation))
+            .collect();
+        let on_size = if self.tile().is_none() && self.ladder.is_large() {
+            Some(
+                "large untiled TIFF: each request decodes every strip it touches, and each strip \
+                is as wide as the image",
+            )
         } else if self.ladder.is_large_with_one_level() {
-            "large TIFF with one level: zoomed-out requests decode every tile they cover"
+            Some("large TIFF with one level: zoomed-out requests decode every tile they cover")
         } else {
-            return Vec::new();
+            None
         };
-        vec![Advice {
+        advice.extend(on_size.map(|what| Advice {
             what: what.to_owned(),
             remedy: self.remedy.clone(),
-        }]
+        }));
+        advice
+    }
+
+    #[inline]
+    fn colour(&self) -> Option<&str> {
+        self.tilings.first()?.colour.followed()
     }
 
     /// No-op: the TIFF decoder has no internal thread pool to gate.

@@ -37,6 +37,7 @@ use hyper::{
 };
 use iiif_core::{
     codec::{Master, open_master},
+    colour::Engine,
     eval::evaluate,
     grammar::ImageRequest,
     ident::Identifier,
@@ -824,17 +825,18 @@ impl Place {
         }
     }
 
-    /// Open the master here as the server does.
+    /// Open the master here as the server does, its colours converted by
+    /// `engine`.
     ///
     /// # Errors
     ///
     /// It cannot be opened as a regular file or found as an object, or is not
     /// a servable master.
-    fn open(&self) -> Result<Box<dyn Master>, Box<dyn Error>> {
+    fn open(&self, engine: &Engine) -> Result<Box<dyn Master>, Box<dyn Error>> {
         Ok(match self {
-            Self::Disk(path) => open_master(LocalFile::open(path)?.into_std_file())?,
+            Self::Disk(path) => open_master(LocalFile::open(path)?.into_std_file(), engine)?,
             Self::Store(entry, store) => {
-                open_master(store.runtime.block_on(store.root.open(entry))?)?
+                open_master(store.runtime.block_on(store.root.open(entry))?, engine)?
             }
         })
     }
@@ -859,14 +861,14 @@ impl Display for Tally {
     }
 }
 
-/// Open the master at `place`, and decode it where any request would decode it
-/// whole.
+/// Open the master at `place`, its colours converted by `engine`, and decode it
+/// where any request would decode it whole.
 ///
 /// # Errors
 ///
 /// As [`Place::open`], or the image data does not decode.
-fn vet(place: &Place) -> Result<Box<dyn Master>, Box<dyn Error>> {
-    let mut master = place.open()?;
+fn vet(place: &Place, engine: &Engine) -> Result<Box<dyn Master>, Box<dyn Error>> {
+    let mut master = place.open(engine)?;
     // A master that describes no tiles is a plain JPEG or PNG, which any request
     // decodes whole: the smallest, one pixel, finds what every other would.
     if master.describe().tiles.is_empty() {
@@ -936,6 +938,7 @@ where
     O: Write,
     E: Write,
 {
+    let engine = Engine::default();
     let mut tally = Tally::default();
     let mut taken = HashSet::new();
     // The last one is the next one walked.
@@ -960,7 +963,10 @@ where
             }
         }
         tally.checked += 1;
-        match identity.map_err(Into::into).and_then(|_| vet(&place)) {
+        match identity
+            .map_err(Into::into)
+            .and_then(|_| vet(&place, &engine))
+        {
             Ok(master) => {
                 let (width, height) = master.dimensions();
                 let structure = master.describe().tiles.first().map_or_else(
@@ -973,6 +979,12 @@ where
                     },
                 );
                 writeln!(out, "{place}: OK — {width}×{height}, {structure}")?;
+                if let Some(stated) = master.orientation() {
+                    writeln!(out, "  orientation: {}, stored turned", stated.value())?;
+                }
+                if let Some(name) = master.colour() {
+                    writeln!(out, "  colour: {name}")?;
+                }
                 for advisory in master.advisories() {
                     writeln!(out, "  advice: {advisory}")?;
                 }
@@ -1014,7 +1026,7 @@ mod tests {
     ///
     /// As [`Place::open`].
     fn open(path: &Path) -> Result<Box<dyn Master>, Box<dyn Error>> {
-        Place::Disk(path.to_path_buf()).open()
+        Place::Disk(path.to_path_buf()).open(&Engine::default())
     }
 
     /// The arguments of a literal command line.
@@ -2205,6 +2217,71 @@ mod tests {
                 "checked 1 file(s), 0 rejected".to_owned(),
             ]
         );
+    }
+
+    /// The JPEG of 1024×768 with an EXIF `block` before its other segments.
+    fn jpeg_with_exif(block: &[u8]) -> Vec<u8> {
+        let stored = fs::read(repository("tests/fixtures/rgb_plain.jpg")).expect("the fixture");
+        let (start, rest) = stored.split_at(2);
+        let length = u16::try_from(block.len() + 8).expect("it is short");
+        let segment = [b"\xFF\xE1", &length.to_be_bytes()[..], b"Exif\0\0", block].concat();
+        [start, &segment, rest].concat()
+    }
+
+    /// An EXIF block of one entry: an orientation of 6.
+    const TURNED: &[u8] = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+
+    #[test]
+    fn check_prints_a_turned_master_as_it_is_served() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("turned.jpg");
+        fs::write(&path, jpeg_with_exif(TURNED)).expect("the file is written");
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}: OK — 768×1024, untiled", path.display()),
+                "  orientation: 6, stored turned".to_owned(),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn check_advises_on_an_orientation_that_cannot_be_read() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("unread.jpg");
+        let (cut, _) = TURNED.split_at(20);
+        fs::write(&path, jpeg_with_exif(cut)).expect("the file is written");
+        let master = open(&path).expect("the JPEG is a master");
+        let [advisory] = <[Advice; 1]>::try_from(master.advisories()).expect("one advisory");
+        assert!(advisory.what.starts_with("its orientation cannot be read"));
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}: OK — 1024×768, untiled", path.display()),
+                format!("  advice: {advisory}"),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    /// What a file says its colours are is named, by the profile's own name.
+    #[test]
+    fn check_names_the_colours_it_follows() {
+        for (name, colour) in [("tiff_p3.tif", "sP3C"), ("tiff_cmyk.tif", "Chemical proof")] {
+            let path = repository("tests/fixtures").join(name);
+            assert_eq!(
+                printed(&[&path]),
+                [
+                    format!(
+                        "{}: OK — 512×384, 256px tiles, scale factors [1, 2]",
+                        path.display()
+                    ),
+                    format!("  colour: {colour}"),
+                    "checked 1 file(s), 0 rejected".to_owned(),
+                ]
+            );
+        }
     }
 
     /// A TIFF of `width` by 2,000 pixels of 8-bit black in one strip, and a last

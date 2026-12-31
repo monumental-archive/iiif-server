@@ -20,7 +20,7 @@ use alloc::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
 };
-use core::{fmt, iter, num::NonZero};
+use core::{fmt, iter, mem, num::NonZero};
 use std::{
     ffi::OsStr,
     fs::{self, File},
@@ -30,6 +30,7 @@ use std::{
 
 use iiif_core::{
     codec::{MAX_RESIDENT_PIXELS, Master, MasterKind, jp2::codestream_of, open_master},
+    colour::Engine,
     eval::evaluate,
     grammar::ImageRequest,
     image::{Layout, Raster},
@@ -227,6 +228,7 @@ pub fn check(run: Run<'_>, root: &Path) -> Result<Findings, String> {
     let home = root
         .canonicalize()
         .map_err(|err| format!("{}: {err}", root.display()))?;
+    let engine = Engine::default();
     let mut tally = Tally::default();
     let (mut said, mut faults) = (Vec::new(), Vec::new());
     for path in tracked(run, &home)? {
@@ -240,7 +242,7 @@ pub fn check(run: Run<'_>, root: &Path) -> Result<Findings, String> {
             .join("/");
         let failed = |what: String| format!("{name}: {what}");
         let file = File::open(&path).map_err(|err| failed(err.to_string()))?;
-        let Ok(mut master) = open_master(file) else {
+        let Ok(mut master) = open_master(file, &engine) else {
             continue;
         };
         master.set_internal_parallelism(true);
@@ -831,7 +833,7 @@ impl<'run> Vips<'run> {
 
     /// The picture of a master as the design spec says it is served: in sRGB
     /// where the file says what its colours are, at 8 bits by the rule `depth`,
-    /// and over white.
+    /// over white, and turned as it is viewed.
     ///
     /// The conversion of a colour raises `most`, the furthest a sample may be
     /// from another decoder's.
@@ -841,6 +843,9 @@ impl<'run> Vips<'run> {
     /// libvips does not make the picture, or cannot be run.
     fn as_served(&mut self, depth: Depth, most: &mut u8) -> Result<Raster, Stop> {
         let header = self.header()?;
+        if header.fields.contains_key("orientation") {
+            self.then("autorot", &[])?;
+        }
         let is_deep = header.get("format") == "ushort";
         let is_ink = header.get("interpretation") == "cmyk";
         let has_profile = header.fields.contains_key("icc-profile-data");
@@ -849,7 +854,12 @@ impl<'run> Vips<'run> {
         } else if has_profile {
             *most = CONVERTED;
         }
-        if has_profile {
+        if has_profile && is_ink {
+            // A profile of inks is a table, and this server too takes them to
+            // sRGB by one table made of it.
+            let depth = if is_deep { "16" } else { "8" };
+            self.then("icc_transform", &["srgb", "--embedded", "--depth", depth])?;
+        } else if has_profile {
             self.convert(&["--embedded"], is_deep)?;
         }
         self.cut_to_8_bits(depth, if is_deep { u16::MAX } else { 255 })?;
@@ -857,21 +867,33 @@ impl<'run> Vips<'run> {
             return self.of_plain_inks();
         }
         if matches!(self.header()?.number("bands"), 2 | 4) {
-            // Of whole numbers, `flatten` rounds down.
-            self.then("cast", &["double"])?;
-            self.then("flatten", &["--background", "255", "--max-alpha", "255"])?;
-            self.rounded(1.0_f64)?;
+            self.over_white()?;
         }
         self.raster()
     }
 
+    /// Lay the picture over white by its last band, its alpha.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::then`].
+    fn over_white(&mut self) -> Result<(), Stop> {
+        // Of whole numbers, `flatten` rounds down.
+        self.then("cast", &["double"])?;
+        self.then("flatten", &["--background", "255", "--max-alpha", "255"])?;
+        self.rounded(1.0_f64)
+    }
+
     /// The picture of 8-bit inks that no profile describes: of each of cyan,
-    /// magenta and yellow what is left of white, times what black leaves.
+    /// magenta and yellow what is left of white, times what black leaves. A
+    /// fifth band is alpha, by which that is laid over white.
     ///
     /// # Errors
     ///
     /// As [`Self::then`].
     fn of_plain_inks(&mut self) -> Result<Raster, Stop> {
+        let stored = self.file.clone();
+        let has_alpha = self.header()?.number("bands") == 5;
         self.then("invert", &[])?;
         let inverted = self.file.clone();
         self.then("extract_band", &["3"])?;
@@ -880,19 +902,34 @@ impl<'run> Vips<'run> {
         self.then("extract_band", &["0", "--n", "3"])?;
         self.step("multiply", &[&black], &[])?;
         self.rounded(255.0_f64.recip())?;
+        if has_alpha {
+            let light = mem::replace(&mut self.file, stored);
+            self.then("extract_band", &["4"])?;
+            let alpha = mem::replace(&mut self.file, light);
+            // The two are one argument, a list.
+            self.file = format!("{} {}", self.file.display(), alpha.display()).into();
+            self.then("bandjoin", &[])?;
+            self.over_white()?;
+        }
         self.raster()
     }
 
     /// Convert the picture to sRGB at its own depth, 16 bits where it `is_deep`
     /// and 8 where not, from the colours that `stated` tells `vips` of.
     ///
+    /// It is converted in two steps, by way of floats. In one, libvips takes the
+    /// colours of 16 bits from a table of a few, and is up to 15 of 255 off.
+    ///
     /// # Errors
     ///
     /// As [`Self::then`].
     fn convert(&mut self, stated: &[&str], is_deep: bool) -> Result<(), Stop> {
         let depth = if is_deep { "16" } else { "8" };
-        let options = [&["srgb", "--depth", depth], stated].concat();
-        self.then("icc_transform", &options)
+        self.then("icc_import", stated)?;
+        self.then(
+            "icc_export",
+            &["--output-profile", "srgb", "--depth", depth],
+        )
     }
 
     /// Bring samples of which the `largest` is white to 8 bits, by the rule
@@ -1254,7 +1291,9 @@ mod tests {
     fn facts(name: &str) -> (MasterKind, Facts) {
         let path = repository("tests/fixtures").join(name);
         let file = File::open(&path).expect("committed");
-        let kind = open_master(file).expect("it is a master").kind();
+        let kind = open_master(file, &Engine::default())
+            .expect("it is a master")
+            .kind();
         let master = fs::read(path).expect("committed");
         (kind, facts_of(kind, &master).expect("it is held"))
     }
@@ -1892,6 +1931,37 @@ mod tests {
     }
 
     #[test]
+    fn a_tiff_of_every_layout_is_judged() {
+        let root = planted(|fixtures| {
+            copied(
+                &[
+                    "layout_bits_white.tif",
+                    "layout_cmyk_alpha.tif",
+                    "layout_fax.tif",
+                    "layout_gray_alpha.tif",
+                    "layout_rgb_alpha.tif",
+                    "layout_rgb_multiplied.tif",
+                    "layout_strips.tif",
+                    "layout_webp.tif",
+                ],
+                fixtures,
+            )
+        })
+        .expect("a repository");
+        assert_eq!(
+            check(&output, root.path()),
+            Ok(Findings::new(
+                vec![
+                    "8 agreed, 0 findings, 0 without a verdict, 0 refused by their one reference, \
+                     0 without an opinion, 0 not decoded here; 8 TIFF by 1"
+                        .to_owned()
+                ],
+                Vec::new()
+            ))
+        );
+    }
+
+    #[test]
     fn inks_without_a_profile_are_judged_as_what_they_leave_of_white() {
         let root = planted(|fixtures| {
             run_well(
@@ -1919,28 +1989,59 @@ mod tests {
     #[test]
     fn a_master_with_a_profile_is_judged_in_srgb() {
         let root = planted(|fixtures| {
-            run_well(
-                Command::new("vips")
-                    .args(["icc_transform"])
-                    .arg(repository("tests/fixtures/rgb_plain.png"))
-                    .arg(fixtures.join("wide.png"))
-                    .args(["p3", "--input-profile", "srgb"]),
-            )
+            for (name, depth) in [("wide.png", "8"), ("wide_and_deep.png", "16")] {
+                run_well(
+                    Command::new("vips")
+                        .args(["icc_transform"])
+                        .arg(repository("tests/fixtures/rgb_plain.png"))
+                        .arg(fixtures.join(name))
+                        .args(["p3", "--input-profile", "srgb", "--depth", depth]),
+                )?;
+            }
+            Ok(())
         })
         .expect("a repository");
         assert_eq!(
             check(&output, root.path()),
             Ok(Findings::new(
                 vec![
-                    "0 agreed, 1 findings, 0 without a verdict, 0 refused by their one reference, \
-                     0 without an opinion, 0 not decoded here; 1 PNG by 1"
+                    "2 agreed, 0 findings, 0 without a verdict, 0 refused by their one reference, \
+                     0 without an opinion, 0 not decoded here; 2 PNG by 1"
                         .to_owned()
                 ],
+                Vec::new()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_master_stored_turned_is_judged_as_viewed() {
+        let root = planted(|fixtures| {
+            for (seed, name) in [
+                ("request_full_max_0_default_png_turned_6.tif", "turned.tif"),
+                (
+                    "request_pixels_max_0_default_png_turned_5.jpg",
+                    "turned.jpg",
+                ),
+                ("request_pct_w_0_default_png_turned_8.png", "turned.png"),
+            ] {
+                let from = repository("fuzz/corpus/master_open").join(seed);
+                fs::copy(&from, fixtures.join(name))
+                    .map_err(|err| format!("{}: {err}", from.display()))?;
+            }
+            Ok(())
+        })
+        .expect("a repository");
+        assert_eq!(
+            check(&output, root.path()),
+            Ok(Findings::new(
                 vec![
-                    "tests/fixtures/wide.png: the pixel at 19,0 is [16, 1, 0] here, [19, 0, 0] \
-                     vips"
-                        .to_owned()
-                ]
+                    "3 agreed, 0 findings, 0 without a verdict, 0 refused by their one reference, \
+                     0 without an opinion, 0 not decoded here; 1 TIFF by 1; 1 JPEG by 1; 1 PNG by \
+                     1"
+                    .to_owned()
+                ],
+                Vec::new()
             ))
         );
     }
