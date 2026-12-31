@@ -324,25 +324,30 @@ impl Remedy {
         }
     }
 
-    /// What a server says of it, on Windows where `is_windows`: the build of
-    /// libvips that its install page names there does not run every command.
+    /// What a server says of it, on Windows where `is_windows`: libvips' builds
+    /// for it do not run every command, or not on every master.
     fn told(&self, is_windows: bool) -> String {
         let words = self.first.unwrap_or_default();
         let Some(commands) = &self.commands else {
             return words.to_owned();
         };
-        let lead = if words.is_empty() { "" } else { ", then " };
-        let in_order = commands.in_order.join(" && ");
-        let build = match commands.windows {
-            WindowsBuild::All if is_windows => NEEDS_THE_ALL_BUILD,
-            WindowsBuild::Neither if is_windows => NEEDS_ANOTHER_SYSTEM,
-            WindowsBuild::Untold if is_windows => MAY_NEED_ANOTHER_SYSTEM,
+        let (saved, build) = match commands.windows {
+            WindowsBuild::All if is_windows => ("", NEEDS_THE_ALL_BUILD),
+            WindowsBuild::Neither if is_windows => (SAVED_WITHOUT, ""),
+            WindowsBuild::Untold if is_windows => (SAVED_WITHOUT_IF, ""),
             WindowsBuild::Any
             | WindowsBuild::All
             | WindowsBuild::Neither
-            | WindowsBuild::Untold => "",
+            | WindowsBuild::Untold => ("", ""),
         };
-        format!("{words}{lead}convert with: {in_order}{build}")
+        let before = match (words, saved) {
+            ("", "") => String::new(),
+            ("", _) => format!("{saved} first, then "),
+            (_, "") => format!("{words}, then "),
+            _ => format!("{words}, and {saved}, then "),
+        };
+        let in_order = commands.in_order.join(" && ");
+        format!("{before}convert with: {in_order}{build}")
     }
 }
 
@@ -356,14 +361,12 @@ impl fmt::Display for Remedy {
 /// What follows commands that libvips' `web` build for Windows does not run.
 const NEEDS_THE_ALL_BUILD: &str = " \u{2014} this command needs libvips' `all` build";
 
-/// What follows commands that neither of libvips' builds for Windows runs.
-const NEEDS_ANOTHER_SYSTEM: &str = " \u{2014} libvips' builds for Windows do not read such a file: \
-    run this command on Linux or macOS";
+/// What makes a JPEG in arithmetic coding one that libvips' builds for Windows
+/// read.
+const SAVED_WITHOUT: &str = "save it again as a JPEG without arithmetic coding";
 
-/// What follows commands that neither of them runs on some masters, where what
-/// the master says does not tell which.
-const MAY_NEED_ANOTHER_SYSTEM: &str = " \u{2014} if its tiles are in arithmetic coding, libvips' \
-    builds for Windows do not read them: run this command on Linux or macOS";
+/// The same of a TIFF, no tag of which says how its JPEG tiles are coded.
+const SAVED_WITHOUT_IF: &str = "if its tiles are in arithmetic coding, save it again without that";
 
 /// Which of libvips' builds for Windows run commands: its `web` build, and its
 /// `all` build, which reads more.

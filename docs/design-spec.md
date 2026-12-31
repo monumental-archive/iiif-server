@@ -403,8 +403,8 @@ command has libvips read a JP2, or a TIFF in ZSTD, adds that the command needs
 libvips' `all` build: the `web` build, which its install page names there, reads
 neither.
 Neither build reads a JPEG in arithmetic coding, so there the message for a plain
-one adds that its command is to be run on Linux or macOS. No tag of a TIFF says
-how its JPEG tiles are coded, so the message for one of compression 7 adds the
+one says to save it again without that before the command. No tag of a TIFF says
+how its JPEG tiles are coded, so the message for one of compression 7 says the
 same as a condition.
 `vips` does not read the DNL JPEG either, nor a lossless JPEG in arithmetic
 coding, so the message of each says to export it again from its source.

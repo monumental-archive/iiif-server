@@ -593,22 +593,12 @@ fn the_whole_decode_ceiling_admits_its_own_size() {
 /// With commands alone, and after either of the words that come before them.
 #[test]
 fn a_command_on_a_tiff_in_zstd_names_the_build_it_needs_on_windows() {
-    let stored = |samples, compression| Stored {
-        color: RGB,
-        samples,
-        extra: Vec::new(),
-        bits: 8,
-        format: SampleFormat::Uint,
-        planes: Chunky,
-        compression,
-        predictor: Predictor::None,
-    };
     for (samples, tile, words) in [
         (3, (256, 256), None),
         (3, (100, 100), Some(STORED_PLAINLY)),
         (4, (256, 256), Some(MADE_PLAIN)),
     ] {
-        let of = |compression| stored(samples, compression).remedy((512, 512), Some(tile));
+        let of = |compression| of_a_large_tiff(samples, tile, compression);
         let [zstd, lzw] = [CompressionMethod::ZSTD, CompressionMethod::LZW].map(of);
         assert_eq!(zstd.first, words);
         assert_eq!(zstd.told(false), lzw.told(false));
@@ -623,9 +613,9 @@ fn a_command_on_a_tiff_in_zstd_names_the_build_it_needs_on_windows() {
     }
 }
 
-/// What a server says of the JPEG `file` once its frame header, whose `marker`
-/// is this, says that it is large: on Windows, and elsewhere.
-fn told_of_a_large_jpeg(file: &[u8], marker: u8) -> [String; 2] {
+/// The remedy of the JPEG `file` once its frame header, whose `marker` is this,
+/// says that it is large.
+fn of_a_large_jpeg(file: &[u8], marker: u8) -> Remedy {
     let mut large = file.to_vec();
     let frame = large.windows(2).position(|pair| *pair == [0xFF, marker]);
     // The height and the width follow the marker, the length and the depth.
@@ -635,16 +625,15 @@ fn told_of_a_large_jpeg(file: &[u8], marker: u8) -> [String; 2] {
         .expect("a height and a width")
         .copy_from_slice(&[0x07, 0xD1, 0x07, 0xD1]);
     let master = open_master(Cursor::new(large)).expect("its header is read");
-    let Advice { what: _, remedy } = advice_of(master.as_ref());
-    [true, false].map(|is_windows| remedy.told(is_windows))
+    advice_of(master.as_ref()).remedy
 }
 
-/// What a server says of a large TIFF in this `compression`: on Windows, and
-/// elsewhere.
-fn told_of_a_large_tiff(compression: CompressionMethod) -> [String; 2] {
+/// The remedy of a large TIFF of so many `samples` to a pixel, in tiles of the
+/// sides `tile` and in this `compression`.
+fn of_a_large_tiff(samples: u16, tile: (u32, u32), compression: CompressionMethod) -> Remedy {
     let stored = Stored {
-        color: BlackIsZero,
-        samples: 1,
+        color: RGB,
+        samples,
         extra: Vec::new(),
         bits: 8,
         format: SampleFormat::Uint,
@@ -652,72 +641,90 @@ fn told_of_a_large_tiff(compression: CompressionMethod) -> [String; 2] {
         compression,
         predictor: Predictor::None,
     };
-    let remedy = stored.remedy((2001, 2001), Some((256, 256)));
-    [true, false].map(|is_windows| remedy.told(is_windows))
+    stored.remedy((2001, 2001), Some(tile))
 }
 
-/// Of a plain JPEG it is known, and of a TIFF's tiles no tag says it.
+/// A JPEG in arithmetic coding of 12-bit samples, which ends after its frame
+/// header.
+const DEEP: &[u8] = b"\xFF\xD8\xFF\xC9\0\x0B\x0C\0\x10\0\x10\x01\x01\x11\0";
+
+/// Of a plain JPEG it is known, and of a TIFF's tiles no tag says it. The last
+/// row of a plain one, and the last two of a TIFF, have words before their
+/// command on every system.
 #[rstest]
 #[case(
-    told_of_a_large_jpeg(include_bytes!("../../../../tests/fixtures/rgb_arithmetic.jpg"), 0xC9),
-    "in.jpg",
-    NEITHER_READS_IT
+    of_a_large_jpeg(include_bytes!("../../../../tests/fixtures/rgb_arithmetic.jpg"), 0xC9),
+    "",
+    "save it again as a JPEG without arithmetic coding first, then "
 )]
 #[case(
-    told_of_a_large_jpeg(
+    of_a_large_jpeg(
         include_bytes!("../../../../tests/fixtures/rgb_arithmetic_progressive.jpg"),
         0xCA
     ),
-    "in.jpg",
-    NEITHER_READS_IT
+    "",
+    "save it again as a JPEG without arithmetic coding first, then "
 )]
 #[case(
-    told_of_a_large_jpeg(include_bytes!("../../../../tests/fixtures/gray_arithmetic.jpg"), 0xC9),
-    "in.jpg",
-    NEITHER_READS_IT
+    of_a_large_jpeg(include_bytes!("../../../../tests/fixtures/gray_arithmetic.jpg"), 0xC9),
+    "",
+    "save it again as a JPEG without arithmetic coding first, then "
 )]
 #[case(
-    told_of_a_large_jpeg(
+    of_a_large_jpeg(
         include_bytes!("../../../../tests/fixtures/gray_arithmetic_progressive.jpg"),
         0xCA
     ),
-    "in.jpg",
-    NEITHER_READS_IT
+    "",
+    "save it again as a JPEG without arithmetic coding first, then "
 )]
 #[case(
-    told_of_a_large_tiff(CompressionMethod::ModernJPEG),
-    "in.tif",
-    " \u{2014} if its tiles are in arithmetic coding, libvips' builds for Windows do not read \
-    them: run this command on Linux or macOS"
+    remedy_of(refused(DEEP)),
+    "make it 8-bit gray or sRGB first, then ",
+    "make it 8-bit gray or sRGB first, and save it again as a JPEG without arithmetic coding, then "
+)]
+#[case(
+    of_a_large_tiff(3, (256, 256), CompressionMethod::ModernJPEG),
+    "",
+    "if its tiles are in arithmetic coding, save it again without that first, then "
+)]
+#[case(
+    of_a_large_tiff(3, (100, 100), CompressionMethod::ModernJPEG),
+    "store it with its planes together, in 256 px tiles, first, then ",
+    "store it with its planes together, in 256 px tiles, first, and if its tiles are in \
+    arithmetic coding, save it again without that, then "
+)]
+#[case(
+    of_a_large_tiff(4, (256, 256), CompressionMethod::ModernJPEG),
+    "make it 8-bit gray or sRGB first, then ",
+    "make it 8-bit gray or sRGB first, and if its tiles are in arithmetic coding, save it again \
+    without that, then "
 )]
 fn a_command_for_arithmetic_coding_says_where_it_runs(
-    #[case] told: [String; 2],
-    #[case] input: &str,
-    #[case] added: &str,
+    #[case] remedy: Remedy,
+    #[case] elsewhere: &str,
+    #[case] on_windows: &str,
 ) {
-    let [on_windows, elsewhere] = told;
-    assert_eq!(
-        elsewhere,
+    let input = remedy.commands.as_ref().expect("there is one").input;
+    // The message names no other system: this is all of it.
+    let told = |words: &str| {
         format!(
-            "convert with: vips tiffsave \"{input}[fail_on=warning]\" out.tif --tile --pyramid \
-            --compression deflate"
+            "{words}convert with: vips tiffsave \"{input}[fail_on=warning]\" out.tif --tile \
+            --pyramid --compression deflate"
         )
-    );
-    assert_eq!(on_windows, format!("{elsewhere}{added}"));
+    };
+    assert_eq!(remedy.told(false), told(elsewhere));
+    assert_eq!(remedy.told(true), told(on_windows));
 }
-
-/// What is said on Windows of a plain JPEG in arithmetic coding.
-const NEITHER_READS_IT: &str = " \u{2014} libvips' builds for Windows do not read such a file: \
-    run this command on Linux or macOS";
 
 #[test]
 fn a_command_for_any_other_coding_runs_on_windows() {
     let file = include_bytes!("../../../../tests/fixtures/gray_plain.jpg");
-    for [on_windows, elsewhere] in [
-        told_of_a_large_jpeg(file, 0xC0),
-        told_of_a_large_tiff(CompressionMethod::Deflate),
+    for remedy in [
+        of_a_large_jpeg(file, 0xC0),
+        of_a_large_tiff(3, (256, 256), CompressionMethod::Deflate),
     ] {
-        assert_eq!(on_windows, elsewhere);
+        assert_eq!(remedy.told(true), remedy.told(false));
     }
 }
 
