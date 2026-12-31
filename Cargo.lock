@@ -2572,6 +2572,7 @@ dependencies = [
  "fax",
  "flate2",
  "half",
+ "image-webp",
  "quick-error 2.0.1",
  "weezl",
  "zune-jpeg",

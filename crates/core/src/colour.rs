@@ -117,7 +117,7 @@ pub(crate) enum Samples {
 impl Samples {
     /// These at 8 bits: one of 16 is its high byte, as the `png` crate has it,
     /// so that an image is served the same from any format.
-    fn at_8_bits(self) -> Vec<u8> {
+    pub(crate) fn at_8_bits(self) -> Vec<u8> {
         match self {
             Self::Eight(samples) => samples,
             Self::Sixteen(samples) => samples

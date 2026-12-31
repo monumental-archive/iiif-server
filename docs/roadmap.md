@@ -33,7 +33,6 @@ says where it stands. None has a date.
 
 ### More kinds of master
 
-- TIFF that is untiled, 1-bit, with alpha or in WebP tiles ([#461])
 - TIFF of several pages ([#462])
 - JPEG XL ([#464])
 
@@ -89,7 +88,6 @@ expected to move. If this document and `MAINTENANCE.md` ever disagree,
 [#423]: https://github.com/monumental-archive/iiif-server/issues/423
 [#424]: https://github.com/monumental-archive/iiif-server/issues/424
 [#460]: https://github.com/monumental-archive/iiif-server/issues/460
-[#461]: https://github.com/monumental-archive/iiif-server/issues/461
 [#462]: https://github.com/monumental-archive/iiif-server/issues/462
 [#464]: https://github.com/monumental-archive/iiif-server/issues/464
 [#474]: https://github.com/monumental-archive/iiif-server/issues/474

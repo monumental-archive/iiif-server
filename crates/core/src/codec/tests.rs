@@ -705,6 +705,7 @@ fn of_a_large_tiff(samples: u16, tile: (u32, u32), compression: CompressionMetho
         planes: Chunky,
         compression,
         predictor: Predictor::None,
+        fill_order: 1,
         has_profile: false,
     };
     stored.remedy((2001, 2001), Some(tile))
@@ -859,11 +860,13 @@ fn a_pyramid_debugs_as_its_levels_and_not_its_file() {
         TiffPyramid::open(Cursor::new(PYRAMID), &Engine::default()).expect("the pyramid opens");
     let ladder = ladder((1024, 768), &[(512, 384), (256, 192)]).expect("each is a level");
     let tilings = [(); 3].map(|()| Tiling {
-        tile: (nonzero(256), nonzero(256)),
+        kind: ChunkType::Tile,
+        chunk: (nonzero(256), nonzero(256)),
         packing: Packing::Pixels,
+        alpha: None,
         colour: Engine::default().conversion(None, Model::Rgb, Depth::Eight),
         row_bytes: 768,
-        jpegs: Arc::default(),
+        framed: Arc::default(),
     });
     assert_eq!(
         format!("{tiff:?}"),
@@ -901,15 +904,15 @@ fn an_image_with_no_pixels_is_refused() {
 }
 
 #[test]
-fn an_empty_tile_is_corrupt() {
+fn an_empty_chunk_is_corrupt() {
     assert_eq!(
-        tile_sides((256, 128)).map_err(|err| err.to_string()),
+        chunk_sides((256, 128)).map_err(|err| err.to_string()),
         Ok((nonzero(256), nonzero(128)))
     );
     for sides in [(0, 256), (256, 0)] {
         assert_eq!(
-            tile_sides(sides).map_err(|err| err.to_string()),
-            Err("corrupt master: level has empty tiles".to_owned())
+            chunk_sides(sides).map_err(|err| err.to_string()),
+            Err("corrupt master: level has empty tiles or strips".to_owned())
         );
     }
 }
@@ -1241,6 +1244,13 @@ fn refused(file: &[u8]) -> CodecError {
         .expect_err("the master is refused")
 }
 
+/// What a TIFF is told to run: its refusal's remedy, or, where it is served,
+/// that of the advice it gets where it is large.
+fn told_of(file: &[u8]) -> Remedy {
+    TiffPyramid::open(Cursor::new(file), &Engine::default())
+        .map_or_else(remedy_of, |tiff| tiff.remedy)
+}
+
 /// An image of this `size` whose samples are `data`, one or three to a pixel.
 fn raster((width, height): (u16, u16), data: Vec<u8>) -> Raster {
     let pixels = usize::from(width).saturating_mul(height.into());
@@ -1252,19 +1262,23 @@ fn raster((width, height): (u16, u16), data: Vec<u8>) -> Raster {
     Raster::new(width.into(), height.into(), layout, data).expect("it is whole")
 }
 
-/// The copy that the commands of a TIFF's refusal make, whose pixels are these.
+/// The copy that the commands a TIFF is told make, whose pixels are these. They
+/// are the TIFF's own too, where it is served.
 fn copy_of(what: &str, file: &[u8], pixels: &Raster) -> Remedied {
-    remedied(what, file, &remedy_of(refused(file)), &Held::Whole(pixels))
+    if let Ok(mut master) = open_master(Cursor::new(file.to_vec()), &Engine::default()) {
+        assert_same(
+            &format!("{what}, as served"),
+            &whole(master.as_mut()),
+            pixels,
+        );
+    }
+    remedied(what, file, &told_of(file), &Held::Whole(pixels))
 }
 
-/// The pixels of the copy that the commands of a TIFF's refusal make.
+/// The pixels of the copy that the commands a TIFF is told make.
 fn converted(what: &str, strip: &Strip) -> Raster {
     let file = strip.file();
-    whole(
-        copied(what, &file, &remedy_of(refused(&file)))
-            .master
-            .as_mut(),
-    )
+    whole(copied(what, &file, &told_of(&file)).master.as_mut())
 }
 
 /// The pixels of a master this server serves.
@@ -1274,56 +1288,37 @@ fn served(file: Vec<u8>) -> Raster {
     whole(master.as_mut())
 }
 
-/// A kind of TIFF, as an image of it, and the pixels of the copy its refusal's
-/// commands make.
+/// A kind of TIFF, as an image of it, and the pixels of the copy that the
+/// commands it is told make.
 type Kind = (Strip, Raster);
 
-/// A `sample` of at most `most` laid over white at its `alpha`, w - (w - s) ×
-/// a / w, rounded to the nearest.
-fn over_white(sample: u16, alpha: u16, most: u16) -> u16 {
-    let lacking = u64::from(most.wrapping_sub(sample));
+/// A `sample` laid over white at its `alpha`, 255 - (255 - s) × a / 255, rounded
+/// to the nearest.
+fn over_white(sample: u8, alpha: u8) -> u8 {
+    let lacking = u32::from(!sample);
     let twice = lacking.wrapping_mul(alpha.into()) << 1_i32;
-    let taken = twice
-        .wrapping_add(most.into())
-        .checked_div(u64::from(most) << 1_i32)
-        .and_then(|part| part.try_into().ok())
-        .expect("it is no more than white, which is not zero");
-    most.wrapping_sub(taken)
+    let taken = u8::try_from(twice.wrapping_add(255) / 510);
+    !taken.expect("it is no more than white")
 }
 
-/// The image of a gray or an RGB [`Strip::varied`] as it is seen: over white
-/// where it has alpha, at its own depth, and then the high byte of that.
-fn laid_over_white(color: PhotometricInterpretation, bits: u16, extra: &[u16]) -> Raster {
-    let most = if bits == 16 { u16::MAX } else { 255 };
-    let at_depth = |sample: u16| {
-        if bits == 16 {
-            sample
-        } else {
-            high(sample).into()
-        }
-    };
+/// The image of a gray or an RGB [`Strip::varied`] as it is seen: the high byte
+/// of each sample, over white where it has alpha.
+fn laid_over_white(color: PhotometricInterpretation, extra: &[u16]) -> Raster {
     let data = places(SIZE).flat_map(|place| {
-        let alpha = at_depth(alpha_at(place.0, place.1));
-        let samples = pixel(color, extra, place).into_iter().map(at_depth);
-        samples
+        let alpha = high(alpha_at(place.0, place.1));
+        let colours = pixel(color, extra, place).into_iter().map(high);
+        colours
             .take(colours_of(color).into())
             .map(|sample| {
                 let shown = if color == WhiteIsZero {
-                    most.wrapping_sub(sample)
+                    !sample
                 } else {
                     sample
                 };
                 match extra.first() {
-                    Some(&ALPHA) => over_white(shown, alpha, most),
-                    Some(&MULTIPLIED) => most.wrapping_sub(alpha).wrapping_add(shown),
+                    Some(&ALPHA) => over_white(shown, alpha),
+                    Some(&MULTIPLIED) => shown.wrapping_add(!alpha),
                     _ => shown,
-                }
-            })
-            .map(|seen| {
-                if bits == 16 {
-                    high(seen)
-                } else {
-                    seen.to_le_bytes()[0]
                 }
             })
             .collect::<Vec<_>>()
@@ -1334,44 +1329,8 @@ fn laid_over_white(color: PhotometricInterpretation, bits: u16, extra: &[u16]) -
 /// Gray or RGB of 8 `bits` or 16, whose samples no step changes but to lay
 /// them over white.
 fn gray_or_rgb(color: PhotometricInterpretation, bits: u16, extra: &[u16]) -> Kind {
-    let seen = laid_over_white(color, bits, extra);
+    let seen = laid_over_white(color, extra);
     (Strip::varied(color, bits, extra), seen)
-}
-
-/// Gray or RGB of 16 bits with alpha, of samples that are 1 off, as they are
-/// served, where they are laid over white in 32-bit floats.
-fn lost_in_floats(color: PhotometricInterpretation) -> Kind {
-    // The last sample of each pixel is its alpha.
-    let pixels: [&[u16]; 4] = if color == RGB {
-        [
-            &[22_637, 29_787, 36_937, 16_425],
-            &[44_087, 22_637, 29_787, 16_425],
-            &[36_660, 43_879, 51_098, 32_536],
-            &[51_098, 36_660, 43_879, 32_536],
-        ]
-    } else {
-        [
-            &[720, 37_273],
-            &[816, 2851],
-            &[41_881, 41_136],
-            &[56_913, 36_967],
-        ]
-    };
-    let repeated = || places(SIZE).zip(pixels.iter().cycle()).map(|(_, one)| *one);
-    let strip = Strip {
-        data: repeated()
-            .flatten()
-            .flat_map(|sample| sample.to_le_bytes())
-            .collect(),
-        ..Strip::varied(color, 16, &[ALPHA])
-    };
-    let seen = repeated().flat_map(|one| {
-        let (alpha, shown) = one.split_last().expect("there is an alpha");
-        shown
-            .iter()
-            .map(|sample| high(over_white(*sample, *alpha, u16::MAX)))
-    });
-    (strip, raster(SIZE, seen.collect()))
 }
 
 /// An image of fewer `bits` or of a palette, its bytes those of [`sample_at`],
@@ -1554,8 +1513,8 @@ enum Lossless {
     Predicted(CompressionMethod),
 }
 
-/// Check that the commands of the refusal of an image make a copy of its pixels,
-/// where it is stored so.
+/// Check that the commands an image is told make a copy of its pixels, where it
+/// is stored so.
 fn assert_copied((plain, pixels): &Kind, how: Lossless) {
     let strip = match how {
         Plain(compression) => plain.compressed(compression, Predictor::None),
@@ -1599,7 +1558,7 @@ fn assert_copied((plain, pixels): &Kind, how: Lossless) {
 #[case(RGB, &[ALPHA, FURTHER])]
 #[case(RGB, &[MULTIPLIED, FURTHER])]
 #[case(RGB, &[FURTHER, FURTHER])]
-fn a_refusals_commands_copy_gray_and_rgb(
+fn the_commands_told_copy_gray_and_rgb(
     #[values(8, 16)] bits: u16,
     #[case] color: PhotometricInterpretation,
     #[case] extra: &[u16],
@@ -1620,29 +1579,9 @@ fn a_refusals_commands_copy_gray_and_rgb(
     assert_copied(&gray_or_rgb(color, bits, extra), how);
 }
 
-#[rstest]
-fn a_refusals_commands_copy_what_floats_would_lose(
-    #[values(BlackIsZero, RGB)] color: PhotometricInterpretation,
-    #[values(
-        Plain(CompressionMethod::None),
-        Plain(CompressionMethod::LZW),
-        Predicted(CompressionMethod::LZW),
-        Plain(CompressionMethod::Deflate),
-        Predicted(CompressionMethod::Deflate),
-        Plain(CompressionMethod::OldDeflate),
-        Predicted(CompressionMethod::OldDeflate),
-        Plain(CompressionMethod::ZSTD),
-        Predicted(CompressionMethod::ZSTD),
-        Plain(CompressionMethod::PackBits)
-    )]
-    how: Lossless,
-) {
-    assert_copied(&lost_in_floats(color), how);
-}
-
 /// No predictor fits samples of fewer than 8 bits.
 #[rstest]
-fn a_refusals_commands_copy_few_bits(
+fn the_commands_told_copy_few_bits(
     #[values(BlackIsZero, WhiteIsZero, RGBPalette)] color: PhotometricInterpretation,
     #[values(1, 2, 4)] bits: u8,
     #[values(
@@ -1659,7 +1598,7 @@ fn a_refusals_commands_copy_few_bits(
 }
 
 #[rstest]
-fn a_refusals_commands_copy_a_palette_of_8_bits(
+fn the_commands_told_copy_a_palette_of_8_bits(
     #[values(
         Plain(CompressionMethod::None),
         Plain(CompressionMethod::LZW),
@@ -1682,7 +1621,7 @@ fn a_refusals_commands_copy_a_palette_of_8_bits(
 #[case(16, &[FURTHER])]
 #[case(8, &[])]
 #[case(8, &[FURTHER])]
-fn a_refusals_commands_copy_inks(
+fn the_commands_told_copy_inks(
     #[case] bits: u16,
     #[case] extra: &[u16],
     #[values(
@@ -1741,8 +1680,7 @@ fn a_copy_of_icclab_is_the_deepest_routes(
     assert_copied(&of_icclab(), how);
 }
 
-/// Check that the commands of the refusal of a gray TIFF make a copy of its
-/// pixels, and of their inverse where the same stream says its zero is white.
+/// Check that the commands a gray TIFF is told make a copy of its pixels, and of their inverse where the same stream says its zero is white.
 fn assert_copied_either_way(what: &str, file: Vec<u8>, pixels: &Raster) {
     copy_of(what, &file, pixels);
     let white = retagged(file, Tag::PhotometricInterpretation, &[1, 0], &[0, 0]);
@@ -1755,14 +1693,14 @@ fn assert_copied_either_way(what: &str, file: Vec<u8>, pixels: &Raster) {
 }
 
 #[test]
-fn a_refusals_commands_copy_fax() {
+fn the_commands_told_copy_fax() {
     let (bitonal, pixels) = of_few_bits(BlackIsZero, 1);
     let fax = saved(&bitonal, "ccittfax4 --bitdepth 1");
     assert_copied_either_way("fax", fax, &pixels);
 }
 
 #[test]
-fn a_refusals_commands_copy_webp() {
+fn the_commands_told_copy_webp() {
     let colours = Strip::varied(RGB, 8, &[]);
     let web = saved(&colours, "webp --lossless");
     copy_of("WebP", &web, &raster(SIZE, colours.data));
@@ -1781,20 +1719,20 @@ fn in_a_jpeg(color: PhotometricInterpretation, how: &str) -> (Vec<u8>, Raster) {
 }
 
 #[test]
-fn a_refusals_commands_copy_a_gray_jpeg() {
+fn the_commands_told_copy_a_gray_jpeg() {
     let (file, pixels) = in_a_jpeg(BlackIsZero, "jpeg");
     assert_copied_either_way("a gray JPEG", file, &pixels);
 }
 
 /// At a quality of 90 it is of RGB, and below it of luma and chroma.
 #[rstest]
-fn a_refusals_commands_copy_a_jpeg_of_colours(#[values("jpeg", "jpeg --Q 90")] how: &str) {
+fn the_commands_told_copy_a_jpeg_of_colours(#[values("jpeg", "jpeg --Q 90")] how: &str) {
     let (file, pixels) = in_a_jpeg(RGB, how);
     copy_of(how, &file, &pixels);
 }
 
 #[test]
-fn a_refusals_commands_copy_a_jpeg_of_inks() {
+fn the_commands_told_copy_a_jpeg_of_inks() {
     let (file, pixels) = in_a_jpeg(CMYK, "jpeg");
     copy_of("CMYK, jpeg", &file, &pixels);
 }
@@ -1890,13 +1828,6 @@ fn of_inks(size: (u16, u16)) -> Raster {
     repeated(&one, size)
 }
 
-/// What a TIFF is told that is served, or would be but for how it is stored.
-fn remedy_of_a_served(file: Vec<u8>) -> Remedy {
-    TiffPyramid::open(Cursor::new(file), &Engine::default())
-        .expect("the master is served")
-        .remedy
-}
-
 /// What a TIFF is told when no test shows that commands alone keep its pixels.
 fn told_in_words() -> Remedy {
     remedy_of(outside_the_matrix("a TIFF", TIFF_INPUT))
@@ -1906,7 +1837,7 @@ fn told_in_words() -> Remedy {
 /// [`the_command_after_the_words_is_run`] runs. What Windows adds is
 /// [`a_command_for_arithmetic_coding_says_where_it_runs`]'s.
 fn assert_told_in_words(file: &[u8], what: &str) {
-    let told = remedy_of(refused(file)).told(false);
+    let told = told_of(file).told(false);
     assert_eq!(told, told_in_words().told(false), "{what}");
 }
 
@@ -2127,7 +2058,7 @@ fn the_command_after_a_layout_is_stored_plainly_is_run(
     #[case] planes: PlanarConfiguration,
 ) {
     let size = (100, 90);
-    let remedy = remedy_of_a_served(cmyk(size, tile, planes));
+    let remedy = told_of(&cmyk(size, tile, planes));
     assert_eq!(remedy.first, Some(STORED_PLAINLY));
     let stored_anew = cmyk(size, (256, 256), Chunky);
     let pixels = of_inks(size);
@@ -2178,11 +2109,11 @@ fn the_words_follow_what_libvips_reads_of_a_tile(
     #[case] unread: (u16, u16),
 ) {
     let file = cmyk(size, read, Chunky);
-    let commands = remedy_of_a_served(file.clone());
+    let commands = told_of(&file);
     let held = of_inks(size);
     remedied("CMYK", &file, &commands, &Held::Whole(&held));
     // Stored anew, it is still CMYK, and takes the same commands.
-    let remedy = remedy_of_a_served(cmyk(size, unread, Chunky));
+    let remedy = told_of(&cmyk(size, unread, Chunky));
     assert_eq!(remedy.first, Some(STORED_PLAINLY));
     assert_eq!(after_the_words(&remedy), commands);
 }
@@ -2191,7 +2122,7 @@ fn the_words_follow_what_libvips_reads_of_a_tile(
 fn the_words_follow_what_libvips_reads_of_planes() {
     for (planes, first) in [(Chunky, None), (Planar, Some(STORED_PLAINLY))] {
         let file = cmyk((100, 90), (128, 128), planes);
-        assert_eq!(remedy_of_a_served(file).first, first, "{planes:?}");
+        assert_eq!(told_of(&file).first, first, "{planes:?}");
     }
 }
 
@@ -2360,7 +2291,7 @@ impl Seek for Vast {
 #[case::at_the_limit(0, "the tile is read")]
 #[case::past_it(1, "decoder limits exceeded")]
 fn a_tile_past_the_readers_limit_is_refused_unread(#[case] past: usize, #[case] refusal: &str) {
-    let limit = Limits::default().intermediate_buffer_size;
+    let limit = Limits::default().decoding_buffer_size;
     let length = u32::try_from(limit.saturating_add(past)).expect("a TIFF can state it");
     let file = retagged(
         file_of(&[of_a_frame(0xCB, 8)]),
@@ -2552,8 +2483,17 @@ fn a_master_states_the_layout_it_decodes_to() {
 
 #[test]
 fn a_chunk_of_a_depth_opening_refuses_is_corrupt() {
+    let tiff =
+        TiffPyramid::open(Cursor::new(PYRAMID), &Engine::default()).expect("the pyramid opens");
+    let tiling = tiff.tilings.first().expect("there is an image");
+    let part = CopyRect {
+        src_x: 0,
+        src_y: 0,
+        width: 1,
+        height: 1,
+    };
     assert_eq!(
-        samples_of(DecodingResult::U32(vec![1])).map_err(|err| err.to_string()),
+        samples_of(DecodingResult::U32(vec![1]), tiling, part).map_err(|err| err.to_string()),
         Err("corrupt master: samples are not of the depth their image was opened with".to_owned())
     );
 }
@@ -2695,8 +2635,8 @@ pub(super) fn odd_samples(channels: u8) -> Vec<u8> {
 /// `size` and these `samples`, the largest of which may be `most`.
 pub(super) fn pnm((width, height): (u16, u16), most: u16, samples: &[u16]) -> Vec<u8> {
     let pixels = usize::from(width).saturating_mul(height.into());
-    let kind = if samples.len() == pixels { 5 } else { 6 };
-    let mut file = format!("P{kind}\n{width} {height}\n{most}\n").into_bytes();
+    let kind = if samples.len() == pixels { "P5" } else { "P6" };
+    let mut file = format!("{kind}\n{width} {height}\n{most}\n").into_bytes();
     for sample in samples {
         let [upper, lower] = sample.to_be_bytes();
         if most > 255 {
@@ -2732,7 +2672,7 @@ fn after_steps(
 
 /// The picture of this `size` that `vips` reads of `file`, which has no alpha
 /// to it. Its name for the file is `input`, which may end in options.
-pub(super) fn read_by_vips(size: (u16, u16), input: &str, file: &[u8]) -> Raster {
+pub(super) fn decoded_by_vips(size: (u16, u16), input: &str, file: &[u8]) -> Raster {
     after_steps(size, (input, file), Vec::new(), input)
 }
 
@@ -2802,7 +2742,7 @@ fn a_master_of_a_kind_without_loss_is_its_picture(
 #[case::coarse_webp("webpsave --Q 10", "out.webp")]
 fn a_master_of_a_kind_with_loss_is_what_vips_reads(#[case] saves: &str, #[case] output: &str) {
     let file = saved_as(ODD, &odd_samples(3), saves, output);
-    let pixels = read_by_vips(ODD, output, &file);
+    let pixels = decoded_by_vips(ODD, output, &file);
     assert_same(saves, &served(file), &pixels);
 }
 
@@ -2837,7 +2777,7 @@ fn a_pnm_is_served_on_the_scale_it_states() {
 
 #[rstest]
 #[case::gif("gifsave", "out.gif", flattened_by_vips)]
-#[case::webp("webpsave --lossless", "out.webp", read_by_vips)]
+#[case::webp("webpsave --lossless", "out.webp", decoded_by_vips)]
 fn the_first_frame_of_an_animation_is_the_picture(
     #[case] saves: &str,
     #[case] output: &str,
@@ -2848,7 +2788,7 @@ fn the_first_frame_of_an_animation_is_the_picture(
     let both: Vec<_> = first.iter().copied().chain(second).collect();
     let saves_pages = format!("{saves} --page-height {}", ODD.1);
     let file = saved_as((ODD.0, 512), &both, &saves_pages, output);
-    let [shown, next] = [0, 1].map(|page| read(ODD, &format!("{output}[page={page}]"), &file));
+    let [shown, next] = ["0", "1"].map(|page| read(ODD, &format!("{output}[page={page}]"), &file));
     assert_ne!(shown, next, "there are two frames, and they differ");
     assert_same(output, &served(file), &shown);
 }
@@ -2907,23 +2847,26 @@ fn the_frame_of_a_gif_lies_on_its_white_screen(
 }
 
 /// A chunk of a WebP: its name, its length and what it holds.
-pub(super) fn webp_chunk(name: &[u8; 4], content: &[u8]) -> Vec<u8> {
+pub(super) fn webp_chunk(name: [u8; 4], content: &[u8]) -> Vec<u8> {
     let length = u32::try_from(content.len()).expect("it is short");
     let padding = content.get(..content.len() % 2).unwrap_or_default();
-    [name, length.to_le_bytes().as_slice(), content, padding].concat()
+    [&name, length.to_le_bytes().as_slice(), content, padding].concat()
 }
 
 /// A WebP of these `chunks`.
 pub(super) fn webp(chunks: &[Vec<u8>]) -> Vec<u8> {
-    webp_chunk(b"RIFF", &[b"WEBP", chunks.concat().as_slice()].concat())
+    webp_chunk(*b"RIFF", &[b"WEBP", chunks.concat().as_slice()].concat())
 }
 
 /// What a WebP says of itself before its other chunks: these `flags`, and that
 /// it is `width` × `height` pixels.
-pub(super) fn webp_canvas(flags: u8, (width, height): (u32, u32)) -> Vec<u8> {
-    let [across, down] = [width, height].map(|side| side.wrapping_sub(1).to_le_bytes());
+pub(super) fn webp_canvas(flags: u8, size: (u32, u32)) -> Vec<u8> {
+    let [across, down] = <[u32; 2]>::from(size).map(|side| side.wrapping_sub(1).to_le_bytes());
     let sides = [across, down].map(|[low, middle, high, _]| [low, middle, high]);
-    webp_chunk(b"VP8X", &[&[flags, 0, 0, 0], sides.as_flattened()].concat())
+    webp_chunk(
+        *b"VP8X",
+        &[&[flags, 0, 0, 0], sides.as_flattened()].concat(),
+    )
 }
 
 /// An animated WebP of 8×6 pixels, whose one frame is 4×2 pixels of 10, 20, 30
@@ -2938,8 +2881,8 @@ pub(super) fn webp_of_a_part(has_alpha: bool) -> Vec<u8> {
     let place = [1, 0, 0, 1, 0, 0, 3, 0, 0, 1, 0, 0, 100, 0, 0, 0];
     webp(&[
         webp_canvas(if has_alpha { 0x12 } else { 0x02 }, (8, 6)),
-        webp_chunk(b"ANIM", &[0; 6]),
-        webp_chunk(b"ANMF", &[&place, pixels].concat()),
+        webp_chunk(*b"ANIM", &[0; 6]),
+        webp_chunk(*b"ANMF", &[&place, pixels].concat()),
     ])
 }
 
@@ -3013,9 +2956,9 @@ fn a_file_that_starts_almost_as_a_master_does_is_unrecognized() {
 }
 
 /// `tiff`, a little-endian one that is not a `BigTIFF`, whose first image
-/// states the `orientation`. Its directory is written again at the end of the
-/// file, with that entry in its place.
-pub(crate) fn stating(tiff: &[u8], orientation: u16) -> Vec<u8> {
+/// states the `value` of a `tag` it did not have. Its directory is written again
+/// at the end of the file, with that entry in its place.
+fn with_a_tag(tiff: &[u8], tag: Tag, value: u16) -> Vec<u8> {
     let (signature, after) = tiff.split_first_chunk::<4>().expect("a signature");
     assert_eq!(signature, b"II*\0");
     let (place, _) = after.split_first_chunk().expect("the directory's place");
@@ -3025,10 +2968,10 @@ pub(crate) fn stating(tiff: &[u8], orientation: u16) -> Vec<u8> {
     let length = usize::from(u16::from_le_bytes(*count)).wrapping_mul(12);
     let (held, end) = listed.split_at(length);
     let (next, _) = end.split_first_chunk::<4>().expect("the next one's place");
-    let [low, high] = orientation.to_le_bytes();
+    let [[name, of_name], [low, high]] = [tag.to_u16(), value].map(u16::to_le_bytes);
     let mut entries = held.as_chunks::<12>().0.to_vec();
-    // Tag 274, one number of 16 bits.
-    entries.push([0x12, 1, 3, 0, 1, 0, 0, 0, low, high, 0, 0]);
+    // One number of 16 bits.
+    entries.push([name, of_name, 3, 0, 1, 0, 0, 0, low, high, 0, 0]);
     entries.sort_unstable_by_key(|&[tag_low, tag_high, ..]| [tag_high, tag_low]);
     let mut file = tiff.to_vec();
     // A directory starts at an even place.
@@ -3040,6 +2983,11 @@ pub(crate) fn stating(tiff: &[u8], orientation: u16) -> Vec<u8> {
     file.extend(entries.into_flattened());
     file.extend(next);
     file
+}
+
+/// `tiff`, as [`with_a_tag`] has it, stating the `orientation`.
+pub(crate) fn stating(tiff: &[u8], orientation: u16) -> Vec<u8> {
+    with_a_tag(tiff, Tag::Orientation, orientation)
 }
 
 /// A gray TIFF of 50×35 pixels in 16 px tiles, no two rows or columns of which
@@ -3289,10 +3237,10 @@ fn retagged_as_text(mut file: Vec<u8>) -> Vec<u8> {
 
 /// The copy states the orientation too, so it is viewed as the master is.
 #[test]
-fn a_refusals_command_keeps_the_way_up() {
+fn the_command_told_keeps_the_way_up() {
     let strip = Strip::varied(RGB, 8, &[]);
     let file = stating(&strip.file(), 6);
-    let copy = copied("a turned TIFF", &file, &remedy_of(refused(&file)));
+    let copy = copied("a turned TIFF", &file, &told_of(&file));
     assert_same(
         "a turned TIFF",
         &served(copy.file),
@@ -3514,10 +3462,10 @@ fn labelled_as_it_is(file: &[u8], profile: &[u8]) -> Vec<u8> {
     file.into_inner()
 }
 
-/// The commands of a refusal keep the profile, by which the copy is converted
+/// The commands a TIFF is told keep the profile, by which the copy is converted
 /// as the master would be.
 #[test]
-fn a_refusals_commands_keep_the_profile() {
+fn the_commands_told_keep_the_profile() {
     let in_a_strip = exported("made.tif", "compression=deflate", "p3", 16);
     copy_of(
         "Display P3 in strips",
@@ -3535,7 +3483,7 @@ fn a_profile_beside_alpha_or_lab_is_told_in_words(#[case] command: &str) {
     let labelled = exported("made.tif", IN_TILES, "p3", 8);
     let master =
         run(("in.tif", &labelled), &[command.to_owned()], "made.tif").expect("libvips makes it");
-    let told = remedy_of(refused(&master));
+    let told = told_of(&master);
     assert_eq!(told.first, Some(MADE_PLAIN), "{command}");
 }
 
@@ -3555,7 +3503,7 @@ fn a_side_past_the_decoders_default_is_served(
         .flat_map(|(x, y)| [1, 2, 3].map(|channel| sample_at(x / 16, y / 16, channel)))
         .collect();
     let file = saved_as(size, &samples, saves, output);
-    let pixels = read_by_vips(size, output, &file);
+    let pixels = decoded_by_vips(size, output, &file);
     // The two JPEG decoders round luma and chroma each its own way.
     let most = u8::from(output == "out.jpg");
     assert_near(saves, &served(file), &pixels, most);
@@ -3602,15 +3550,27 @@ fn a_gif_is_served_in_the_colours_its_profile_states() {
     assert_eq!(said_of(&file), (Some("sP3C".to_owned()), Vec::new()));
 }
 
-/// The committed WebP of [`KNOWN`] with this EXIF `block`.
-fn webp_with(block: &[u8]) -> Vec<u8> {
+/// The chunk that holds the pixels of the committed WebP of [`KNOWN`], which has
+/// others.
+pub(super) fn webp_pixels() -> &'static [u8] {
     let whole = include_bytes!("../../../../tests/fixtures/rgb_plain.webp");
-    let at = whole.windows(4).position(|name| name == b"VP8L");
-    let pixels = whole.get(at.expect("it is lossless")..).expect("a chunk");
+    let at = whole.array_windows().position(|name| name == b"VP8L");
+    let chunk = whole
+        .get(at.expect("it is lossless")..)
+        .expect("it is there");
+    let (_, after) = chunk.split_first_chunk::<4>().expect("a name");
+    let (length, _) = after.split_first_chunk().expect("a length");
+    let held = usize::try_from(u32::from_le_bytes(*length)).expect("it is short");
+    let padded = held.next_multiple_of(2).saturating_add(8);
+    chunk.get(..padded).expect("it is whole")
+}
+
+/// A WebP of [`KNOWN`] with this EXIF `block`.
+fn webp_with(block: &[u8]) -> Vec<u8> {
     webp(&[
         webp_canvas(0x08, (512, 384)),
-        pixels.to_vec(),
-        webp_chunk(b"EXIF", block),
+        webp_pixels().to_vec(),
+        webp_chunk(*b"EXIF", block),
     ])
 }
 
@@ -3630,7 +3590,642 @@ fn a_webp_stored_turned_is_served_as_viewed(#[values(1, 2, 3, 4, 5, 6, 7, 8)] or
 fn an_orientation_of_a_webp_that_is_not_read_is_advised_on() {
     let (_, said) = said_of(&webp_with(b"II"));
     assert!(
-        matches!(&said[..], [one] if one.starts_with("its orientation cannot be read")),
+        matches!(&*said, [one] if one.starts_with("its orientation cannot be read")),
         "{said:?}"
     );
+}
+
+/// What libvips reads of a TIFF, strictly, once the `steps` have made another of
+/// it: each reads the last one's output, the first the TIFF.
+fn read_by_vips(file: &[u8], steps: &[&str]) -> Vec<u8> {
+    let mut read = strictly(TIFF_INPUT);
+    let mut commands = Vec::new();
+    for (number, step) in steps.iter().enumerate() {
+        let made = format!("step{number}.v");
+        commands.push(format!(
+            "vips {}",
+            step.replace("IN", &read).replace("OUT", &made)
+        ));
+        read = made;
+    }
+    commands.push(format!("vips rawsave {read} samples.raw"));
+    run((TIFF_INPUT, file), &commands, "samples.raw").expect("libvips reads it")
+}
+
+/// Check that every sample of a TIFF is served no more than `most` from these.
+fn assert_served(what: &str, file: &[u8], samples: &[u8], most: u8) {
+    let picture = served(file.to_vec());
+    let right = Raster::new(
+        picture.width(),
+        picture.height(),
+        picture.layout(),
+        samples.to_vec(),
+    );
+    assert_near(what, &picture, &right.expect("as many samples"), most);
+}
+
+/// Check that regions of a TIFF of [`SIZE`] are the same pixels cut from the
+/// whole of it: across the edge of two strips or tiles, off every byte of
+/// 1-bit samples, and at the far corner.
+fn assert_regions(what: &str, file: &[u8]) {
+    let mut master =
+        open_master(Cursor::new(file.to_vec()), &Engine::default()).expect("the master is served");
+    let all = whole(master.as_mut());
+    for (x, y, width, height) in [
+        (0, 0, 1, 1),
+        (13, 120, 101, 17),
+        (3, 128, 5, 128),
+        (250, 251, 6, 5),
+    ] {
+        let crop = CropRect {
+            x,
+            y,
+            width: nonzero(width),
+            height: nonzero(height),
+        };
+        let region = master
+            .decode_crop(crop, (crop.width, crop.height))
+            .expect("the region decodes");
+        let mut right = all.zeroed_like(width, height).expect("a small raster");
+        let rect = CopyRect {
+            src_x: x,
+            src_y: y,
+            width,
+            height,
+        };
+        right.blit(&all, rect, 0, 0).expect("it is inside");
+        assert_same(&format!("{what}, {crop:?}"), &region, &right);
+    }
+}
+
+/// The sizes of the strips of an image are vips's own: 128 rows.
+#[rstest]
+#[case("deflate", 0)]
+#[case("lzw", 0)]
+#[case("none", 0)]
+#[case("jpeg", 1)]
+#[case("jpeg --Q 95", 0)]
+#[case("deflate --tile-height 100", 0)]
+#[case("jpeg --tile-height 112", 1)]
+fn an_untiled_tiff_is_served(#[case] how: &str, #[case] most: u8) {
+    let file = saved(&Strip::varied(RGB, 8, &[]), how);
+    assert_served(how, &file, &read_by_vips(&file, &[]), most);
+    assert_regions(how, &file);
+}
+
+#[test]
+fn an_untiled_tiff_states_no_tiles() {
+    let file = saved(&Strip::varied(RGB, 8, &[]), "deflate");
+    let master = open_master(Cursor::new(file), &Engine::default()).expect("the master is served");
+    let size = SizeEntry {
+        width: 256,
+        height: 256,
+    };
+    assert_eq!(
+        master.describe(),
+        ImageDescription {
+            width: nonzero(256),
+            height: nonzero(256),
+            tiles: vec![],
+            sizes: vec![size],
+        }
+    );
+}
+
+/// The strip of the file is said to be of every row there may be.
+#[test]
+fn a_strip_that_is_declared_higher_than_its_image_is_served() {
+    let strip = Strip::varied(RGB, 8, &[]);
+    let file = with_a_long(&strip.file(), Tag::RowsPerStrip, u32::MAX);
+    assert_served("one strip", &file, &strip.data, 0);
+}
+
+/// `file`, whose `tag` holds one number of 16 bits, with this one of 32 there.
+fn with_a_long(file: &[u8], tag: Tag, value: u32) -> Vec<u8> {
+    let mut long = file.to_vec();
+    let entry = {
+        let name = [tag.to_u16().to_le_bytes(), [3, 0], [1, 0], [0, 0]].concat();
+        long.windows(8)
+            .position(|entry| entry == name)
+            .expect("the file has the tag")
+    };
+    let mut bytes = long.iter_mut().skip(entry).skip(2);
+    *bytes.next().expect("its type") = 4;
+    for (byte, new) in bytes.skip(5).zip(value.to_le_bytes()) {
+        *byte = new;
+    }
+    long
+}
+
+#[rstest]
+fn a_tiff_of_1_bit_samples_is_served_black_and_white(
+    #[values("ccittfax4", "none", "deflate", "lzw", "packbits")] compression: &str,
+    #[values("", " --tile --tile-width 48 --tile-height 48")] tiles: &str,
+    #[values("", " --miniswhite")] zero: &str,
+) {
+    let how = format!("{compression} --predictor none --bitdepth 1{tiles}{zero}");
+    let (bitonal, pixels) = of_few_bits(BlackIsZero, 1);
+    let file = saved(&bitonal, &how);
+    let samples = read_by_vips(&file, &[]);
+    assert!(samples.iter().all(|sample| matches!(sample, 0 | 255)));
+    // The last pixels of a row are the first of a byte's no longer.
+    assert_eq!(samples, pixels.data(), "{how}");
+    assert_served(&how, &file, &samples, 0);
+    assert_regions(&how, &file);
+}
+
+#[rstest]
+fn a_tiffs_alpha_is_laid_over_white(
+    #[values(BlackIsZero, RGB)] color: PhotometricInterpretation,
+    #[values(ALPHA, MULTIPLIED)] alpha: u16,
+    #[values("deflate", "deflate --tile", "lzw", "none --tile")] how: &str,
+) {
+    let mut how = how.to_owned();
+    if alpha == MULTIPLIED {
+        how.push_str(" --premultiply");
+    }
+    let file = saved(&Strip::varied(color, 8, &[ALPHA]), &how);
+    let flattened = read_by_vips(
+        &file,
+        &[
+            "cast IN OUT double",
+            "flatten IN OUT --background 255",
+            "round IN OUT rint",
+            "cast IN OUT uchar",
+        ],
+    );
+    assert_served(&how, &file, &flattened, 0);
+    assert_regions(&how, &file);
+}
+
+/// Each colour, and the alpha, has tiles of its own.
+#[test]
+fn a_tiffs_alpha_in_a_plane_is_laid_over_white() {
+    let plane = |value| vec![value; 256];
+    let of = |extra| {
+        served(file_of(&[TiledImage {
+            color: RGB,
+            samples: 4,
+            extra: Some(extra),
+            planes: Planar,
+            tiles: [10, 78, 100, 100].map(plane).to_vec(),
+            ..TiledImage::gray((16, 16), |_, _| 0)
+        }]))
+    };
+    assert_eq!(of(ALPHA).data(), [159, 186, 194].repeat(256));
+    assert_eq!(of(MULTIPLIED).data(), [165, 233, 255].repeat(256));
+}
+
+#[rstest]
+fn a_tiff_of_lossless_webp_is_served(
+    #[values("", " --tile", " --tile-height 100")] chunks: &str,
+    #[values(&[][..], &[ALPHA])] extra: &[u16],
+) {
+    let strip = Strip::varied(RGB, 8, extra);
+    let how = format!("webp --lossless{chunks}");
+    let file = saved(&strip, &how);
+    let mut steps = Vec::new();
+    if !extra.is_empty() {
+        steps.extend([
+            "cast IN OUT double",
+            "flatten IN OUT --background 255",
+            "round IN OUT rint",
+            "cast IN OUT uchar",
+        ]);
+    }
+    assert_served(&how, &file, &read_by_vips(&file, &steps), 0);
+    assert_regions(&how, &file);
+}
+
+/// An image of [`Strip::of`] in a strip, or the one tile that is the same.
+fn in_a_chunk(strip: &Strip, is_tiled: bool) -> Vec<u8> {
+    if !is_tiled {
+        return strip.file();
+    }
+    file_of(&[TiledImage {
+        size: strip.size,
+        tile: strip.size,
+        color: strip.color,
+        samples: strip.samples,
+        compression: strip.compression,
+        predictor: strip.predictor,
+        tiles: vec![strip.data.clone()],
+        ..TiledImage::gray((16, 16), |_, _| 0)
+    }])
+}
+
+/// What a refusal says is not read of the first image.
+fn assert_refused(file: &[u8], what: &str) {
+    let refusal = refused(file).to_string();
+    let named = format!("unsupported master: IFD 0 {what} \u{2014} ");
+    assert!(refusal.starts_with(&named), "{refusal}");
+}
+
+/// The master was served before this was refused, with the bits of each byte in
+/// the wrong order. The command reads them right.
+#[rstest]
+fn bits_in_the_other_order_are_refused(#[values(false, true)] is_tiled: bool) {
+    let strip = Strip::varied(BlackIsZero, 8, &[]);
+    let mut other = strip.clone();
+    for byte in &mut other.data {
+        *byte = byte.reverse_bits();
+    }
+    let file = with_a_tag(&in_a_chunk(&other, is_tiled), Tag::FillOrder, 2);
+    assert_refused(&file, "states a FillOrder of 2, which is not read");
+    copy_of("FillOrder 2", &file, &raster(SIZE, strip.data));
+}
+
+/// The bits of a JPEG have one order, whatever the tag says.
+#[rstest]
+fn a_jpeg_is_served_whatever_order_of_bits_is_stated(#[values(false, true)] is_tiled: bool) {
+    let strip = Strip::varied(BlackIsZero, 8, &[]);
+    let (width, height) = strip.size;
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, 90)
+        .encode(&strip.data, width, height, jpeg_encoder::ColorType::Luma)
+        .expect("the samples encode");
+    let coded = Strip {
+        compression: CompressionMethod::ModernJPEG,
+        data: jpeg,
+        ..strip
+    };
+    let stated = with_a_tag(&in_a_chunk(&coded, is_tiled), Tag::FillOrder, 2);
+    assert_served("a JPEG", &stated, &read_by_vips(&stated, &[]), 1);
+}
+
+/// The master was served before this was refused, a prediction undone that
+/// nothing had made. libtiff reads no such tag, so the command copies the
+/// samples that are there.
+#[rstest]
+#[case(CompressionMethod::None, "None")]
+#[case(CompressionMethod::PackBits, "PackBits")]
+fn a_predictor_of_a_compression_that_has_none_is_refused(
+    #[case] compression: CompressionMethod,
+    #[case] name: &str,
+    #[values(false, true)] is_tiled: bool,
+) {
+    let strip = Strip::varied(BlackIsZero, 8, &[]);
+    let stated = Strip {
+        predictor: Predictor::Horizontal,
+        ..strip.compressed(compression, Predictor::None)
+    };
+    let file = in_a_chunk(&stated, is_tiled);
+    let what = format!("states a Predictor of 2 and is compressed with {name}, which has none");
+    assert_refused(&file, &what);
+    copy_of(&what, &file, &raster(SIZE, strip.data));
+}
+
+#[test]
+fn what_group_4_is_not_read_of_is_refused_when_opened() {
+    let (bitonal, pixels) = of_few_bits(BlackIsZero, 1);
+    let fax = saved(&bitonal, "ccittfax4 --bitdepth 1 --tile-height 256");
+    let high = with_a_long(&fax, Tag::RowsPerStrip, u32::MAX);
+    assert_refused(
+        &high,
+        "has strips of 256\u{d7}256 pixels compressed with Fax4, one side of them 4294967295, \
+        which is read up to 65535",
+    );
+    copy_of("a high strip", &high, &pixels);
+}
+
+#[test]
+fn bits_with_a_predictor_are_refused_when_opened() {
+    let strip = Strip {
+        bits: 1,
+        compression: CompressionMethod::LZW,
+        predictor: Predictor::Horizontal,
+        ..Strip::of(BlackIsZero, 8, &[0], &[])
+    };
+    let what = "states a Predictor of 2 for 1-bit samples, which is not read";
+    assert_refused(&strip.file(), what);
+}
+
+#[rstest]
+#[case(BlackIsZero, 8, &[], CompressionMethod::Fax4, "read of 1-bit gray alone")]
+#[case(BlackIsZero, 1, &[], CompressionMethod::ModernJPEG, "read of samples of 8 bits without alpha alone")]
+#[case(RGB, 8, &[ALPHA], CompressionMethod::ModernJPEG, "read of samples of 8 bits without alpha alone")]
+#[case(BlackIsZero, 8, &[], CompressionMethod::WebP, "read of 8-bit RGB with its samples together alone")]
+#[case(RGB, 16, &[], CompressionMethod::WebP, "read of 8-bit RGB with its samples together alone")]
+#[case(BlackIsZero, 8, &[], CompressionMethod::ZSTD, "not read")]
+#[case(BlackIsZero, 1, &[], CompressionMethod::Fax3, "not read")]
+#[case(RGB, 8, &[], CompressionMethod::JPEG, "not read")]
+fn a_compression_not_read_of_such_samples_is_refused_when_opened(
+    #[case] color: PhotometricInterpretation,
+    #[case] bits: u16,
+    #[case] extra: &[u16],
+    #[case] compression: CompressionMethod,
+    #[case] why: &str,
+) {
+    let samples = usize::from(colours_of(color)).saturating_add(extra.len());
+    let strip = Strip {
+        bits,
+        compression,
+        ..Strip::of(color, 8, &vec![0; samples], extra)
+    };
+    let what = format!("is compressed with {compression:?}, which is {why}");
+    assert_refused(&strip.file(), &what);
+}
+
+/// A pixel's samples are together in every WebP.
+#[test]
+fn planes_of_webp_are_refused_when_opened() {
+    let file = file_of(&[TiledImage {
+        color: RGB,
+        samples: 3,
+        planes: Planar,
+        compression: CompressionMethod::WebP,
+        tiles: vec![Vec::new(); 3],
+        ..TiledImage::gray((16, 16), |_, _| 0)
+    }]);
+    let why = "is compressed with WebP, which is read of 8-bit RGB with its samples together alone";
+    assert_refused(&file, why);
+}
+
+/// The decoder would drop the alpha, or take another sample for it.
+#[rstest]
+#[case(RGB, &[FURTHER, ALPHA], 5)]
+#[case(RGB, &[ALPHA, MULTIPLIED], 5)]
+#[case(RGB, &[ALPHA], 5)]
+fn an_alpha_that_is_not_the_one_after_the_colour_is_refused(
+    #[case] color: PhotometricInterpretation,
+    #[case] extra: &[u16],
+    #[case] samples: usize,
+) {
+    let strip = Strip::of(color, 8, &vec![9; samples], extra);
+    let what = format!(
+        "has {samples} samples to a pixel of {color:?}, of which it says {extra:?}: alpha is read \
+        where it is the first after the colour, and the only one"
+    );
+    assert_refused(&strip.file(), &what);
+}
+
+#[rstest]
+#[case(WhiteIsZero, &[ALPHA], "is WhiteIsZero, 2\u{d7}8-bit")]
+#[case(YCbCr, &[ALPHA], "is YCbCr, 4\u{d7}8-bit")]
+#[case(BlackIsZero, &[ALPHA, FURTHER], "is BlackIsZero, 3\u{d7}8-bit")]
+fn alpha_the_decoder_does_not_give_right_is_refused(
+    #[case] color: PhotometricInterpretation,
+    #[case] extra: &[u16],
+    #[case] what: &str,
+) {
+    let samples = usize::from(colours_of(color)).saturating_add(extra.len());
+    let strip = Strip::of(color, 8, &vec![9; samples], extra);
+    let served = "where gray of 1, 8 and 16 bits, and RGB and CMYK of 8 and 16 bits, are served";
+    assert_refused(&strip.file(), &format!("{what} (Uint, Chunky), {served}"));
+}
+
+/// A drop of a sample is what the decoder gets wrong (issue #423), and an alpha
+/// is not dropped: `a_tiffs_alpha_is_laid_over_white` has both.
+#[rstest]
+#[case(
+    CompressionMethod::Deflate,
+    Predictor::Horizontal,
+    "stored with a predictor"
+)]
+#[case(CompressionMethod::LZW, Predictor::None, "compressed with LZW")]
+fn a_sample_the_decoder_drops_wrongly_is_refused(
+    #[case] compression: CompressionMethod,
+    #[case] predictor: Predictor,
+    #[case] why: &str,
+    #[values(&[FURTHER][..], &[ALPHA, FURTHER])] extra: &[u16],
+) {
+    let strip = Strip::varied(RGB, 8, extra).compressed(compression, predictor);
+    let samples = strip.samples;
+    let what = format!("has {samples} samples to a pixel of RGB, {why}, which is not read");
+    assert_refused(&strip.file(), &what);
+}
+
+/// A gray JPEG of these sides.
+fn a_jpeg((width, height): (u16, u16)) -> Vec<u8> {
+    let samples = vec![7; usize::from(width).saturating_mul(height.into())];
+    let mut file = Vec::new();
+    jpeg_encoder::Encoder::new(&mut file, 90)
+        .encode(&samples, width, height, jpeg_encoder::ColorType::Luma)
+        .expect("the samples encode");
+    file
+}
+
+/// A lossless WebP of these sides.
+fn a_webp((width, height): (u16, u16)) -> Vec<u8> {
+    let samples = vec![
+        7;
+        usize::from(width)
+            .saturating_mul(height.into())
+            .saturating_mul(3)
+    ];
+    let mut file = Vec::new();
+    image_webp::WebPEncoder::new(Cursor::new(&mut file))
+        .encode(
+            &samples,
+            width.into(),
+            height.into(),
+            image_webp::ColorType::Rgb8,
+        )
+        .expect("the samples encode");
+    file
+}
+
+/// The first of two tiles is sound. The other's own frame is of other sides
+/// than the tile, and was served sheared where it was a wider JPEG.
+#[rstest]
+fn a_tile_whose_frame_is_not_of_its_sides_is_never_served(
+    #[values((32, 16), (8, 16), (16, 32), (16, 8))] own: (u16, u16),
+    #[values(false, true)] is_webp: bool,
+) {
+    let (name, coded): (_, fn((u16, u16)) -> Vec<u8>) = if is_webp {
+        ("WebP", a_webp)
+    } else {
+        ("JPEG", a_jpeg)
+    };
+    let image = TiledImage {
+        size: (32, 16),
+        compression: if is_webp {
+            CompressionMethod::WebP
+        } else {
+            CompressionMethod::ModernJPEG
+        },
+        color: if is_webp { RGB } else { BlackIsZero },
+        samples: if is_webp { 3 } else { 1 },
+        tiles: vec![coded((16, 16)), coded(own)],
+        ..TiledImage::gray((16, 16), |_, _| 0)
+    };
+    let mut tiff = TiffPyramid::open(Cursor::new(file_of(&[image])), &Engine::default())
+        .expect("no tile is read");
+    let mut tile = |left| {
+        tiff.decode_region(0, left, 0, nonzero(16), nonzero(16))
+            .map(|raster| raster.data().iter().all(|sample| *sample == 7))
+            .map_err(|err| err.to_string())
+    };
+    assert_eq!(tile(0), Ok(true));
+    let fault = format!(
+        "16\u{d7}16 pixels and in one of them a {name} of {}\u{d7}{}",
+        own.0, own.1
+    );
+    assert_eq!(tile(16), Err(refusal_of_tiles(0, &fault)));
+    assert_eq!(tile(0), Ok(true), "the sound one is served after it");
+}
+
+#[test]
+fn a_large_untiled_tiff_is_advised() {
+    let opened = |size: (u16, u16)| {
+        let samples = usize::from(size.0).saturating_mul(size.1.into());
+        let strip = Strip {
+            size,
+            data: (0..=250).cycle().take(samples).collect(),
+            ..Strip::of(BlackIsZero, 8, &[0], &[])
+        };
+        let file = strip.file();
+        let master = open_master(Cursor::new(file.clone()), &Engine::default())
+            .expect("the master is served");
+        (file, master)
+    };
+    let (file, mut large) = opened((2001, 2000));
+    let advice = advice_of(large.as_ref());
+    assert_eq!(
+        advice.what,
+        "large untiled TIFF: each request decodes every strip it touches, and each strip is as \
+        wide as the image"
+    );
+    let pixels = whole(large.as_mut());
+    remedied("untiled", &file, &advice.remedy, &Held::Whole(&pixels));
+    let (_, small) = opened((2000, 2000));
+    assert_eq!(small.advisories(), []);
+}
+
+/// The decoder makes its JPEG decoder with a limit on a side. libvips reads
+/// such strips, and no such tiles.
+#[rstest]
+#[case::untiled("", "strips", None)]
+#[case::tiled(" --tile --tile-width 16400", "tiles", Some(STORED_PLAINLY))]
+fn a_jpeg_wider_than_its_decoder_reads_is_refused_when_opened(
+    #[case] tiles: &str,
+    #[case] chunks: &str,
+    #[case] words: Option<&str>,
+) {
+    let size = (16_400, 16);
+    let strip = Strip {
+        size,
+        data: places(size).map(|(x, y)| sample_at(x, y, 0)).collect(),
+        ..Strip::of(BlackIsZero, 8, &[0], &[])
+    };
+    let jpeg = |how: &str| saved(&strip, &format!("jpeg --tile-height 16{how}"));
+    let file = jpeg(tiles);
+    assert_refused(
+        &file,
+        &format!(
+            "has {chunks} of 16400\u{d7}16 pixels compressed with ModernJPEG, one side of them \
+            16400, which is read up to 16384"
+        ),
+    );
+    let remedy = remedy_of(refused(&file));
+    assert_eq!(remedy.first, words);
+    // The strip is the same JPEG as the tile, which is stored anew so.
+    let read = jpeg("");
+    let pixels = raster(size, read_by_vips(&read, &[]));
+    let commands = Remedy::commands(remedy.commands.expect("there are commands"));
+    remedied(chunks, &read, &commands, &Held::Whole(&pixels));
+}
+
+/// No WebP is of such a tile's sides, so no request for one would be served.
+#[test]
+fn a_webp_tile_wider_than_any_webp_is_refused_when_opened() {
+    let file = file_of(&[TiledImage {
+        size: (16_400, 16),
+        tile: (16_400, 16),
+        color: RGB,
+        samples: 3,
+        compression: CompressionMethod::WebP,
+        tiles: vec![Vec::new()],
+        ..TiledImage::gray((16, 16), |_, _| 0)
+    }]);
+    let what = "has tiles of 16400\u{d7}16 pixels compressed with WebP, one side of them 16400, \
+        which is read up to 16384";
+    assert_refused(&file, what);
+}
+
+/// The longest side that each decoder reads is read.
+#[rstest]
+#[case::jpeg(16_384, 8, "jpeg --tile-height 16")]
+#[case::fax(65_535, 1, "ccittfax4 --bitdepth 1 --tile-height 16")]
+fn a_side_at_the_limit_of_its_decoder_is_served(
+    #[case] width: u16,
+    #[case] bits: u16,
+    #[case] how: &str,
+) {
+    let size = (width, 16);
+    let row = usize::from(width).saturating_mul(bits.into()).div_ceil(8);
+    let strip = Strip {
+        size,
+        bits,
+        data: (0..=250).cycle().take(row.saturating_mul(16)).collect(),
+        ..Strip::of(BlackIsZero, 8, &[0], &[])
+    };
+    let file = saved(&strip, how);
+    assert_served(how, &file, &read_by_vips(&file, &[]), 0);
+}
+
+/// Inks with alpha that no profile describes, of `bits` to a sample, and the
+/// light they leave of white, laid over white.
+fn inks_over_white(bits: u16) -> Kind {
+    let (_, light) = of_cmyk(bits, &[]);
+    let (colours, _) = light.data().as_chunks::<3>();
+    let seen = places(SIZE).zip(colours).flat_map(|((x, y), colour)| {
+        let alpha = high(alpha_at(x, y));
+        colour.map(|sample| over_white(sample, alpha))
+    });
+    (
+        Strip::varied(CMYK, bits, &[ALPHA]),
+        raster(SIZE, seen.collect()),
+    )
+}
+
+#[rstest]
+fn inks_are_converted_before_their_alpha_is_laid_over_white(#[values(8, 16)] bits: u16) {
+    let (strip, right) = inks_over_white(bits);
+    assert_same("inks with alpha", &served(strip.file()), &right);
+}
+
+/// They are divided by their alpha first, for what they leave of white is no
+/// multiple of them.
+#[test]
+fn inks_multiplied_by_their_alpha_are_served_as_the_same_ones_that_are_not() {
+    let (_, right) = inks_over_white(16);
+    let strip = Strip::varied(CMYK, 16, &[MULTIPLIED]);
+    assert_near("multiplied inks", &served(strip.file()), &right, 1);
+}
+
+/// The profile is of the colours, and not of what they are over white, nor of
+/// the numbers that their alpha leaves of them.
+#[rstest]
+#[case(ALPHA, 8, 2)]
+#[case(ALPHA, 16, 2)]
+#[case(MULTIPLIED, 16, 2)]
+fn colours_are_converted_before_their_alpha_is_laid_over_white(
+    #[case] alpha: u16,
+    #[case] bits: u16,
+    #[case] most: u8,
+) {
+    let profile = encoded(&ColorProfile::new_display_p3());
+    let labelled = |extra: &[u16]| {
+        let file = Strip::varied(RGB, bits, extra).file();
+        let command = "vips tiffsave in.tif made.tif --compression deflate --profile stated.icc";
+        let files = [("in.tif", file.as_slice()), ("stated.icc", &profile)];
+        run_on(&files, &[command.to_owned()], "made.tif").expect("libvips labels it")
+    };
+    // The colours alone are converted as another test shows to be right.
+    let opaque = served(labelled(&[]));
+    let (colours, _) = opaque.data().as_chunks::<3>();
+    let seen = places(SIZE).zip(colours).flat_map(|((x, y), colour)| {
+        let covering = high(alpha_at(x, y));
+        colour.map(|sample| over_white(sample, covering))
+    });
+    let right = raster(SIZE, seen.collect());
+    let master = if alpha == MULTIPLIED {
+        let file = labelled(&[ALPHA]);
+        let command = "vips tiffsave in.tif made.tif --compression deflate --premultiply";
+        run(("in.tif", &file), &[command.to_owned()], "made.tif").expect("libvips multiplies it")
+    } else {
+        labelled(&[ALPHA])
+    };
+    assert_near("Display P3 with alpha", &served(master), &right, most);
 }

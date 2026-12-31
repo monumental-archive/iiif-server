@@ -23,9 +23,9 @@ use super::*;
 use crate::{
     codec::tests::{
         Held, ODD, advice_of, after_the_words, answered, assert_near, attempted, converted_by_vips,
-        exif_of, flattened_by_vips, nonzero, odd_samples, pnm, pnm_of_bytes, read_by_vips,
+        decoded_by_vips, exif_of, flattened_by_vips, nonzero, odd_samples, pnm, pnm_of_bytes,
         remedied, remedy_of, run, sample_at, saved_as, saved_with_alpha, webp, webp_canvas,
-        webp_chunk, webp_of_a_part, whole,
+        webp_chunk, webp_of_a_part, webp_pixels, whole,
     },
     colour::tests::{encoded, exif_naming},
     encode::encode,
@@ -1152,7 +1152,7 @@ fn a_bmp_of_few_bits_in_padded_rows_is_refused_with_a_command(
     let newer = Bmp::plain((width, 256), bits, palette(1 << bits, 4)).file();
     for file in [newer, oldest_bmp((width, 256), bits)] {
         let remedy = remedy_of_short_rows(&file, bits, row);
-        let pixels = read_by_vips((width, 256), "in.bmp", &file);
+        let pixels = decoded_by_vips((width, 256), "in.bmp", &file);
         remedied("padded rows", &file, &remedy, &Held::Whole(&pixels));
     }
 }
@@ -1717,17 +1717,16 @@ fn a_bmp_that_states_no_profile_is_not_looked_through_for_one() {
 
 #[test]
 fn a_webp_whose_profile_is_longer_than_the_file_is_corrupt() {
-    let whole = include_bytes!("../../../../../tests/fixtures/rgb_plain.webp");
-    let pixels = {
-        let at = whole.windows(4).position(|name| name == b"VP8L");
-        whole.get(at.expect("it is lossless")..).expect("a chunk")
-    };
-    let mut profile = webp_chunk(b"ICCP", b"");
+    let mut profile = webp_chunk(*b"ICCP", b"");
     *profile
         .get_mut(4..)
         .and_then(<[u8]>::first_chunk_mut)
         .expect("a length") = 0x7FFF_FFFF_u32.to_le_bytes();
-    let file = webp(&[webp_canvas(0x20, (512, 384)), pixels.to_vec(), profile]);
+    let file = webp(&[
+        webp_canvas(0x20, (512, 384)),
+        webp_pixels().to_vec(),
+        profile,
+    ]);
     let refusal = SimpleMaster::from_webp(file, &Engine::default()).expect_err("it is not there");
     assert_eq!(
         refusal.to_string(),
@@ -1750,14 +1749,11 @@ fn a_kind_whose_colours_a_command_would_change_is_told_in_words() {
     let gif = gif_header((8, 6), (0, 0), (8, 6));
     let (screen, frame) = gif.split_at(19);
     let labelled = [screen, b"\x21\xFF\x0BICCRGBG1012", &blocks, b"\0", frame].concat();
-    let whole = include_bytes!("../../../../../tests/fixtures/rgb_plain.webp");
-    let at = whole.windows(4).position(|name| name == b"VP8L");
-    let pixels = whole.get(at.expect("it is lossless")..).expect("a chunk");
     let of_webp = |flags| {
         webp(&[
             webp_canvas(flags, (512, 384)),
-            webp_chunk(b"ICCP", &p3),
-            pixels.to_vec(),
+            webp_chunk(*b"ICCP", &p3),
+            webp_pixels().to_vec(),
         ])
     };
     let remedy = |open: Open, file| told(open(file, &Engine::default()).expect("it opens"));
