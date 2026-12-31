@@ -13,11 +13,11 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::{num::NonZero, str::from_utf8};
+use core::{num::NonZero, str::from_utf8, time::Duration};
 use std::{env, fs, process, sync::LazyLock};
 
 use hyper::Request;
-use iiif_core::{colour::Engine, info::Limits};
+use iiif_core::{codec::DEFAULT_MAX_DECODE_PIXELS, colour::Engine, info::Limits};
 use iiif_server::{
     app::{App, Roots, SourceRoot},
     metrics::Metrics,
@@ -94,6 +94,8 @@ static SERVER: LazyLock<(Runtime, Arc<App>)> = LazyLock::new(|| {
     let app = App {
         roots: Roots::One(SourceRoot::Local(root)),
         limits: Limits::new(MAX_SIDE, MAX_SIDE, NonZero::<u64>::MAX),
+        max_decode_pixels: DEFAULT_MAX_DECODE_PIXELS,
+        cache_max_age: Duration::ZERO,
         // The base of every `id` is then read from the request's `Host`.
         public_base: None,
         admission: Arc::new(Semaphore::new(pool.admitted())),

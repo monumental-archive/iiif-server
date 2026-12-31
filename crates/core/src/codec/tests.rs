@@ -113,9 +113,13 @@ fn copied(what: &str, master: &[u8], remedy: &Remedy) -> Remedied {
     let file = run((input, master), in_order, output)
         .map_err(|err| format!("{what}: {err}"))
         .expect("each command succeeds");
-    let copy = open_master(Cursor::new(file.clone()), &Engine::default())
-        .map_err(|err| format!("{what}: {err}"))
-        .expect("the copy opens");
+    let copy = open_master(
+        Cursor::new(file.clone()),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .map_err(|err| format!("{what}: {err}"))
+    .expect("the copy opens");
     Remedied { file, master: copy }
 }
 
@@ -168,7 +172,8 @@ pub(super) fn assert_near(what: &str, made: &Raster, right: &Raster, most: u8) {
 
 /// The picture that libvips makes in sRGB of the master `file`, by the profile
 /// in it, of samples of a `model`: converted at 16 bits where it `is_deep`, and
-/// cut to its high bytes, or at 8. A gray master's is gray. libvips reads it by its name, `input`.
+/// cut to its high bytes, or at 8. A gray master's is gray. libvips reads it by
+/// its name, `input`.
 ///
 /// Gray and RGB of 16 bits are converted in two steps, by way of floats: in one,
 /// libvips takes them from a table of a few colours, and is up to 14 of 255 off.
@@ -641,9 +646,12 @@ fn edge_within_refuses_outside_runs() {
 
 #[test]
 fn the_whole_decode_ceiling_admits_its_own_size() {
-    let ceiling = u32::try_from(MAX_RESIDENT_PIXELS).expect("the ceiling fits one side");
+    let ceiling = u32::try_from(DEFAULT_MAX_DECODE_PIXELS.get()).expect("it fits one side");
     let remedy = Remedy::commands(Commands::direct("in.png"));
-    let guarded = |height| guard_resident_pixels(1, height, &remedy).map_err(|err| err.to_string());
+    let guarded = |height| {
+        guard_resident_pixels((1, height), DEFAULT_MAX_DECODE_PIXELS, &remedy)
+            .map_err(|err| err.to_string())
+    };
     assert_eq!(guarded(ceiling), Ok(()));
     assert_eq!(
         guarded(ceiling.saturating_add(1)),
@@ -690,7 +698,12 @@ fn of_a_large_jpeg(file: &[u8], marker: u8) -> Remedy {
         .and_then(|header| header.get_mut(5..9))
         .expect("a height and a width")
         .copy_from_slice(&[0x07, 0xD1, 0x07, 0xD1]);
-    let master = open_master(Cursor::new(large), &Engine::default()).expect("its header is read");
+    let master = open_master(
+        Cursor::new(large),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("its header is read");
     advice_of(master.as_ref()).remedy
 }
 
@@ -922,7 +935,7 @@ fn an_empty_chunk_is_corrupt() {
 fn a_file_shorter_than_any_signature_is_unrecognized() {
     for bytes in [b"".as_slice(), b"\0\0\0\x0CjP  \r\n\x87"] {
         assert_eq!(
-            open_master(Cursor::new(bytes), &Engine::default())
+            open_master(Cursor::new(bytes), DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
                 .map(|master| master.dimensions())
                 .map_err(|err| err.to_string()),
             Err(
@@ -946,9 +959,13 @@ fn the_refusal_of_an_unrecognized_file_names_every_kind() {
 
 /// How opening `file` is refused, or the sides it opens at.
 fn opened(file: Vec<u8>) -> Result<(NonZeroU32, NonZeroU32), String> {
-    open_master(Cursor::new(file), &Engine::default())
-        .map(|master| master.dimensions())
-        .map_err(|err| err.to_string())
+    open_master(
+        Cursor::new(file),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .map(|master| master.dimensions())
+    .map_err(|err| err.to_string())
 }
 
 #[test]
@@ -1240,9 +1257,13 @@ fn wide(sample: u8) -> u16 {
 
 /// The refusal a TIFF is met with.
 fn refused(file: &[u8]) -> CodecError {
-    open_master(Cursor::new(file.to_vec()), &Engine::default())
-        .map(|master| master.dimensions())
-        .expect_err("the master is refused")
+    open_master(
+        Cursor::new(file.to_vec()),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .map(|master| master.dimensions())
+    .expect_err("the master is refused")
 }
 
 /// What a TIFF is told to run: its refusal's remedy, or, where it is served,
@@ -1266,7 +1287,11 @@ fn raster((width, height): (u16, u16), data: Vec<u8>) -> Raster {
 /// The copy that the commands a TIFF is told make, whose pixels are these. They
 /// are the TIFF's own too, where it is served.
 fn copy_of(what: &str, file: &[u8], pixels: &Raster) -> Remedied {
-    if let Ok(mut master) = open_master(Cursor::new(file.to_vec()), &Engine::default()) {
+    if let Ok(mut master) = open_master(
+        Cursor::new(file.to_vec()),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    ) {
         assert_same(
             &format!("{what}, as served"),
             &whole(master.as_mut()),
@@ -1284,8 +1309,12 @@ fn converted(what: &str, strip: &Strip) -> Raster {
 
 /// The pixels of a master this server serves.
 fn served(file: Vec<u8>) -> Raster {
-    let mut master =
-        open_master(Cursor::new(file), &Engine::default()).expect("the master is served");
+    let mut master = open_master(
+        Cursor::new(file),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("the master is served");
     whole(master.as_mut())
 }
 
@@ -2366,8 +2395,12 @@ fn a_large_tiled_tiff_with_one_level_is_advised() {
     let sample = |x: u16, y: u16| sample_at(x.into(), y.into(), 0);
     let opened = |image: TiledImage| {
         let file = file_of(&[image]);
-        let master = open_master(Cursor::new(file.clone()), &Engine::default())
-            .expect("the master is served");
+        let master = open_master(
+            Cursor::new(file.clone()),
+            DEFAULT_MAX_DECODE_PIXELS,
+            &Engine::default(),
+        )
+        .expect("the master is served");
         (file, master)
     };
     let (file, mut large) = opened(TiledImage::gray((2001, 2000), sample));
@@ -2475,8 +2508,12 @@ fn a_master_states_the_layout_it_decodes_to() {
         ),
     ];
     for (what, file, layout) in fixtures {
-        let mut master =
-            open_master(Cursor::new(file), &Engine::default()).expect("the fixture opens");
+        let mut master = open_master(
+            Cursor::new(file),
+            DEFAULT_MAX_DECODE_PIXELS,
+            &Engine::default(),
+        )
+        .expect("the fixture opens");
         assert_eq!(master.layout(), layout, "{what}");
         assert_eq!(whole(master.as_mut()).layout(), layout, "{what}");
     }
@@ -2555,7 +2592,7 @@ fn opened_noting(file: &'static [u8], sound: u64) -> (Result<(), String>, Vec<us
         sound,
         reads,
     };
-    let opened = open_master(master, &Engine::default())
+    let opened = open_master(master, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
         .map(|_| ())
         .map_err(|err| err.to_string());
     (opened, noted.iter().collect())
@@ -2608,9 +2645,13 @@ impl Seek for Overstated {
 #[test]
 fn a_length_there_is_no_memory_for_is_an_error() {
     let png = include_bytes!("../../../../tests/fixtures/rgb_plain.png");
-    let refused = open_master(Overstated(Cursor::new(png)), &Engine::default())
-        .map(|_| ())
-        .map_err(|err| err.to_string());
+    let refused = open_master(
+        Overstated(Cursor::new(png)),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .map(|_| ())
+    .map_err(|err| err.to_string());
     assert_eq!(
         refused,
         Err(
@@ -2913,7 +2954,11 @@ fn what_the_frame_of_a_webp_leaves_bare_is_white(#[values(false, true)] has_alph
 ///
 /// It does not open, or does not decode.
 pub(super) fn attempted(file: &[u8]) -> Result<Raster, CodecError> {
-    let mut master = open_master(Cursor::new(file.to_vec()), &Engine::default())?;
+    let mut master = open_master(
+        Cursor::new(file.to_vec()),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )?;
     let (width, height) = master.dimensions();
     let all = CropRect {
         x: 0,
@@ -3027,8 +3072,12 @@ fn turned_png(orientation: u16) -> Vec<u8> {
 
 /// What `request` makes of `file`, served as PNG.
 pub(crate) fn answered(file: &[u8], request: &str) -> Raster {
-    let mut master =
-        open_master(Cursor::new(file.to_vec()), &Engine::default()).expect("the master is served");
+    let mut master = open_master(
+        Cursor::new(file.to_vec()),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("the master is served");
     let (width, height) = master.dimensions();
     let asked = ImageRequest::parse(request).expect("a valid request");
     let limits = Ceilings::new(NonZeroU32::MAX, NonZeroU32::MAX, NonZeroU64::MAX);
@@ -3087,8 +3136,12 @@ fn a_region_of_a_turned_master_is_cut_from_its_whole_picture(
 /// that level alone.
 #[test]
 fn a_turned_pyramid_is_drawn_from_its_levels() {
-    let mut master = open_master(Cursor::new(stating(PYRAMID, 6)), &Engine::default())
-        .expect("the pyramid opens");
+    let mut master = open_master(
+        Cursor::new(stating(PYRAMID, 6)),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("the pyramid opens");
     let (width, height) = master.dimensions();
     let whole_crop = CropRect {
         x: 0,
@@ -3126,7 +3179,12 @@ fn the_sides_of_a_tile_turn_with_the_picture(
         ..TiledImage::gray((16, 32), |_, _| 0)
     };
     let file = stating(&file_of(&[image]), orientation);
-    let master = open_master(Cursor::new(file), &Engine::default()).expect("the master is served");
+    let master = open_master(
+        Cursor::new(file),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("the master is served");
     let tiles = master.describe().tiles;
     assert_eq!(
         tiles
@@ -3219,8 +3277,12 @@ fn unread_orientation(why: &str) -> String {
     "format error: image contains invalid tag"
 )]
 fn an_orientation_that_is_not_read_is_advised_on(#[case] file: Vec<u8>, #[case] why: &str) {
-    let master =
-        open_master(Cursor::new(file.clone()), &Engine::default()).expect("the master is served");
+    let master = open_master(
+        Cursor::new(file.clone()),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("the master is served");
     assert_eq!(master.orientation(), None);
     assert_eq!(
         advice_of(master.as_ref()).to_string(),
@@ -3289,8 +3351,12 @@ fn gray_png() -> Vec<u8> {
 
 /// What a master says its colours are, and what is advised of it.
 fn said_of(file: &[u8]) -> (Option<String>, Vec<String>) {
-    let master =
-        open_master(Cursor::new(file.to_vec()), &Engine::default()).expect("the master is served");
+    let master = open_master(
+        Cursor::new(file.to_vec()),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("the master is served");
     let advice = master.advisories();
     (
         master.colour().map(str::to_owned),
@@ -3417,6 +3483,53 @@ fn a_profile_that_cannot_be_read_is_none(
         format!("the colour profile cannot be read, and the master is served as sRGB ({why})");
     assert_eq!(said_of(&master), (None, vec![advice]));
     assert_same(why, &served(master), &served(picture));
+}
+
+/// The master of [`labelled_as_it_is`], with a profile that it says is at
+/// `place` and after.
+fn with_its_profile_at(place: usize, profile: &[u8]) -> Vec<u8> {
+    let mut master = labelled_as_it_is(KNOWN, profile);
+    let [low, high] = Tag::IccProfile.to_u16().to_le_bytes();
+    let entry = master
+        .windows(4)
+        .position(|head| head == [low, high, 1, 0])
+        .expect("it has the tag, of bytes");
+    let start = u32::try_from(place).expect("it is a small file");
+    for (byte, new) in master
+        .iter_mut()
+        .skip(entry)
+        .skip(8)
+        .zip(start.to_le_bytes())
+    {
+        *byte = new;
+    }
+    master
+}
+
+/// The entry says that the profile goes on past the end of the file.
+#[test]
+fn a_profile_that_the_file_ends_within_is_none() {
+    let profile = encoded(&ColorProfile::new_display_p3());
+    let length = labelled_as_it_is(KNOWN, &profile).len();
+    let master = with_its_profile_at(length.saturating_sub(200), &profile);
+    let advice = "the colour profile cannot be read, and the master is served as sRGB (Invalid \
+        ICC profile)";
+    assert_eq!(said_of(&master), (None, vec![advice.to_owned()]));
+    assert_same("cut", &served(master), &served(KNOWN.to_vec()));
+}
+
+/// A disk that fails says nothing of the master, which is not served in colours
+/// that may be wrong.
+#[test]
+fn a_profile_that_the_disk_does_not_give_is_an_error() {
+    let profile = encoded(&ColorProfile::new_display_p3());
+    let length = labelled_as_it_is(KNOWN, &profile).len();
+    let master = [with_its_profile_at(length, &profile), profile].concat();
+    let sound = u64::try_from(length).expect("it is a small file");
+    assert_eq!(
+        opened_noting(master.leak(), sound).0,
+        Err("corrupt master: cannot read the profile: the disk is gone".to_owned())
+    );
 }
 
 /// The picture in a `png` as a TIFF of one tile, with the bytes `profile`
@@ -3631,8 +3744,12 @@ fn assert_served(what: &str, file: &[u8], samples: &[u8], most: u8) {
 /// whole of it: across the edge of two strips or tiles, off every byte of
 /// 1-bit samples, and at the far corner.
 fn assert_regions(what: &str, file: &[u8]) {
-    let mut master =
-        open_master(Cursor::new(file.to_vec()), &Engine::default()).expect("the master is served");
+    let mut master = open_master(
+        Cursor::new(file.to_vec()),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("the master is served");
     let all = whole(master.as_mut());
     for (x, y, width, height) in [
         (0, 0, 1, 1),
@@ -3679,7 +3796,12 @@ fn an_untiled_tiff_is_served(#[case] how: &str, #[case] most: u8) {
 #[test]
 fn an_untiled_tiff_states_no_tiles() {
     let file = saved(&Strip::varied(RGB, 8, &[]), "deflate");
-    let master = open_master(Cursor::new(file), &Engine::default()).expect("the master is served");
+    let master = open_master(
+        Cursor::new(file),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .expect("the master is served");
     let size = SizeEntry {
         width: 256,
         height: 256,
@@ -3838,6 +3960,14 @@ fn bits_in_the_other_order_are_refused(#[values(false, true)] is_tiled: bool) {
     let file = with_a_tag(&in_a_chunk(&other, is_tiled), Tag::FillOrder, 2);
     assert_refused(&file, "states a FillOrder of 2, which is not read");
     copy_of("FillOrder 2", &file, &raster(SIZE, strip.data));
+}
+
+/// There is no such order, and libvips takes the bits for the ones of 1.
+#[test]
+fn an_order_of_bits_there_is_not_is_none() {
+    let strip = Strip::varied(BlackIsZero, 8, &[]);
+    let stated = with_a_tag(&strip.file(), Tag::FillOrder, 0);
+    assert_served("FillOrder 0", &stated, &strip.data, 0);
 }
 
 /// The bits of a JPEG have one order, whatever the tag says.
@@ -4078,8 +4208,12 @@ fn a_large_untiled_tiff_is_advised() {
             ..Strip::of(BlackIsZero, 8, &[0], &[])
         };
         let file = strip.file();
-        let master = open_master(Cursor::new(file.clone()), &Engine::default())
-            .expect("the master is served");
+        let master = open_master(
+            Cursor::new(file.clone()),
+            DEFAULT_MAX_DECODE_PIXELS,
+            &Engine::default(),
+        )
+        .expect("the master is served");
         (file, master)
     };
     let (file, mut large) = opened((2001, 2000));

@@ -234,10 +234,11 @@ audit.
 ## Architecture
 
 - **Stateless; no derivative cache.** Every info.json and image carries a strong
-  `ETag` and `Cache-Control: public, max-age=3600`, and `If-None-Match` is
-  answered with a 304 that repeats them and, for info.json, `Vary`. Derivative
-  caching is the CDN/reverse-proxy's job. (Cantaloupe's derivative-cache
-  machinery is a pre-CDN artifact.)
+  `ETag` and `Cache-Control: public, max-age=3600`, or the seconds that
+  `--cache-max-age` gives, and `If-None-Match` is answered with a 304 that
+  repeats them and, for info.json, `Vary`. Derivative caching is the
+  CDN/reverse-proxy's job. (Cantaloupe's derivative-cache machinery is a pre-CDN
+  artifact.)
   - **One precise carve-out, decided now so it can't be lawyered later:** a
     **bounded in-memory source cache** is allowed. It holds blocks of 65,536
     bytes of the masters in object stores, whatever is in them: TIFF headers,
@@ -267,7 +268,7 @@ audit.
   `Retry-After`. Pool size and queue depth are the two tuning knobs of the DoS
   posture, alongside always-published `maxWidth`/`maxHeight`/`maxArea` and the
   decompression-bomb guards: a pixel ceiling on the kinds that decode whole
-  (plain JPEG, PNG, GIF, WebP, BMP and PNM), and the TIFF and JP2 decoders' own
+  (`--max-decode-pixels`), and the TIFF and JP2 decoders' own
   allocation limits. `j2k` may use its internal threads while a worker is free
   and runs serially when the pool is full. An info.json request takes a worker
   as an image does, since opening a master of any kind but TIFF reads the whole
@@ -557,7 +558,7 @@ tags say:
     colour from an ICC profile alone. The other then judges alone, or the audit
     says that there is no opinion. It says so too of a master of more than
     268,435,456 pixels, which is decoded by nobody: that is the most this server
-    holds whole.
+    holds whole, unless it is told otherwise.
 - **Official IIIF validators** (v3 + v2) run in the gate on every pull request,
   against the built server, and every week against the published image of the
   current release (`mise run audit:iiif-validate`). Those public runs are the

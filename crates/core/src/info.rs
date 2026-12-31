@@ -326,7 +326,7 @@ mod tests {
     use super::*;
     use crate::{
         codec::{
-            open_master,
+            DEFAULT_MAX_DECODE_PIXELS, open_master,
             tests::{answered, nonzero, stating},
         },
         colour::Engine,
@@ -397,8 +397,12 @@ mod tests {
     fn a_master_stored_turned_is_described_as_viewed() {
         const PYRAMID: &[u8] = include_bytes!("../../../tests/fixtures/rgb_pyramid.tif");
         let file = stating(PYRAMID, 6);
-        let master =
-            open_master(Cursor::new(file.clone()), &Engine::default()).expect("the pyramid opens");
+        let master = open_master(
+            Cursor::new(file.clone()),
+            DEFAULT_MAX_DECODE_PIXELS,
+            &Engine::default(),
+        )
+        .expect("the pyramid opens");
         let unlimited = Limits::new(
             NonZero::<u32>::MAX,
             NonZero::<u32>::MAX,
