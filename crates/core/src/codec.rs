@@ -336,7 +336,11 @@ impl Remedy {
         let build = match commands.windows {
             WindowsBuild::All if is_windows => NEEDS_THE_ALL_BUILD,
             WindowsBuild::Neither if is_windows => NEEDS_ANOTHER_SYSTEM,
-            WindowsBuild::Any | WindowsBuild::All | WindowsBuild::Neither => "",
+            WindowsBuild::Untold if is_windows => MAY_NEED_ANOTHER_SYSTEM,
+            WindowsBuild::Any
+            | WindowsBuild::All
+            | WindowsBuild::Neither
+            | WindowsBuild::Untold => "",
         };
         format!("{words}{lead}convert with: {in_order}{build}")
     }
@@ -356,6 +360,11 @@ const NEEDS_THE_ALL_BUILD: &str = " \u{2014} this command needs libvips' `all` b
 const NEEDS_ANOTHER_SYSTEM: &str = " \u{2014} libvips' builds for Windows do not read such a file: \
     run this command on Linux or macOS";
 
+/// What follows commands that neither of them runs on some masters, where what
+/// the master says does not tell which.
+const MAY_NEED_ANOTHER_SYSTEM: &str = " \u{2014} if its tiles are in arithmetic coding, libvips' \
+    builds for Windows do not read them: run this command on Linux or macOS";
+
 /// Which of libvips' builds for Windows run commands: its `web` build, and its
 /// `all` build, which reads more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -367,6 +376,9 @@ enum WindowsBuild {
     All,
     /// Neither: they hold no decoder of arithmetic coding.
     Neither,
+    /// Either, or neither where the JPEG tiles of a TIFF are in arithmetic
+    /// coding. No tag says whether they are.
+    Untold,
 }
 
 /// Commands for a shell in a directory that holds the master, which make its
@@ -427,6 +439,8 @@ impl Commands {
         Self {
             windows: if compression == CompressionMethod::ZSTD {
                 WindowsBuild::All
+            } else if compression == CompressionMethod::ModernJPEG {
+                WindowsBuild::Untold
             } else {
                 WindowsBuild::Any
             },

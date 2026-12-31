@@ -639,32 +639,86 @@ fn told_of_a_large_jpeg(file: &[u8], marker: u8) -> [String; 2] {
     [true, false].map(|is_windows| remedy.told(is_windows))
 }
 
-#[rstest]
-#[case(include_bytes!("../../../../tests/fixtures/rgb_arithmetic.jpg"), 0xC9)]
-#[case(include_bytes!("../../../../tests/fixtures/rgb_arithmetic_progressive.jpg"), 0xCA)]
-#[case(include_bytes!("../../../../tests/fixtures/gray_arithmetic.jpg"), 0xC9)]
-#[case(include_bytes!("../../../../tests/fixtures/gray_arithmetic_progressive.jpg"), 0xCA)]
-fn a_command_for_arithmetic_coding_says_where_it_runs(#[case] file: &[u8], #[case] marker: u8) {
-    let [on_windows, elsewhere] = told_of_a_large_jpeg(file, marker);
-    assert_eq!(
-        elsewhere,
-        "convert with: vips tiffsave \"in.jpg[fail_on=warning]\" out.tif --tile --pyramid \
-        --compression deflate"
-    );
-    assert_eq!(
-        on_windows,
-        format!(
-            "{elsewhere} \u{2014} libvips' builds for Windows do not read such a file: run this \
-            command on Linux or macOS"
-        )
-    );
+/// What a server says of a large TIFF in this `compression`: on Windows, and
+/// elsewhere.
+fn told_of_a_large_tiff(compression: CompressionMethod) -> [String; 2] {
+    let stored = Stored {
+        color: BlackIsZero,
+        samples: 1,
+        extra: Vec::new(),
+        bits: 8,
+        format: SampleFormat::Uint,
+        planes: Chunky,
+        compression,
+        predictor: Predictor::None,
+    };
+    let remedy = stored.remedy((2001, 2001), Some((256, 256)));
+    [true, false].map(|is_windows| remedy.told(is_windows))
 }
 
+/// Of a plain JPEG it is known, and of a TIFF's tiles no tag says it.
+#[rstest]
+#[case(
+    told_of_a_large_jpeg(include_bytes!("../../../../tests/fixtures/rgb_arithmetic.jpg"), 0xC9),
+    "in.jpg",
+    NEITHER_READS_IT
+)]
+#[case(
+    told_of_a_large_jpeg(
+        include_bytes!("../../../../tests/fixtures/rgb_arithmetic_progressive.jpg"),
+        0xCA
+    ),
+    "in.jpg",
+    NEITHER_READS_IT
+)]
+#[case(
+    told_of_a_large_jpeg(include_bytes!("../../../../tests/fixtures/gray_arithmetic.jpg"), 0xC9),
+    "in.jpg",
+    NEITHER_READS_IT
+)]
+#[case(
+    told_of_a_large_jpeg(
+        include_bytes!("../../../../tests/fixtures/gray_arithmetic_progressive.jpg"),
+        0xCA
+    ),
+    "in.jpg",
+    NEITHER_READS_IT
+)]
+#[case(
+    told_of_a_large_tiff(CompressionMethod::ModernJPEG),
+    "in.tif",
+    " \u{2014} if its tiles are in arithmetic coding, libvips' builds for Windows do not read \
+    them: run this command on Linux or macOS"
+)]
+fn a_command_for_arithmetic_coding_says_where_it_runs(
+    #[case] told: [String; 2],
+    #[case] input: &str,
+    #[case] added: &str,
+) {
+    let [on_windows, elsewhere] = told;
+    assert_eq!(
+        elsewhere,
+        format!(
+            "convert with: vips tiffsave \"{input}[fail_on=warning]\" out.tif --tile --pyramid \
+            --compression deflate"
+        )
+    );
+    assert_eq!(on_windows, format!("{elsewhere}{added}"));
+}
+
+/// What is said on Windows of a plain JPEG in arithmetic coding.
+const NEITHER_READS_IT: &str = " \u{2014} libvips' builds for Windows do not read such a file: \
+    run this command on Linux or macOS";
+
 #[test]
-fn a_command_for_huffman_coding_runs_on_windows() {
+fn a_command_for_any_other_coding_runs_on_windows() {
     let file = include_bytes!("../../../../tests/fixtures/gray_plain.jpg");
-    let [on_windows, elsewhere] = told_of_a_large_jpeg(file, 0xC0);
-    assert_eq!(on_windows, elsewhere);
+    for [on_windows, elsewhere] in [
+        told_of_a_large_jpeg(file, 0xC0),
+        told_of_a_large_tiff(CompressionMethod::Deflate),
+    ] {
+        assert_eq!(on_windows, elsewhere);
+    }
 }
 
 #[test]
@@ -1772,9 +1826,11 @@ fn told_in_words() -> Remedy {
 }
 
 /// Check that a TIFF is told to be made plain first, and then the commands that
-/// [`the_command_after_the_words_is_run`] runs.
+/// [`the_command_after_the_words_is_run`] runs. What Windows adds is
+/// [`a_command_for_arithmetic_coding_says_where_it_runs`]'s.
 fn assert_told_in_words(file: &[u8], what: &str) {
-    assert_eq!(remedy_of(refused(file)), told_in_words(), "{what}");
+    let told = remedy_of(refused(file)).told(false);
+    assert_eq!(told, told_in_words().told(false), "{what}");
 }
 
 /// Files of kinds that are named, but not as these are compressed, and what
