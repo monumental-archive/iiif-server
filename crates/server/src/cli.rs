@@ -2196,6 +2196,48 @@ mod tests {
         }
     }
 
+    /// A BMP of 33×21 pixels, all of the first of two colours, in so many `bits`
+    /// each. Its rows end in padding.
+    fn padded_bmp(bits: u16) -> Vec<u8> {
+        let row = u32::from(bits)
+            .saturating_mul(33)
+            .div_ceil(32)
+            .saturating_mul(4);
+        let pixels = usize::try_from(row.saturating_mul(21)).expect("they are few");
+        [
+            // The pixels start after the two headers and the palette.
+            b"BM\0\0\0\0\0\0\0\0\x3E\0\0\0".as_slice(),
+            b"\x28\0\0\0\x21\0\0\0\x15\0\0\0\x01\0",
+            &bits.to_le_bytes(),
+            // No compression, and two colours.
+            &[0; 16],
+            b"\x02\0\0\0\0\0\0\0",
+            b"\0\0\0\0\xFF\xFF\xFF\0",
+            &vec![0; pixels],
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn check_rejects_a_bmp_whose_padding_is_read_as_pixels() {
+        let root = TempDir::new().expect("a scratch directory");
+        for (bits, row) in [(1, "5"), (4, "17")] {
+            let path = root.path().join(format!("{bits}.bmp"));
+            fs::write(&path, padded_bmp(bits)).expect("the file is written");
+            let said = printed(&[&path]);
+            let start = format!(
+                "{}: REJECTED — unsupported master: a BMP of {bits} bits to a pixel in rows of \
+                {row} bytes",
+                path.display()
+            );
+            assert!(
+                matches!(&*said, [first, tally] if first.starts_with(&start)
+                    && tally == "checked 1 file(s), 1 rejected"),
+                "{said:?}"
+            );
+        }
+    }
+
     /// A pyramid is not decoded: a tile that is not sound is found by the
     /// request that needs it.
     #[test]

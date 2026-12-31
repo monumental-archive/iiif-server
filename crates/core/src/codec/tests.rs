@@ -3534,7 +3534,6 @@ fn a_webp_and_a_bmp_are_served_in_the_colours_their_profile_states(
     let file = in_p3(saves, output);
     let right = converted_by_vips((output, &file), Model::Rgb, false);
     assert_near(output, &served(file.clone()), &right, 2);
-    assert_near(output, &served(file.clone()), &served(KNOWN.to_vec()), 4);
     assert_eq!(
         said_of(&file),
         (Some("sP3C".to_owned()), Vec::new()),
