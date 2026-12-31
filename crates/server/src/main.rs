@@ -108,9 +108,12 @@ fn main() -> ExitCode {
     platform::run(&config)
 }
 
-/// Serve on a runtime of its own until `stop` resolves, and call `ready`
-/// once the server listens. The log says why a server failed.
-fn run(config: &Config, stop: impl Future<Output = ()>, ready: impl FnOnce()) -> ExitCode {
+/// Serve on a runtime of its own until what `stop` makes there resolves, and
+/// call `ready` once the server listens. The log says why a server failed.
+fn run<S>(config: &Config, stop: impl FnOnce() -> S, ready: impl FnOnce()) -> ExitCode
+where
+    S: Future<Output = ()>,
+{
     let served = config
         .pool
         .runtime()
@@ -197,17 +200,24 @@ async fn converse(
     }
 }
 
-/// Bind, call `ready`, serve until `stop` resolves, and drain.
+/// Make the stop, bind, call `ready`, serve until the stop resolves, and
+/// drain.
 ///
 /// # Errors
 ///
 /// A message describing whichever of bind, root resolution or the
 /// accept loop failed.
-async fn serve(
+async fn serve<S>(
     config: &Config,
-    stop: impl Future<Output = ()>,
+    stop: impl FnOnce() -> S,
     ready: impl FnOnce(),
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: Future<Output = ()>,
+{
+    // First, so that no server that can be connected to is without its
+    // handlers.
+    let mut shutdown = pin!(stop());
     let cache = Arc::new(BlockCache::new(config.source_cache));
     let roots = config
         .roots
@@ -244,7 +254,6 @@ async fn serve(
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let (drain_tx, mut drain_rx) = mpsc::channel::<()>(1);
 
-    let mut shutdown = pin!(stop);
     loop {
         let (stream, _peer) = tokio::select! {
             () = &mut shutdown => {
@@ -295,4 +304,41 @@ async fn serve(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use core::cell::Cell;
+
+    use iiif_harness::repository;
+
+    use super::*;
+
+    #[test]
+    fn the_stop_is_made_before_the_server_listens() {
+        let root = repository("tests/fixtures");
+        let args = [
+            "serve",
+            root.to_str().expect("a UTF-8 path"),
+            "--bind",
+            "127.0.0.1:0",
+        ]
+        .map(str::to_owned);
+        let unset = |_: &str| Err(env::VarError::NotPresent);
+        let config = cli::run(&args, unset, |_| false, io::sink(), io::sink())
+            .continue_value()
+            .expect("a server to run");
+        let made = Cell::new(false);
+        let found = Cell::new(None);
+        let ended = run(
+            &config,
+            || {
+                made.set(true);
+                future::ready(())
+            },
+            || found.set(Some(made.get())),
+        );
+        assert_eq!(found.get(), Some(true));
+        assert_eq!(ended, ExitCode::SUCCESS);
+    }
 }

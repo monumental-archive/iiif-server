@@ -16,20 +16,28 @@ use crate::{arrival, log_to_output, service};
 pub(crate) fn run(config: &Config) -> ExitCode {
     service::run(config).unwrap_or_else(|| {
         log_to_output(config.log_format);
-        crate::run(config, shutdown_signal(), || ())
+        crate::run(config, shutdown_signal, || ())
     })
 }
 
-/// Resolves when the process is asked to stop: by Ctrl-C or Ctrl-Break, or
-/// by Windows, which closes the console or shuts down.
+/// Registers what asks the process to stop, on the runtime it is called on,
+/// and returns what resolves when one arrives: Ctrl-C or Ctrl-Break, or
+/// Windows, which closes the console or shuts down. One that arrives before
+/// that is awaited is kept.
 ///
 /// After either of the last two Windows ends the process itself, at a limit
 /// of its own that is shorter than the drain's.
-async fn shutdown_signal() {
-    tokio::select! {
-        () = arrival("Ctrl-C", ctrl_c(), async |mut sent| sent.recv().await) => {},
-        () = arrival("Ctrl-Break", ctrl_break(), async |mut sent| sent.recv().await) => {},
-        () = arrival("console close", ctrl_close(), async |mut sent| sent.recv().await) => {},
-        () = arrival("shutdown", ctrl_shutdown(), async |mut sent| sent.recv().await) => {},
+fn shutdown_signal() -> impl Future<Output = ()> {
+    let interrupt = ctrl_c();
+    let break_key = ctrl_break();
+    let close = ctrl_close();
+    let shutdown = ctrl_shutdown();
+    async {
+        tokio::select! {
+            () = arrival("Ctrl-C", interrupt, async |mut sent| sent.recv().await) => {},
+            () = arrival("Ctrl-Break", break_key, async |mut sent| sent.recv().await) => {},
+            () = arrival("console close", close, async |mut sent| sent.recv().await) => {},
+            () = arrival("shutdown", shutdown, async |mut sent| sent.recv().await) => {},
+        }
     }
 }
