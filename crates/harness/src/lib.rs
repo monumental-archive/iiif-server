@@ -24,6 +24,8 @@ pub mod audit;
 pub mod binary;
 pub mod cases;
 pub mod container;
+#[cfg(feature = "vote")]
+pub mod fetched;
 pub mod formats;
 mod git;
 pub mod health;
