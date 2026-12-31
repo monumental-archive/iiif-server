@@ -34,7 +34,10 @@ use moxcms::ColorProfile;
 use png::chunk::ChunkType;
 
 use crate::{
-    colour::tests::encoded, eval::evaluate, grammar::ImageRequest, info::Limits as Ceilings,
+    colour::{description, tests::encoded},
+    eval::evaluate,
+    grammar::ImageRequest,
+    info::Limits as Ceilings,
     pipeline::execute,
 };
 
@@ -3833,6 +3836,8 @@ fn a_tiff_is_converted_by_the_profile_in_it(
     #[case] model: Model,
 ) {
     let master = labelled(&picture(), &encoded(&profile));
+    let name = description(&profile);
+    assert_eq!(said_of(&master), (Some(name), Vec::new()));
     let (right, most) = converted_by_vips(("in.tif", &master), model, false);
     assert_ne!(
         served(picture()).data(),
@@ -4326,6 +4331,21 @@ fn a_tiffs_alpha_in_a_plane_is_laid_over_white() {
     };
     assert_eq!(of(ALPHA).data(), [159, 186, 194].repeat(256));
     assert_eq!(of(MULTIPLIED).data(), [165, 233, 255].repeat(256));
+}
+
+/// Gray alone has one plane, and beside its alpha two.
+#[rstest]
+#[case(ALPHA, 186)]
+#[case(MULTIPLIED, 233)]
+fn the_alpha_of_gray_in_a_plane_is_laid_over_white(#[case] alpha: u16, #[case] seen: u8) {
+    let picture = served(file_of(&[TiledImage {
+        samples: 2,
+        extra: Some(alpha),
+        planes: Planar,
+        tiles: vec![vec![78; 256], vec![100; 256]],
+        ..TiledImage::gray((16, 16), |_, _| 0)
+    }]));
+    assert_eq!(picture.data(), [seen; 256]);
 }
 
 #[rstest]
@@ -4944,6 +4964,30 @@ fn alpha_in_a_jpeg_is_laid_over_white(
     }
 }
 
+/// libtiff reads no predictor for Group 4, whose samples of 1 bit none fits
+/// either, so the command is enough by itself.
+#[test]
+fn a_predictor_of_a_fax_is_refused_and_told_the_command() {
+    let (bitonal, pixels) = of_few_bits(BlackIsZero, 1);
+    let fax = saved(&bitonal, "ccittfax4 --bitdepth 1");
+    let stated = with_a_tag(&fax, Tag::Predictor, 2);
+    let what = "states a Predictor of 2 and is compressed with Fax4, which has none";
+    assert_refused(&stated, what);
+    copy_of(what, &stated, &pixels);
+}
+
+/// 100 of 200 is 127.5 of 255, and 99 of 200 is 126.2. A colour that is more
+/// than its alpha, and one of no alpha, are white.
+#[test]
+fn a_colour_divided_by_its_alpha_is_rounded_to_the_nearest() {
+    let stored = [100, 99, 250, 200, 0, 7, 9, 0];
+    let (colours, covering) = parted(Samples::Eight(stored.to_vec()), 3, true);
+    assert_eq!(colours, Samples::Eight(vec![128, 126, 255, 255, 255, 255]));
+    assert_eq!(covering, Samples::Eight(vec![200, 0]));
+    let (kept, _) = parted(Samples::Eight(stored.to_vec()), 3, false);
+    assert_eq!(kept, Samples::Eight(vec![100, 99, 250, 0, 7, 9]));
+}
+
 /// The command that saves a JPEG XL. It has one thread, so that each run of a
 /// test makes its file the same way.
 pub(super) const JXLSAVE: &str = "vips jxlsave --vips-concurrency=1";
@@ -5155,6 +5199,25 @@ fn a_lossy_jpeg_xl_is_as_libvips_decodes_it(
     let file = as_jpeg_xl(&Strip::varied(color, 8, &[]), "");
     let right = decoded_by_vips(SIZE, "in.jxl", &file);
     assert_near("a lossy JPEG XL", &served(file), &right, 1);
+}
+
+/// The decoder has 3.88 for each sample of this one: the nearest is 4, and the
+/// high byte of it at 16 bits is 3.
+#[test]
+fn a_lossy_jpeg_xl_of_8_bits_is_rounded_and_not_cut() {
+    let commands = [
+        "vips black black.v 64 64 --bands 3".to_owned(),
+        "vips linear black.v four.v 1 4".to_owned(),
+        "vips cast four.v flat.v uchar".to_owned(),
+        "vips copy flat.v picture.v --interpretation srgb".to_owned(),
+        format!("{JXLSAVE} picture.v out.jxl"),
+    ];
+    let file = run(("in.png", KNOWN), &commands, "out.jxl").expect("libvips saves the image");
+    assert_same(
+        "the master",
+        &served(file),
+        &raster((64, 64), vec![4; 64 * 64 * 3]),
+    );
 }
 
 /// [`KNOWN`] in Display P3 at `depth`, as libvips saves it in JPEG XL with these
