@@ -32,6 +32,17 @@ get = "/iiif/3/jpeg_tiff_ycbcr420.tif/full/512,/0/default.jpg"
 name = "TIFF info.json"
 get = "/iiif/3/jpeg_tiff_ycbcr420.tif/info.json"
 
+# The same of a master whose colours are converted: by a matrix and curves
+# from 16 bits, and by a table from inks.
+
+[[case]]
+name = "TIFF tile, from Display P3"
+get = "/iiif/3/tiff_p3.tif/256,128,256,256/max/0/default.jpg"
+
+[[case]]
+name = "TIFF tile, from CMYK"
+get = "/iiif/3/tiff_cmyk.tif/256,128,256,256/max/0/default.jpg"
+
 [[case]]
 name = "JP2 region, native"
 get = "/iiif/3/jp2_lossless.jp2/3072,2560,512,512/max/0/default.jpg"
@@ -131,6 +142,86 @@ get = "/iiif/3/rgb_plain.png/full/512,/0/default.jpg"
 [[case]]
 name = "PNG info.json"
 get = "/iiif/3/rgb_plain.png/info.json"
+
+[[case]]
+name = "GIF tile, native"
+get = "/iiif/3/rgb_plain.gif/128,64,256,256/max/0/default.jpg"
+
+[[case]]
+name = "GIF region, reduced"
+get = "/iiif/3/rgb_plain.gif/0,0,384,384/192,/0/default.jpg"
+
+[[case]]
+name = "GIF full to 512"
+get = "/iiif/3/rgb_plain.gif/full/512,/0/default.jpg"
+
+[[case]]
+name = "GIF info.json"
+get = "/iiif/3/rgb_plain.gif/info.json"
+
+[[case]]
+name = "WebP tile, native"
+get = "/iiif/3/rgb_plain.webp/128,64,256,256/max/0/default.jpg"
+
+[[case]]
+name = "WebP region, reduced"
+get = "/iiif/3/rgb_plain.webp/0,0,384,384/192,/0/default.jpg"
+
+[[case]]
+name = "WebP full to 512"
+get = "/iiif/3/rgb_plain.webp/full/512,/0/default.jpg"
+
+[[case]]
+name = "WebP info.json"
+get = "/iiif/3/rgb_plain.webp/info.json"
+
+[[case]]
+name = "BMP tile, native"
+get = "/iiif/3/rgb_plain.bmp/128,64,256,256/max/0/default.jpg"
+
+[[case]]
+name = "BMP region, reduced"
+get = "/iiif/3/rgb_plain.bmp/0,0,384,384/192,/0/default.jpg"
+
+[[case]]
+name = "BMP full to 512"
+get = "/iiif/3/rgb_plain.bmp/full/512,/0/default.jpg"
+
+[[case]]
+name = "BMP info.json"
+get = "/iiif/3/rgb_plain.bmp/info.json"
+
+[[case]]
+name = "PNM tile, native"
+get = "/iiif/3/rgb_plain.ppm/128,64,256,256/max/0/default.jpg"
+
+[[case]]
+name = "PNM region, reduced"
+get = "/iiif/3/rgb_plain.ppm/0,0,384,384/192,/0/default.jpg"
+
+[[case]]
+name = "PNM full to 512"
+get = "/iiif/3/rgb_plain.ppm/full/512,/0/default.jpg"
+
+[[case]]
+name = "PNM info.json"
+get = "/iiif/3/rgb_plain.ppm/info.json"
+
+[[case]]
+name = "JPEG XL tile, native"
+get = "/iiif/3/rgb_plain.jxl/128,64,256,256/max/0/default.jpg"
+
+[[case]]
+name = "JPEG XL region, reduced"
+get = "/iiif/3/rgb_plain.jxl/0,0,384,384/192,/0/default.jpg"
+
+[[case]]
+name = "JPEG XL full to 512"
+get = "/iiif/3/rgb_plain.jxl/full/512,/0/default.jpg"
+
+[[case]]
+name = "JPEG XL info.json"
+get = "/iiif/3/rgb_plain.jxl/info.json"
 
 # One photograph, a tile and the whole in each output format.
 

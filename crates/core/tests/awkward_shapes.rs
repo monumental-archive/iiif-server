@@ -23,6 +23,7 @@ use std::io;
 
 use iiif_core::{
     codec::{CodecError, Master, open_master},
+    colour::Engine,
     eval::{EvalError, evaluate},
     grammar::ImageRequest,
     info::Limits,
@@ -472,7 +473,7 @@ fn limits() -> Result<Limits, Box<dyn Error>> {
 ///
 /// The file is refused.
 fn opened(master: &AwkwardMaster) -> Result<Box<dyn Master>, CodecError> {
-    open_master(io::Cursor::new(master.file.clone()))
+    open_master(io::Cursor::new(master.file.clone()), &Engine::default())
 }
 
 /// The answer to the image request `path`, and its body where it has one.

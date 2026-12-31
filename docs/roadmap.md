@@ -31,17 +31,6 @@ says where it stands. None has a date.
 
 - Test every week against hosted object stores ([#424])
 
-### What a master's file says about it
-
-- Convert every master to sRGB by the colour its file states ([#45])
-- Serve a master the way up its orientation tag says ([#459])
-
-### More kinds of master
-
-- TIFF that is untiled, 1-bit, with alpha or in WebP tiles ([#461])
-- GIF, WebP, BMP and PNM ([#463])
-- JPEG XL ([#464])
-
 ### Outputs and speed
 
 - Check the speed of every kind of master and output ([#474])
@@ -87,17 +76,12 @@ in an issue of its own. The "will do" list tracks the issue tracker and is
 expected to move. If this document and `MAINTENANCE.md` ever disagree,
 `MAINTENANCE.md` wins.
 
-[#45]: https://github.com/monumental-archive/iiif-server/issues/45
 [#48]: https://github.com/monumental-archive/iiif-server/issues/48
 [#220]: https://github.com/monumental-archive/iiif-server/issues/220
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
 [#381]: https://github.com/monumental-archive/iiif-server/issues/381
 [#423]: https://github.com/monumental-archive/iiif-server/issues/423
 [#424]: https://github.com/monumental-archive/iiif-server/issues/424
-[#459]: https://github.com/monumental-archive/iiif-server/issues/459
 [#460]: https://github.com/monumental-archive/iiif-server/issues/460
-[#461]: https://github.com/monumental-archive/iiif-server/issues/461
-[#463]: https://github.com/monumental-archive/iiif-server/issues/463
-[#464]: https://github.com/monumental-archive/iiif-server/issues/464
 [#474]: https://github.com/monumental-archive/iiif-server/issues/474
 [#475]: https://github.com/monumental-archive/iiif-server/issues/475

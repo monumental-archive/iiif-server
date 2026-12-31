@@ -33,6 +33,7 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use iiif_core::{
     codec::{Master as _, simple::SimpleMaster},
+    colour::Engine,
     info::Limits,
 };
 use iiif_harness::{link, output, repository};
@@ -99,6 +100,7 @@ fn unshared_app() -> io::Result<App> {
         decode_permits: Arc::new(Semaphore::new(4)),
         pool: pool(4, 4).ok_or_else(|| io::Error::other("no such pool"))?,
         metrics: Arc::new(Metrics::default()),
+        colours: Arc::new(Engine::default()),
     })
 }
 
@@ -724,8 +726,8 @@ async fn a_box_larger_than_the_image_returns_it_at_its_own_size() {
     .await
     .expect("a valid request");
     assert_eq!(response.status(), StatusCode::OK);
-    let image =
-        SimpleMaster::from_jpeg(body_of(response).await.into()).expect("the body is a JPEG");
+    let image = SimpleMaster::from_jpeg(body_of(response).await.into(), &Engine::default())
+        .expect("the body is a JPEG");
     let (width, height) = image.dimensions();
     assert_eq!((width.get(), height.get()), (1024, 768));
 }
@@ -1136,6 +1138,7 @@ async fn saturated_queue_returns_503_with_retry_after() {
         decode_permits: Arc::new(Semaphore::new(1)),
         pool: pool(1, 0).expect("one worker"),
         metrics: Arc::new(Metrics::default()),
+        colours: Arc::new(Engine::default()),
     });
     let response = get(&app, "/iiif/3/rgb_pyramid.tif/full/max/0/default.jpg")
         .await

@@ -37,6 +37,7 @@ use hyper::{
 };
 use iiif_core::{
     codec::{CodecError, Master, open_master, open_page},
+    colour::Engine,
     encode::EncodeError,
     eval::{EvalError, evaluate},
     grammar::{ImageRequest, ParseError},
@@ -670,16 +671,17 @@ impl Resolved {
         }
     }
 
-    /// Open the master with the decoder its content asks for. It reads the
-    /// master, so it runs [on a worker](App::on_a_worker).
+    /// Open the master with the decoder its content asks for, its colours
+    /// converted by `engine`. It reads the master, so it runs
+    /// [on a worker](App::on_a_worker).
     ///
     /// # Errors
     ///
     /// Whatever [`open_master`] refuses, or [`open_page`] of a page.
-    fn open(self) -> Result<Box<dyn Master>, CodecError> {
+    fn open(self, engine: &Engine) -> Result<Box<dyn Master>, CodecError> {
         match self.stored {
-            Stored::Local(file) => opened(file.into_std_file(), self.page),
-            Stored::Object(master) => opened(master, self.page),
+            Stored::Local(file) => opened(file.into_std_file(), self.page, engine),
+            Stored::Object(master) => opened(master, self.page, engine),
         }
     }
 }
@@ -689,13 +691,17 @@ impl Resolved {
 /// # Errors
 ///
 /// As [`Resolved::open`].
-fn opened<R>(reader: R, page: Option<NonZeroU32>) -> Result<Box<dyn Master>, CodecError>
+fn opened<R>(
+    reader: R,
+    page: Option<NonZeroU32>,
+    engine: &Engine,
+) -> Result<Box<dyn Master>, CodecError>
 where
     R: Read + Seek + Send + 'static,
 {
     match page {
-        Some(number) => open_page(reader, number),
-        None => open_master(reader),
+        Some(number) => open_page(reader, number, engine),
+        None => open_master(reader, engine),
     }
 }
 
@@ -734,6 +740,8 @@ pub struct App {
     pub pool: Pool,
     /// The metric set (design spec, Observability).
     pub metrics: Arc<Metrics>,
+    /// What converts the colours of every master to sRGB.
+    pub colours: Arc<Engine>,
 }
 
 impl App {
@@ -880,8 +888,9 @@ impl App {
             return validators.not_modified();
         }
         let limits = self.limits;
+        let colours = Arc::clone(&self.colours);
         self.on_a_worker(move |_| {
-            let description = match source.open() {
+            let description = match source.open(&colours) {
                 Ok(master) => master.describe(),
                 Err(err) => return codec_error(&err),
             };
@@ -962,8 +971,9 @@ impl App {
         let limits = self.limits;
         let source_version = source.source_version();
         let candidates = list_of(req, &IF_NONE_MATCH);
+        let colours = Arc::clone(&self.colours);
         let answer = move |spare_worker| {
-            let mut master = source.open()?;
+            let mut master = source.open(&colours)?;
             master.set_internal_parallelism(spare_worker);
             let (full_w, full_h) = master.dimensions();
             let plan = evaluate(&request, full_w, full_h, master.layout(), limits)

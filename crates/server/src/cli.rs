@@ -36,7 +36,8 @@ use hyper::{
     http::uri::{Authority, Scheme},
 };
 use iiif_core::{
-    codec::{CodecError, Master, count_pages, open_master, open_page},
+    codec::{CodecError, Master, MasterKind, count_pages, open_master, open_page},
+    colour::Engine,
     eval::evaluate,
     grammar::ImageRequest,
     ident::Identifier,
@@ -873,10 +874,26 @@ impl Display for Tally {
 /// It is not a servable master, or its image data does not decode.
 fn vet(opened: Result<Box<dyn Master>, CodecError>) -> Result<Box<dyn Master>, Box<dyn Error>> {
     let mut master = opened?;
-    // A master that describes no tiles is a plain JPEG or PNG, which any request
-    // decodes whole: the smallest, one pixel, finds what every other would.
-    if master.describe().tiles.is_empty() {
-        let request = ImageRequest::parse("0,0,1,1/max/0/default.png")?;
+    let region = match master.kind() {
+        // Any request decodes such a master whole: the smallest, one pixel,
+        // finds what every other would.
+        MasterKind::Jpeg
+        | MasterKind::Png
+        | MasterKind::Gif
+        | MasterKind::Webp
+        | MasterKind::Bmp
+        | MasterKind::Pnm => Some("0,0,1,1"),
+        // A request decodes its own region, and the whole may take more than a
+        // decode may hold.
+        MasterKind::JpegXl => Some("full"),
+        MasterKind::Tiff
+        | MasterKind::Jp2
+        | MasterKind::Jph
+        | MasterKind::Jpeg2000Codestream
+        | MasterKind::Htj2kCodestream => None,
+    };
+    if let Some(asked) = region {
+        let request = ImageRequest::parse(&format!("{asked}/max/0/default.png"))?;
         let limits = Limits::new(
             NonZero::<u32>::MIN,
             NonZero::<u32>::MIN,
@@ -900,13 +917,18 @@ fn counted(place: &Place) -> Result<(Box<dyn Stored>, NonZeroU32), Box<dyn Error
     Ok((reader, count))
 }
 
-/// Write a verdict on each of the `count` pages of the file at `place`, under
-/// the name it is asked for by. Gives whether every one is served.
+/// Write a verdict on each of the `count` pages of the file at `place`, its
+/// colours converted by `engine`, under the name it is asked for by. Gives whether every one is served.
 ///
 /// # Errors
 ///
 /// `out` refuses a line.
-fn judge_pages<O>(place: &Place, count: NonZeroU32, out: &mut O) -> io::Result<bool>
+fn judge_pages<O>(
+    place: &Place,
+    count: NonZeroU32,
+    engine: &Engine,
+    out: &mut O,
+) -> io::Result<bool>
 where
     O: Write,
 {
@@ -915,7 +937,7 @@ where
         let vetted = place
             .reader()
             .map_err(Into::into)
-            .and_then(|reader| vet(open_page(reader, page)));
+            .and_then(|reader| vet(open_page(reader, page, engine)));
         is_served &= write_verdict(format_args!("{place}/{page}"), vetted, out)?;
     }
     Ok(is_served)
@@ -953,6 +975,12 @@ where
         },
     );
     writeln!(out, "{name}: OK — {width}×{height}, {structure}")?;
+    if let Some(stated) = master.orientation() {
+        writeln!(out, "  orientation: {}, stored turned", stated.value())?;
+    }
+    if let Some(name) = master.colour() {
+        writeln!(out, "  colour: {name}")?;
+    }
     for advisory in master.advisories() {
         writeln!(out, "  advice: {advisory}")?;
     }
@@ -1012,6 +1040,7 @@ where
     O: Write,
     E: Write,
 {
+    let engine = Engine::default();
     let mut tally = Tally::default();
     let mut taken = HashSet::new();
     // The last one is the next one walked.
@@ -1037,8 +1066,10 @@ where
         }
         tally.checked += 1;
         let is_served = match identity.map_err(Into::into).and_then(|_| counted(&place)) {
-            Ok((reader, NonZeroU32::MIN)) => write_verdict(&place, vet(open_master(reader)), out)?,
-            Ok((_, count)) => judge_pages(&place, count, out)?,
+            Ok((reader, NonZeroU32::MIN)) => {
+                write_verdict(&place, vet(open_master(reader, &engine)), out)?
+            }
+            Ok((_, count)) => judge_pages(&place, count, &engine, out)?,
             Err(cause) => write_verdict(&place, Err(cause), out)?,
         };
         if !is_served {
@@ -1073,7 +1104,10 @@ mod tests {
     ///
     /// As [`Place::reader`], or it is not a servable master.
     fn open(path: &Path) -> Result<Box<dyn Master>, Box<dyn Error>> {
-        Ok(open_master(Place::Disk(path.to_path_buf()).reader()?)?)
+        Ok(open_master(
+            Place::Disk(path.to_path_buf()).reader()?,
+            &Engine::default(),
+        )?)
     }
 
     /// The arguments of a literal command line.
@@ -2205,6 +2239,12 @@ mod tests {
             ("rgb_arithmetic.jpg", 512_u32, 384_u32),
             ("rgb_arithmetic_progressive.jpg", 512_u32, 384_u32),
             ("rgb_plain.png", 512_u32, 384_u32),
+            ("rgb_plain.gif", 512_u32, 384_u32),
+            ("rgb_plain.webp", 512_u32, 384_u32),
+            ("rgb_plain.bmp", 512_u32, 384_u32),
+            ("rgb_plain.ppm", 512_u32, 384_u32),
+            ("rgb_plain.jxl", 512_u32, 384_u32),
+            ("layout_strips.tif", 512_u32, 384_u32),
         ] {
             let path = repository("tests/fixtures").join(name);
             assert_eq!(
@@ -2241,6 +2281,38 @@ mod tests {
                     rejected(&path, why),
                     "checked 1 file(s), 1 rejected".to_owned(),
                 ]
+            );
+        }
+    }
+
+    /// The first half of each opens but that of a WebP, which states its length,
+    /// and that of a JPEG XL, whose decoder finds that it is cut.
+    #[test]
+    fn check_rejects_half_a_master_that_is_decoded_whole() {
+        let root = TempDir::new().expect("a scratch directory");
+        for (name, why) in [
+            ("rgb_plain.gif", "GIF decode: "),
+            (
+                "rgb_plain.webp",
+                "the WebP ends before the length it states",
+            ),
+            ("rgb_plain.bmp", "BMP decode: "),
+            ("rgb_plain.ppm", "PNM decode: "),
+            (
+                "rgb_plain.jxl",
+                "JPEG XL: the file ends before its picture does",
+            ),
+        ] {
+            let whole = fs::read(repository("tests/fixtures").join(name)).expect("it is read");
+            let (half, _) = whole.split_at(whole.len() / 2);
+            let path = root.path().join(name);
+            fs::write(&path, half).expect("the file is written");
+            let said = printed(&[&path]);
+            let start = format!("{}: REJECTED — corrupt master: {why}", path.display());
+            assert!(
+                matches!(&*said, [first, tally] if first.starts_with(&start)
+                    && tally == "checked 1 file(s), 1 rejected"),
+                "{said:?}"
             );
         }
     }
@@ -2306,10 +2378,174 @@ mod tests {
             printed(&[&path]),
             [
                 format!("{}: OK — 2001×2000, untiled", path.display()),
+                "  colour: sRGB".to_owned(),
                 format!("  advice: {advisory}"),
                 "checked 1 file(s), 0 rejected".to_owned(),
             ]
         );
+    }
+
+    /// The JPEG of 1024×768 with this EXIF `block` for its own, which is its
+    /// first segment.
+    fn jpeg_with_exif(block: &[u8]) -> Vec<u8> {
+        let stored = fs::read(repository("tests/fixtures/rgb_plain.jpg")).expect("the fixture");
+        let (start, own) = stored.split_at(2);
+        let (&[_, marker, high, low], _) = own.split_first_chunk().expect("a segment");
+        assert_eq!(marker, 0xE1);
+        // A segment's length counts itself, and not its marker.
+        let whole = usize::from(u16::from_be_bytes([high, low])).saturating_add(2);
+        let (_, rest) = own.split_at(whole);
+        let length = u16::try_from(block.len().saturating_add(8)).expect("it is short");
+        let segment = [b"\xFF\xE1", &length.to_be_bytes()[..], b"Exif\0\0", block].concat();
+        [start, &segment, rest].concat()
+    }
+
+    /// An EXIF block of one entry: an orientation of 6.
+    const TURNED: &[u8] = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+
+    #[test]
+    fn check_prints_a_turned_master_as_it_is_served() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("turned.jpg");
+        fs::write(&path, jpeg_with_exif(TURNED)).expect("the file is written");
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}: OK — 768×1024, untiled", path.display()),
+                "  orientation: 6, stored turned".to_owned(),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn check_advises_on_an_orientation_that_cannot_be_read() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("unread.jpg");
+        let (cut, _) = TURNED.split_at(20);
+        fs::write(&path, jpeg_with_exif(cut)).expect("the file is written");
+        let master = open(&path).expect("the JPEG is a master");
+        let [advisory] = <[Advice; 1]>::try_from(master.advisories()).expect("one advisory");
+        assert!(advisory.what.starts_with("its orientation cannot be read"));
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}: OK — 1024×768, untiled", path.display()),
+                format!("  advice: {advisory}"),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    /// What a file says its colours are is named, by the profile's own name.
+    #[test]
+    fn check_names_the_colours_it_follows() {
+        for (name, colour) in [("tiff_p3.tif", "sP3C"), ("tiff_cmyk.tif", "Chemical proof")] {
+            let path = repository("tests/fixtures").join(name);
+            assert_eq!(
+                printed(&[&path]),
+                [
+                    format!(
+                        "{}: OK — 512×384, 256px tiles, scale factors [1, 2]",
+                        path.display()
+                    ),
+                    format!("  colour: {colour}"),
+                    "checked 1 file(s), 0 rejected".to_owned(),
+                ]
+            );
+        }
+    }
+
+    /// A TIFF of `width` by 2,000 pixels of 8-bit black in one strip, and a last
+    /// tag, one number of 16 bits.
+    fn in_one_strip(width: u16, (tag, value): (u16, u16)) -> Vec<u8> {
+        let pixels = u32::from(width).saturating_mul(2000);
+        // Width, height, bits, colour (0 as black), the strip's place and
+        // length, then the last. The strip follows the directory.
+        let mut entries = vec![
+            (256, width.into()),
+            (257, 2000),
+            (258, 8),
+            (262, 1),
+            (273, 122),
+            (279, pixels),
+        ];
+        entries.push((tag, value.into()));
+        entries.sort_unstable();
+        entries.push((339, 1));
+        let mut file = b"II*\0\x08\0\0\0\x08\0".to_vec();
+        for (name, number) in entries {
+            file.extend(u16::to_le_bytes(name));
+            // One number of 32 bits.
+            file.extend([4, 0, 1, 0, 0, 0]);
+            file.extend(u32::to_le_bytes(number));
+        }
+        file.extend([0; 16]);
+        file.resize(pixels.saturating_add(122).try_into().expect("a file"), 0);
+        file
+    }
+
+    #[test]
+    fn a_large_untiled_tiff_is_accepted_with_advice() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("large.tif");
+        // An orientation of 1: it is stored as it is viewed.
+        fs::write(&path, in_one_strip(2001, (274, 1))).expect("the file is written");
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}: OK — 2001×2000, untiled", path.display()),
+                "  advice: large untiled TIFF: each request decodes every strip it touches, and \
+                 each strip is as wide as the image \u{2014} convert with: vips tiffsave \
+                 \"in.tif[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
+                    .to_owned(),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    /// Nor is a strip decoded: one that is not sound is found by the request that
+    /// needs it, as a tile is.
+    #[test]
+    fn check_reads_no_strip_of_an_untiled_tiff() {
+        let root = TempDir::new().expect("a scratch directory");
+        let path = root.path().join("cut.tif");
+        let mut cut = in_one_strip(16, (274, 1));
+        cut.truncate(1000);
+        fs::write(&path, cut).expect("the file is written");
+        assert_eq!(
+            printed(&[&path]),
+            [
+                format!("{}: OK — 16×2000, untiled", path.display()),
+                "checked 1 file(s), 0 rejected".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tiff_the_decoder_reads_wrong_is_rejected() {
+        for (tag, what) in [
+            (266, "states a FillOrder of 2, which is not read"),
+            (
+                317,
+                "states a Predictor of 2 and is compressed with None, which has none",
+            ),
+        ] {
+            let root = TempDir::new().expect("a scratch directory");
+            let path = root.path().join("wrong.tif");
+            fs::write(&path, in_one_strip(16, (tag, 2))).expect("the file is written");
+            let why = format!(
+                "unsupported master: IFD 0 {what} \u{2014} convert with: vips tiffsave \
+                 \"in.tif[fail_on=warning]\" out.tif --tile --pyramid --compression deflate"
+            );
+            assert_eq!(
+                printed(&[&path]),
+                [
+                    rejected(&path, why),
+                    "checked 1 file(s), 1 rejected".to_owned(),
+                ]
+            );
+        }
     }
 
     /// With two links the paths double at every step, so a walk that took

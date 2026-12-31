@@ -130,7 +130,9 @@ Large tiled JPEG 2000 pyramids, and OpenJPEG's decodes of them. Read by
 
 ## `rgb_pyramid.*`, `rgb_exact.jp2` and `rgb_plain.*`
 
-One pattern in each source format.
+One pattern in each source format. The WebP, the BMP and the PPM hold every
+sample of `rgb_plain.png`, and the GIF is no more than 27 of 255 from it, which
+its palette costs.
 
 - **Source:** a 1024×768 pattern in which every pixel encodes its own
   position, so that a test can assert an exact value anywhere, written to
@@ -153,7 +155,10 @@ One pattern in each source format.
   libvips 8.18.4 for the two `rgb_plain` files, and for
   `rgb_pyramid.tif` the newest libvips conda-forge served that day, whose
   version was not recorded. On 2026-12-22 libvips 8.19.0 and OpenJPEG
-  2.5.4 wrote all five again, byte for byte.
+  2.5.4 wrote all five again, byte for byte. libvips 8.19.0
+  (`conda:libvips`) wrote the last four on 2026-12-31, on macOS arm64. A
+  second run wrote the same bytes, except the time that `vips ppmsave` puts
+  in a comment in the header of `rgb_plain.ppm`.
 
 - **Commands:** the 512 px tiles of `rgb_pyramid.jp2` do not divide 768,
   so its bottom row of tiles is partial: the common shape of a real scan,
@@ -169,9 +174,44 @@ One pattern in each source format.
   | `rgb_exact.jp2` | `opj_compress -i $tmp/pattern.ppm -o rgb_exact.jp2 -t 256,256 -n 4` |
   | `rgb_plain.jpg` | `vips jpegsave $tmp/pattern.ppm rgb_plain.jpg --Q 92` |
   | `rgb_plain.png` | `vips crop $tmp/pattern.ppm $tmp/pattern_small.v 0 0 512 384`, then `vips pngsave $tmp/pattern_small.v rgb_plain.png` |
+  | `rgb_plain.gif` | `vips gifsave rgb_plain.png rgb_plain.gif` |
+  | `rgb_plain.webp` | `vips webpsave rgb_plain.png rgb_plain.webp --lossless` |
+  | `rgb_plain.bmp` | `vips magicksave rgb_plain.png rgb_plain.bmp --format bmp` |
+  | `rgb_plain.ppm` | `vips ppmsave rgb_plain.png rgb_plain.ppm` |
 
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
+
+## `tiff_p3.tif` and `tiff_cmyk.tif`
+
+`rgb_plain.png` as a pyramid in the colours of another device: 16-bit RGB in
+Display P3, and 8-bit CMYK. Two cases of [speed.toml](../../speed.toml) time a
+tile of each, whose colours the server converts.
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`), once, on 2026-12-31. The lengths
+  are those of an earlier run, on 2026-12-26: 416,804 and 2,100,648 bytes.
+
+- **Commands:**
+
+  ```bash
+  vips icc_export rgb_plain.png \
+    'tiff_p3.tif[tile,tile_width=256,tile_height=256,pyramid,compression=deflate]' \
+    --output-profile p3 --depth 16
+  vips icc_export rgb_plain.png \
+    'tiff_cmyk.tif[tile,tile_width=256,tile_height=256,pyramid,compression=deflate]' \
+    --output-profile cmyk
+  ```
+
+- **Licence:** the picture is this repository's own. Each file holds, in each of
+  its two directories, a colour profile that libvips carries and that is
+  another's work:
+
+  | file | the profile's description | its copyright tag |
+  | --- | --- | --- |
+  | `tiff_p3.tif` | `sP3C` | `CC0` |
+  | `tiff_cmyk.tif` | `Chemical proof` | `Created by Graeme W. Gill. Released into the public domain. No Warranty, Use at your own risk.` |
+
+  [REUSE.toml](../../REUSE.toml) says so of each.
 
 ## `rgb_plain.jxl` and `fuzz/corpus/master_open/lossy_rgb.jxl`
 
@@ -344,6 +384,60 @@ twin are read by `crates/core/tests/codec_masters.rs`, and
   printf '0: 1-0, 0, 0;\n1: 1-0, 0, 0;\n2: 1-0, 0, 0;\n' > $tmp/scans.txt
   cjpeg -rgb -lossless 1 -scans $tmp/scans.txt $tmp/corner.ppm \
     > layout_lossless_planes.jpg
+  ```
+
+- **Licence:** this repository's own: the pattern is its own code's
+  output, and the files hold nothing else.
+
+## `layout_strips.tif` and the TIFF layouts beside it
+
+TIFF masters that are untiled, of 1-bit samples, with alpha or in WebP tiles:
+`layout_strips.tif`, `layout_fax.tif`, `layout_bits_white.tif` and its twin
+`layout_bits_twin.png`, `layout_*_alpha.tif`, `layout_rgb_multiplied.tif` and
+`layout_webp.tif`. Read by `crates/core/tests/codec_masters.rs` and
+`crates/core/tests/pixel_props.rs`.
+
+- **Source:** `rgb_plain.png` and `layout_gray_alpha.png`. The alpha of an RGB
+  one runs down the picture where a colour runs across it, so each value of the
+  one meets each of the other.
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`, with libtiff 4.7.2), on macOS
+  arm64, on 2026-12-31. A second run wrote the same bytes.
+
+- **Commands:** `tiffsave` predicts the samples it compresses with LZW or
+  deflate unless it is told not to.
+
+  ```bash
+  tiles="--tile --tile-width 144 --tile-height 144"
+
+  vips tiffsave rgb_plain.png layout_strips.tif --compression deflate
+
+  vips extract_band rgb_plain.png $tmp/red.v 0
+  vips crop $tmp/red.v $tmp/part_red.v 0 0 250 190
+  vips relational_const $tmp/part_red.v $tmp/bits.v more 100
+  vips tiffsave $tmp/bits.v layout_fax.tif $tiles --compression ccittfax4 --bitdepth 1
+  vips tiffsave $tmp/bits.v layout_bits_white.tif \
+    --compression none --bitdepth 1 --miniswhite
+  vips pngsave $tmp/bits.v layout_bits_twin.png --compression 9 --filter all
+
+  vips rot rgb_plain.png $tmp/turned.v d90
+  vips crop $tmp/turned.v $tmp/alpha_rgb.v 0 0 384 384
+  vips extract_band $tmp/alpha_rgb.v $tmp/alpha.v 0
+  vips crop rgb_plain.png $tmp/square_rgb.v 0 0 384 384
+  vips bandjoin "$tmp/square_rgb.v $tmp/alpha.v" $tmp/rgb_alpha.v
+  vips tiffsave $tmp/rgb_alpha.v layout_rgb_alpha.tif $tiles --compression lzw
+  vips tiffsave $tmp/rgb_alpha.v layout_rgb_multiplied.tif \
+    $tiles --compression deflate --premultiply
+  vips tiffsave layout_gray_alpha.png layout_gray_alpha.tif --compression deflate
+
+  vips tiffsave rgb_plain.png layout_webp.tif $tiles --compression webp --lossless
+
+  vips crop $tmp/rgb_alpha.v $tmp/four.v 40 30 160 130
+  vips crop $tmp/turned.v $tmp/five.v 60 50 160 130
+  vips extract_band $tmp/five.v $tmp/last.v 1
+  vips bandjoin "$tmp/four.v $tmp/last.v" $tmp/five_bands.v
+  vips copy $tmp/five_bands.v $tmp/inks.v --interpretation cmyk
+  vips tiffsave $tmp/inks.v layout_cmyk_alpha.tif --compression deflate
   ```
 
 - **Licence:** this repository's own: the pattern is its own code's
@@ -582,6 +676,34 @@ one empty tile. No tile is missing, so it opens, and the fuzz target
   `20d13c17540cd9f96bd2afc1d64d5e666c4201a900ccbaecacad9620bdd51686`.
 
 - **Licence:** that file's, MIT or Apache-2.0.
+
+## `fuzz/corpus/master_open/request_*_turned_*`
+
+A TIFF, a JPEG and a PNG of 50×38 pixels that state the orientation their
+names end with, each followed by the eight bytes of its request. Read by the
+fuzz target `master_open`, `mise run audit:decoders` and the tests of
+`crates/harness/src/vote.rs`.
+
+- **Source:** `rgb_plain.png`.
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`), on 2026-12-31.
+
+- **Commands:**
+
+  ```bash
+  vips thumbnail rgb_plain.png $tmp/small.png 50 --height 38
+  vips copy $tmp/small.png "$tmp/plain.png[keep=none]"
+  vips copy $tmp/small.png "$tmp/plain.jpg[keep=none]"
+  tiles=tile,tile_width=16,tile_height=16,pyramid,compression=deflate
+  vips copy $tmp/small.png "$tmp/plain.tif[keep=none,$tiles]"
+  ```
+
+- **The orientation:** the TIFF's first directory is written again at the end
+  of the file with tag 274 in it. The other two are given an EXIF block that
+  holds that tag alone: the JPEG as its first segment, and the PNG as an
+  `eXIf` chunk after `IHDR`.
+
+- **Licence:** this repository's own.
 
 ## `rgb_rotated_*.png`
 
@@ -872,20 +994,18 @@ the pixels of each copy are compared with the right ones. They run with the
 tools `mise.toml` pins: libvips 8.19.0 (`conda:libvips`) and OpenJPEG 2.5.4
 (`conda:openjpeg`).
 
-A copy whose colour the commands change is compared with what the same libvips
-makes of the same colours at the greatest depth a TIFF gives them. For that
-depth itself the pixels are the fixtures below.
+A copy whose colour the commands change, as from Lab, is compared with what the
+same libvips makes of the same colours at the greatest depth a TIFF gives them.
+For that depth itself the pixels are the fixture below.
 
-## `remedy_cmyk16_srgb.png` and `remedy_lab_float_srgb.png`
+## `remedy_lab_float_srgb.png`
 
-What libvips makes, as sRGB, of 256×256 CMYK pixels of 16 bits and of as many
-Lab pixels of 32-bit floats, whose samples are varied. Read by
-`crates/core/src/codec/tests.rs`, which makes a TIFF of each image. Where
-another version of libvips makes other colours, the tests fail until these are
-made again.
+What libvips makes, as sRGB, of 256×256 Lab pixels of 32-bit floats, whose
+samples are varied. Read by `crates/core/src/codec/tests.rs`, which makes a TIFF
+of the image. Where another version of libvips makes other colours, the tests
+fail until this is made again.
 
-- **Source:** the two images, written to `$tmp/cmyk16.raw` and
-  `$tmp/lab.raw` by:
+- **Source:** the image, written to `$tmp/lab.raw` by:
 
   ```python
   import array
@@ -897,15 +1017,13 @@ made again.
   def sample(x, y, channel):
       return high(x, y, channel) * 256 + high(y, x, channel)
 
-  inks, lab = array.array("H"), array.array("f")
+  lab = array.array("f")
   for y in range(256):
       for x in range(256):
-          inks.extend(sample(x, y, channel) for channel in range(4))
           lab.append(sample(x, y, 0) * 100 / 65535)
           lab.extend(sample(x, y, channel) / 256 - 128 for channel in (1, 2))
-  for name, samples in (("cmyk16", inks), ("lab", lab)):
-      with open(f"{sys.argv[1]}/{name}.raw", "wb") as file:
-          samples.tofile(file)
+  with open(f"{sys.argv[1]}/lab.raw", "wb") as file:
+      lab.tofile(file)
   ```
 
 - **Tool:** libvips 8.19.0 (`conda:libvips`), on macOS arm64, on 2026-12-26.
@@ -914,11 +1032,8 @@ made again.
 
   ```bash
   python3 varied.py $tmp
-  vips rawload $tmp/cmyk16.raw $tmp/cmyk16.v 256 256 4 \
-    --format ushort --interpretation cmyk
   vips rawload $tmp/lab.raw $tmp/lab.v 256 256 3 \
     --format float --interpretation lab
-  vips colourspace $tmp/cmyk16.v remedy_cmyk16_srgb.png srgb
   vips colourspace $tmp/lab.v remedy_lab_float_srgb.png srgb
   ```
 

@@ -3,9 +3,12 @@
 
 //! JPEG XL masters.
 //!
-//! The decoder reads the region a request needs, at full size, converts its
-//! colours to sRGB and turns it as the file says it is viewed. The format
-//! has no levels that a request could be drawn from.
+//! The decoder reads the region a request needs, at full size, and turns it as
+//! the file says it is viewed. The format has no levels that a request could be
+//! drawn from.
+//!
+//! Samples stored in the colours of an ICC profile are converted by it as those
+//! of any other master are. Any others the decoder makes sRGB by itself.
 
 use core::{error::Error, iter, num::NonZeroU32};
 
@@ -13,17 +16,23 @@ use jxl_grid::OutOfMemory;
 use jxl_oxide::{
     AllocTracker, CropInfo, EnumColourEncoding, JxlImage, Render, RenderingIntent,
     color::ColourEncoding,
+    image::{ExtraChannelInfo, ImageMetadata},
 };
+use num_traits::cast::ToPrimitive as _;
 
-use super::{Advice, CodecError, Ladder, Master, MasterKind, Preparation, Remedy, sides};
+use super::{
+    Advice, Alpha, CodecError, Ladder, Master, MasterKind, Preparation, Remedy, as_served, sides,
+    unread_colour,
+};
 use crate::{
+    colour::{Conversion, Depth, Engine, Model, Samples, Statement},
     eval::CropRect,
-    image::{AlphaRaster, Layout, Raster},
+    image::{Layout, Raster},
     info::ImageDescription,
 };
 
 /// The name a command reads a JPEG XL by.
-const INPUT: &str = "in.jxl";
+pub(super) const INPUT: &str = "in.jxl";
 
 /// A JPEG XL master, whose header was read and whose picture is all there.
 #[derive(Debug)]
@@ -35,7 +44,7 @@ const INPUT: &str = "in.jxl";
 )]
 pub struct JxlMaster {
     /// The one level the format has.
-    ladder: Ladder,
+    pub(super) ladder: Ladder,
     /// The file. Each decode reads it anew, under a limit of its own.
     bytes: Vec<u8>,
     /// The most pixels a master decoded whole may have, which what a decode
@@ -43,13 +52,18 @@ pub struct JxlMaster {
     ceiling: u64,
     /// The layout of its colours.
     layout: Layout,
+    /// The alpha after each colour.
+    alpha: Option<Alpha>,
+    /// How its samples become sRGB, where the decoder does not make them that.
+    colour: Conversion,
     /// What makes a pyramid of it.
-    remedy: Remedy,
+    pub(super) remedy: Remedy,
 }
 
 impl JxlMaster {
     /// Open a JPEG XL master, a bare codestream or in boxes. A decode of it
-    /// holds no more than a picture of `ceiling` pixels takes.
+    /// holds no more than a picture of `ceiling` pixels takes. `engine` makes
+    /// what converts its samples by its profile.
     ///
     /// # Errors
     ///
@@ -57,7 +71,7 @@ impl JxlMaster {
     /// [`CodecError::LimitExceeded`] when its headers alone take more memory
     /// than that.
     #[inline]
-    pub fn new(bytes: Vec<u8>, ceiling: u64) -> Result<Self, CodecError> {
+    pub fn new(bytes: Vec<u8>, engine: &Engine, ceiling: u64) -> Result<Self, CodecError> {
         let image = read(&bytes, ceiling)
             .map_err(|err| refusal(err.as_ref(), ceiling, &Remedy::made_plain_first(INPUT)))?;
         let size = sides(image.width(), image.height())?;
@@ -66,17 +80,37 @@ impl JxlMaster {
                 "JPEG XL: the file ends before its picture does",
             ));
         }
-        let layout = if image.image_header().metadata.grayscale() {
-            Layout::Gray8
+        let metadata = &image.image_header().metadata;
+        let (model, layout) = if metadata.grayscale() {
+            (Model::Gray, Layout::Gray8)
         } else {
-            Layout::Rgb8
+            (Model::Rgb, Layout::Rgb8)
         };
-        let remedy = remedy_of(&image);
+        let depth = if is_deep(metadata) {
+            Depth::Sixteen
+        } else {
+            Depth::Eight
+        };
+        let colour = engine.conversion(profile_of(&image), model, depth);
+        let alpha = metadata
+            .ec_info
+            .iter()
+            .find_map(ExtraChannelInfo::alpha_associated)
+            .map(|is_multiplied| {
+                if is_multiplied {
+                    Alpha::Associated
+                } else {
+                    Alpha::Unassociated
+                }
+            });
+        let remedy = remedy_of(metadata, alpha, &colour);
         Ok(Self {
             ladder: Ladder::new(size),
             bytes,
             ceiling,
             layout,
+            alpha,
+            colour,
             remedy,
         })
     }
@@ -111,34 +145,34 @@ fn refusal(err: &(dyn Error + 'static), ceiling: u64, remedy: &Remedy) -> CodecE
     }
 }
 
-/// sRGB, or gray on its curve for a gray image, as the decoder is asked for
-/// it.
-///
-/// The intent is the file's own: the decoder takes two encodings that differ
-/// in it alone for two, and would convert sRGB to sRGB.
-fn srgb_for(image: &JxlImage) -> EnumColourEncoding {
-    let metadata = &image.image_header().metadata;
-    let intent = match &metadata.colour_encoding {
-        ColourEncoding::Enum(stated) => stated.rendering_intent,
-        ColourEncoding::IccProfile(_) => RenderingIntent::Relative,
-    };
-    if metadata.grayscale() {
-        EnumColourEncoding::gray_srgb(intent)
-    } else {
-        EnumColourEncoding::srgb(intent)
+/// The profile that a file's samples are stored in the colours of, where it has
+/// one. A file in the format's own colour space, XYB, may name a profile too,
+/// which its samples are not of.
+fn profile_of(image: &JxlImage) -> Option<Statement> {
+    if image.image_header().metadata.xyb_encoded {
+        return None;
     }
+    image
+        .original_icc()
+        .map(|icc| Statement::Profile(icc.into()))
 }
 
-/// What makes a pyramid of a master: commands for a lossless one, whose copy a
-/// test shows to hold the same pixels.
-fn remedy_of(image: &JxlImage) -> Remedy {
-    let metadata = &image.image_header().metadata;
-    if metadata.xyb_encoded {
+/// What makes a pyramid of a master: commands for a kind whose copy a test
+/// shows to hold the same pixels, lossless and of colours that libvips hands on
+/// and are not converted once alpha was laid over white.
+fn remedy_of(metadata: &ImageMetadata, alpha: Option<Alpha>, colour: &Conversion) -> Remedy {
+    let is_kept = match &metadata.colour_encoding {
+        ColourEncoding::IccProfile(_) => {
+            colour.is_kept_by_vips() && (alpha.is_none() || !colour.is_needed())
+        }
+        stated => stated.is_srgb(),
+    };
+    // libvips takes the colours of every file for ones not multiplied.
+    if metadata.xyb_encoded || !is_kept || alpha == Some(Alpha::Associated) {
         return Remedy::words("make a pyramid from its source");
     }
-    let is_deep = metadata.bit_depth.bits_per_sample() > 8;
     let source = Preparation::of(INPUT);
-    let prepared = match (metadata.alpha(), is_deep) {
+    let prepared = match (alpha, is_deep(metadata)) {
         (Some(_), true) => source.high_bytes().over_white(true, 8),
         (Some(_), false) => source.over_white(true, 8),
         (None, _) => source,
@@ -146,24 +180,27 @@ fn remedy_of(image: &JxlImage) -> Remedy {
     Remedy::commands(prepared.pyramid())
 }
 
-/// Every colour and alpha sample of `render`, `count` of them, at 8 bits: the
-/// high byte of each where `is_deep`, a file of more than 8.
-fn samples_of(render: &Render, count: usize, is_deep: bool) -> Vec<u8> {
+/// Whether a file has more than 8 bits to a sample.
+fn is_deep(metadata: &ImageMetadata) -> bool {
+    metadata.bit_depth.bits_per_sample() > 8
+}
+
+/// Every sample of `render`, its alpha after each colour, of 16 bits where
+/// `is_deep`, a file of more than 8 to a sample, and of 8 where not.
+fn samples_of(render: &Render, is_deep: bool) -> Samples {
     let mut stream = render.stream();
+    let count = [stream.width(), stream.height(), stream.channels()]
+        .into_iter()
+        .filter_map(|each| each.to_usize())
+        .fold(1, usize::saturating_mul);
     if is_deep {
-        let mut samples = vec![0_u16; count];
+        let mut samples = vec![0; count];
         stream.write_to_buffer(&mut samples);
-        samples
-            .into_iter()
-            .map(|sample| {
-                let [high, _] = sample.to_be_bytes();
-                high
-            })
-            .collect()
+        Samples::Sixteen(samples)
     } else {
-        let mut samples = vec![0_u8; count];
+        let mut samples = vec![0; count];
         stream.write_to_buffer(&mut samples);
-        samples
+        Samples::Eight(samples)
     }
 }
 
@@ -193,16 +230,22 @@ impl Master for JxlMaster {
     }
 
     #[inline]
+    fn colour(&self) -> Option<&str> {
+        self.colour.followed()
+    }
+
+    #[inline]
     fn advisories(&self) -> Vec<Advice> {
-        if !self.ladder.is_large_with_one_level() {
-            return Vec::new();
-        }
-        vec![Advice {
+        let large = self.ladder.is_large_with_one_level().then(|| Advice {
             what: "large JPEG XL: the format has no reduced levels, so zoomed-out requests decode \
                 the full image"
                 .to_owned(),
             remedy: self.remedy.clone(),
-        }]
+        });
+        unread_colour(&self.colour)
+            .into_iter()
+            .chain(large)
+            .collect()
     }
 
     #[inline]
@@ -211,13 +254,16 @@ impl Master for JxlMaster {
         crop: CropRect,
         _output: (NonZeroU32, NonZeroU32),
     ) -> Result<Raster, CodecError> {
-        let layout = self.layout;
         let (width, height) = (crop.width.get(), crop.height.get());
         let refused =
             |err: Box<dyn Error + Send + Sync>| refusal(err.as_ref(), self.ceiling, &self.remedy);
         let mut image = read(&self.bytes, self.ceiling).map_err(refused)?;
-        let srgb = srgb_for(&image);
-        image.request_color_encoding(srgb);
+        if profile_of(&image).is_none() {
+            image.request_color_encoding(match self.layout {
+                Layout::Gray8 => EnumColourEncoding::gray_srgb(RenderingIntent::Relative),
+                Layout::Rgb8 => EnumColourEncoding::srgb(RenderingIntent::Relative),
+            });
+        }
         image.set_image_region(CropInfo {
             width,
             height,
@@ -226,15 +272,13 @@ impl Master for JxlMaster {
         });
         // An animation's first frame.
         let render = image.render_frame(0).map_err(refused)?;
-        let metadata = &image.image_header().metadata;
-        let is_deep = metadata.bit_depth.bits_per_sample() > 8;
-        let colours = layout.buffer_len(width, height)?;
-        Ok(if metadata.alpha().is_some() {
-            let alphas = Layout::Gray8.buffer_len(width, height)?;
-            let samples = samples_of(&render, colours.saturating_add(alphas), is_deep);
-            AlphaRaster::new(width, height, layout, samples)?.flatten_over_white()
-        } else {
-            Raster::new(width, height, layout, samples_of(&render, colours, is_deep))?
-        })
+        let samples = samples_of(&render, is_deep(&image.image_header().metadata));
+        as_served(
+            samples,
+            self.alpha,
+            &self.colour,
+            self.layout,
+            (width, height),
+        )
     }
 }
