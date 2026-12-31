@@ -873,7 +873,7 @@ impl<'run> Vips<'run> {
 
     /// The picture of a master as the design spec says it is served: in sRGB
     /// where the file says what its colours are, at 8 bits by the rule `depth`,
-    /// and over white.
+    /// over white, and turned as it is viewed.
     ///
     /// The conversion of a colour raises `most`, the furthest a sample may be
     /// from another decoder's.
@@ -883,6 +883,9 @@ impl<'run> Vips<'run> {
     /// libvips does not make the picture, or cannot be run.
     fn as_served(&mut self, depth: Depth, most: &mut u8) -> Result<Raster, Stop> {
         let header = self.header()?;
+        if header.fields.contains_key("orientation") {
+            self.then("autorot", &[])?;
+        }
         let is_deep = header.get("format") == "ushort";
         let is_ink = header.get("interpretation") == "cmyk";
         let has_profile = header.fields.contains_key("icc-profile-data");
@@ -2024,6 +2027,38 @@ mod tests {
                     "2 agreed, 0 findings, 0 without a verdict, 0 refused by their one reference, \
                      0 without an opinion, 0 not decoded here; 2 PNG by 1"
                         .to_owned()
+                ],
+                Vec::new()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_master_stored_turned_is_judged_as_viewed() {
+        let root = planted(|fixtures| {
+            for (seed, name) in [
+                ("request_full_max_0_default_png_turned_6.tif", "turned.tif"),
+                (
+                    "request_pixels_max_0_default_png_turned_5.jpg",
+                    "turned.jpg",
+                ),
+                ("request_pct_w_0_default_png_turned_8.png", "turned.png"),
+            ] {
+                let from = repository("fuzz/corpus/master_open").join(seed);
+                fs::copy(&from, fixtures.join(name))
+                    .map_err(|err| format!("{}: {err}", from.display()))?;
+            }
+            Ok(())
+        })
+        .expect("a repository");
+        assert_eq!(
+            check(&output, root.path()),
+            Ok(Findings::new(
+                vec![
+                    "3 agreed, 0 findings, 0 without a verdict, 0 refused by their one reference, \
+                     0 without an opinion, 0 not decoded here; 1 TIFF by 1; 1 JPEG by 1; 1 PNG by \
+                     1"
+                    .to_owned()
                 ],
                 Vec::new()
             ))

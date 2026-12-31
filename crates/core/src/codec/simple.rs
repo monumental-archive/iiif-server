@@ -23,8 +23,9 @@ use core::{
 use std::io::{self, BufRead, Cursor, Read, Seek, SeekFrom};
 
 use super::{
-    Advice, CodecError, Commands, Ladder, MAX_RESIDENT_PIXELS, Master, MasterKind, Preparation,
-    Remedy, frame_header, guard_resident_pixels, outside_the_matrix, sides, unread_colour,
+    Advice, CodecError, Commands, Ladder, MAX_RESIDENT_PIXELS, Master, MasterKind, Orientation,
+    Preparation, Remedy, StatedOrientation, advice_on_orientation, frame_header,
+    guard_resident_pixels, outside_the_matrix, sides, unread_colour,
 };
 use image_webp::WebPDecoder;
 use zune_bmp::{BmpDecoder, BmpDecoderErrors};
@@ -39,7 +40,7 @@ use zune_jpeg::{
 use zune_ppm::{PPMDecodeErrors, PPMDecoder};
 
 use crate::{
-    colour::{Conversion, Depth, Engine, Model, Samples, Statement, is_adobe_rgb},
+    colour::{Conversion, Depth, Engine, Model, Samples, Statement, is_adobe_rgb, read_exif},
     eval::CropRect,
     image::{AlphaRaster, CopyRect, Layout, Raster},
     info::ImageDescription,
@@ -64,6 +65,8 @@ pub struct SimpleMaster {
     layout: Layout,
     /// How its samples become sRGB.
     colour: Conversion,
+    /// What it says of the way up it is stored.
+    pub(super) orientation: StatedOrientation,
     /// What makes a pyramid of it.
     remedy: Remedy,
     /// The whole image, from the first crop on: these formats carry no
@@ -227,8 +230,12 @@ impl SimpleMaster {
         } else {
             Layout::Rgb8
         };
+        let orientation = orientation_in(decoder.exif().map(Vec::as_slice));
         let size = (info.width.into(), info.height.into());
-        Self::opened(size, Encoded::Jpeg(bytes), layout, conversion, remedy)
+        Ok(Self {
+            orientation,
+            ..Self::opened(size, Encoded::Jpeg(bytes), layout, conversion, remedy)?
+        })
     }
 
     /// Open a PNG master of any colour type and depth by its header: a
@@ -243,7 +250,7 @@ impl SimpleMaster {
     /// pixels.
     #[inline]
     pub fn from_png(bytes: Vec<u8>, engine: &Engine) -> Result<Self, CodecError> {
-        let (size, layout, conversion, remedy) = {
+        let (size, layout, conversion, orientation, remedy) = {
             let reader = png_reader(&bytes, png::Transformations::normalize_to_color8())?;
             let info = reader.info();
             if info.color_type == png::ColorType::Indexed && info.palette.is_none() {
@@ -268,9 +275,13 @@ impl SimpleMaster {
             } else {
                 Remedy::made_plain_first(PNG_INPUT)
             };
-            (info.size(), layout, conversion, remedy)
+            let orientation = orientation_in(info.exif_metadata.as_deref());
+            (info.size(), layout, conversion, orientation, remedy)
         };
-        Self::opened(size, Encoded::Png(bytes), layout, conversion, remedy)
+        Ok(Self {
+            orientation,
+            ..Self::opened(size, Encoded::Png(bytes), layout, conversion, remedy)?
+        })
     }
 
     /// Open a GIF master by its header and that of its first frame, which is
@@ -309,7 +320,7 @@ impl SimpleMaster {
 
     /// Open a WebP master, lossy or lossless, by its header. The first frame of
     /// an animation is the picture. `engine` makes what converts it, by its
-    /// profile.
+    /// profile, and its EXIF block says which way up it is stored.
     ///
     /// # Errors
     ///
@@ -319,7 +330,7 @@ impl SimpleMaster {
     #[inline]
     pub fn from_webp(bytes: Vec<u8>, engine: &Engine) -> Result<Self, CodecError> {
         refuse_a_cut_webp(&bytes)?;
-        let (size, conversion, remedy) = {
+        let (size, conversion, orientation, remedy) = {
             let mut decoder = webp_reader(&bytes)?;
             let has_alpha = decoder.has_alpha();
             let model = if has_alpha {
@@ -341,9 +352,19 @@ impl SimpleMaster {
             } else {
                 Remedy::made_plain_first(WEBP_INPUT)
             };
-            (decoder.dimensions(), conversion, remedy)
+            let exif = decoder.exif_metadata().map_err(|err| webp_refusal(&err))?;
+            // Many programs start the block as in a JPEG, though the format has
+            // it alone.
+            let block = exif
+                .as_deref()
+                .map(|held| held.strip_prefix(b"Exif\0\0").unwrap_or(held));
+            let size = decoder.dimensions();
+            (size, conversion, orientation_in(block), remedy)
         };
-        Self::opened(size, Encoded::Webp(bytes), Layout::Rgb8, conversion, remedy)
+        Ok(Self {
+            orientation,
+            ..Self::opened(size, Encoded::Webp(bytes), Layout::Rgb8, conversion, remedy)?
+        })
     }
 
     /// Open a BMP master by its header. A palette is applied. `engine` makes
@@ -437,6 +458,7 @@ impl SimpleMaster {
             encoded,
             layout,
             colour,
+            orientation: Ok(None),
             remedy,
             raster: None,
         })
@@ -471,6 +493,20 @@ fn picture(
     } else {
         Raster::new(width, height, layout, pixels)?
     })
+}
+
+/// What a master's EXIF `block`, where it has one, says of the way up it is
+/// stored.
+fn orientation_in(block: Option<&[u8]>) -> StatedOrientation {
+    let Some(raw) = block else {
+        return Ok(None);
+    };
+    let exif = read_exif(raw).map_err(|err| err.to_string())?;
+    let Some(field) = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY) else {
+        return Ok(None);
+    };
+    let value = field.value.get_uint(0).ok_or("it is not a whole number")?;
+    Orientation::stated(value)
 }
 
 /// What a PNG says of its colours, what counts most first (PNG, third edition,
@@ -1106,7 +1142,10 @@ impl Master for SimpleMaster {
 
     #[inline]
     fn advisories(&self) -> Vec<Advice> {
-        let mut advice = Vec::from_iter(unread_colour(&self.colour));
+        let mut advice: Vec<_> = unread_colour(&self.colour)
+            .into_iter()
+            .chain(advice_on_orientation(&self.orientation))
+            .collect();
         if self.ladder.is_large_with_one_level() {
             let (width, height) = self.dimensions();
             advice.push(Advice {
