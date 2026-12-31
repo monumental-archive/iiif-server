@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Masters that are decoded whole: a plain JPEG, a PNG, a GIF, a WebP, a BMP
-//! and a PNM. Opening one reads its header. They have no pyramid or tiles to
-//! exploit, so the first crop decodes the whole image, and every crop is cut
-//! from it.
+//! Masters that are decoded whole.
+//!
+//! They are a plain JPEG, a PNG, a GIF, a WebP, a BMP and a PNM. Opening one
+//! reads its header. They have no pyramid or tiles to exploit, so the first crop
+//! decodes the whole image, and every crop is cut from it.
 //!
 //! A further kind is a signature in [`opener`], the function that opens it, and
 //! a variant of [`Encoded`], which the compiler then asks how to decode.
@@ -701,7 +702,8 @@ fn refuse_a_cut_webp(bytes: &[u8]) -> Result<(), CodecError> {
         .get(4..)
         .and_then(<[u8]>::split_first_chunk)
         .is_some_and(|(length, rest)| {
-            usize::try_from(u32::from_le_bytes(*length)).is_ok_and(|length| length <= rest.len())
+            usize::try_from(u32::from_le_bytes(*length))
+                .is_ok_and(|bytes_after| bytes_after <= rest.len())
         });
     if stated {
         Ok(())
@@ -967,16 +969,18 @@ fn pnm_refusal(err: &PPMDecodeErrors) -> CodecError {
 ///
 /// [`CodecError::Corrupt`] when there are fewer than its header says.
 fn decode_pnm(bytes: &[u8]) -> Result<Samples, CodecError> {
-    match pnm_reader(bytes)
+    let decoded = pnm_reader(bytes)
         .decode()
-        .map_err(|err| pnm_refusal(&err))?
-    {
-        DecodingResult::U8(samples) => Ok(Samples::Eight(samples)),
-        DecodingResult::U16(samples) => Ok(Samples::Sixteen(samples)),
-        _ => Err(CodecError::corrupt(
-            "PNM decode: samples of no whole number",
-        )),
+        .map_err(|err| pnm_refusal(&err))?;
+    if let DecodingResult::U16(samples) = decoded {
+        return Ok(Samples::Sixteen(samples));
     }
+    let DecodingResult::U8(samples) = decoded else {
+        return Err(CodecError::corrupt(
+            "PNM decode: samples of no whole number",
+        ));
+    };
+    Ok(Samples::Eight(samples))
 }
 
 /// Decode a whole JPEG to samples of a `model`.

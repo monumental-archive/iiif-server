@@ -30,8 +30,7 @@ use tiff::{
     TiffResult,
     encoder::{
         TiffEncoder,
-        colortype::Gray8,
-        compression::{CompressionAlgorithm as _, Lzw},
+        compression::{CompressionAlgorithm as _, Deflate, Lzw},
     },
     tags::{
         CompressionMethod, PhotometricInterpretation, PlanarConfiguration, Predictor, SampleFormat,
@@ -278,6 +277,11 @@ fn each_supported_layout_serves_the_pixels_of_its_8_bit_twin() {
         ("rgb_plain.bmp", "rgb_plain.png", "full"),
         ("rgb_plain.ppm", "rgb_plain.png", "full"),
         ("rgb_plain.jxl", "rgb_plain.png", "full"),
+        ("layout_strips.tif", "rgb_plain.png", "full"),
+        ("layout_fax.tif", "layout_bits_twin.png", "full"),
+        ("layout_bits_white.tif", "layout_bits_twin.png", "full"),
+        ("layout_gray_alpha.tif", "layout_flat_twin.png", "full"),
+        ("layout_webp.tif", "rgb_plain.png", "full"),
     ] {
         let served =
             crop_via_pipeline(name, "full/max/0/default.png").expect("the master is served");
@@ -385,7 +389,7 @@ const TILE_ZSTD: &str = if cfg!(windows) {
 type Refused = (TiledImage, &'static str, &'static str, &'static str);
 
 /// One of each layout outside the matrix.
-fn layouts_outside_the_matrix() -> [Refused; 9] {
+fn layouts_outside_the_matrix() -> [Refused; 8] {
     let gray = || TiledImage::gray((16, 16), |_, _| 0);
     let colour = |color, samples| TiledImage {
         color,
@@ -394,23 +398,10 @@ fn layouts_outside_the_matrix() -> [Refused; 9] {
     };
     [
         (
-            TiledImage { bits: 1, ..gray() },
-            "is BlackIsZero, 1\u{d7}1-bit (Uint, Chunky)",
+            TiledImage { bits: 2, ..gray() },
+            "is BlackIsZero, 1\u{d7}2-bit (Uint, Chunky)",
             CONVERT,
             TILE_IT,
-        ),
-        (
-            TiledImage {
-                extra: Some(2),
-                ..colour(PhotometricInterpretation::RGB, 4)
-            },
-            "is RGB, 4\u{d7}8-bit (Uint, Chunky)",
-            CONVERT,
-            "vips cast \"in.tif[fail_on=warning]\" double.v double && \
-            vips flatten double.v flatten.v --background 255 && \
-            vips round flatten.v round.v rint && \
-            vips cast round.v whole.v uchar && \
-            vips tiffsave whole.v out.tif --tile --pyramid --compression deflate",
         ),
         (
             TiledImage {
@@ -508,9 +499,16 @@ fn an_extra_sample_of_no_meaning_is_dropped() {
 fn a_plane_of_no_meaning_is_dropped_though_a_predictor_is_used() {
     // Each tile is one sample to a pixel, which the fault of the predictor
     // does not reach. A row is its first sample, then no differences.
-    let plane = |value| [vec![value], vec![0; 15]].concat().repeat(16);
+    let plane = |value| {
+        let mut stream = Vec::new();
+        Deflate::default()
+            .write_to(&mut stream, &[vec![value], vec![0; 15]].concat().repeat(16))
+            .map(|_| stream)
+            .expect("the plane compresses")
+    };
     let whole = whole_of(TiledImage {
         planes: PlanarConfiguration::Planar,
+        compression: CompressionMethod::Deflate,
         predictor: Predictor::Horizontal,
         tiles: [10, 20, 30, 40].map(plane).to_vec(),
         ..four_samples()
@@ -695,12 +693,13 @@ fn a_layout_the_decoder_cannot_be_relied_on_is_refused_when_opened() {
     for (images, what, words, commands) in [
         (
             vec![TiledImage {
+                compression: CompressionMethod::Deflate,
                 predictor: Predictor::Horizontal,
                 ..four_samples()
             }],
             "IFD 0 has 4 samples to a pixel of RGB, stored with a predictor, which is not read",
-            MADE_PLAIN,
-            TILE_IT,
+            CONVERT,
+            TO_THREE,
         ),
         (
             vec![TiledImage {
@@ -798,8 +797,9 @@ fn a_level_outside_the_matrix_is_refused_when_opened() {
     assert_eq!(
         refusal(file).map(|err| err.to_string()),
         Ok(format!(
-            "unsupported master: IFD 1 is CIELab, 3\u{d7}8-bit (Uint, Chunky), where 8-bit and \
-            16-bit gray, RGB and CMYK are served \u{2014} {CONVERT}{TILE_IT}"
+            "unsupported master: IFD 1 is CIELab, 3\u{d7}8-bit (Uint, Chunky), where gray of \
+            1, 8 and 16 bits, and RGB and CMYK of 8 and 16 bits, are served \u{2014} \
+            {CONVERT}{TILE_IT}"
         ))
     );
 }
@@ -829,17 +829,6 @@ fn bare_tiff(compression: CompressionMethod) -> TiffResult<Vec<u8>> {
     Ok(file.into_inner())
 }
 
-/// A TIFF of one image in strips.
-///
-/// # Errors
-///
-/// The TIFF does not encode.
-fn untiled_tiff() -> TiffResult<Vec<u8>> {
-    let mut file = io::Cursor::new(Vec::new());
-    TiffEncoder::new(&mut file)?.write_image::<Gray8>(16, 16, &[0; 256])?;
-    Ok(file.into_inner())
-}
-
 #[test]
 fn every_refusal_names_the_conversion() {
     const ANY: &str =
@@ -859,12 +848,6 @@ fn every_refusal_names_the_conversion() {
                 .to_owned(),
             MADE_PLAIN,
             ANY,
-        ),
-        (
-            untiled_tiff().expect("the TIFF encodes"),
-            "IFD 0 is not tiled".to_owned(),
-            CONVERT,
-            TILE_IT,
         ),
         (
             compressed(CompressionMethod::JPEG),
@@ -890,7 +873,10 @@ fn every_refusal_names_the_conversion() {
         layouts_outside_the_matrix().map(|(image, layout, words, commands)| {
             (
                 tiled_tiff(&[image]).expect("the TIFF encodes"),
-                format!("IFD 0 {layout}, where 8-bit and 16-bit gray, RGB and CMYK are served"),
+                format!(
+                    "IFD 0 {layout}, where gray of 1, 8 and 16 bits, and RGB and CMYK of 8 and \
+                    16 bits, are served"
+                ),
                 words,
                 commands,
             )

@@ -22,10 +22,10 @@ use tiff::encoder::compression::{CompressionAlgorithm as _, Deflate};
 use super::*;
 use crate::{
     codec::tests::{
-        Held, ODD, advice_of, after_the_words, answered, assert_near, attempted, converted_by_vips,
-        exif_of, flattened_by_vips, nonzero, odd_samples, pnm, pnm_of_bytes, read_by_vips,
-        remedied, remedy_of, run, sample_at, saved_as, saved_with_alpha, webp, webp_canvas,
-        webp_chunk, webp_of_a_part, whole,
+        Held, LONG_SIDE, ODD, advice_of, after_the_words, answered, assert_near, attempted,
+        converted_by_vips, decoded_by_vips, exif_of, flattened_by_vips, nonzero, odd_samples, pnm,
+        pnm_of_bytes, remedied, remedy_of, run, sample_at, saved_as, saved_with_alpha, webp,
+        webp_canvas, webp_chunk, webp_of_a_part, webp_pixels, whole,
     },
     colour::tests::{encoded, exif_naming},
     encode::encode,
@@ -37,39 +37,35 @@ use crate::{
 type Open = fn(Vec<u8>, &Engine) -> Result<SimpleMaster, CodecError>;
 
 /// The file of a kind that holds an RGB picture of this size and these samples.
-type Made = fn((u16, u16), Vec<u8>) -> Vec<u8>;
+type Made = fn((u16, u16), &[u8]) -> Vec<u8>;
 
 /// The answer this server gives in a `format` that holds this picture.
-fn answer_of((width, height): (u16, u16), samples: Vec<u8>, format: Format) -> Vec<u8> {
-    let raster = Raster::new(width.into(), height.into(), Layout::Rgb8, samples);
+fn answer_of((width, height): (u16, u16), samples: &[u8], format: Format) -> Vec<u8> {
+    let raster = Raster::new(width.into(), height.into(), Layout::Rgb8, samples.to_vec());
     encode(&Picture::Opaque(raster.expect("it is whole")), format).expect("the raster encodes")
 }
 
 #[rstest]
-#[case::png(|size, samples| answer_of(size, samples, Format::Png), SimpleMaster::from_png, "in.png")]
+#[case::png(|size, samples: &[u8]| answer_of(size, samples, Format::Png), SimpleMaster::from_png, "in.png")]
 #[case::jpeg(
-    |size, samples| answer_of(size, samples, Format::Jpg),
+    |size, samples: &[u8]| answer_of(size, samples, Format::Jpg),
     SimpleMaster::from_jpeg,
     "in.jpg"
 )]
-#[case::gif(|size, samples| answer_of(size, samples, Format::Gif), SimpleMaster::from_gif, "in.gif")]
+#[case::gif(|size, samples: &[u8]| answer_of(size, samples, Format::Gif), SimpleMaster::from_gif, "in.gif")]
 #[case::webp(
-    |size, samples| answer_of(size, samples, Format::Webp),
+    |size, samples: &[u8]| answer_of(size, samples, Format::Webp),
     SimpleMaster::from_webp,
     "in.webp"
 )]
 #[case::bmp(bmp_of_rgb, SimpleMaster::from_bmp, "in.bmp")]
-#[case::pnm(
-    |size, samples: Vec<u8>| pnm_of_bytes(size, &samples),
-    SimpleMaster::from_pnm,
-    "in.ppm"
-)]
+#[case::pnm(pnm_of_bytes, SimpleMaster::from_pnm, "in.ppm")]
 fn a_large_master_is_advised_to_become_a_pyramid(
     #[case] made: Made,
     #[case] open: Open,
     #[case] input: &str,
 ) {
-    let bytes = made((2001, 2000), samples((2001, 2000), 3));
+    let bytes = made((2001, 2000), &samples((2001, 2000), 3));
     let mut master = open(bytes.clone(), &Engine::default()).expect("the master opens");
     let advice = advice_of(&master);
     assert_eq!(
@@ -953,8 +949,10 @@ fn an_indexed_png_without_its_palette_is_refused_when_opened() {
 
 /// How the pixels of a BMP are stored, in a header of 40 bytes or a longer one.
 struct Bmp {
-    /// Width and height. The rows of a height below zero are the first first.
-    size: (u16, i32),
+    /// Width and height.
+    size: (u16, u16),
+    /// Whether its first row is the first of the picture, and not the last.
+    runs_down: bool,
     /// Bits to a pixel.
     bits: u16,
     /// The number of its compression.
@@ -970,16 +968,17 @@ struct Bmp {
 impl Bmp {
     /// One with no compression, whose bytes are samples of no picture, those
     /// that end a row among them.
-    fn plain((width, height): (u16, i32), bits: u16, between: Vec<u8>) -> Self {
+    fn plain((width, height): (u16, u16), bits: u16, between: Vec<u8>) -> Self {
         let row = u32::from(width)
             .wrapping_mul(bits.into())
             .div_ceil(32)
             .wrapping_mul(4);
-        let data = (0..height.unsigned_abs())
+        let data = (0..u32::from(height))
             .flat_map(|y| (0..row).map(move |x| sample_at(x, y, 1)))
             .collect();
         Self {
             size: (width, height),
+            runs_down: false,
             bits,
             compression: 0,
             header: 40,
@@ -990,6 +989,12 @@ impl Bmp {
 
     /// The file.
     fn file(&self) -> Vec<u8> {
+        let height = i32::from(self.size.1);
+        let stated = if self.runs_down {
+            height.wrapping_neg()
+        } else {
+            height
+        };
         let start = u32::try_from(self.between.len())
             .expect("it is short")
             .wrapping_add(54);
@@ -998,7 +1003,7 @@ impl Bmp {
             &start.to_le_bytes(),
             &self.header.to_le_bytes(),
             &u32::from(self.size.0).to_le_bytes(),
-            &self.size.1.to_le_bytes(),
+            &stated.to_le_bytes(),
             &[1, 0],
             &self.bits.to_le_bytes(),
             &self.compression.to_le_bytes(),
@@ -1011,7 +1016,7 @@ impl Bmp {
 }
 
 /// A BMP of 24 bits to a pixel that holds an RGB picture.
-fn bmp_of_rgb((width, height): (u16, u16), samples: Vec<u8>) -> Vec<u8> {
+fn bmp_of_rgb((width, height): (u16, u16), samples: &[u8]) -> Vec<u8> {
     let length = usize::from(width).wrapping_mul(3);
     let padding = length.next_multiple_of(4).wrapping_sub(length);
     let data = samples
@@ -1027,7 +1032,7 @@ fn bmp_of_rgb((width, height): (u16, u16), samples: Vec<u8>) -> Vec<u8> {
         .collect();
     Bmp {
         data,
-        ..Bmp::plain((width, height.into()), 24, Vec::new())
+        ..Bmp::plain((width, height), 24, Vec::new())
     }
     .file()
 }
@@ -1081,7 +1086,7 @@ fn oldest_bmp((width, height): (u16, u16), bits: u16) -> Vec<u8> {
         &[1, 0],
         &bits.to_le_bytes(),
         &colours,
-        &Bmp::plain((width, height.into()), bits, Vec::new()).data,
+        &Bmp::plain((width, height), bits, Vec::new()).data,
     ]
     .concat()
 }
@@ -1109,7 +1114,7 @@ fn bmp_with_alpha() -> Vec<u8> {
 #[case::bits_4(Bmp::plain((64, 256), 4, palette(16, 4)).file())]
 #[case::bits_8(Bmp::plain((257, 256), 8, palette(256, 4)).file())]
 #[case::bits_24(Bmp::plain((257, 256), 24, Vec::new()).file())]
-#[case::bits_24_down(Bmp::plain((257, -255), 24, Vec::new()).file())]
+#[case::bits_24_down(Bmp { runs_down: true, ..Bmp::plain((257, 255), 24, Vec::new()) }.file())]
 #[case::bits_32(Bmp::plain((257, 256), 32, Vec::new()).file())]
 #[case::runs_of_8(in_runs(8).file())]
 #[case::runs_of_4(in_runs(4).file())]
@@ -1152,7 +1157,7 @@ fn a_bmp_of_few_bits_in_padded_rows_is_refused_with_a_command(
     let newer = Bmp::plain((width, 256), bits, palette(1 << bits, 4)).file();
     for file in [newer, oldest_bmp((width, 256), bits)] {
         let remedy = remedy_of_short_rows(&file, bits, row);
-        let pixels = read_by_vips((width, 256), "in.bmp", &file);
+        let pixels = decoded_by_vips((width, 256), "in.bmp", &file);
         remedied("padded rows", &file, &remedy, &Held::Whole(&pixels));
     }
 }
@@ -1312,14 +1317,14 @@ fn a_header_past_the_ceiling_is_refused(
 /// One side alone is past what the decoders take by themselves, and each way
 /// round.
 #[rstest]
-#[case::bmp(bmp_of_rgb((16_385, 1), samples((16_385, 1), 3)))]
-#[case::tall_bmp(bmp_of_rgb((1, 16_385), samples((1, 16_385), 3)))]
-#[case::pnm(pnm_of_bytes((16_385, 1), &samples((16_385, 1), 3)))]
-#[case::tall_pnm(pnm_of_bytes((1, 16_385), &samples((1, 16_385), 3)))]
+#[case::bmp(bmp_of_rgb((LONG_SIDE, 1), &samples((LONG_SIDE.into(), 1), 3)))]
+#[case::tall_bmp(bmp_of_rgb((1, LONG_SIDE), &samples((1, LONG_SIDE.into()), 3)))]
+#[case::pnm(pnm_of_bytes((LONG_SIDE, 1), &samples((LONG_SIDE.into(), 1), 3)))]
+#[case::tall_pnm(pnm_of_bytes((1, LONG_SIDE), &samples((1, LONG_SIDE.into()), 3)))]
 fn a_long_side_is_no_reason_to_refuse(#[case] file: Vec<u8>) {
     let pixels = attempted(&file).expect("it is served");
     let (width, height) = (pixels.width(), pixels.height());
-    assert_eq!(width.max(height), 16_385);
+    assert_eq!(width.max(height), u32::from(LONG_SIDE));
     assert!(pixels.data() == samples((width, height), 3), "its samples");
 }
 
@@ -1680,10 +1685,10 @@ fn inks_in_a_jpeg_with_no_profile_are_the_decoders_own() {
 
 /// A BMP in the longest header, which says that its colours are of this `kind`
 /// and that a profile of 4 bytes is where there is none.
-fn bmp_without_its_profile(kind: &[u8; 4]) -> Vec<u8> {
+fn bmp_without_its_profile(kind: [u8; 4]) -> Vec<u8> {
     let mut rest = [0; 84];
     let (_, stated) = rest.split_at_mut(16);
-    stated.first_chunk_mut().map(|place| *place = *kind);
+    *stated.first_chunk_mut().expect("it is longer") = kind;
     // Where it is, and its length, follow the intent.
     let (_, last) = rest.split_at_mut(72);
     *last.first_chunk_mut().expect("it is longer") = [0xFF, 0xFF, 0xFF, 0, 4, 0, 0, 0];
@@ -1696,7 +1701,7 @@ fn bmp_without_its_profile(kind: &[u8; 4]) -> Vec<u8> {
 
 #[test]
 fn a_bmp_whose_profile_is_not_in_it_is_corrupt() {
-    let refusal = SimpleMaster::from_bmp(bmp_without_its_profile(b"DEBM"), &Engine::default())
+    let refusal = SimpleMaster::from_bmp(bmp_without_its_profile(*b"DEBM"), &Engine::default())
         .expect_err("it lacks its profile");
     assert_eq!(
         refusal.to_string(),
@@ -1710,24 +1715,23 @@ fn a_bmp_whose_profile_is_not_in_it_is_corrupt() {
 fn a_bmp_that_states_no_profile_is_not_looked_through_for_one() {
     let plain = Bmp::plain((64, 4), 24, Vec::new()).file();
     assert_eq!(
-        attempted(&bmp_without_its_profile(b"BGRs")).map_err(|err| err.to_string()),
+        attempted(&bmp_without_its_profile(*b"BGRs")).map_err(|err| err.to_string()),
         attempted(&plain).map_err(|err| err.to_string())
     );
 }
 
 #[test]
 fn a_webp_whose_profile_is_longer_than_the_file_is_corrupt() {
-    let whole = include_bytes!("../../../../../tests/fixtures/rgb_plain.webp");
-    let pixels = {
-        let at = whole.windows(4).position(|name| name == b"VP8L");
-        whole.get(at.expect("it is lossless")..).expect("a chunk")
-    };
-    let mut profile = webp_chunk(b"ICCP", b"");
+    let mut profile = webp_chunk(*b"ICCP", b"");
     *profile
         .get_mut(4..)
         .and_then(<[u8]>::first_chunk_mut)
         .expect("a length") = 0x7FFF_FFFF_u32.to_le_bytes();
-    let file = webp(&[webp_canvas(0x20, (512, 384)), pixels.to_vec(), profile]);
+    let file = webp(&[
+        webp_canvas(0x20, (512, 384)),
+        webp_pixels().to_vec(),
+        profile,
+    ]);
     let refusal = SimpleMaster::from_webp(file, &Engine::default()).expect_err("it is not there");
     assert_eq!(
         refusal.to_string(),
@@ -1750,14 +1754,11 @@ fn a_kind_whose_colours_a_command_would_change_is_told_in_words() {
     let gif = gif_header((8, 6), (0, 0), (8, 6));
     let (screen, frame) = gif.split_at(19);
     let labelled = [screen, b"\x21\xFF\x0BICCRGBG1012", &blocks, b"\0", frame].concat();
-    let whole = include_bytes!("../../../../../tests/fixtures/rgb_plain.webp");
-    let at = whole.windows(4).position(|name| name == b"VP8L");
-    let pixels = whole.get(at.expect("it is lossless")..).expect("a chunk");
     let of_webp = |flags| {
         webp(&[
             webp_canvas(flags, (512, 384)),
-            webp_chunk(b"ICCP", &p3),
-            pixels.to_vec(),
+            webp_chunk(*b"ICCP", &p3),
+            webp_pixels().to_vec(),
         ])
     };
     let remedy = |open: Open, file| told(open(file, &Engine::default()).expect("it opens"));

@@ -10,7 +10,7 @@ publish.workspace = true
 serde.workspace = true
 serde_json = { workspace = true }
 # Tracked class (parses semi-trusted master bytes; security watch forever)
-tiff = "0.11"
+tiff = { version = "0.11", features = ["webp"] }
 zune-jpeg = { version = "0.5", features = ["arith"] }
 png = "0.18"
 # 0.15.1 floor: the first release that opens a JP2 of more than 32
@@ -23,9 +23,9 @@ moxcms = { version = "=0.8.1", default-features = false, features = [
   "options",
 ] }
 kamadak-exif = "=0.6.1"
-jxl-oxide = { version = "0.12.6", default-features = false, features = [
-  "moxcms",
-] }
+# Without its `moxcms` feature, which would turn on the SIMD paths of the one
+# engine there is.
+jxl-oxide = { version = "0.12.6", default-features = false }
 # The type of the error where a decode of JPEG XL would pass its limit, which
 # `jxl-oxide` takes from this crate and does not export.
 jxl-grid = "0.6.2"
@@ -33,6 +33,7 @@ gif = { version = "0.14", default-features = false, features = [
   "std",
   "raii_no_panic",
 ] }
+# Decodes a WebP, and the WebP tiles of a TIFF through `tiff`, and encodes one.
 image-webp = "0.2"
 zune-bmp = "0.5.3"
 zune-ppm = "0.5.2"

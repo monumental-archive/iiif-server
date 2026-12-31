@@ -71,7 +71,7 @@ from what the binary actually does, identical for every image.
 | Rotation: 90° steps, mirroring, arbitrary angles | complete (transparent corners on PNG/WebP) |
 | Qualities: `default`, `color`, `gray`, `bitonal` | complete |
 | Outputs: `jpg png tif gif jp2 pdf webp` | complete (webp lossless-only — the one asterisk¹) |
-| Sources: pyramidal/tiled TIFF (incl. JPEG-in-TIFF and CMYK), JP2, JPH (HTJ2K), a bare codestream of either coding, plain JPEG/PNG, GIF, WebP, BMP, PNM (binary PGM/PPM), JPEG XL | complete |
+| Sources: TIFF, tiled or untiled (incl. JPEG-in-TIFF, WebP tiles, CMYK, alpha and 1-bit scans), JP2, JPH (HTJ2K), a bare codestream of either coding, plain JPEG/PNG, GIF, WebP, BMP, PNM (binary PGM/PPM), JPEG XL | complete |
 | Colour: every master converted to sRGB by the profile, the PNG chunks or the EXIF block that says what its colours are | complete |
 | Orientation: a TIFF, JPEG, PNG or WebP stored turned or mirrored served as its orientation tag says it is viewed | complete |
 | Local filesystem, S3-compatible object stores, Google Cloud Storage, Azure Blob Storage | complete |
