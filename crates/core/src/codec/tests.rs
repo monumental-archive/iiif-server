@@ -4815,6 +4815,25 @@ fn a_lossy_jpeg_xl_is_as_libvips_decodes_it(
     assert_near("a lossy JPEG XL", &served(file), &right, 1);
 }
 
+/// The decoder has 3.88 for each sample of this one: the nearest is 4, and the
+/// high byte of it at 16 bits is 3.
+#[test]
+fn a_lossy_jpeg_xl_of_8_bits_is_rounded_and_not_cut() {
+    let commands = [
+        "vips black black.v 64 64 --bands 3".to_owned(),
+        "vips linear black.v four.v 1 4".to_owned(),
+        "vips cast four.v flat.v uchar".to_owned(),
+        "vips copy flat.v picture.v --interpretation srgb".to_owned(),
+        format!("{JXLSAVE} picture.v out.jxl"),
+    ];
+    let file = run(("in.png", KNOWN), &commands, "out.jxl").expect("libvips saves the image");
+    assert_same(
+        "the master",
+        &served(file),
+        &raster((64, 64), vec![4; 64 * 64 * 3]),
+    );
+}
+
 /// [`KNOWN`] in Display P3 at `depth`, as libvips saves it in JPEG XL with these
 /// `options`.
 pub(super) fn p3_in_jpeg_xl(depth: u8, options: &str) -> Vec<u8> {
