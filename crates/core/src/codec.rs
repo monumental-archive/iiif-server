@@ -2816,6 +2816,12 @@ impl Notation {
         if self.is_bigtiff { 8 } else { 4 }
     }
 
+    /// Bytes to an entry of a directory: a tag, a type, a count, and a value or
+    /// the place of one.
+    const fn entry_length(self) -> u64 {
+        if self.is_bigtiff { 20 } else { 12 }
+    }
+
     /// Where the header has the place of the first directory, and that place
     /// written there: the last of its bytes.
     fn first_directory(self, place: NonZeroU64) -> (u64, Vec<u8>) {
@@ -2854,39 +2860,55 @@ impl Notation {
     /// The tag does not hold one number, or the file cannot be read.
     fn is_marked_reduced<R>(self, file: &mut R, entries: u64) -> TiffResult<bool>
     where
-        R: Read,
+        R: Read + Seek,
     {
-        let mut is_marked = false;
+        let length = entries.saturating_mul(self.entry_length());
+        let mut held = io::BufReader::new(Read::take(&mut *file, length));
+        let mut mark = None;
         for _ in 0..entries {
-            let tag = self.read(file, 2)?;
-            let kind = self.read(file, 2)?.to_u16().and_then(Type::from_u16);
-            let values = self.read(file, self.place_width())?;
+            let tag = self.read(&mut held, 2)?;
+            let kind = self.read(&mut held, 2)?.to_u16().and_then(Type::from_u16);
+            let values = self.read(&mut held, self.place_width())?;
             let mut value = vec![0; self.place_width()];
-            file.read_exact(&mut value)?;
+            held.read_exact(&mut value)?;
             // A type that is not known is passed over (TIFF 6.0, page 16).
-            let Some(known) = kind.filter(|_| tag == u64::from(Tag::NewSubfileType.to_u16()))
-            else {
-                continue;
-            };
-            let width = if matches!(known, Type::BYTE | Type::UNDEFINED) {
-                Some(1)
-            } else if known == Type::SHORT {
-                Some(2)
-            } else if matches!(known, Type::LONG | Type::IFD) {
-                Some(4)
-            } else if matches!(known, Type::LONG8 | Type::IFD8) {
-                Some(8)
-            } else {
-                None
-            };
-            let mut number = width
-                .filter(|_| values == 1)
-                .and_then(|bytes| value.get(..bytes))
-                .ok_or(TiffFormatError::InvalidTypeForTag)?;
-            let length = number.len();
-            is_marked = self.read(&mut number, length)? & 1 == 1;
+            if let Some(known) = kind
+                && tag == u64::from(Tag::NewSubfileType.to_u16())
+            {
+                mark = Some((known, values, value));
+            }
         }
-        Ok(is_marked)
+        let Some((kind, values, value)) = mark else {
+            return Ok(false);
+        };
+        let width = match kind {
+            Type::BYTE | Type::UNDEFINED => Some(1),
+            Type::SHORT => Some(2),
+            Type::LONG | Type::IFD => Some(4),
+            Type::LONG8 | Type::IFD8 => Some(8),
+            Type::ASCII
+            | Type::RATIONAL
+            | Type::SBYTE
+            | Type::SSHORT
+            | Type::SLONG
+            | Type::SRATIONAL
+            | Type::FLOAT
+            | Type::DOUBLE
+            | Type::SLONG8
+            | _ => None,
+        }
+        .filter(|_| values == 1)
+        .ok_or(TiffFormatError::InvalidTypeForTag)?;
+        let mut written = value.as_slice();
+        let number = if width <= self.place_width() {
+            self.read(&mut written, width)?
+        } else {
+            // The entry holds the place of a value that does not fit in it.
+            let place = self.read(&mut written, self.place_width())?;
+            file.seek(SeekFrom::Start(place))?;
+            self.read(file, width)?
+        };
+        Ok(number & 1 == 1)
     }
 }
 
@@ -2930,13 +2952,8 @@ where
     if notation.is_bigtiff && (notation.read(file, 2)?, notation.read(file, 2)?) != (8, 0) {
         return Err(TiffFormatError::TiffSignatureNotFound.into());
     }
-    // Before the entries of a directory is their count, and an entry is a tag, a
-    // type, a count and a value, or the place of one.
-    let (count_width, entry) = if notation.is_bigtiff {
-        (8, 20)
-    } else {
-        (2, 12)
-    };
+    // Before the entries of a directory is their count.
+    let count_width = if notation.is_bigtiff { 8 } else { 2 };
     let mut next = NonZeroU64::new(notation.read(file, notation.place_width())?);
     let mut passed = HashSet::new();
     let mut pages = Vec::<Page>::new();
@@ -2950,13 +2967,12 @@ where
         let start = file.stream_position()?;
         // The end is read first: a count of more entries than the file holds
         // fails there. One past any number is past any file.
-        let length = entries.saturating_mul(entry);
+        let length = entries.saturating_mul(notation.entry_length());
         file.seek(SeekFrom::Start(start.saturating_add(length)))?;
         next = NonZeroU64::new(notation.read(file, notation.place_width())?);
         if let Some(page) = pages.last_mut() {
             file.seek(SeekFrom::Start(start))?;
-            let mut held = io::BufReader::new(Read::take(&mut *file, length));
-            if notation.is_marked_reduced(&mut held, entries)? {
+            if notation.is_marked_reduced(file, entries)? {
                 page.levels = page.levels.saturating_add(1);
                 continue;
             }

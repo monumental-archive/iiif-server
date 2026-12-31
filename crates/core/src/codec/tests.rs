@@ -3302,12 +3302,6 @@ fn a_mark_is_read_as_the_number_it_is_stored_as() {
     let no_number = || Err("format error: tag has invalid type".to_owned());
     let (page, level) = (Ok(vec![(0, 0), (1, 0)]), Ok(vec![(0, 1)]));
     for notation in NOTATIONS {
-        let long8 = if notation.is_bigtiff {
-            level.clone()
-        } else {
-            // It is not in the entry, and no kind of image needs one.
-            no_number()
-        };
         for (what, kind, width, values, expected) in [
             ("BYTE", 1, 1, 1, level.clone()),
             ("ASCII", 2, 1, 1, no_number()),
@@ -3318,13 +3312,28 @@ fn a_mark_is_read_as_the_number_it_is_stored_as() {
             ("UNDEFINED", 7, 1, 1, level.clone()),
             ("FLOAT", 11, 4, 1, no_number()),
             ("IFD", 13, 4, 1, level.clone()),
-            ("LONG8", 16, 8, 1, long8.clone()),
-            ("IFD8", 18, 8, 1, long8),
+            ("LONG8", 16, 8, 1, level.clone()),
+            ("IFD8", 18, 8, 1, level.clone()),
             // A reader skips an entry of a type it does not know.
             ("no type", 99, 4, 1, page.clone()),
         ] {
-            let entry = (254, kind, values, number_in(notation, 1, width));
-            let file = with_a_second(notation, &[entry]);
+            let number = number_in(notation, 1, width);
+            if notation.is_bigtiff || width <= 4 {
+                let file = with_a_second(notation, &[(254, kind, values, number)]);
+                assert_eq!(found(&file, usize::MAX), expected, "{what}, {notation:?}");
+                continue;
+            }
+            // The entry holds the place of a value that is wider than it: here
+            // the end of the file, where the value is and then is not.
+            let marked = |place| {
+                let entry = (254, kind, values, number_in(notation, place, 4));
+                with_a_second(notation, &[entry])
+            };
+            let end = marked(0).len().try_into().expect("it is short");
+            let short = marked(end);
+            let past = Err("failed to fill whole buffer".to_owned());
+            assert_eq!(found(&short, usize::MAX), past, "{what}, {notation:?}");
+            let file = [short, number].concat();
             assert_eq!(found(&file, usize::MAX), expected, "{what}, {notation:?}");
         }
         // Tag 255 is another one, and an entry may come after the mark.
