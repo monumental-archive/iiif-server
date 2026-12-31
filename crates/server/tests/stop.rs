@@ -282,6 +282,9 @@ fn an_answer_that_takes_longer_than_the_limit_is_served() {
         mut client,
         asked,
     } = Held::start(&IDLE_FLAGS).expect("a request is held");
+    client
+        .set_read_timeout(Some(health::LIMIT))
+        .expect("it is not zero");
     thread::sleep(IDLE.saturating_mul(3));
     answer_no_such_master(asked).expect("the store answers");
     let mut answer = String::new();
