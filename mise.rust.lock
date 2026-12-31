@@ -2470,9 +2470,9 @@ checksum = "sha256:0eb7cf0378cfd45c4729e2eedd896bc1fab01872d1ed204d6ea8bbf853a01
 url = "https://conda.anaconda.org/conda-forge/osx-arm64/gdk-pixbuf-2.44.8-hb301ebb_4.conda"
 checksum = "sha256:62d266aa5fd9cf32f8353c018d4dcc68cf554bac85f8dee66339a10c834ad6ea"
 
-[conda-packages.macos-arm64."ghostscript-10.08.0-h61c1aad_0@c1b73878875fcef502c3d18f6926f84c"]
-url = "https://conda.anaconda.org/conda-forge/osx-arm64/ghostscript-10.08.0-h61c1aad_0.conda"
-checksum = "sha256:2ca00e06d29b124d859c7690d892a7a122b7e87f45d455e8d6a85cf4f7916d1a"
+[conda-packages.macos-arm64."ghostscript-10.04.0-hf9b8971_0@c1b73878875fcef502c3d18f6926f84c"]
+url = "https://conda.anaconda.org/conda-forge/osx-arm64/ghostscript-10.04.0-hf9b8971_0.conda"
+checksum = "sha256:14ffaf8c8b2c9f1f6ce5d6e2ba812c823e45263d85420b817a441b97c5ff2efd"
 
 [conda-packages.macos-arm64."giflib-6.1.3-h74c22ad_2@c1b73878875fcef502c3d18f6926f84c"]
 url = "https://conda.anaconda.org/conda-forge/osx-arm64/giflib-6.1.3-h74c22ad_2.conda"
@@ -4389,7 +4389,7 @@ conda_deps = [
     "giflib-6.1.3-h74c22ad_2@c1b73878875fcef502c3d18f6926f84c",
     "xorg-libxext-1.3.7-hb001647_1@c1b73878875fcef502c3d18f6926f84c",
     "xorg-libxt-1.3.1-hb001647_1@c1b73878875fcef502c3d18f6926f84c",
-    "ghostscript-10.08.0-h61c1aad_0@c1b73878875fcef502c3d18f6926f84c",
+    "ghostscript-10.04.0-hf9b8971_0@c1b73878875fcef502c3d18f6926f84c",
     "pango-1.58.3-hd80215d_1@c1b73878875fcef502c3d18f6926f84c",
     "libpango-devel-1.58.3-hc2b364f_1@c1b73878875fcef502c3d18f6926f84c",
     "libharfbuzz-devel-15.2.0-h8b06bb6_1@c1b73878875fcef502c3d18f6926f84c",
