@@ -7,14 +7,8 @@
 use core::{num::NonZero, time::Duration};
 use std::process::ExitCode;
 
-/// Ceiling on draining in-flight connections at shutdown.
-///
-/// Keep-alive means a
-/// polite client can otherwise hold a connection open indefinitely, so the
-/// drain cannot be unbounded; Docker's default stop timeout is 10s and
-/// Kubernetes' default grace period 30s, so this expires first and the exit
-/// stays ours rather than becoming a SIGKILL.
-pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(8);
+/// The longest wait the manager can be told: it reads milliseconds in 32 bits.
+const LONGEST_WAIT: Duration = Duration::from_millis(0xFFFF_FFFF);
 
 /// What the manager is told of a service, beside the state it is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,14 +34,15 @@ impl Status {
         }
     }
 
-    /// Of a service that was asked to stop. The wait is longer than the
-    /// drain, so the manager is there at its end.
+    /// Of a service that was asked to stop, and gives the requests in flight
+    /// up to `drain`. The wait is twice that, so the manager is there at its
+    /// end.
     #[must_use]
     #[inline]
-    pub const fn stopping() -> Self {
+    pub fn stopping(drain: Duration) -> Self {
         Self {
             stoppable: false,
-            wait: DRAIN_TIMEOUT.saturating_mul(2),
+            wait: drain.saturating_mul(2).min(LONGEST_WAIT),
             failure: None,
         }
     }
@@ -68,24 +63,36 @@ impl Status {
 mod tests {
     use super::*;
 
+    /// The drain of a server that is not told how long.
+    const DRAIN: Duration = Duration::from_secs(8);
+
     #[test]
     fn only_a_running_service_can_be_asked_to_stop() {
         assert!(Status::running().stoppable);
-        assert!(!Status::stopping().stoppable);
+        assert!(!Status::stopping(DRAIN).stoppable);
         assert!(!Status::stopped(ExitCode::SUCCESS).stoppable);
     }
 
     #[test]
     fn the_manager_waits_for_the_drain_alone() {
         assert_eq!(Status::running().wait, Duration::ZERO);
-        assert_eq!(Status::stopping().wait, Duration::from_secs(16));
+        assert_eq!(Status::stopping(DRAIN).wait, Duration::from_secs(16));
         assert_eq!(Status::stopped(ExitCode::SUCCESS).wait, Duration::ZERO);
+    }
+
+    /// `windows-service` panics at a wait of one millisecond more.
+    #[test]
+    fn the_manager_is_told_no_wait_it_cannot_read() {
+        let longest = Duration::from_millis(u32::MAX.into());
+        for drain in [longest, Duration::MAX] {
+            assert_eq!(Status::stopping(drain).wait, longest, "{drain:?}");
+        }
     }
 
     #[test]
     fn the_manager_is_told_of_a_failure() {
         assert_eq!(Status::running().failure, None);
-        assert_eq!(Status::stopping().failure, None);
+        assert_eq!(Status::stopping(DRAIN).failure, None);
         assert_eq!(Status::stopped(ExitCode::SUCCESS).failure, None);
         assert_eq!(Status::stopped(ExitCode::FAILURE).failure, NonZero::new(1));
     }
