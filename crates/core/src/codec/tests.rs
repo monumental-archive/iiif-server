@@ -31,6 +31,7 @@ use tiff::{
 use super::*;
 use Lossless::{Plain, Predicted};
 use moxcms::ColorProfile;
+use png::chunk::ChunkType;
 
 use crate::{
     colour::tests::encoded, eval::evaluate, grammar::ImageRequest, info::Limits as Ceilings,
@@ -186,11 +187,20 @@ pub(super) fn assert_near(what: &str, made: &Raster, right: &Raster, most: u8) {
 /// At 8 bits one step is the nearer to exact arithmetic. Inks are converted in
 /// one at either depth: a profile of them is a table, and the engine too takes
 /// them to sRGB by one table made of it.
+///
+/// With it comes the furthest a right picture may be from it: how far libvips is
+/// from exact arithmetic by that route, 1 at 8 bits and 2 at 16, and the 1 that
+/// this server is. Of inks there is no exact picture, and it is 6.
 pub(super) fn converted_by_vips(
     (input, file): (&str, &[u8]),
     model: Model,
     is_deep: bool,
-) -> Raster {
+) -> (Raster, u8) {
+    let most = match (model, is_deep) {
+        (Model::Cmyk, _) => 6,
+        (_, false) => 2,
+        (_, true) => 3,
+    };
     let depth = if is_deep { "16" } else { "8" };
     let channels = if model == Model::Gray { "1" } else { "3" };
     let convert = if model == Model::Cmyk || !is_deep {
@@ -203,10 +213,40 @@ pub(super) fn converted_by_vips(
     };
     let commands = [
         convert,
-        // Nothing in the file then says what its colours are.
-        format!("vips extract_band srgb.v \"srgb.png[keep=none]\" 0 --n {channels}"),
+        // A PNM file cannot say what its colours are. A PNG that libvips writes
+        // has the code points of the master, whatever it is told to leave out.
+        format!("vips extract_band srgb.v srgb.pnm 0 --n {channels}"),
     ];
-    served(run((input, file), &commands, "srgb.png").expect("libvips converts it"))
+    let made = run((input, file), &commands, "srgb.pnm").expect("libvips converts it");
+    (of_a_pnm(&made), most)
+}
+
+/// The picture in a PNM `file` that libvips writes, its samples of 16 bits cut
+/// to their high bytes, which come first. Its header ends with a line of the
+/// sides, and one of the number that is white.
+fn of_a_pnm(file: &[u8]) -> Raster {
+    let (end, white, sample_bytes) = [(&b"\n255\n"[..], 1), (b"\n65535\n", 2)]
+        .into_iter()
+        .find_map(|(white, sample_bytes)| {
+            let end = file.windows(white.len()).position(|line| line == white)?;
+            Some((end, white, sample_bytes))
+        })
+        .expect("a sample is of 8 bits or of 16");
+    let (header, rest) = file.split_at(end);
+    let sides: Vec<u16> = header
+        .rsplit(|byte| *byte == b'\n')
+        .next()
+        .and_then(|line| str::from_utf8(line).ok())
+        .expect("the header has the sides")
+        .split(' ')
+        .map(|side| side.parse().expect("a side is a number"))
+        .collect();
+    let (&size, _) = sides.split_first_chunk::<2>().expect("there are two");
+    let samples = rest.strip_prefix(white).expect("the samples follow");
+    raster(
+        size.into(),
+        samples.iter().step_by(sample_bytes).copied().collect(),
+    )
 }
 
 /// The commands of a `remedy` alone, for a master of which what its words ask
@@ -880,7 +920,7 @@ fn a_pyramid_debugs_as_its_levels_and_not_its_file() {
         TiffPyramid::open(Cursor::new(PYRAMID), &Engine::default()).expect("the pyramid opens");
     let ladder = ladder((1024, 768), &[(512, 384), (256, 192)]).expect("each is a level");
     let tilings = [(); 3].map(|()| Tiling {
-        kind: ChunkType::Tile,
+        kind: super::ChunkType::Tile,
         chunk: (nonzero(256), nonzero(256)),
         packing: Packing::Pixels,
         colour: Engine::default().conversion(None, Model::Rgb, Depth::Eight),
@@ -2631,15 +2671,15 @@ fn a_tile_refused_as_it_is_read_is_told_of_its_own_page() {
     );
 }
 
-/// A TIFF of images of 16×32 pixels, each in one strip: a gray one that says
-/// nothing of itself, or one in RGB that says it is in Display P3 and stored a
-/// quarter turned.
+/// A TIFF of images of 16×32 pixels: a gray one in a tile that says nothing of
+/// itself, or one in a strip of RGB with alpha that says it is in Display P3 and
+/// stored a quarter turned.
 fn of_plain_and_declared(are_declared: &[bool]) -> Vec<u8> {
     let profile = encoded(&ColorProfile::new_display_p3());
     let mut file = Cursor::new(Vec::new());
     let mut encoder = TiffEncoder::new(&mut file).expect("the file starts");
     for is_declared in are_declared {
-        let channels: &[u8] = if *is_declared { &[0, 1, 2] } else { &[3] };
+        let channels: &[u8] = if *is_declared { &[0, 1, 2, 3] } else { &[4] };
         let samples: Vec<_> = places((16, 32))
             .flat_map(|(x, y)| {
                 channels
@@ -2650,20 +2690,25 @@ fn of_plain_and_declared(are_declared: &[bool]) -> Vec<u8> {
         let mut write = || -> TiffResult<()> {
             let mut directory = encoder.image_directory()?;
             let offset = u32::try_from(directory.write_data(samples.as_slice())?)?;
-            for (tag, value) in [
-                (Tag::ImageWidth, 16),
-                (Tag::ImageLength, 32),
-                (Tag::RowsPerStrip, 32),
-                (Tag::StripOffsets, offset),
-                (Tag::StripByteCounts, u32::try_from(samples.len())?),
-            ] {
-                directory.write_tag(tag, value)?;
-            }
+            directory.write_tag(Tag::ImageWidth, 16_u32)?;
+            directory.write_tag(Tag::ImageLength, 32_u32)?;
+            let (place, length) = if *is_declared {
+                directory.write_tag(Tag::RowsPerStrip, 32_u32)?;
+                (Tag::StripOffsets, Tag::StripByteCounts)
+            } else {
+                directory.write_tag(Tag::TileWidth, 16_u32)?;
+                directory.write_tag(Tag::TileLength, 32_u32)?;
+                (Tag::TileOffsets, Tag::TileByteCounts)
+            };
+            directory.write_tag(place, offset)?;
+            directory.write_tag(length, u32::try_from(samples.len())?)?;
             let color = if *is_declared { RGB } else { BlackIsZero };
             directory.write_tag(Tag::PhotometricInterpretation, color.to_u16())?;
             directory.write_tag(Tag::SamplesPerPixel, u16::try_from(channels.len())?)?;
             directory.write_tag(Tag::BitsPerSample, vec![8_u16; channels.len()].as_slice())?;
             if *is_declared {
+                // Alpha that the colour is not multiplied by.
+                directory.write_tag(Tag::ExtraSamples, 2_u16)?;
                 directory.write_tag(Tag::Orientation, 6_u16)?;
                 directory.write_tag(Tag::IccProfile, profile.as_slice())?;
             }
@@ -2694,6 +2739,7 @@ fn each_page_is_served_by_what_it_says_of_itself() {
                 "{what}"
             );
             assert_eq!(master.colour().is_some(), is_declared, "{what}");
+            assert_eq!(master.describe().tiles.is_empty(), is_declared, "{what}");
             let alone = served(of_plain_and_declared(&[is_declared]));
             assert_same(&what, &whole(master.as_mut()), &alone);
         }
@@ -3725,14 +3771,14 @@ fn a_level_is_converted_as_its_picture_is() {
     let master = exported("made.tif", &format!("{IN_TILES},pyramid"), "p3", 8);
     let page = "vips tiffload made.tif level.png --page 1".to_owned();
     let level = run(("made.tif", &master), &[page], "level.png").expect("libvips reads it");
-    let right = converted_by_vips(("level.png", &level), Model::Rgb, false);
+    let (right, most) = converted_by_vips(("level.png", &level), Model::Rgb, false);
     let mut tiff =
         TiffPyramid::open(Cursor::new(master), &Engine::default()).expect("the master opens");
     let base = tiff.ladder.level(1).expect("it has a level");
     let made = tiff
         .decode_region(1, 0, 0, nonzero(base.width), nonzero(base.height))
         .expect("the level decodes");
-    assert_near("the second level", &made, &right, 2);
+    assert_near("the second level", &made, &right, most);
 }
 
 #[rstest]
@@ -3745,8 +3791,8 @@ fn inks_are_served_as_their_profile_states(
     #[case] depth: u8,
 ) {
     let master = exported(name, options, "cmyk", depth);
-    let right = converted_by_vips((name, &master), Model::Cmyk, depth == 16);
-    assert_near(name, &served(master), &right, 6);
+    let (right, most) = converted_by_vips((name, &master), Model::Cmyk, depth == 16);
+    assert_near(name, &served(master), &right, most);
 }
 
 #[rstest]
@@ -3782,13 +3828,13 @@ fn a_tiff_is_converted_by_the_profile_in_it(
     #[case] model: Model,
 ) {
     let master = labelled(&picture(), &encoded(&profile));
-    let right = converted_by_vips(("in.tif", &master), model, false);
+    let (right, most) = converted_by_vips(("in.tif", &master), model, false);
     assert_ne!(
         served(picture()).data(),
         right.data(),
         "the profile is another's than sRGB"
     );
-    assert_near("a TIFF", &served(master), &right, 2);
+    assert_near("a TIFF", &served(master), &right, most);
 }
 
 #[rstest]
@@ -3934,6 +3980,37 @@ fn the_commands_told_keep_the_profile() {
     );
 }
 
+/// libvips hands on the code points of a master it has converted. They are not
+/// those of the reference, which is in sRGB.
+#[test]
+fn a_reference_is_read_as_it_was_written() {
+    let picture = served(KNOWN.to_vec());
+    let labelled = |has_code_points: bool| {
+        let mut info = png::Info::with_size(picture.width(), picture.height());
+        info.color_type = png::ColorType::Rgb;
+        info.icc_profile = Some(encoded(&ColorProfile::new_display_p3()).into());
+        let mut file = Vec::new();
+        png::Encoder::with_info(&mut file, info)
+            .and_then(png::Encoder::write_header)
+            .and_then(|mut writer| {
+                if has_code_points {
+                    // Those of Display P3, of the full range.
+                    writer.write_chunk(ChunkType(*b"cICP"), &[12, 13, 0, 1])?;
+                }
+                writer.write_image_data(picture.data())
+            })
+            .expect("the picture encodes");
+        file
+    };
+    let [by_profile, by_both] =
+        [false, true].map(|has| converted_by_vips(("in.png", &labelled(has)), Model::Rgb, false).0);
+    assert_same("with code points too", &by_both, &by_profile);
+    assert_eq!(
+        said_of(&labelled(true)).0.as_deref(),
+        Some("code points 12 and 13 (cICP)")
+    );
+}
+
 /// A step that changes the colours leaves the profile, and one that lays alpha
 /// over white does so before the colours are converted.
 #[rstest]
@@ -3988,8 +4065,8 @@ fn a_webp_and_a_bmp_are_served_in_the_colours_their_profile_states(
     #[case] output: &str,
 ) {
     let file = in_p3(saves, output);
-    let right = converted_by_vips((output, &file), Model::Rgb, false);
-    assert_near(output, &served(file.clone()), &right, 2);
+    let (right, most) = converted_by_vips((output, &file), Model::Rgb, false);
+    assert_near(output, &served(file.clone()), &right, most);
     assert_eq!(
         said_of(&file),
         (Some("sP3C".to_owned()), Vec::new()),
@@ -4004,8 +4081,8 @@ fn a_gif_is_served_in_the_colours_its_profile_states() {
     let file = in_p3("magicksave --format gif", "out.gif");
     let label = "vips pngsave out.gif frame.png --profile p3".to_owned();
     let frame = run(("out.gif", &file), &[label], "frame.png").expect("libvips labels it");
-    let right = converted_by_vips(("frame.png", &frame), Model::Rgb, false);
-    assert_near("a GIF", &served(file.clone()), &right, 2);
+    let (right, most) = converted_by_vips(("frame.png", &frame), Model::Rgb, false);
+    assert_near("a GIF", &served(file.clone()), &right, most);
     assert_eq!(said_of(&file), (Some("sP3C".to_owned()), Vec::new()));
 }
 
@@ -4862,9 +4939,13 @@ fn alpha_in_a_jpeg_is_laid_over_white(
     }
 }
 
+/// The command that saves a JPEG XL. It has one thread, so that each run of a
+/// test makes its file the same way.
+pub(super) const JXLSAVE: &str = "vips jxlsave --vips-concurrency=1";
+
 /// The image of `strip` as libvips saves it in JPEG XL, with these `options`.
 fn as_jpeg_xl(strip: &Strip, options: &str) -> Vec<u8> {
-    let command = format!("vips jxlsave in.tif out.jxl {options}");
+    let command = format!("{JXLSAVE} in.tif out.jxl {options}");
     run(("in.tif", &strip.file()), &[command], "out.jxl").expect("libvips saves the image")
 }
 
@@ -4931,7 +5012,7 @@ fn large_lossy_jpeg_xl() -> Vec<u8> {
         "vips resize in.png large.v 4".to_owned(),
         "vips extract_area large.v square.v 0 0 2048 1536".to_owned(),
         "vips embed square.v whole.v 0 0 2048 2048 --extend mirror".to_owned(),
-        "vips jxlsave whole.v out.jxl --effort 3".to_owned(),
+        format!("{JXLSAVE} whole.v out.jxl --effort 3"),
     ];
     let picture = include_bytes!("../../../../tests/fixtures/rgb_plain.png");
     run(("in.png", picture), &commands, "out.jxl").expect("libvips saves the image")
@@ -4995,7 +5076,7 @@ fn the_command_for_a_jpeg_xl_keeps_its_pixels(
     let small = as_jpeg_xl(&Strip::varied(color, bits, extra), "--lossless");
     let enlarge = [
         "vips replicate in.jxl large.v 8 8".to_owned(),
-        "vips jxlsave large.v out.jxl --lossless --effort 1".to_owned(),
+        format!("{JXLSAVE} large.v out.jxl --lossless --effort 1"),
     ];
     let file = run(("in.jxl", &small), &enlarge, "out.jxl").expect("libvips saves the image");
     let mut master = open_master(
@@ -5036,10 +5117,10 @@ fn a_jpeg_xl_decode_counts_its_extra_channel() {
         let commands: Vec<_> = steps.iter().map(ToString::to_string).collect();
         run(("in.png", picture), &commands, "out.jxl").expect("libvips saves the image")
     };
-    let plain = saved(&["vips jxlsave in.png out.jxl --lossless"]);
+    let plain = saved(&[&format!("{JXLSAVE} in.png out.jxl --lossless")]);
     let with_alpha = saved(&[
         "vips bandjoin_const in.png alpha.v 100",
-        "vips jxlsave alpha.v out.jxl --lossless",
+        &format!("{JXLSAVE} alpha.v out.jxl --lossless"),
     ]);
     // 14 bytes for each of its 512 by 384 pixels: the colours take 12, and
     // alpha 4 beside them.
@@ -5075,7 +5156,7 @@ fn a_lossy_jpeg_xl_is_as_libvips_decodes_it(
 /// `options`.
 pub(super) fn p3_in_jpeg_xl(depth: u8, options: &str) -> Vec<u8> {
     let labelled = exported("made.tif", IN_TILES, "p3", depth);
-    let command = format!("vips jxlsave made.tif out.jxl {options}");
+    let command = format!("{JXLSAVE} made.tif out.jxl {options}");
     run(("made.tif", &labelled), &[command], "out.jxl").expect("libvips saves the image")
 }
 
@@ -5084,12 +5165,12 @@ pub(super) fn p3_in_jpeg_xl(depth: u8, options: &str) -> Vec<u8> {
 #[rstest]
 fn a_lossless_jpeg_xl_is_served_in_the_colours_its_profile_states(#[values(8, 16)] depth: u8) {
     let file = p3_in_jpeg_xl(depth, "--lossless");
-    let right = if depth == 16 {
-        served(KNOWN.to_vec())
+    let (right, most) = if depth == 16 {
+        (served(KNOWN.to_vec()), 2)
     } else {
         converted_by_vips(("in.jxl", &file), Model::Rgb, false)
     };
-    assert_near("a JPEG XL", &served(file.clone()), &right, 2);
+    assert_near("a JPEG XL", &served(file.clone()), &right, most);
     assert_eq!(said_of(&file), (Some("sP3C".to_owned()), Vec::new()));
 }
 
@@ -5098,11 +5179,7 @@ fn a_lossless_jpeg_xl_is_served_in_the_colours_its_profile_states(#[values(8, 16
 #[test]
 fn a_lossy_jpeg_xl_in_other_colours_is_served_as_srgb() {
     let file = p3_in_jpeg_xl(8, "");
-    // What libvips decodes, which it hands on with a profile alone: a PNG it
-    // makes of a JPEG XL says by its code points too that it is in Display P3.
-    let command = "vips tiffsave in.jxl in.tif".to_owned();
-    let decoded = run(("in.jxl", &file), &[command], "in.tif").expect("libvips decodes it");
-    let right = converted_by_vips(("in.tif", &decoded), Model::Rgb, false);
+    let (right, _) = converted_by_vips(("in.jxl", &file), Model::Rgb, false);
     let made = served(file);
     let apart = made.data().iter().zip(right.data());
     let sum: u64 = apart
@@ -5148,7 +5225,7 @@ fn animated_and_turned(orientation: u8) -> Vec<u8> {
     let commands = [
         "vips invert in.png next.v".to_owned(),
         "vips join in.png next.v both.v vertical".to_owned(),
-        "vips jxlsave both.v out.jxl --lossless --page-height 384".to_owned(),
+        format!("{JXLSAVE} both.v out.jxl --lossless --page-height 384"),
     ];
     let mut file = run(("in.png", KNOWN), &commands, "out.jxl").expect("libvips saves the image");
     let start = file.windows(2).position(|pair| pair == b"\xFF\x0A");
