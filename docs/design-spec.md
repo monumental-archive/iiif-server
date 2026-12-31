@@ -176,11 +176,13 @@ by deployment.
   > `SSL_CERT_FILE` pointing at it, and is still `FROM scratch`. Worth noting
   > the failure shape this hid: serving local files works regardless, so only
   > `s3://` deployments would have broken.
-- **Allocator:** musl's malloc is a known multithreaded-workload hazard and the
-  M0 bench measured `mimalloc` 1.5–2.0× faster on concurrent decode
-  ([record](spikes/alloc-bench.md)). So mimalloc ships — it is C, classified
-  honestly as **trusted-compute C that never parses hostile bytes**. The precise
-  headline: *zero C parsing untrusted input.*
+- **Allocator:** mimalloc version 3 with its basic mitigations: guard pages,
+  randomisation, encoded free lists and detection of a double free. musl's
+  malloc is a known multithreaded-workload hazard, and on 2026-07-26 the M0
+  bench measured the `mimalloc` crate of that day 1.5–2.0× faster than it on
+  concurrent decode ([record](spikes/alloc-bench.md)). So mimalloc ships — it is
+  C, classified honestly as **trusted-compute C that never parses hostile
+  bytes**. The precise headline: *zero C parsing untrusted input.*
 - **TLS crypto provider: `ring`** — DECIDED 2026-12-24 (owner). Its C and
   assembly are **trusted compute, in the same class as the allocator**, and the
   headline stands as worded.

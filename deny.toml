@@ -120,6 +120,10 @@ crate = "libm"
 [[bans.build.allow-build-scripts]]
 crate = "libmimalloc-sys"
 
+# Reads the rustc version and sets the cfg of the `Allocator` trait.
+[[bans.build.allow-build-scripts]]
+crate = "mimalloc"
+
 # Sets the cfg aliases of the systems it supports.
 [[bans.build.allow-build-scripts]]
 crate = "nix"
