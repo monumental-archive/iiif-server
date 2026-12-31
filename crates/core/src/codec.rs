@@ -497,9 +497,11 @@ where
     TiffPyramid::open_page(reader, page, engine).map(viewed_pyramid)
 }
 
-/// Sniff the container format and open the right decoder. Of a master of
-/// several pages it is the first, and [`open_page`] opens any. Where the file
-/// says that its picture is stored turned, the master is the picture as viewed.
+/// Sniff the container format and open the right decoder.
+///
+/// Of a master of several pages it is the first, and [`open_page`] opens any.
+/// Where the file says that its picture is stored turned, the master is the
+/// picture as viewed.
 ///
 /// A TIFF is read as it is decoded, only where a request needs it. A master of
 /// any other kind is read whole here, in one read: their decoders are given

@@ -978,8 +978,8 @@ where
     if let Some(stated) = master.orientation() {
         writeln!(out, "  orientation: {}, stored turned", stated.value())?;
     }
-    if let Some(name) = master.colour() {
-        writeln!(out, "  colour: {name}")?;
+    if let Some(followed) = master.colour() {
+        writeln!(out, "  colour: {followed}")?;
     }
     for advisory in master.advisories() {
         writeln!(out, "  advice: {advisory}")?;
