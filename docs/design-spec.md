@@ -650,9 +650,14 @@ more does not open, and a request that does is refused, with the remedy that
   - The audit fails on a picture the references do not make, and on a master
     that both references of classic JPEG 2000 refuse and this server serves.
     Where those two differ from each other there is no verdict, and it says so.
-    That is a rule of JPEG 2000 alone: a JPEG fails the audit where either of
-    its references finds a fault, or where both refuse it, and one that a
-    reference does not read is judged by the other.
+  - A JPEG has another rule, for its two judges are asked different questions.
+    The audit fails where either differs from this server, and where neither
+    agrees with it. Where one agrees and the other has no opinion, they agree.
+    Where one agrees and the other refuses the file, there is no verdict. One
+    has no opinion only of a kind of file that the vote names before it asks:
+    libvips of a lossless JPEG in arithmetic coding, and of colours it takes for
+    sRGB. A judge that did not judge a master is named, with its reason or its
+    words.
   - A reference has no opinion of a master that it reads and its tool gives no
     right picture of: JasPer writes no subsampled JP2, and libvips reads a PNG's
     colour from an ICC profile alone. The other then judges alone, or the audit
