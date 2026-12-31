@@ -1,21 +1,30 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! JPEG-in-TIFF pyramids, subsampled YCbCr among them, compared with
-//! libvips/libjpeg golden decodes of the same files.
+//! JPEG-in-TIFF pyramids, subsampled YCbCr among them, and plain JPEGs in
+//! arithmetic coding, compared with libvips/libjpeg golden decodes of the
+//! same files.
 //!
 //! `tests/fixtures/PROVENANCE.md` records how the masters and goldens
 //! were made.
 
 #[path = "support/golden.rs"]
 pub mod golden;
+#[path = "support/png_image.rs"]
+pub mod png_image;
+#[path = "support/serving.rs"]
+pub mod serving;
 
 use core::{error::Error, num::NonZeroU32};
-use std::fs::File;
+use std::{fs::File, io};
 
 use iiif_core::codec::{Master as _, TiffPyramid};
 
-use crate::golden::{difference, fixture_path, read_ppm};
+use crate::{
+    golden::{difference, fixture_path, read_ppm},
+    png_image::decode_png,
+    serving::serve,
+};
 
 /// A master, and its regions decoded beside their goldens.
 struct Comparison {
@@ -129,4 +138,19 @@ fn full_level_decodes_at_native_size() {
         )
         .expect("the level decodes");
     assert_eq!((raster.width(), raster.height()), (2048, 1536));
+}
+
+#[test]
+fn an_arithmetic_coded_jpeg_decodes_to_libjpegs_pixels() {
+    for name in ["rgb_arithmetic", "rgb_arithmetic_progressive"] {
+        let answer = serve(&format!("{name}.jpg"), "full/max/0/default.png")
+            .expect("the master is served whole");
+        let (info, samples) = decode_png(io::Cursor::new(answer)).expect("the answer is a PNG");
+        let (header, golden) =
+            read_ppm(&format!("{name}_libjpeg.ppm")).expect("the golden is a PPM");
+        assert_eq!(header, ["P6", "512", "384", "255"], "{name}: golden header");
+        assert_eq!((info.width, info.height), (512, 384), "{name}");
+        let (_, largest) = difference(&samples, &golden).expect("there are samples");
+        assert_eq!(largest, 0, "{name} differs from libjpeg");
+    }
 }

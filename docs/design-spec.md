@@ -349,8 +349,8 @@ ship anyway — zero added deps), 8-bit and 16-bit gray and RGB, chunky and
 planar, chunky 8-bit YCbCr incl. subsampled · BigTIFF: supported, as TIFF is ·
 JP2 and HTJ2K via `j2k`, one or three channels, incl. 16-bit, subsampled
 components and a palette, in a JP2 file, in a JPH file or as a bare codestream of
-either coding, which holds no palette · plain JPEG incl. CMYK/YCCK (zune-jpeg) ·
-PNG of every colour type and depth.
+either coding, which holds no palette · plain JPEG in Huffman or in arithmetic
+coding, incl. CMYK/YCCK (zune-jpeg) · PNG of every colour type and depth.
 
 A TIFF pyramid is one picture and its reduced levels. A level is an image marked
 reduced (`NewSubfileType`), smaller than the one above it, of the same shape, and

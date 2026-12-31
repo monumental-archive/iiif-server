@@ -592,6 +592,36 @@ A 512×384 progressive JPEG. Read by `crates/core/src/codec/simple/tests.rs`.
 
 - **Licence:** this repository's own.
 
+## `rgb_arithmetic*`
+
+A 512×384 JPEG in arithmetic coding, sequential with its chroma at full size and
+progressive with it at half, and libjpeg's decode of each. Read by
+`crates/core/tests/jpeg_tiff_vs_libjpeg.rs`, and the JPEGs also by
+`crates/core/src/codec/simple/tests.rs`, `crates/core/tests/pixel_props.rs`,
+`crates/harness/src/vote.rs` and `crates/server/src/cli.rs`.
+
+- **Source:** `rgb_plain.png`.
+
+- **Tool:** libvips 8.19.0 (`conda:libvips`, with libjpeg-turbo 3.2.2 for
+  `cjpeg` and `djpeg`), on macOS arm64, on 2026-12-30. A second run wrote the
+  same bytes.
+
+- **Commands,** from this directory:
+
+  ```bash
+  vips ppmsave rgb_plain.png $tmp/plain.ppm
+  cjpeg -quality 92 -sample 1x1 -arithmetic $tmp/plain.ppm \
+    > rgb_arithmetic.jpg
+  cjpeg -quality 92 -progressive -arithmetic $tmp/plain.ppm \
+    > rgb_arithmetic_progressive.jpg
+  djpeg rgb_arithmetic.jpg > rgb_arithmetic_libjpeg.ppm
+  djpeg rgb_arithmetic_progressive.jpg \
+    > rgb_arithmetic_progressive_libjpeg.ppm
+  ```
+
+- **Licence:** this repository's own: the pattern is its own code's
+  output, and the files hold nothing else.
+
 ## `gray_plain.jpg`, `gray_progressive.jpg` and `gray_libjpeg.pgm`
 
 A 203×149 JPEG of one component, baseline and progressive, and libjpeg's decode

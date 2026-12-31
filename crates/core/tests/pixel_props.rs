@@ -66,9 +66,11 @@ const LOSSLESS: [&str; 18] = [
 ];
 
 /// A master of each kind that keeps an approximation.
-const LOSSY: [&str; 4] = [
+const LOSSY: [&str; 6] = [
     "rgb_plain.jpg",
     "rgb_progressive.jpg",
+    "rgb_arithmetic.jpg",
+    "rgb_arithmetic_progressive.jpg",
     "jpeg_tiff_ycbcr420.tif",
     "jp2_subsampled.jp2",
 ];

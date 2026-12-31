@@ -109,7 +109,13 @@ impl SimpleMaster {
             return Err(CodecError::corrupt("JPEG has no pixels"));
         };
         let Some(info) = decoder.info() else {
-            return Err(jpeg_refusal(&stop, "headers"));
+            // The decoder reads the header of such a file in Huffman coding, and
+            // calls it malformed in arithmetic coding.
+            return Err(if is_arithmetic_of_12_bits(&bytes) {
+                jpeg_of_depth(12)
+            } else {
+                jpeg_refusal(&stop, "headers")
+            });
         };
         // The header's own facts come first: the decoder calls some of these
         // malformed, or finds them only as it decodes.
@@ -352,15 +358,36 @@ fn refuse_unread(info: &ImageInfo) -> Result<(), CodecError> {
         });
     }
     if info.pixel_density != 8 {
-        return Err(outside_the_matrix(
-            format_args!("a JPEG of {}-bit samples", info.pixel_density),
-            JPEG_INPUT,
-        ));
+        return Err(jpeg_of_depth(info.pixel_density));
     }
     if info.components == 2 {
         return Err(outside_the_matrix("a JPEG of 2 components", JPEG_INPUT));
     }
     Ok(())
+}
+
+/// The refusal of a JPEG of samples of so many `bits`, which are not 8.
+fn jpeg_of_depth(bits: u8) -> CodecError {
+    outside_the_matrix(format_args!("a JPEG of {bits}-bit samples"), JPEG_INPUT)
+}
+
+/// Whether the frame header of a JPEG says that it is in arithmetic coding,
+/// sequential or progressive, and of 12-bit samples (ITU-T T.81, B.2.2).
+fn is_arithmetic_of_12_bits(jpeg: &[u8]) -> bool {
+    let mut rest = jpeg;
+    while let Some((&[first, marker, high, low], body)) = rest.split_first_chunk() {
+        let next = match (first, marker) {
+            (0xFF, 0xC9 | 0xCA) => return body.first() == Some(&12),
+            // The start marker is alone.
+            (0xFF, 0xD8) => 2,
+            // A segment's length counts itself, and not its marker.
+            (0xFF, 0x01..=0xFE) => usize::from(u16::from_be_bytes([high, low])).saturating_add(2),
+            // A byte between segments, which the decoder reads past too.
+            _ => 1,
+        };
+        rest = rest.get(next..).unwrap_or_default();
+    }
+    false
 }
 
 /// Why the decoder does not read a JPEG, at this `step`: it is of a kind
