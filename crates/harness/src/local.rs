@@ -4,7 +4,10 @@
 //! A server binary running on this machine, for as long as some work needs
 //! it.
 
-use core::{net::SocketAddr, time::Duration};
+use core::{
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    time::Duration,
+};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     process::{Child, ChildStdout, Command, ExitStatus, Stdio},
@@ -14,6 +17,10 @@ use std::{
 };
 
 use crate::{Run, health, platform, value};
+
+/// An address nothing listens at, which refuses a connection at once. Its
+/// port is below those a system picks from, so no other program is given it.
+pub const CLOSED: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 1));
 
 /// A server that answers, stopped when it is dropped.
 #[derive(Debug)]
@@ -130,35 +137,59 @@ where
         .args(["--bind", "127.0.0.1:0"])
         .env("RUST_LOG", "info");
     let (process, output) = spawn(command)?;
-    let (lines, log) = channel();
-    // For as long as the server runs: one whose log nobody reads stops at
-    // a full pipe.
-    thread::spawn(move || pass_on(BufReader::new(output), lines, &mut io::stderr()));
-    let address = listening(&log, limit)
+    let address = announced(output, stated, limit)
         .map_err(|failure| format!("{}: {failure}", command.get_program().to_string_lossy()))?;
     Ok(Server { address, process })
 }
 
-/// The address that `line` of a log states, where it is the start line.
+/// What finds the address in the line of a log that says where its program
+/// listens, and nothing in any other line.
+pub type AddressIn = fn(&str) -> Option<&str>;
+
+/// Wait up to `limit` for the line of `log` in which `address_in` finds an
+/// address, and return the address. The rest of the log goes to this
+/// process's standard error.
+///
+/// # Errors
+///
+/// The log ends or the time is up before that line, or the log cannot be
+/// read, or what the line states is not an address.
+#[inline]
+pub fn announced<O>(log: O, address_in: AddressIn, limit: Duration) -> Result<SocketAddr, String>
+where
+    O: Read + Send + 'static,
+{
+    let (lines, read) = channel();
+    // For as long as the program runs: one whose log nobody reads stops at
+    // a full pipe.
+    thread::spawn(move || pass_on(BufReader::new(log), address_in, lines, &mut io::stderr()));
+    listening(&read, address_in, limit)
+}
+
+/// The address that `line` of a server's log states, where it is the start
+/// line.
 fn stated(line: &str) -> Option<&str> {
     let (_, after) = line.split_once("listening on http://")?;
     let (address, _) = after.split_once(',')?;
     Some(address)
 }
 
-/// Send the lines of `log` to `lines`, up to the start line or one that
-/// cannot be read, and copy what follows to `rest`.
+/// Send the lines of `log` to `lines`, up to the one in which `address_in` finds
+/// an address or one that cannot be read, and copy what follows to `rest`.
 ///
 /// # Errors
 ///
 /// What follows cannot be copied.
 fn pass_on(
     mut log: impl BufRead,
+    address_in: AddressIn,
     lines: Sender<io::Result<String>>,
     rest: &mut impl Write,
 ) -> io::Result<u64> {
     for read in log.by_ref().lines() {
-        let last = read.as_ref().map_or(true, |line| stated(line).is_some());
+        let last = read
+            .as_ref()
+            .map_or(true, |line| address_in(line).is_some());
         if lines.send(read).is_err() || last {
             break;
         }
@@ -167,21 +198,23 @@ fn pass_on(
     io::copy(&mut log, rest)
 }
 
-/// Wait up to `limit` for the start line in `log`, and return the address
-/// it states.
+/// As [`announced`], of a `log` whose lines are sent here.
 ///
 /// # Errors
 ///
-/// The log ends or the time is up before that line, or the log cannot be
-/// read, or what the line states is not an address.
-fn listening(log: &Receiver<io::Result<String>>, limit: Duration) -> Result<SocketAddr, String> {
+/// As [`announced`].
+fn listening(
+    log: &Receiver<io::Result<String>>,
+    address_in: AddressIn,
+    limit: Duration,
+) -> Result<SocketAddr, String> {
     let started = Instant::now();
     let mut before = Vec::new();
     let failure = loop {
         match log.recv_timeout(limit.saturating_sub(started.elapsed())) {
             Ok(read) => {
                 let line = read.map_err(|err| format!("its log: {err}"))?;
-                if let Some(address) = stated(&line) {
+                if let Some(address) = address_in(&line) {
                     return address.parse().map_err(|err| format!("{line}: {err}"));
                 }
                 before.push(line);
@@ -320,7 +353,7 @@ pub(crate) mod tests {
             lines.send(Ok(line.to_owned())).expect("the log is open");
         }
         assert_eq!(
-            listening(&log, Duration::ZERO),
+            listening(&log, stated, Duration::ZERO),
             Err("not listening after 0 s: one line\nserving x on http://127.0.0.1:0".to_owned())
         );
         drop(lines);
@@ -332,7 +365,7 @@ pub(crate) mod tests {
         let start_line = "listening on http://127.0.0.1:40123, serving x";
         let written = format!("one line\n{start_line}\nanother\nthe last\n");
         let mut rest = Vec::new();
-        pass_on(written.as_bytes(), lines, &mut rest).expect("the rest is copied");
+        pass_on(written.as_bytes(), stated, lines, &mut rest).expect("the rest is copied");
         let sent: Vec<_> = log.iter().map(|read| read.expect("a line")).collect();
         assert_eq!(sent, ["one line", start_line]);
         assert_eq!(rest, b"another\nthe last\n");
@@ -343,7 +376,7 @@ pub(crate) mod tests {
         let (lines, log) = channel();
         drop(log);
         let mut rest = Vec::new();
-        pass_on(&b"one line\nanother\n"[..], lines, &mut rest).expect("the rest is copied");
+        pass_on(&b"one line\nanother\n"[..], stated, lines, &mut rest).expect("the rest is copied");
         assert_eq!(rest, b"another\n");
     }
 

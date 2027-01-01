@@ -5,13 +5,18 @@
 //! the commands `docs/deployment.md` gives. They need an administrator.
 #![cfg(windows)]
 
-use core::net::{Ipv4Addr, SocketAddr};
-use std::{io, net::TcpListener, path::Path, process::Command};
+use std::{path::Path, process::Command};
 
 use iiif_harness::{output, repository};
 
 /// The server binary built from this tree.
 const PROGRAM: &str = env!("CARGO_BIN_EXE_iiif-server");
+
+/// Where a service is told to listen: the address in the commands of
+/// `docs/deployment.md`. A service has no output to say which port it got,
+/// so it is given one, and the system picks no port this low for another
+/// program. Of the two services here one alone ever listens.
+const ADDRESS: &str = "127.0.0.1:6363";
 
 /// Run the PowerShell `script` and return what it prints.
 ///
@@ -36,15 +41,15 @@ struct Installed(&'static str);
 
 impl Installed {
     /// Install the server as the service `name`, to serve `root` at
-    /// `address`.
+    /// [`ADDRESS`].
     ///
     /// # Errors
     ///
     /// The service cannot be created.
-    fn new(name: &'static str, root: &Path, address: SocketAddr) -> Result<Self, String> {
+    fn new(name: &'static str, root: &Path) -> Result<Self, String> {
         powershell(&format!(
             "New-Service -Name {name} -BinaryPathName \
-             '\"{PROGRAM}\" serve \"{}\" --bind {address}'",
+             '\"{PROGRAM}\" serve \"{}\" --bind {ADDRESS}'",
             root.display()
         ))
         .map(|_| Self(name))
@@ -94,42 +99,26 @@ impl Drop for Registered {
     }
 }
 
-/// An address nothing listens at. A service has no output to say which
-/// port it got, so it is given one.
-///
-/// # Errors
-///
-/// The system has no port.
-fn free_address() -> io::Result<SocketAddr> {
-    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()
-}
-
-/// Whether a server answers `/healthz` at `address`.
+/// Whether a server answers `/healthz` at [`ADDRESS`].
 ///
 /// # Errors
 ///
 /// The probe cannot be started.
-fn is_healthy(address: SocketAddr) -> Result<bool, String> {
-    output(Command::new(PROGRAM).args(["healthcheck", &address.to_string()]))
-        .map(|ran| ran.status.success())
+fn is_healthy() -> Result<bool, String> {
+    output(Command::new(PROGRAM).args(["healthcheck", ADDRESS])).map(|ran| ran.status.success())
 }
 
 #[test]
 fn a_service_runs_until_the_manager_stops_it() {
-    let address = free_address().expect("a free port");
-    let service = Installed::new(
-        "iiif-server-test-runs",
-        &repository("tests/fixtures"),
-        address,
-    )
-    .expect("the service is installed");
+    let service = Installed::new("iiif-server-test-runs", &repository("tests/fixtures"))
+        .expect("the service is installed");
     powershell(&format!("Start-Service {}", service.0)).expect("the service starts");
     assert_eq!(service.state().as_deref(), Ok("Running 0 0"));
     // Asked once: a service that is running listens.
-    assert_eq!(is_healthy(address), Ok(true));
+    assert_eq!(is_healthy(), Ok(true));
     powershell(&format!("Stop-Service {}", service.0)).expect("the service stops");
     assert_eq!(service.state().as_deref(), Ok("Stopped 0 0"));
-    assert_eq!(is_healthy(address), Ok(false));
+    assert_eq!(is_healthy(), Ok(false));
 }
 
 /// 1066 is the system's code for an error of the service's own. What the
@@ -138,12 +127,8 @@ fn a_service_runs_until_the_manager_stops_it() {
 fn a_service_that_cannot_serve_does_not_start() {
     let _source = Registered::new().expect("the source is registered");
     let absent = repository("tests/fixtures/absent");
-    let service = Installed::new(
-        "iiif-server-test-fails",
-        &absent,
-        free_address().expect("a free port"),
-    )
-    .expect("the service is installed");
+    let service =
+        Installed::new("iiif-server-test-fails", &absent).expect("the service is installed");
     powershell(&format!("Start-Service {}", service.0)).expect_err("there is no such root");
     assert_eq!(service.state().as_deref(), Ok("Stopped 1066 1"));
     // The other test's service writes under this source too.
