@@ -1387,6 +1387,15 @@ fn a_bmp_of_a_kind_that_is_not_read_is_unsupported() {
     );
 }
 
+/// The operator has a BMP, whatever it holds.
+#[test]
+fn the_remedy_of_a_bmp_that_holds_a_png_is_of_a_bmp() {
+    let file = include_bytes!("../../../../../vendor/bmpsuite/q/rgb24png.bmp").to_vec();
+    let master = SimpleMaster::from_bmp(file, DEFAULT_MAX_DECODE_PIXELS, &Engine::default())
+        .expect("it is served");
+    assert_eq!(master.remedy, Remedy::made_plain_first(BMP_INPUT));
+}
+
 #[test]
 fn a_bmp_that_ends_in_its_header_is_corrupt() {
     let file = Bmp::plain((64, 4), 24, Vec::new()).file();

@@ -1156,6 +1156,11 @@ impl StoredBmp {
             .saturating_sub(14)
     }
 
+    /// Whether the top row is first. The bottom one is unless the height is negative.
+    const fn is_from_the_top(&self) -> bool {
+        self.sides.1 < 0_i32
+    }
+
     /// The width and the height.
     const fn size(&self) -> (u32, u32) {
         (self.sides.0.unsigned_abs(), self.sides.1.unsigned_abs())
@@ -1181,7 +1186,7 @@ impl StoredBmp {
     ///
     /// [`CodecError::Corrupt`] with what it is.
     fn refuse_broken(&self) -> Result<(), CodecError> {
-        let (width, height) = self.sides;
+        let (width, _) = self.sides;
         let what = if self.planes != 1 {
             format!("{} planes, where a BMP has one", self.planes)
         } else if u64::from(self.colours).saturating_mul(4) > self.palette_room().into() {
@@ -1192,7 +1197,7 @@ impl StoredBmp {
             )
         } else if width < 0_i32 {
             format!("a width of {width}")
-        } else if height < 0_i32 && self.coding == BmpCoding::Runs {
+        } else if self.is_from_the_top() && self.coding == BmpCoding::Runs {
             "run lengths from the top row down, which only pixels that are not coded may be"
                 .to_owned()
         } else if matches!(self.masks, Some([0, ..] | [_, 0, ..] | [_, _, 0, _])) {
@@ -1252,7 +1257,7 @@ impl StoredBmp {
         if rows.len() != height {
             return Err(ends_in_pixels());
         }
-        if self.sides.1 > 0_i32 {
+        if !self.is_from_the_top() {
             rows.reverse();
         }
         let channels = if self.coding == BmpCoding::Masked {
