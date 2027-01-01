@@ -148,7 +148,7 @@ impl Encoded {
             ),
             Self::Png(bytes) => decode_png(bytes, colour)?,
             Self::Gif(bytes) => return decode_gif(bytes, colour, layout, size),
-            Self::Webp(bytes) => decode_webp(bytes)?,
+            Self::Webp(bytes) => Samples::Eight(stored_samples_of_a_webp(bytes)?),
             Self::Bmp(bytes) => decode_bmp(bytes)?,
             Self::Pnm(bytes) => decode_pnm(bytes)?,
         };
@@ -878,13 +878,21 @@ fn webp_refusal(err: &image_webp::DecodingError) -> CodecError {
     CodecError::corrupt(format!("WebP decode: {err}"))
 }
 
-/// The samples of a WebP, or of the first frame of an animated one.
+/// The samples of a `webp`, or of the first frame of an animated one, as they
+/// are stored.
+///
+/// They are red, green and blue, and alpha where the file has it, those of each
+/// pixel together, row after row: before any conversion of colours, not turned
+/// and not laid over white.
+///
+/// A master is served from them, and the decoder is judged by them.
 ///
 /// # Errors
 ///
-/// [`CodecError::Corrupt`] when the image data does not decode.
-fn decode_webp(bytes: &[u8]) -> Result<Samples, CodecError> {
-    let mut decoder = webp_reader(bytes)?;
+/// [`CodecError::Corrupt`] when it does not decode.
+#[inline]
+pub fn stored_samples_of_a_webp(webp: &[u8]) -> Result<Vec<u8>, CodecError> {
+    let mut decoder = webp_reader(webp)?;
     if decoder.is_animated() && !decoder.has_alpha() {
         // The decoder drops the alpha of what the frame does not cover, and
         // leaves its colour, which is black unless it is told another.
@@ -901,7 +909,7 @@ fn decode_webp(bytes: &[u8]) -> Result<Samples, CodecError> {
     decoder
         .read_image(&mut buf)
         .map_err(|err| webp_refusal(&err))?;
-    Ok(Samples::Eight(buf))
+    Ok(buf)
 }
 
 /// The bytes of a file that note whether more of them were asked for than there

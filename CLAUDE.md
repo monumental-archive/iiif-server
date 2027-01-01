@@ -114,6 +114,9 @@ in this repository's toolchain as `MISE_ENV=rust mise x -- cargo …`.
 - `mise run audit:conformance-bmpsuite` — the one file of bmpsuite that is
   not committed, read from the suite's published archive (cron); a picture
   that is not the suite's is red
+- `mise run audit:conformance-webp` — the WebP project's test data, fetched
+  by the list in `tests/suites/webp/`, since its project states no terms for
+  it (cron); a file not decoded to what its own decoder writes is red
 - `mise run audit:formats` — one picture in every output format (cron);
   one more than 4 times as slow as JPEG is red
 - `mise run audit:load` — more clients than the server admits (cron);
@@ -239,8 +242,13 @@ other servers (`audit:decoders`, `audit:formats`, `audit:load`,
 `vendor/<name>/`, its files held to the SHA-256 of each in its `PINNED.toml`
 (`lint:vendored`), and is a test of its own
 (`crates/harness/tests/conformance_<name>.rs`) that a task of its own runs
-(`test:conformance-<name>`). A sound file that is refused is named in the
-test's list, with its reason, and the match is exact.
+(`test:conformance-<name>`). One whose project does not say that its files
+may be copied is not committed: a list under `tests/suites/<name>/` holds
+them to their SHA-256, and a weekly audit fetches them
+(`audit:conformance-webp`). One file of bmpsuite is not, for its profile
+states no terms: `audit:conformance-bmpsuite` fetches the suite's archive
+for it. A sound file that is refused is named in the
+suite's list, with its reason, and the match is exact.
 Validator tests that are broken in the validator itself are expected to
 fail, by name, and the match is exact: one that starts to pass is red
 until its entry is deleted.
