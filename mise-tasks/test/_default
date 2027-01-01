@@ -6,9 +6,13 @@
 #MISE depends=["test:doc", "test:conformance-*"]
 #
 # An official suite is a task of its own, test:conformance-<name>, so the
-# gate gives it a row of its own and a pull request shows it by name. Its
-# tests are in a binary whose name starts with `conformance`, which its
-# own task runs and the line below leaves out.
+# gate gives it a row of its own and a pull request shows it by name. That
+# task runs one whole test binary, conformance_<name>. The run below leaves
+# out the binaries of those tasks and no other, so a conformance file that
+# has no task is run here.
 set -euo pipefail
+suites=(mise-tasks/test/conformance-*)
+suites=("${suites[@]##*/}")
+printf -v binaries ' | binary(=%s)' "${suites[@]//-/_}"
 mise run belt -- measured cargo nextest run --workspace --all-features --locked \
-  --filterset 'not binary(#conformance*)'
+  --filterset "not (${binaries# | })"
