@@ -1062,9 +1062,11 @@ version = "0.5.0"
 dependencies = [
  "hyper",
  "iiif-core",
+ "iiif-harness",
  "iiif-server",
  "iiif-sources",
  "libfuzzer-sys",
+ "strum",
  "tokio",
  "workspace-hack",
 ]

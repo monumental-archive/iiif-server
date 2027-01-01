@@ -2,13 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The decoder of JPEG 2000: JP2, JPH and both bare codestreams, by what
-//! [`master`] does with a master.
+//! [`serve`] does with a master.
 #![no_main]
 
-mod master;
-
+use iiif_fuzz::{Target, serve};
 use libfuzzer_sys::fuzz_target;
 
-use master::{Target, serve};
-
-fuzz_target!(|data: &[u8]| serve(Target::Jpeg2000, data));
+fuzz_target!(|data: &[u8]| {
+    serve(Target::Jpeg2000, data);
+});

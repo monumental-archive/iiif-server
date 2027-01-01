@@ -184,9 +184,9 @@ changed.
   whole picture. The other targets hold
   `seed-NN` files curated from the tests' own literals. A crash
   input the fuzzer finds is committed beside them as a regression seed.
-  The nine share `fuzz/fuzz_targets/master.rs`, which passes over a file
-  of another target's kind, and does not compile while a `MasterKind`
-  has no target.
+  The nine share `fuzz/src/lib.rs`, a library with tests of its own,
+  which passes over a file of another target's kind, and does not
+  compile while a `MasterKind` has no target.
 - **A new Rust or shell file carries the same two-line SPDX header every
   other one carries** — a copyright line and a licence-identifier line
   naming AGPL-3.0-only — above the `//!` docs in Rust and below the

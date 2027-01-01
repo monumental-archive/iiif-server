@@ -1,13 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The decoder of JPEG, by what [`master`] does with a master.
+//! The decoder of JPEG, by what [`serve`] does with a master.
 #![no_main]
 
-mod master;
-
+use iiif_fuzz::{Target, serve};
 use libfuzzer_sys::fuzz_target;
 
-use master::{Target, serve};
-
-fuzz_target!(|data: &[u8]| serve(Target::Jpeg, data));
+fuzz_target!(|data: &[u8]| {
+    serve(Target::Jpeg, data);
+});
