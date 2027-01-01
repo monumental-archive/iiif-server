@@ -25,6 +25,17 @@ pub fn fetch(run: Run<'_>, address: &str, sha256: &str) -> Result<Vec<u8>, Strin
             .arg(address),
     )
     .map_err(|failure| format!("{address}: {failure}"))?;
+    held(file, address, sha256)
+}
+
+/// The `file` that is at `address`, whose hash is `sha256` in lowercase
+/// hexadecimal: one that is in this repository is held to it by this alone.
+///
+/// # Errors
+///
+/// It is another file. The address is named.
+#[inline]
+pub fn held(file: Vec<u8>, address: &str, sha256: &str) -> Result<Vec<u8>, String> {
     let found: String = Sha256::digest(&file)
         .iter()
         .flat_map(|byte| [byte >> 4_u32, byte & 0x0F])

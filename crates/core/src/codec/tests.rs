@@ -6210,6 +6210,37 @@ fn a_jpeg_xl_in_inks_is_served_as_a_tiff_of_the_same_inks() {
     assert_same("the master", &served(file.to_vec()), &right);
 }
 
+/// Two files of the same suite, lossy ones that name a profile which the decoder
+/// has no other words for. Without one asked for, their samples are the light
+/// that sRGB's curve makes what is served of.
+#[rstest]
+#[case::gray(include_bytes!(
+    "../../../../vendor/jxl-conformance/testcases/grayscale/input.jxl"
+))]
+#[case::rgb(include_bytes!(
+    "../../../../vendor/jxl-conformance/testcases/patches/input.jxl"
+))]
+fn the_own_colours_of_a_lossy_jpeg_xl_with_a_profile_are_light(#[case] file: &[u8]) {
+    let stored = jxl::stored_samples(file, None).expect("the samples are read");
+    let picture = served(file.to_vec());
+    let [_, _, channels] = stored.shape;
+    let colours = picture.layout().channels();
+    let pixels = stored.samples.chunks(channels);
+    for (light, seen) in pixels.zip(picture.data().chunks(colours)) {
+        // One beside an alpha is laid over white, and every pixel here is opaque.
+        for (part, level) in light.iter().take(colours).zip(seen) {
+            let clipped = part.clamp(0.0, 1.0);
+            let curved = if clipped <= 0.003_130_8 {
+                12.92 * clipped
+            } else {
+                1.055_f32.mul_add(clipped.powf(1.0 / 2.4), -0.055)
+            };
+            let apart = curved.mul_add(255.0, -f32::from(*level)).abs();
+            assert!(apart < 1.0, "{part} is served as {level}");
+        }
+    }
+}
+
 /// At 16 bits the picture it was made from is what is right. Samples of 8 bits
 /// in Display P3 do not hold it, and libvips is the reference.
 #[rstest]

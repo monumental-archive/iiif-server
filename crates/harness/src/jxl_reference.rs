@@ -18,47 +18,31 @@ extern crate alloc;
 use alloc::collections::{BTreeMap, BTreeSet};
 use std::{fs, path::Path};
 
-use iiif_core::codec::jxl::stored_samples;
+use iiif_core::codec::jxl::{Stored, stored_samples};
 use serde::Deserialize;
 
 use crate::{
     Run,
     audit::Findings,
-    fetched::fetch,
+    fetched::{fetch, held},
     suite::{Call, Served},
-    vote::{Stop, served_apart},
+    vote::{Stop, StoredSamples, read_by_libvips},
 };
 
-/// Why libvips is not followed where it decodes at 8 bits.
-const AT_8_BITS: &str =
-    "it makes 8 bits of the samples in the file's own colours, and converts those";
+/// The cases whose stream libvips does not read, for it has more channels than
+/// libvips takes. The reference of each is in this repository.
+const REFERENCED: [&str; 2] = ["cmyk_layers", "spot"];
 
-/// Why libvips is not followed where it does not decode.
-const UNDECODED: &str = "it does not decode a file with so many channels";
-
-/// The cases in which libvips is not followed, and why. Each was settled by the
-/// standard's own reference, which `check` holds this server to.
-pub const SETTLED: [(&str, &str); 13] = [
-    (
-        "alpha_premultiplied",
-        "it takes the colours for ones that are not multiplied by their alpha",
-    ),
-    ("bike", AT_8_BITS),
-    ("bike_5", AT_8_BITS),
-    ("cafe", AT_8_BITS),
-    ("cafe_5", AT_8_BITS),
-    ("cmyk_layers", UNDECODED),
-    ("grayscale", AT_8_BITS),
-    ("grayscale_5", AT_8_BITS),
-    ("patches", AT_8_BITS),
-    ("patches_5", AT_8_BITS),
-    ("progressive", AT_8_BITS),
-    ("progressive_5", AT_8_BITS),
-    ("spot", UNDECODED),
-];
+/// How many levels of the depth that libvips gives a right decode may be from
+/// libvips's, past what the standard allows: the one that libvips is from the
+/// standard's own picture at most, and the half that rounding to it loses.
+const LEVELS: f64 = 1.5;
 
 /// The name of the stream in the directory of its case.
 const STREAM: &str = "input.jxl";
+
+/// The name of the reference picture of a case.
+const PICTURE: &str = "reference_image.npy";
 
 /// The suite's lists of the cases of the main profile, one for each level.
 const LISTS: [&str; 2] = ["main_level5.txt", "main_level10.txt"];
@@ -102,6 +86,39 @@ struct Case {
     frames: Vec<Allowance>,
     /// The SHA-256 of each reference that the publisher holds, by its name.
     sha256sums: BTreeMap<String, String>,
+}
+
+impl Case {
+    /// The case in `directory`.
+    ///
+    /// # Errors
+    ///
+    /// Its `test.json` cannot be read.
+    fn of(directory: &Path) -> Result<Self, String> {
+        serde_json::from_slice(&read(&directory.join("test.json"))?)
+            .map_err(|err| format!("test.json: {err}"))
+    }
+
+    /// How far a decoder may be from the reference, for the first frame.
+    ///
+    /// # Errors
+    ///
+    /// It has no frame.
+    fn allowed(&self) -> Result<Allowance, String> {
+        let first = self.frames.first().copied();
+        first.ok_or_else(|| "test.json: it has no frame".to_owned())
+    }
+
+    /// The SHA-256 of the reference `name`.
+    ///
+    /// # Errors
+    ///
+    /// The publisher holds none of that name.
+    fn sha256(&self, name: &str) -> Result<&str, String> {
+        let sum = self.sha256sums.get(name);
+        sum.map(String::as_str)
+            .ok_or_else(|| format!("test.json: it has no SHA-256 of {name}"))
+    }
 }
 
 /// The furthest that a decoder may be from a reference.
@@ -154,6 +171,31 @@ impl Distance {
                     peak: larger(furthest.peak, peak),
                 }
             },
+        )
+    }
+
+    /// How far `ours` is from the reference in the `file` of a picture.
+    ///
+    /// # Errors
+    ///
+    /// The file is no such picture, or one of other sides or channels.
+    fn of(ours: &Stored, file: &[u8]) -> Result<Self, String> {
+        let (shape, wanted) = first_picture(file).map_err(|why| format!("{PICTURE}: {why}"))?;
+        if ours.shape != shape {
+            return Err(format!(
+                "rows, columns and channels are {:?} here, {shape:?} in the reference",
+                ours.shape
+            ));
+        }
+        let [_, _, channels] = shape;
+        Ok(Self::between(&ours.samples, &wanted, channels))
+    }
+
+    /// It, beside what the standard allows.
+    fn beside(self, allowed: Allowance) -> String {
+        format!(
+            "rms {:.1e} of {:.1e}, peak {:.1e} of {:.1e}",
+            self.rms, allowed.rms_error, self.peak, allowed.peak_error
         )
     }
 
@@ -264,30 +306,90 @@ pub fn call(name: &str) -> Option<Call> {
     (Path::new(name).file_name()? == STREAM).then_some(Call::Sound)
 }
 
-/// How the picture that is served of a stream differs from libvips's, as the vote
-/// holds a JPEG XL, or `None` where it does not.
+/// How the decode `ours`, its samples clipped to the range, differs from what
+/// libvips reads of the same stream, or `None` where it does not.
 ///
-/// Of one of [`SETTLED`] it is expected to, and it is a difference where it does
-/// not.
+/// A sample may be `peak` from the standard's own picture, and [`LEVELS`] further
+/// from libvips's.
+#[inline]
+#[must_use = "this only compares: nothing is said of what it finds"]
+pub fn apart_from_libvips(ours: &[f32], theirs: &StoredSamples, peak: f64) -> Option<String> {
+    if ours.len() != theirs.samples.len() {
+        return Some(format!(
+            "{} samples here, {} vips",
+            ours.len(),
+            theirs.samples.len()
+        ));
+    }
+    let most = LEVELS.mul_add(f64::from(theirs.level), peak);
+    // A float is not cut to the range, here or there.
+    let clipped = |sample: f32| {
+        if theirs.level > 0.0_f32 {
+            sample.clamp(0.0, 1.0)
+        } else {
+            sample
+        }
+    };
+    ours.iter()
+        .map(|sample| clipped(*sample))
+        .zip(&theirs.samples)
+        .enumerate()
+        .find(|(_, (here, there))| {
+            let apart = (f64::from(*here) - f64::from(**there)).abs();
+            apart.is_nan() || apart > most
+        })
+        .map(|(at, (here, there))| {
+            format!("sample {at} is {here} here, {there} vips, and may be {most:.1e} from it")
+        })
+}
+
+/// How the decode of a stream differs from what judges it in the gate, or `None`
+/// where it does not.
+///
+/// It is judged before its colours are converted: by what libvips reads, and of
+/// [`REFERENCED`] by the standard's own picture, which is in `references`. Each
+/// case's `test.json` is in the suite's directory `suite`. One of [`UPSTREAM`] is
+/// expected to be apart, and it is a difference where it is not.
 ///
 /// # Errors
 ///
-/// As [`served_apart`].
+/// [`Stop::Failed`] where libvips refuses the stream. [`Stop::Broken`] where it
+/// cannot be asked, or the case or its reference cannot be read.
 #[inline]
-pub fn apart_from_libvips(run: Run<'_>, served: Served<'_>) -> Result<Option<String>, Stop> {
-    let said = served_apart(run, served.path, served.bytes, served.picture);
-    let case = served.path.parent().and_then(Path::file_name);
-    let Some((_, why)) = SETTLED.iter().find(|(name, _)| case == Some(name.as_ref())) else {
-        return said;
+pub fn apart(
+    run: Run<'_>,
+    suite: &Path,
+    references: &Path,
+    served: Served<'_>,
+) -> Result<Option<String>, Stop> {
+    let name = served
+        .path
+        .parent()
+        .and_then(Path::file_name)
+        .unwrap_or_default();
+    let case = Case::of(&suite.join(name)).map_err(Stop::Broken)?;
+    let allowed = case.allowed().map_err(Stop::Broken)?;
+    let ours = stored_samples(served.bytes, None).map_err(|err| Stop::Broken(err.to_string()))?;
+    let found = if REFERENCED.iter().any(|held| name == *held) {
+        let path = references.join(name).join(PICTURE);
+        let distance = read(&path)
+            .and_then(|file| held(file, &path.display().to_string(), case.sha256(PICTURE)?))
+            .and_then(|file| Distance::of(&ours, &file))
+            .map_err(Stop::Broken)?;
+        (!distance.is_within(allowed)).then(|| distance.beside(allowed))
+    } else {
+        let theirs = read_by_libvips(run, served.path)?;
+        apart_from_libvips(&ours.samples, &theirs, allowed.peak_error)
     };
-    match said {
-        Ok(None) => Ok(Some(format!(
-            "libvips makes the same of it: delete its entry from the settled ones (it was there \
-             because {why})"
-        ))),
-        Ok(Some(_)) | Err(Stop::Failed(_)) => Ok(None),
-        broken @ Err(Stop::Broken(_)) => broken,
-    }
+    let expected = UPSTREAM.iter().find(|(listed, _)| name == *listed);
+    Ok(match (found, expected) {
+        (Some(_), Some(_)) => None,
+        (None, Some((_, why))) => Some(format!(
+            "it is no longer apart: delete its entry from the expected ones (it was there for \
+             {why})"
+        )),
+        (unexpected, None) => unexpected,
+    })
 }
 
 /// How far the decode of `stream` is from the reference of its case, which is in
@@ -298,9 +400,8 @@ pub fn apart_from_libvips(run: Run<'_>, served: Served<'_>) -> Result<Option<Str
 /// The case or a reference of it cannot be read, or the decode is not of the
 /// reference's kind at all.
 fn judged(run: Run<'_>, directory: &Path, stream: &[u8]) -> Result<(Distance, Allowance), String> {
-    let case: Case = serde_json::from_slice(&read(&directory.join("test.json"))?)
-        .map_err(|err| format!("test.json: {err}"))?;
-    let allowed = *case.frames.first().ok_or("test.json: it has no frame")?;
+    let case = Case::of(directory)?;
+    let allowed = case.allowed()?;
     // One the publisher does not hold is in the suite itself.
     let reference = |name: &str| {
         case.sha256sums.get(name).map_or_else(
@@ -308,29 +409,21 @@ fn judged(run: Run<'_>, directory: &Path, stream: &[u8]) -> Result<(Distance, Al
             |sha256| fetch(run, &format!("{STORE}/{sha256}"), sha256),
         )
     };
-    let (shape, wanted) = first_picture(&reference("reference_image.npy")?)
-        .map_err(|why| format!("reference_image.npy: {why}"))?;
     // Where the decode has to be exact, no conversion comes between.
     let colours = (allowed.peak_error > 0.0_f64)
         .then(|| reference("reference.icc"))
         .transpose()?;
     let ours = stored_samples(stream, colours.as_deref())
         .map_err(|refusal| format!("not decoded here: {refusal}"))?;
-    if ours.shape != shape {
-        return Err(format!(
-            "rows, columns and channels are {:?} here, {shape:?} in the reference",
-            ours.shape
-        ));
-    }
+    let distance = Distance::of(&ours, &reference(PICTURE)?)?;
     // A file without a profile names its colours by number, and the reference is
     // the profile that another decoder writes for them.
-    if let Some(held) = ours.profile
-        && held != reference("original.icc")?
+    if let Some(profile) = ours.profile
+        && profile != reference("original.icc")?
     {
         return Err("the profile in the file is not the reference's".to_owned());
     }
-    let [_, _, channels] = shape;
-    Ok((Distance::between(&ours.samples, &wanted, channels), allowed))
+    Ok((distance, allowed))
 }
 
 /// Hold this server's decode of every case of the main profile, in the suite's
@@ -369,10 +462,7 @@ pub fn check(
                 continue;
             }
         };
-        let line = format!(
-            "{name}: rms {:.1e} of {:.1e}, peak {:.1e} of {:.1e}",
-            distance.rms, allowed.rms_error, distance.peak, allowed.peak_error
-        );
+        let line = format!("{name}: {}", distance.beside(allowed));
         match (distance.is_within(allowed), expected) {
             (true, None) => measured.push(line),
             (false, Some(why)) => measured.push(format!("{line}: outside as expected, {why}")),
@@ -398,7 +488,10 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::{audit::report, failed, failure_of, line, output, printed, repository, suite};
+    use crate::{
+        audit::report, failed, failure_of, line, output, printed, repository,
+        suite::check as check_suite,
+    };
 
     /// A small case, whose stream holds the profile that its samples are in.
     const CASE: &str = "grayscale_jpeg";
@@ -747,46 +840,39 @@ mod tests {
         );
     }
 
-    /// A stream that libvips makes another picture of, under a settled name and
-    /// under one that is not, and one that it makes the same of, under a settled
-    /// name.
+    /// The same stream as a case that is expected to be apart, and is not, and as
+    /// one that is not expected to be. The first is then a difference.
     #[test]
-    fn a_settled_case_is_expected_to_be_apart_from_libvips() {
+    fn a_case_that_is_no_longer_apart_in_the_gate_is_named() {
         let suite = TempDir::new().expect("a scratch directory");
-        let streams = repository("vendor/jxl-conformance/testcases");
-        for (name, from) in [
-            ("grayscale", "grayscale"),
-            ("another", "grayscale"),
-            ("patches", "grayscale_jpeg"),
-        ] {
+        let from = repository("vendor/jxl-conformance/testcases").join(CASE);
+        for name in ["alpha_premultiplied", CASE] {
             let case = suite.path().join(name);
             fs::create_dir_all(&case).expect("a directory");
-            fs::copy(streams.join(from).join(STREAM), case.join(STREAM)).expect("a copy");
+            for file in [STREAM, "test.json"] {
+                fs::copy(from.join(file), case.join(file)).expect("a copy");
+            }
         }
-        let judge = |served: Served<'_>| apart_from_libvips(&output, served);
-        let found = suite::check(suite.path(), call, judge, &[]);
+        let judge = |served: Served<'_>| apart(&output, suite.path(), suite.path(), served);
         assert_eq!(
-            found,
+            check_suite(suite.path(), call, judge, &[]),
             Ok(Findings::new(
                 vec![
-                    "1 sound served as judged, 0 broken refused, 0 sound refused as expected, 2 \
+                    "alpha_premultiplied/test.json: passed over: it is no picture of the suite"
+                        .to_owned(),
+                    format!("{CASE}/test.json: passed over: it is no picture of the suite"),
+                    "1 sound served as judged, 0 broken refused, 0 sound refused as expected, 1 \
                      faults"
-                        .to_owned()
+                        .to_owned(),
                 ],
                 vec![
-                    "another/input.jxl: the pixel at 35,0 is [6, 6, 6] here, [0, 0, 0] vips"
-                        .to_owned(),
-                    format!(
-                        "patches/input.jxl: libvips makes the same of it: delete its entry from \
-                         the settled ones (it was there because {AT_8_BITS})"
-                    ),
+                    "alpha_premultiplied/input.jxl: it is no longer apart: delete its entry from \
+                     the expected ones (it was there for upstream, `jxl-color` 0.11.0, \
+                     `linear_to_srgb`)"
+                        .to_owned()
                 ]
             ))
         );
-        let broken = |_: &mut Command| Err("vips: no such program".to_owned());
-        let unasked = |served: Served<'_>| apart_from_libvips(&broken, served);
-        let failure = suite::check(suite.path(), call, unasked, &[]).expect_err("it is not asked");
-        assert!(failure.ends_with("vips: no such program"), "{failure}");
     }
 
     #[test]

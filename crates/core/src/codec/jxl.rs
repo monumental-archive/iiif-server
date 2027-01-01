@@ -21,7 +21,7 @@ use core::{
 use jxl_grid::OutOfMemory;
 use jxl_oxide::{
     AllocTracker, CropInfo, EnumColourEncoding, JxlImage, Render, RenderingIntent,
-    color::ColourEncoding,
+    color::{ColourEncoding, TransferFunction},
     image::{ExtraChannelInfo, ImageMetadata},
 };
 use num_traits::cast::ToPrimitive as _;
@@ -156,7 +156,11 @@ pub struct Stored {
 }
 
 /// The first frame of the JPEG XL in `file`, turned as it is viewed, in the
-/// colours of the ICC profile `colours`, or without one in those the file is in.
+/// colours of the ICC profile `colours`, or without one in the file's own.
+///
+/// A file in the format's own colour space, XYB, may name a profile that the
+/// decoder has no other words for. Its samples are not of it, so its own colours
+/// are then the light that they decode to, before any curve.
 ///
 /// This is what the decoder is held to the standard's reference pictures by. A
 /// spot colour is a channel in them and not ink on the others, so it is here.
@@ -172,8 +176,17 @@ pub fn stored_samples(file: &[u8], colours: Option<&[u8]>) -> Result<Stored, Cod
     };
     let mut image = read(file, DEFAULT_MAX_DECODE_PIXELS).map_err(refused)?;
     image.set_render_spot_color(false);
+    let metadata = &image.image_header().metadata;
     if let Some(profile) = colours {
         image.request_icc(profile).map_err(refused)?;
+    } else if metadata.xyb_encoded && image.original_icc().is_some() {
+        let mut light = if metadata.grayscale() {
+            EnumColourEncoding::gray_srgb(RenderingIntent::Relative)
+        } else {
+            EnumColourEncoding::srgb(RenderingIntent::Relative)
+        };
+        light.tf = TransferFunction::Linear;
+        image.request_color_encoding(light);
     }
     let picture = image.render_frame(0).map_err(refused)?.image_all_channels();
     Ok(Stored {

@@ -76,8 +76,8 @@ in this repository's toolchain as `MISE_ENV=rust mise x -- cargo …`.
 - `mise run test:conformance-exif-orientation` — photographs in every EXIF
   orientation: decoded, served and turned right
 - `mise run test:conformance-jxl` — the streams of the JPEG XL conformance
-  suite, served as libvips decodes them, or as the standard's own picture
-  settled
+  suite: each is served, and decoded to the samples libvips reads, or to the
+  standard's own picture where it reads none
 - `mise run test:conformance-pngsuite` — PngSuite, a suite of test files:
   its sound files decoded to the samples libvips reads, its broken ones
   refused

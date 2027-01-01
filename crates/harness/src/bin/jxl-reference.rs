@@ -3,8 +3,9 @@
 
 //! `jxl-reference`: whether this server decodes each case of the JPEG XL
 //! conformance suite as near to the standard's own picture as the standard
-//! asks, and serves the picture of those whose stream is not in this repository
-//! as libvips does. One it does not is a failure.
+//! asks. Those whose stream is not in this repository are held here to what
+//! libvips reads of them too, as the gate holds the others. One that is not
+//! within it is a failure.
 
 use std::{
     env,
@@ -33,16 +34,13 @@ fn audit() -> io::Result<ExitCode> {
         writeln!(stderr, "{why}")?;
         return Ok(ExitCode::FAILURE);
     }
-    let of_the_standard = suite::check(
-        &output,
-        &repository("vendor/jxl-conformance/testcases"),
-        &suite::UPSTREAM,
-        fetched.path(),
-    );
+    let cases = repository("vendor/jxl-conformance/testcases");
+    let of_the_standard = suite::check(&output, &cases, &suite::UPSTREAM, fetched.path());
+    let references = repository("tests/fixtures/jxl-conformance");
     let of_libvips = check(
         fetched.path(),
         suite::call,
-        |served| suite::apart_from_libvips(&output, served),
+        |served| suite::apart(&output, &cases, &references, served),
         &[],
     );
     let summary = env::var_os("GITHUB_STEP_SUMMARY");

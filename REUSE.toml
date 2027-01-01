@@ -136,10 +136,11 @@ SPDX-FileCopyrightText = "Copyright (c) the JPEG XL Project Authors."
 SPDX-License-Identifier = "BSD-3-Clause"
 
 # Each of its streams is under the terms that its testcases/README.md gives for
-# the picture it was made of. The entries follow, one for each of those terms
-# and the holder.
+# the picture it was made of, and so are the references. The entries follow, one
+# for each of those terms and the holder.
 [[annotations]]
 path = [
+  "tests/fixtures/jxl-conformance/*/reference_image.npy",
   "vendor/jxl-conformance/testcases/alpha_nonpremultiplied/input.jxl",
   "vendor/jxl-conformance/testcases/alpha_premultiplied/input.jxl",
   "vendor/jxl-conformance/testcases/animation_spline/input.jxl",
@@ -149,12 +150,7 @@ path = [
   "vendor/jxl-conformance/testcases/bicycles/input.jxl",
   "vendor/jxl-conformance/testcases/blendmodes/input.jxl",
   "vendor/jxl-conformance/testcases/blendmodes_5/input.jxl",
-  "vendor/jxl-conformance/testcases/cmyk_layers/input.jxl",
   "vendor/jxl-conformance/testcases/delta_palette/input.jxl",
-  "vendor/jxl-conformance/testcases/grayscale/input.jxl",
-  "vendor/jxl-conformance/testcases/grayscale_5/input.jxl",
-  "vendor/jxl-conformance/testcases/grayscale_jpeg/input.jxl",
-  "vendor/jxl-conformance/testcases/grayscale_jpeg_5/input.jxl",
   "vendor/jxl-conformance/testcases/lossless_pfm/input.jxl",
   "vendor/jxl-conformance/testcases/lz77_flower/input.jxl",
   "vendor/jxl-conformance/testcases/mul_no_extra_channels/input.jxl",
@@ -163,10 +159,6 @@ path = [
   "vendor/jxl-conformance/testcases/noise_5/input.jxl",
   "vendor/jxl-conformance/testcases/opsin_inverse/input.jxl",
   "vendor/jxl-conformance/testcases/opsin_inverse_5/input.jxl",
-  "vendor/jxl-conformance/testcases/patches/input.jxl",
-  "vendor/jxl-conformance/testcases/patches_5/input.jxl",
-  "vendor/jxl-conformance/testcases/patches_lossless/input.jxl",
-  "vendor/jxl-conformance/testcases/spot/input.jxl",
 ]
 precedence = "override"
 SPDX-FileCopyrightText = "Copyright (c) the JPEG XL Project Authors."
@@ -227,14 +219,70 @@ SPDX-FileCopyrightText = [
 SPDX-License-Identifier = "CC-BY-SA-3.0"
 
 [[annotations]]
-path = [
-  "vendor/jxl-conformance/testcases/progressive/input.jxl",
-  "vendor/jxl-conformance/testcases/progressive_5/input.jxl",
-  "vendor/jxl-conformance/testcases/progressive/source",
-]
+path = "vendor/jxl-conformance/testcases/progressive/source"
 precedence = "override"
 SPDX-FileCopyrightText = [
   "Copyright (c) the JPEG XL Project Authors.",
   "Copyright © 2003-2007 Microsoft Corporation",
 ]
 SPDX-License-Identifier = "LicenseRef-Microsoft-Photo-Library"
+
+# The profile that each of these streams holds is another's work, whose words are
+# those of its own copyright tag. They stand beside the terms of the case.
+[[annotations]]
+path = [
+  "vendor/jxl-conformance/testcases/grayscale/input.jxl",
+  "vendor/jxl-conformance/testcases/grayscale_5/input.jxl",
+  "vendor/jxl-conformance/testcases/grayscale_jpeg/input.jxl",
+  "vendor/jxl-conformance/testcases/grayscale_jpeg_5/input.jxl",
+]
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "Copyright (c) the JPEG XL Project Authors.",
+  "Copyright 1999 Adobe Systems Incorporated",
+]
+SPDX-License-Identifier = "CC0-1.0"
+
+[[annotations]]
+path = "vendor/jxl-conformance/testcases/cmyk_layers/input.jxl"
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "Copyright (c) the JPEG XL Project Authors.",
+  "Copyright 2000 Adobe Systems, Inc.",
+]
+SPDX-License-Identifier = "CC0-1.0"
+
+[[annotations]]
+path = [
+  "vendor/jxl-conformance/testcases/patches/input.jxl",
+  "vendor/jxl-conformance/testcases/patches_5/input.jxl",
+  "vendor/jxl-conformance/testcases/patches_lossless/input.jxl",
+]
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "Copyright (c) the JPEG XL Project Authors.",
+  "Copyright Apple Inc., 2020",
+]
+SPDX-License-Identifier = "CC0-1.0"
+
+[[annotations]]
+path = "vendor/jxl-conformance/testcases/spot/input.jxl"
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "Copyright (c) the JPEG XL Project Authors.",
+  "Copyright (c) Eastman Kodak Company, 1999, all rights reserved.",
+]
+SPDX-License-Identifier = "CC0-1.0"
+
+[[annotations]]
+path = [
+  "vendor/jxl-conformance/testcases/progressive/input.jxl",
+  "vendor/jxl-conformance/testcases/progressive_5/input.jxl",
+]
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "Copyright (c) the JPEG XL Project Authors.",
+  "Copyright © 2003-2007 Microsoft Corporation",
+  "Copyright 2018 Google LLC",
+]
+SPDX-License-Identifier = "LicenseRef-Microsoft-Photo-Library AND CC-BY-SA-3.0"
