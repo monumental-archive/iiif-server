@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   review:
-    uses: monumental-archive/.github/.github/workflows/dependency-review.yml@1d843881ad989397a54c4402bc75501609cc1b18 # v11.0.0
+    uses: monumental-archive/.github/.github/workflows/dependency-review.yml@293d36d4ecb16a45e668fcadf66d353e82975df9 # v12.0.0
     permissions:
       contents: read # this repository's contents, read-only
 ...
