@@ -503,9 +503,12 @@ from Lab, the right pixels are what libvips makes of the same colours stored at
 the greatest depth a TIFF gives them. So Lab is named in 32-bit floats and as
 8-bit ICCLab, and CIELab of 8 or 16 bits is told to be made plain first. The
 commands have libvips read the master strictly, so that a part it cannot decode
-ends them in failure and not in a black copy. On Windows a message whose command
-has libvips read a JP2, a BMP, a PNM, a JPEG XL, or a TIFF in ZSTD, adds that
-the command needs libvips' `all` build: the `web` build, which its install page
+ends them in failure and not in a black copy. Commands are joined by `&&`, but
+on Windows by `, then:`, each to be run by itself, for Windows PowerShell has no
+`&&`. A line for a POSIX shell is told there as words that say what it does. On
+Windows a message whose commands have libvips read a JP2, a BMP, a PNM, a JPEG
+XL, or a TIFF in ZSTD, adds that they need libvips' `all` build: the `web`
+build, which its install page
 names there, reads none of them. Neither build reads a JPEG in arithmetic
 coding, so there the message for a plain one says to save it again without that
 before the command. No tag of a TIFF says how its JPEG tiles are coded, so the

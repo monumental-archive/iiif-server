@@ -3241,11 +3241,19 @@ mod tests {
             ),
             (
                 "cut_lossless_gray.jpg",
-                "corrupt master: the JPEG's image data ends before the file says it does, so the \
-                file may be cut short, or lack only its end, which can be written without loss \
-                \u{2014} copy it again from its source; only if you have looked at the picture \
-                and it is whole, then convert with: { cat in.jpg; printf '\\377\\331'; } > \
-                out.jpg",
+                if cfg!(windows) {
+                    "corrupt master: the JPEG's image data ends before the file says it does, so \
+                    the file may be cut short, or lack only its end, which can be written \
+                    without loss \u{2014} copy it again from its source; only if you have looked \
+                    at the picture and it is whole, then write a copy of it with the two bytes \
+                    FF D9 after its last"
+                } else {
+                    "corrupt master: the JPEG's image data ends before the file says it does, so \
+                    the file may be cut short, or lack only its end, which can be written \
+                    without loss \u{2014} copy it again from its source; only if you have looked \
+                    at the picture and it is whole, then convert with: { cat in.jpg; printf \
+                    '\\377\\331'; } > out.jpg"
+                },
             ),
         ] {
             let path = repository("tests/fixtures").join(name);

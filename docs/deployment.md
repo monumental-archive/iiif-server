@@ -627,4 +627,9 @@ file and not a file.
 Some messages of `check` and of the server name a `vips` command. Of the
 libvips builds for Windows, `web` reads no JP2, BMP, PNM or JPEG XL,
 and no TIFF in ZSTD. The
-message says so where its command needs the `all` build.
+message says so where its commands need the `all` build.
+
+A message of several commands joins them with `&&`, as the one under [HTJ2K
+copies](#htj2k-copies-of-jpeg-2000-masters) is. Windows PowerShell has no `&&`,
+so on Windows a message has `, then:` between them: run each by itself, and the
+next only if it succeeded. What only a POSIX shell runs is said there in words.
