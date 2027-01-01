@@ -6163,9 +6163,7 @@ pub(super) fn p3_in_jpeg_xl(depth: u8, options: &[&str]) -> Vec<u8> {
 /// what is right is a TIFF of the same inks: the tests hold that to libvips.
 #[test]
 fn a_jpeg_xl_in_inks_is_served_as_a_tiff_of_the_same_inks() {
-    let file = include_bytes!(
-        "../../../../vendor/jxl-conformance/testcases/cmyk_layers/input.jxl"
-    );
+    let file = include_bytes!("../../../../vendor/jxl-conformance/testcases/cmyk_layers/input.jxl");
     let stored = jxl::stored_samples(file, None).expect("the samples are read");
     assert_eq!(stored.shape, [512, 512, 5]);
     // What each ink leaves of white, of black too, and then the alpha.
