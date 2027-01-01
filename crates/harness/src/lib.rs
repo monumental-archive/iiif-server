@@ -24,6 +24,8 @@
 
 pub mod audit;
 pub mod binary;
+#[cfg(feature = "vote")]
+pub mod bmpsuite;
 pub mod cases;
 pub mod container;
 #[cfg(feature = "vote")]

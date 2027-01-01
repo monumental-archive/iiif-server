@@ -1148,6 +1148,29 @@ Read by `crates/harness/tests/conformance_pngsuite.rs` and
   "Permission to use, copy, modify and distribute these images for any purpose
   and without fee is hereby granted."
 
+## `vendor/bmpsuite/`
+
+bmpsuite, the test files that Jason Summers made of every kind of BMP, with a
+reference picture for each kind that has one. It is another's work. Read by
+`crates/harness/src/bmpsuite.rs`, which holds what the suite's page says of each
+file, and by tests of `crates/core/src/codec/tests.rs`.
+
+- **Source:** [PINNED.toml](../../vendor/bmpsuite/PINNED.toml) names the archive
+  and its hash, and that of each file. The archive was fetched on 2026-12-31.
+  Here are its 91 BMP files, the pictures and the page of `html/`, and
+  `readme.txt`.
+
+- **Licence:** the BMP files are in the public domain, by that readme, "except
+  for the embedded ICC profiles". Two embed one. That of `q/rgb24prof.bmp` is
+  the International Color Consortium's, whose
+  [terms](https://www.color.org/profiles2.xalter) let it be "copied,
+  distributed, embedded, made, used, and sold without restriction". That of
+  `q/rgb24prof2.bmp` says "(c) 1998 Adobe Systems Inc." and states no terms. The
+  file is here on the owner's reading of 2027-01-01, that a profile published to
+  be embedded may be passed on inside a picture (iiif-server#660). The
+  pictures, the page and the readme are not made by the generator, so they are
+  under the suite's own licence, GPL-3.0-or-later.
+
 ## `vendor/exif-orientation/`
 
 A landscape and a portrait photograph, each as nine JPEGs: one whose

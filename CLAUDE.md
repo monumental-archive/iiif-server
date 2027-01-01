@@ -70,6 +70,9 @@ in this repository's toolchain as `MISE_ENV=rust mise x -- cargo …`.
 - `mise run test` — the test suite (`cargo nextest run --workspace
   --all-features --locked`, less the test binaries named
   `conformance*`), after `test:doc` and every `test:conformance-*`
+- `mise run test:conformance-bmpsuite` — bmpsuite, a suite of test files:
+  each sound BMP is served with the suite's own picture and each broken one
+  refused
 - `mise run test:conformance-exif-orientation` — photographs in every EXIF
   orientation: decoded, served and turned right
 - `mise run test:conformance-pngsuite` — PngSuite, a suite of test files:
