@@ -18,7 +18,7 @@ png = "0.18"
 j2k = "0.15.1"
 # The version `j2k` pins, so one colour engine reads every profile. No SIMD
 # feature: without them the crate forbids unsafe code.
-moxcms = { version = "=0.8.1", default-features = false, features = [
+moxcms = { version = "=0.9.3", default-features = false, features = [
   "lut",
   "options",
 ] }
