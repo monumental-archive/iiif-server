@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
-#MISE description="This server decodes the JPEG XL conformance suite within what the standard allows of its reference pictures — fetches them, never the gate"
+#MISE description="This server decodes the JPEG XL conformance suite within what the standard allows of its reference pictures, and serves a fetched stream with a profile within a level of its picture converted — fetches them, never the gate"
 #MISE mise_env="rust"
 #
 # audit:*, not test:*: the reference pictures are in a store of the suite's

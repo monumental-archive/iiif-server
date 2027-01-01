@@ -4,7 +4,8 @@
 //! `jxl-reference`: whether this server decodes each case of the JPEG XL
 //! conformance suite as near to the standard's own picture as the standard
 //! asks. Those whose stream is not in this repository are held here to what
-//! libvips reads of them too, as the gate holds the others. One that is not
+//! libvips reads of them too, as the gate holds the others, and what is served of
+//! one that holds a profile to that picture converted by it. One that is not
 //! within it is a failure.
 
 use std::{

@@ -116,7 +116,8 @@ in this repository's toolchain as `MISE_ENV=rust mise x -- cargo …`.
   not make is red
 - `mise run audit:conformance-jxl` — the JPEG XL conformance suite, decoded
   here and held to the standard's own pictures by the standard's allowance;
-  it fetches them from the suite's publisher (cron)
+  it fetches them from the suite's publisher, and holds what is served of a
+  fetched stream with a profile to its picture converted (cron)
 - `mise run audit:conformance-webp` — the WebP project's test data, fetched
   by the list in `tests/suites/webp/`, since its project states no terms for
   it (cron); a file not decoded to what its own decoder writes is red

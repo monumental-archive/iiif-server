@@ -354,8 +354,10 @@ GitHub's, so run the `own-audits` workflow again.
 
 It decodes the 40 cases of the conformance suite of ISO/IEC 18181-3 and holds each
 to the standard's own picture, by what the case's `test.json` allows. It fetches
-the pictures, and the four streams that are not in `vendor/jxl-conformance/`. It
-stops no release.
+the pictures, and the four streams that are not in `vendor/jxl-conformance/`. Of
+those four it also serves each that holds a profile, and holds what is served to
+the standard's picture converted by that profile, within a level of 255. It stops
+no release.
 
 | It prints | It means |
 | --- | --- |
@@ -363,11 +365,13 @@ stops no release.
 | `<case>: not decoded here: <words>` | the case is refused, and should be served |
 | `<case>: … it is within: delete its entry from the expected ones` | a library's fault is gone: delete the entry in `crates/harness/src/jxl_reference.rs` and its row of [#423](https://github.com/monumental-archive/iiif-server/issues/423) |
 | `<case>/input.jxl: sample <number> is <figure> here, <figure> vips, …` | one of the four fetched streams is not decoded to what libvips reads |
+| `<case>: sample <number> is served as <level>, and is <figure> in its reference converted: …` | the colours of a fetched stream are converted wrongly |
 | `<address>: curl ended with exit status: <code>: <curl's words>` | the suite's publisher, or GitHub, did not answer |
 
-The first, the second and the fourth are faults of the server, and most likely came
-with a new version of `jxl-oxide`. `mise run audit:conformance-jxl` repeats them.
-For the last, run the `own-audits` workflow again.
+The first, the second and the fourth are faults of the server, and most likely
+came with a new version of `jxl-oxide`; so is the fifth, with one of `moxcms`.
+`mise run audit:conformance-jxl` repeats them. For the last, run the
+`own-audits` workflow again.
 
 For these four audits the cause, where it is in the tree, is fixed on `main` and
 released as the next version, and there is nothing to dispatch: they judge
