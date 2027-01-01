@@ -664,13 +664,17 @@ impl Remedy {
     }
 
     /// What a server says of it, on Windows where `is_windows`: libvips' builds
-    /// for it do not run every command, or not on every master.
+    /// for it do not run every command, or not on every master, and no one way
+    /// to join commands is read by `cmd` and by every PowerShell.
     fn told(&self, is_windows: bool) -> String {
         let words = self.first.unwrap_or_default();
         let Some(commands) = &self.commands else {
             return words.to_owned();
         };
         let (saved, build) = match commands.windows {
+            WindowsBuild::All if is_windows && commands.in_order.len() > 1 => {
+                ("", NEED_THE_ALL_BUILD)
+            }
             WindowsBuild::All if is_windows => ("", NEEDS_THE_ALL_BUILD),
             WindowsBuild::Neither if is_windows => (SAVED_WITHOUT, ""),
             WindowsBuild::Untold if is_windows => (SAVED_WITHOUT_IF, ""),
@@ -685,8 +689,20 @@ impl Remedy {
             (_, "") => format!("{words}, then "),
             _ => format!("{words}, and {saved}, then "),
         };
-        let in_order: Vec<_> = commands.in_order.iter().map(ToString::to_string).collect();
-        format!("{before}convert with: {}{build}", in_order.join(" && "))
+        let starts_in_words = is_windows
+            && matches!(
+                commands.in_order.first(),
+                Some(Step::Line { line: _, does: _ })
+            );
+        let lead = if starts_in_words {
+            ""
+        } else {
+            "convert with: "
+        };
+        let steps = commands.in_order.iter();
+        let in_order: Vec<_> = steps.map(|step| step.told(is_windows)).collect();
+        let joined = in_order.join(if is_windows { ", then: " } else { " && " });
+        format!("{before}{lead}{joined}{build}")
     }
 }
 
@@ -697,8 +713,11 @@ impl fmt::Display for Remedy {
     }
 }
 
-/// What follows commands that libvips' `web` build for Windows does not run.
+/// What follows a command that libvips' `web` build for Windows does not run.
 const NEEDS_THE_ALL_BUILD: &str = " \u{2014} this command needs libvips' `all` build";
+
+/// The same after several, the first of which that build does not run.
+const NEED_THE_ALL_BUILD: &str = " \u{2014} these commands need libvips' `all` build";
 
 /// What makes a JPEG in arithmetic coding one that libvips' builds for Windows
 /// read.
@@ -731,7 +750,13 @@ pub(crate) enum Step {
     Program(&'static str, Vec<String>),
     /// A line that is no program with its arguments, and that only a POSIX
     /// shell runs.
-    Line(String),
+    Line {
+        /// The line, as that shell reads it.
+        line: String,
+        /// What it does, in the words that tell an operator to do it where
+        /// there is no such shell.
+        does: &'static str,
+    },
 }
 
 impl Step {
@@ -739,6 +764,15 @@ impl Step {
     pub(crate) fn program(program: &'static str, arguments: &[&str]) -> Self {
         let owned = arguments.iter().copied().map(str::to_owned);
         Self::Program(program, owned.collect())
+    }
+
+    /// What a server says of it, on Windows where `is_windows`: no shell of
+    /// that runs a line for a POSIX shell.
+    fn told(&self, is_windows: bool) -> String {
+        match self {
+            Self::Line { does, line: _ } if is_windows => (*does).to_owned(),
+            Self::Line { line: _, does: _ } | Self::Program(..) => self.to_string(),
+        }
     }
 }
 
@@ -750,7 +784,7 @@ impl fmt::Display for Step {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (program, arguments) = match self {
-            Self::Line(line) => return f.write_str(line),
+            Self::Line { line, does: _ } => return f.write_str(line),
             Self::Program(program, arguments) => (program, arguments),
         };
         f.write_str(program)?;

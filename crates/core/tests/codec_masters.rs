@@ -466,6 +466,15 @@ const TILE_ZSTD: &str = if cfg!(windows) {
     TILE_IT
 };
 
+/// What a gray TIFF is told to run to lose its second sample.
+const TO_ONE: &str = if cfg!(windows) {
+    "vips extract_band \"in.tif[fail_on=warning]\" extract_band.v 0 --n 1, then: \
+    vips tiffsave extract_band.v out.tif --tile --pyramid --compression deflate"
+} else {
+    "vips extract_band \"in.tif[fail_on=warning]\" extract_band.v 0 --n 1 && \
+    vips tiffsave extract_band.v out.tif --tile --pyramid --compression deflate"
+};
+
 /// An image whose layout the matrix does not hold, what its refusal says of
 /// it, and what that says to run: words, then commands.
 type Refused = (TiledImage, &'static str, &'static str, &'static str);
@@ -493,8 +502,7 @@ fn layouts_outside_the_matrix() -> [Refused; 8] {
             },
             "is BlackIsZero, 2\u{d7}8-bit (Uint, Chunky)",
             CONVERT,
-            "vips extract_band \"in.tif[fail_on=warning]\" extract_band.v 0 --n 1 && \
-            vips tiffsave extract_band.v out.tif --tile --pyramid --compression deflate",
+            TO_ONE,
         ),
         (
             colour(PhotometricInterpretation::CIELab, 3),
@@ -770,8 +778,13 @@ fn wide_planes(rows: u16) -> TiledImage {
 }
 
 /// What a TIFF is told to run to lose a fourth sample.
-const TO_THREE: &str = "vips extract_band \"in.tif[fail_on=warning]\" extract_band.v 0 --n 3 && \
-    vips tiffsave extract_band.v out.tif --tile --pyramid --compression deflate";
+const TO_THREE: &str = if cfg!(windows) {
+    "vips extract_band \"in.tif[fail_on=warning]\" extract_band.v 0 --n 3, then: \
+    vips tiffsave extract_band.v out.tif --tile --pyramid --compression deflate"
+} else {
+    "vips extract_band \"in.tif[fail_on=warning]\" extract_band.v 0 --n 3 && \
+    vips tiffsave extract_band.v out.tif --tile --pyramid --compression deflate"
+};
 
 #[test]
 fn a_layout_the_decoder_cannot_be_relied_on_is_refused_when_opened() {

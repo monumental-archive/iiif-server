@@ -874,10 +874,17 @@ const GRAY_ARITHMETIC_PROGRESSIVE: &[u8] =
     include_bytes!("../../../../../tests/fixtures/gray_arithmetic_progressive.jpg");
 
 /// The refusal of a JPEG whose image data ends early.
-const CUT_SHORT: &str = "corrupt master: the JPEG's image data ends before the file says it does, \
-    so the file may be cut short, or lack only its end, which can be written without loss \
-    \u{2014} copy it again from its source; only if you have looked at the picture and it is \
-    whole, then convert with: { cat in.jpg; printf '\\377\\331'; } > out.jpg";
+const CUT_SHORT: &str = if cfg!(windows) {
+    "corrupt master: the JPEG's image data ends before the file says it does, so the file may be \
+    cut short, or lack only its end, which can be written without loss \u{2014} copy it again \
+    from its source; only if you have looked at the picture and it is whole, then write a copy \
+    of it with the two bytes FF D9 after its last"
+} else {
+    "corrupt master: the JPEG's image data ends before the file says it does, so the file may be \
+    cut short, or lack only its end, which can be written without loss \u{2014} copy it again \
+    from its source; only if you have looked at the picture and it is whole, then convert with: \
+    { cat in.jpg; printf '\\377\\331'; } > out.jpg"
+};
 
 /// The whole image of an opened master.
 ///
@@ -962,6 +969,18 @@ fn a_jpeg_without_its_end_marker_is_refused_like_a_cut_one() {
         let endless = file.strip_suffix(b"\xFF\xD9").expect("an end marker");
         assert_eq!(decoded(jpeg(endless)), Err(CUT_SHORT.to_owned()));
     }
+}
+
+#[test]
+fn a_jpeg_without_its_end_is_told_in_words_on_windows() {
+    let endless = JPEG.strip_suffix(b"\xFF\xD9").expect("an end marker");
+    let err = decode_jpeg_in(endless, |own| own).expect_err("the image data has no end");
+    let remedy = remedy_of(undecoded_jpeg(&err, Coding::of(endless)));
+    assert_eq!(
+        remedy.told(true),
+        "copy it again from its source; only if you have looked at the picture and it is whole, \
+        then write a copy of it with the two bytes FF D9 after its last"
+    );
 }
 
 #[rstest]

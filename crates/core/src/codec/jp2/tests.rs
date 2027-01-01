@@ -442,8 +442,13 @@ fn debug_shows_everything_but_the_bytes() {
 
 #[test]
 fn only_a_large_master_without_a_pyramid_is_advised_to_grow_one() {
-    let remedy = "convert with: opj_decompress -i in.jp2 -o plain.ppm && ojph_compress -i \
-        plain.ppm -o out.j2c -reversible true -num_decomps 5 -tile_size \"{1024,1024}\"";
+    let remedy = if cfg!(windows) {
+        "convert with: opj_decompress -i in.jp2 -o plain.ppm, then: ojph_compress -i plain.ppm \
+        -o out.j2c -reversible true -num_decomps 5 -tile_size \"{1024,1024}\""
+    } else {
+        "convert with: opj_decompress -i in.jp2 -o plain.ppm && ojph_compress -i plain.ppm \
+        -o out.j2c -reversible true -num_decomps 5 -tile_size \"{1024,1024}\""
+    };
     for (width, resolution_levels, what) in [
         (2001, 1, Some(ONE_LEVEL)),
         // Four million pixels exactly are not large.
@@ -968,7 +973,10 @@ fn a_command_on_a_jp2_names_the_build_it_needs_on_windows() {
         );
     }
     let by_openjpeg = to_htj2k(Layout::Rgb8);
-    assert_eq!(by_openjpeg.told(true), by_openjpeg.told(false));
+    assert_eq!(
+        by_openjpeg.told(true),
+        by_openjpeg.told(false).replace(" && ", ", then: ")
+    );
 }
 
 #[test]

@@ -84,7 +84,7 @@ pub(super) fn run_on<const COUNT: usize>(
                 command.args(arguments);
                 command
             }
-            Step::Line(line) => {
+            Step::Line { line, does: _ } => {
                 let mut command = Command::new("sh");
                 command.args(["-c", line]);
                 command
@@ -920,10 +920,49 @@ fn a_step_prints_an_argument_in_quotes_where_it_needs_them() {
         ),
         (Step::program("a", &["-b", "{1,2}"]), "a -b \"{1,2}\""),
         (Step::program("a", &["b[c=d]", "e"]), "a \"b[c=d]\" e"),
-        (Step::Line("{ cat a; } > b".to_owned()), "{ cat a; } > b"),
+        (
+            Step::Line {
+                line: "{ cat a; } > b".to_owned(),
+                does: "copy a to b",
+            },
+            "{ cat a; } > b",
+        ),
     ] {
         assert_eq!(step.to_string(), printed);
     }
+}
+
+#[test]
+fn several_steps_are_told_apart_on_windows() {
+    let commands = |first| Commands::new("in.a", vec![first], Step::program("d", &["c"]), "out.g");
+    let programs = Remedy::commands(commands(Step::program("b", &["in.a", "c"])));
+    assert_eq!(programs.told(false), "convert with: b in.a c && d c");
+    assert_eq!(programs.told(true), "convert with: b in.a c, then: d c");
+    let of_a_bmp = Preparation::of("in.bmp").keeping(3, 4).pyramid();
+    assert_eq!(
+        Remedy::commands(of_a_bmp).told(true),
+        "convert with: vips extract_band \"in.bmp[fail_on=warning]\" extract_band.v 0 --n 3, \
+        then: vips tiffsave extract_band.v out.tif --tile --pyramid --compression deflate \
+        \u{2014} these commands need libvips' `all` build"
+    );
+    // A line for a POSIX shell is in words there, wherever it stands.
+    let line = || Step::Line {
+        line: "cat in.a > c".to_owned(),
+        does: "copy it to c",
+    };
+    let line_first = Remedy::commands(commands(line()));
+    assert_eq!(line_first.told(false), "convert with: cat in.a > c && d c");
+    assert_eq!(line_first.told(true), "copy it to c, then: d c");
+    let steps = vec![Step::program("b", &["in.a"])];
+    let line_last = Remedy::commands(Commands::new("in.a", steps, line(), "c"));
+    assert_eq!(
+        line_last.told(false),
+        "convert with: b in.a && cat in.a > c"
+    );
+    assert_eq!(
+        line_last.told(true),
+        "convert with: b in.a, then: copy it to c"
+    );
 }
 
 #[test]
@@ -939,11 +978,19 @@ fn a_remedy_prints_its_words_its_commands_or_both() {
         (Remedy::words("look at it"), "look at it"),
         (
             Remedy::commands(commands()),
-            "convert with: b in.a c && d c e && f e out.g",
+            if cfg!(windows) {
+                "convert with: b in.a c, then: d c e, then: f e out.g"
+            } else {
+                "convert with: b in.a c && d c e && f e out.g"
+            },
         ),
         (
             Remedy::words_then_commands("look at it", commands()),
-            "look at it, then convert with: b in.a c && d c e && f e out.g",
+            if cfg!(windows) {
+                "look at it, then convert with: b in.a c, then: d c e, then: f e out.g"
+            } else {
+                "look at it, then convert with: b in.a c && d c e && f e out.g"
+            },
         ),
     ] {
         assert_eq!(remedy.to_string(), printed);
@@ -5943,7 +5990,12 @@ fn the_command_for_a_jpeg_xl_keeps_its_pixels(
     let pixels = whole(master.as_mut());
     remedied("the master", &file, &advice.remedy, &Held::Whole(&pixels));
     let on_windows = advice.remedy.told(true);
-    assert!(on_windows.ends_with(NEEDS_THE_ALL_BUILD), "{on_windows}");
+    let needs = if on_windows.contains(", then: ") {
+        " \u{2014} these commands need libvips' `all` build"
+    } else {
+        " \u{2014} this command needs libvips' `all` build"
+    };
+    assert!(on_windows.ends_with(needs), "{on_windows}");
 }
 
 #[test]
