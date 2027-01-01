@@ -17,6 +17,6 @@ fn bmpsuite_is_decoded_as_it_says() {
     assert!(passed, "{}", String::from_utf8_lossy(&faults));
     assert_eq!(
         String::from_utf8_lossy(&said).lines().last(),
-        Some("67 sound served as judged, 18 broken refused, 5 sound refused as expected, 0 faults")
+        Some("68 sound served as judged, 18 broken refused, 5 sound refused as expected, 0 faults")
     );
 }

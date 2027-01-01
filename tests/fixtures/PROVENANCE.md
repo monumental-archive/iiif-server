@@ -1157,20 +1157,17 @@ file, and by tests of `crates/core/src/codec/tests.rs`.
 
 - **Source:** [PINNED.toml](../../vendor/bmpsuite/PINNED.toml) names the archive
   and its hash, and that of each file. The archive was fetched on 2026-12-31.
-  Here are 90 of its 91 BMP files, the pictures and the page of `html/`, and
+  Here are its 91 BMP files, the pictures and the page of `html/`, and
   `readme.txt`.
 
-- **Not here:** `q/rgb24prof2.bmp`. It embeds the profile `swap-r-g.icc`, whose
-  copyright tag reads "(c) 1998 Adobe Systems Inc." and which states no terms
-  that allow a copy. The suite does not cover it: its readme puts the images in
-  the public domain "except for the embedded ICC profiles". The weekly
-  `audit:conformance-bmpsuite` fetches the archive and holds the file there.
-
-- **Licence:** the BMP files are in the public domain, by that readme.
-  `q/rgb24prof.bmp` also embeds a profile of the International Color
-  Consortium, whose
+- **Licence:** the BMP files are in the public domain, by that readme, "except
+  for the embedded ICC profiles". Two embed one. That of `q/rgb24prof.bmp` is
+  the International Color Consortium's, whose
   [terms](https://www.color.org/profiles2.xalter) let it be "copied,
-  distributed, embedded, made, used, and sold without restriction". The
+  distributed, embedded, made, used, and sold without restriction". That of
+  `q/rgb24prof2.bmp` says "(c) 1998 Adobe Systems Inc." and states no terms. The
+  file is here on the owner's reading of 2027-01-01, that a profile published to
+  be embedded may be passed on inside a picture (iiif-server#660). The
   pictures, the page and the readme are not made by the generator, so they are
   under the suite's own licence, GPL-3.0-or-later.
 

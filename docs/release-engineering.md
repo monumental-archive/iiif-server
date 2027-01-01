@@ -167,8 +167,8 @@ Two consequences:
 
 ## When one of this repository's checks is red
 
-Seven checks here belong to this repository and not to the shared pipeline.
-Two stop a release, and five run every Monday on what is already on `main` or
+Six checks here belong to this repository and not to the shared pipeline.
+Two stop a release, and four run every Monday on what is already on `main` or
 published.
 
 | Check | Where it runs | A red one stops a release |
@@ -178,7 +178,6 @@ published.
 | [`audit:iiif-validate`](#the-weekly-validators-auditiiif-validate) | the weekly `own-audits` run, on the published image | no |
 | [`audit:formats`](#the-output-formats-auditformats) | the weekly `own-audits` run, on the server built from `main` | no |
 | [`audit:load`](#the-server-under-load-auditload) | the weekly `own-audits` run, on the server built from `main` | no |
-| [`audit:conformance-bmpsuite`](#the-file-of-bmpsuite-that-is-not-committed-auditconformance-bmpsuite) | the weekly `own-audits` run, on the decoders built from `main` | no |
 | [`audit:conformance-webp`](#the-webp-projects-test-data-auditconformance-webp) | the weekly `own-audits` run, on the decoder built from `main` | no |
 
 `audit:speed`, the nightly comparison with the last release, is not one of them:
@@ -350,25 +349,7 @@ repeats them. A line that says that a file could not be fetched, or is not the
 one that the list has, means that nothing was decoded: the first can be
 GitHub's, so run the `own-audits` workflow again.
 
-### The file of bmpsuite that is not committed: `audit:conformance-bmpsuite`
-
-The gate holds the BMP decoder to the files of bmpsuite in `vendor/bmpsuite/`.
-One file, `q/rgb24prof2.bmp`, embeds a profile whose terms do not allow a copy,
-so this audit fetches the suite's archive and holds the file there. It stops no
-release.
-
-| It prints | It means |
-| --- | --- |
-| `q/rgb24prof2.bmp: <what is wrong>` | the file is refused, or its picture is not the suite's: a fault of the server |
-| `<address>: curl ended with exit status: <code>: <curl's words>` | the suite's publisher did not answer |
-| `<address>: its SHA-256 is <hash>, expected <hash>` | the archive at that address is another one |
-
-`mise run audit:conformance-bmpsuite` repeats it. For the second line, run the
-`own-audits` workflow again. For the third, read what the publisher changed
-before the hash is moved, in `crates/harness/src/bmpsuite.rs` and in
-`vendor/bmpsuite/PINNED.toml`.
-
-For these four audits the cause, where it is in the tree, is fixed on `main` and
+For these three audits the cause, where it is in the tree, is fixed on `main` and
 released as the next version, and there is nothing to dispatch: they judge
 `main`, and not a release. Where `cargo ended with exit status: <code>` is all
 that one of the first two prints, the server was not built, and nothing was

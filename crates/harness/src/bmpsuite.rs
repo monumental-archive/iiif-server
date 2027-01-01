@@ -3,8 +3,7 @@
 
 //! `bmpsuite`, Jason Summers's test files of every kind of BMP.
 //!
-//! They are committed under `vendor/bmpsuite/`, but for one, which is read from
-//! the archive they are published in.
+//! They are committed under `vendor/bmpsuite/`.
 //!
 //! What the suite says of a file is its directory: `g` is good, `b` is bad, and
 //! one of `q`, which it calls questionable, or of `x`, a related format, is what
@@ -12,16 +11,13 @@
 //! a sound file, as they are stored, and libvips those of one that has none.
 
 use core::mem;
-use std::{fs, io, path::Path, process::Command};
+use std::{fs, path::Path};
 
 use iiif_core::codec::simple::{stored_samples_of_a_bmp, stored_samples_of_a_png};
-use tempfile::TempDir;
 
 use crate::{
     Run,
     audit::Findings,
-    bytes,
-    fetched::fetch,
     repository, suite,
     suite::{Call, Refusal, Served},
     vote::{Stop, samples_apart},
@@ -30,18 +26,8 @@ use crate::{
 /// Where the committed files are.
 const COMMITTED: &str = "vendor/bmpsuite";
 
-/// Where the suite is published.
-const ARCHIVE: &str = "https://entropymine.com/jason/bmpsuite/releases/bmpsuite-2.8.zip";
-
-/// The hash of that archive, as `vendor/bmpsuite/PINNED.toml` has it.
-const SHA256: &str = "f1b1f18c4f310b76bf317378e64f25b84f875a3d0976fab33ff10befdb35d13f";
-
-/// The directory that the archive holds the suite in.
-const IN_ARCHIVE: &str = "bmpsuite-2.8";
-
-/// The file that is not committed: its profile says "(c) 1998 Adobe Systems
-/// Inc.", and states no terms. That profile exchanges red and green, and so do
-/// the samples that are stored.
+/// The file whose samples have red and green exchanged. So has its profile, which
+/// exchanges them back.
 const EXCHANGED: &str = "q/rgb24prof2.bmp";
 
 /// The file whose picture in the suite is not made from it. The page shows the
@@ -327,32 +313,6 @@ pub fn check(run: Run<'_>) -> Result<Findings, String> {
     suite::check(&repository(COMMITTED), call, judge, &REFUSALS)
 }
 
-/// Hold the file that is not committed to the same, as the suite is published.
-///
-/// # Errors
-///
-/// The archive cannot be fetched or opened, or as [`check`].
-#[inline]
-pub fn check_uncommitted(run: Run<'_>) -> Result<Findings, String> {
-    let scratch = TempDir::new().map_err(|err| err.to_string())?;
-    let archive = scratch.path().join("archive.zip");
-    let failed = |err: io::Error| format!("{EXCHANGED}: {err}");
-    fs::write(&archive, fetch(run, ARCHIVE, SHA256)?).map_err(failed)?;
-    bytes(
-        run,
-        Command::new("uv")
-            .args(["run", "--no-project", "python", "-m", "zipfile", "-e"])
-            .arg(&archive)
-            .arg(scratch.path()),
-    )?;
-    let held = scratch.path().join("held");
-    let file = held.join(EXCHANGED);
-    fs::create_dir_all(file.parent().unwrap_or(&held)).map_err(failed)?;
-    fs::copy(scratch.path().join(IN_ARCHIVE).join(EXCHANGED), &file).map_err(failed)?;
-    let judge = |served: Served<'_>| judge(run, served);
-    suite::check(&held, call, judge, &[])
-}
-
 /// What the suite says of its file `name`.
 fn call(name: &str) -> Option<Call> {
     if Path::new(name).extension()? != "bmp" {
@@ -452,7 +412,7 @@ mod tests {
     use iiif_core::image::{Layout, Raster};
 
     use super::*;
-    use crate::{failed, line, output, printed};
+    use crate::output;
 
     /// What a reader sees of `html`: its text, with one space between words.
     fn seen(html: &str) -> String {
@@ -526,23 +486,5 @@ mod tests {
             judged("g/pal1.bmp", "g/unknown.bmp"),
             Err(Stop::Broken(why)) if why == "it has no reference picture here"
         ));
-    }
-
-    #[test]
-    fn an_archive_that_is_not_the_suite_is_not_opened() {
-        let run = |asked: &mut Command| {
-            assert!(line(asked).ends_with(ARCHIVE), "{}", line(asked));
-            Ok(printed("another"))
-        };
-        let why = check_uncommitted(&run).expect_err("the hash is another");
-        assert!(
-            why.starts_with(&format!("{ARCHIVE}: its SHA-256 is ")),
-            "{why}"
-        );
-        let unmet = check_uncommitted(&|_| Ok(failed("no route"))).expect_err("curl fails");
-        assert!(
-            unmet.starts_with(ARCHIVE) && unmet.ends_with("no route"),
-            "{unmet}"
-        );
     }
 }

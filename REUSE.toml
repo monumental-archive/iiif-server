@@ -94,7 +94,8 @@ precedence = "override"
 SPDX-FileCopyrightText = "Jason Summers"
 SPDX-License-Identifier = "LicenseRef-Public-Domain-bmpsuite"
 
-# The one of them that embeds a profile of the International Color Consortium.
+# The two of them that embed a profile, each with that profile's own copyright
+# line.
 [[annotations]]
 path = "vendor/bmpsuite/q/rgb24prof.bmp"
 precedence = "override"
@@ -103,6 +104,12 @@ SPDX-FileCopyrightText = [
   "Copyright International Color Consortium, 2009",
 ]
 SPDX-License-Identifier = "LicenseRef-Public-Domain-bmpsuite AND LicenseRef-ICC-profile"
+
+[[annotations]]
+path = "vendor/bmpsuite/q/rgb24prof2.bmp"
+precedence = "override"
+SPDX-FileCopyrightText = ["Jason Summers", "(c) 1998 Adobe Systems Inc."]
+SPDX-License-Identifier = "LicenseRef-Public-Domain-bmpsuite"
 
 [[annotations]]
 path = ["vendor/bmpsuite/html/**", "vendor/bmpsuite/readme.txt"]

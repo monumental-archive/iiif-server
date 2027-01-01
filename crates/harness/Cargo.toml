@@ -7,11 +7,6 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "bmpsuite"
-path = "src/bin/bmpsuite.rs"
-required-features = ["vote"]
-
-[[bin]]
 name = "check-binary"
 path = "src/bin/check-binary.rs"
 
