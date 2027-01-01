@@ -368,7 +368,7 @@ pub fn check(run: Run<'_>, root: &Path) -> Result<Findings, String> {
                 let why =
                     format!("its picture is {width}\u{d7}{height}, more than is decoded whole");
                 (0, Verdict::Unheard(why))
-            } else if let Some(here) = decoded(master.as_mut()).map_err(failed)? {
+            } else if let Ok(here) = decoded_or_refused(master.as_mut()).map_err(failed)? {
                 judged(run, (&path, page), &bytes, (kind, facts), &here).map_err(failed)?
             } else {
                 tally.undecoded = tally.undecoded.saturating_add(1);
@@ -457,16 +457,6 @@ fn judged(
     let (path, page) = file;
     let Asked { opinions, most } = ask(run, path, master, page, facts)?;
     Ok((opinions.number(), verdict(here, &opinions, most)))
-}
-
-/// The whole picture of `master` at its full size, or nothing where it does not
-/// decode.
-///
-/// # Errors
-///
-/// The request for it cannot be made.
-fn decoded(master: &mut dyn Master) -> Result<Option<Raster>, String> {
-    decoded_or_refused(master).map(Result::ok)
 }
 
 /// The whole picture of `master` at its full size, which no limit cuts, or why
@@ -3372,7 +3362,7 @@ mod tests {
         let mut master = first_of(&bytes)
             .open(file, &Engine::default())
             .expect("it opens");
-        let whole = decoded(master.as_mut())
+        let whole = decoded_or_refused(master.as_mut())
             .expect("it is asked for")
             .expect("it decodes");
         let mut samples = whole.data().to_vec();
