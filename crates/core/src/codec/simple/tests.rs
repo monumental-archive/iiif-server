@@ -874,10 +874,17 @@ const GRAY_ARITHMETIC_PROGRESSIVE: &[u8] =
     include_bytes!("../../../../../tests/fixtures/gray_arithmetic_progressive.jpg");
 
 /// The refusal of a JPEG whose image data ends early.
-const CUT_SHORT: &str = "corrupt master: the JPEG's image data ends before the file says it does, \
-    so the file may be cut short, or lack only its end, which can be written without loss \
-    \u{2014} copy it again from its source; only if you have looked at the picture and it is \
-    whole, then convert with: { cat in.jpg; printf '\\377\\331'; } > out.jpg";
+const CUT_SHORT: &str = if cfg!(windows) {
+    "corrupt master: the JPEG's image data ends before the file says it does, so the file may be \
+    cut short, or lack only its end, which can be written without loss \u{2014} copy it again \
+    from its source; only if you have looked at the picture and it is whole, then write a copy \
+    of it with the two bytes FF D9 after its last"
+} else {
+    "corrupt master: the JPEG's image data ends before the file says it does, so the file may be \
+    cut short, or lack only its end, which can be written without loss \u{2014} copy it again \
+    from its source; only if you have looked at the picture and it is whole, then convert with: \
+    { cat in.jpg; printf '\\377\\331'; } > out.jpg"
+};
 
 /// The whole image of an opened master.
 ///
@@ -933,6 +940,22 @@ fn a_jpeg_cut_short_is_an_error_and_never_a_picture() {
     }
 }
 
+/// A fault of `zune-jpeg`, held until a release corrects it: the missing data is
+/// taken for zeros. This test then fails, and is to expect [`CUT_SHORT`].
+#[test]
+fn a_progressive_jpeg_cut_inside_a_scan_is_served_while_the_decoder_reads_it() {
+    // The cut is inside the seventh scan of ten, and an end marker follows it.
+    let cut = PROGRESSIVE.get(..4_672).expect("the fixture is longer");
+    let ended = [cut, b"\xFF\xD9"].concat();
+    let served = decoded(jpeg(&ended)).expect("the decoder reads it");
+    let whole = decoded(jpeg(PROGRESSIVE)).expect("the fixture is whole");
+    assert_eq!(
+        (served.width(), served.height()),
+        (whole.width(), whole.height())
+    );
+    assert!(served != whole, "the picture is the whole file's");
+}
+
 #[test]
 fn a_jpeg_without_its_end_marker_is_refused_like_a_cut_one() {
     for file in [
@@ -946,6 +969,18 @@ fn a_jpeg_without_its_end_marker_is_refused_like_a_cut_one() {
         let endless = file.strip_suffix(b"\xFF\xD9").expect("an end marker");
         assert_eq!(decoded(jpeg(endless)), Err(CUT_SHORT.to_owned()));
     }
+}
+
+#[test]
+fn a_jpeg_without_its_end_is_told_in_words_on_windows() {
+    let endless = JPEG.strip_suffix(b"\xFF\xD9").expect("an end marker");
+    let err = decode_jpeg_in(endless, |own| own).expect_err("the image data has no end");
+    let remedy = remedy_of(undecoded_jpeg(&err, Coding::of(endless)));
+    assert_eq!(
+        remedy.told(true),
+        "copy it again from its source; only if you have looked at the picture and it is whole, \
+        then write a copy of it with the two bytes FF D9 after its last"
+    );
 }
 
 #[rstest]
@@ -1390,10 +1425,10 @@ fn a_bmp_cut_short_is_an_error_and_never_a_picture(#[case] file: Vec<u8>) {
 /// Transparent pixels, frames that cover their screen or not, and samples of
 /// more than 8 bits.
 #[rstest]
-#[case::gif(SimpleMaster::from_gif, saved_as(ODD, &odd_samples(3), "gifsave", "out.gif"))]
-#[case::keyed_gif(SimpleMaster::from_gif, saved_with_alpha("gifsave", "out.gif"))]
-#[case::webp(SimpleMaster::from_webp, saved_as(ODD, &odd_samples(3), "webpsave", "out.webp"))]
-#[case::webp_with_alpha(SimpleMaster::from_webp, saved_with_alpha("webpsave", "out.webp"))]
+#[case::gif(SimpleMaster::from_gif, saved_as(ODD, &odd_samples(3), &["gifsave"], "out.gif"))]
+#[case::keyed_gif(SimpleMaster::from_gif, saved_with_alpha(&["gifsave"], "out.gif"))]
+#[case::webp(SimpleMaster::from_webp, saved_as(ODD, &odd_samples(3), &["webpsave"], "out.webp"))]
+#[case::webp_with_alpha(SimpleMaster::from_webp, saved_with_alpha(&["webpsave"], "out.webp"))]
 #[case::frame_with_alpha(SimpleMaster::from_webp, webp_of_a_part(true))]
 #[case::pgm(SimpleMaster::from_pnm, pnm_of_bytes(ODD, &odd_samples(1)))]
 #[case::deep_ppm(

@@ -1613,7 +1613,7 @@ mod tests {
     };
 
     use iiif_core::codec::Advice;
-    use iiif_harness::{link, repository};
+    use iiif_harness::{link, local::CLOSED, repository};
     use tempfile::TempDir;
     use tokio::sync::Semaphore;
 
@@ -1784,15 +1784,6 @@ mod tests {
             }
         });
         Ok(addr)
-    }
-
-    /// An address nothing listens on.
-    ///
-    /// # Errors
-    ///
-    /// No ephemeral port can be bound.
-    fn closed_port() -> io::Result<SocketAddr> {
-        TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()
     }
 
     /// The lines `check` writes for `paths`, which are all on the output.
@@ -2961,14 +2952,13 @@ mod tests {
     /// one platform to the next.
     #[test]
     fn a_failed_probe_says_why_on_the_error_stream() {
-        let addr = closed_port().expect("bind ephemeral port");
-        let refusal = net::TcpStream::connect(addr).expect_err("nothing listens");
+        let refusal = net::TcpStream::connect(CLOSED).expect_err("nothing listens");
         assert_eq!(
-            probed(addr),
+            probed(CLOSED),
             (
                 ControlFlow::Break(ExitCode::FAILURE),
                 String::new(),
-                format!("healthcheck: connect {addr}: {refusal}\n")
+                format!("healthcheck: connect {CLOSED}: {refusal}\n")
             )
         );
     }
@@ -3241,11 +3231,19 @@ mod tests {
             ),
             (
                 "cut_lossless_gray.jpg",
-                "corrupt master: the JPEG's image data ends before the file says it does, so the \
-                file may be cut short, or lack only its end, which can be written without loss \
-                \u{2014} copy it again from its source; only if you have looked at the picture \
-                and it is whole, then convert with: { cat in.jpg; printf '\\377\\331'; } > \
-                out.jpg",
+                if cfg!(windows) {
+                    "corrupt master: the JPEG's image data ends before the file says it does, so \
+                    the file may be cut short, or lack only its end, which can be written \
+                    without loss \u{2014} copy it again from its source; only if you have looked \
+                    at the picture and it is whole, then write a copy of it with the two bytes \
+                    FF D9 after its last"
+                } else {
+                    "corrupt master: the JPEG's image data ends before the file says it does, so \
+                    the file may be cut short, or lack only its end, which can be written \
+                    without loss \u{2014} copy it again from its source; only if you have looked \
+                    at the picture and it is whole, then convert with: { cat in.jpg; printf \
+                    '\\377\\331'; } > out.jpg"
+                },
             ),
         ] {
             let path = repository("tests/fixtures").join(name);

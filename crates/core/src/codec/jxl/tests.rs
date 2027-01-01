@@ -8,17 +8,17 @@ use rstest::rstest;
 
 use super::*;
 use crate::codec::{
-    DEFAULT_MAX_DECODE_PIXELS,
+    DEFAULT_MAX_DECODE_PIXELS, Step,
     tests::{
         Held, JXLSAVE, advice_of, nonzero, of_multiplied_colours, p3_in_jpeg_xl, remedied, run,
-        whole,
+        saving, whole,
     },
 };
 
-/// The committed picture as a JPEG XL that these `commands` make of it.
-fn made_by(commands: &str) -> Vec<u8> {
+/// The committed picture as a JPEG XL that these `steps` make of it.
+fn made_by(steps: &[Step]) -> Vec<u8> {
     let picture = include_bytes!("../../../../../tests/fixtures/rgb_plain.png");
-    run(("in.png", picture), &[commands.to_owned()], "out.jxl").expect("libvips saves the image")
+    run(("in.png", picture), steps, "out.jxl").expect("libvips saves the image")
 }
 
 /// The master in `file`, under the default ceiling.
@@ -29,15 +29,20 @@ fn opened(file: Vec<u8>) -> JxlMaster {
 /// No test shows that a copy of any of these holds the same pixels.
 #[rstest]
 #[case::multiplied(of_multiplied_colours())]
-#[case::lossy(made_by(&format!("{JXLSAVE} in.png out.jxl")))]
-#[case::linear(made_by(&format!(
-    "vips colourspace in.png in.v scrgb && {JXLSAVE} in.v out.jxl --lossless"
-)))]
-#[case::profile_and_alpha(made_by(&format!(
-    "vips icc_import in.png lab.v --input-profile srgb && \
-    vips icc_export lab.v p3.v --output-profile p3 --depth 8 && \
-    vips bandjoin_const p3.v in.v 100 && {JXLSAVE} in.v out.jxl --lossless"
-)))]
+#[case::lossy(made_by(&[saving(&JXLSAVE, "in.png", "out.jxl")]))]
+#[case::linear(made_by(&[
+    Step::program("vips", &["colourspace", "in.png", "in.v", "scrgb"]),
+    saving(&[&JXLSAVE[..], &["--lossless"]].concat(), "in.v", "out.jxl"),
+]))]
+#[case::profile_and_alpha(made_by(&[
+    Step::program("vips", &["icc_import", "in.png", "lab.v", "--input-profile", "srgb"]),
+    Step::program(
+        "vips",
+        &["icc_export", "lab.v", "p3.v", "--output-profile", "p3", "--depth", "8"],
+    ),
+    Step::program("vips", &["bandjoin_const", "p3.v", "in.v", "100"]),
+    saving(&[&JXLSAVE[..], &["--lossless"]].concat(), "in.v", "out.jxl"),
+]))]
 fn a_large_one_of_another_kind_is_told_in_words(#[case] small: Vec<u8>) {
     let mut master = opened(small);
     master.ladder = Ladder::new((nonzero(2001), nonzero(2000)));
@@ -47,7 +52,7 @@ fn a_large_one_of_another_kind_is_told_in_words(#[case] small: Vec<u8>) {
 
 #[test]
 fn the_command_keeps_the_profile() {
-    let file = p3_in_jpeg_xl(16, "--lossless");
+    let file = p3_in_jpeg_xl(16, &["--lossless"]);
     let mut master = opened(file.clone());
     let pixels = whole(&mut master);
     remedied("Display P3", &file, &master.remedy, &Held::Whole(&pixels));

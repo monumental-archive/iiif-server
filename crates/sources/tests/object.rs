@@ -22,7 +22,7 @@ use std::{
 
 use bytes::Bytes;
 use iiif_core::{ident::Identifier, source::SourceError};
-use iiif_harness::repository;
+use iiif_harness::{health, local::CLOSED, repository};
 use iiif_sources::{BlockCache, ListError, ObjectEntry, ObjectMaster, ObjectRoot, init_tls};
 use object_store::{
     ClientConfigKey, ObjectStore, RetryConfig,
@@ -125,6 +125,7 @@ fn s3_root(address: SocketAddr, prefix: &str, secret: &str) -> object_store::Res
 ///
 /// A setting is not one of Google's, or the client cannot be built.
 fn gcs_store(settings: &Settings) -> object_store::Result<GoogleCloudStorage> {
+    init_tls();
     let mut builder = GoogleCloudStorageBuilder::new().with_bucket_name("masters");
     for (variable, value) in settings {
         let key = GoogleConfigKey::from_str(&variable.to_ascii_lowercase())?;
@@ -270,6 +271,55 @@ async fn each_store_gives_a_master() {
 }
 
 #[tokio::test]
+async fn an_emulator_given_a_taken_port_starts_on_another() {
+    let held = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a free local port");
+    let taken = held.local_addr().expect("the port is known");
+    let mut first = Some(taken);
+    let gcs = emulators::gcs_at(
+        &[("a.tif", Bytes::from_static(b"an object"))],
+        || first.take().map_or_else(emulators::system_address, Ok),
+        health::LIMIT,
+    )
+    .expect("fake-gcs-server starts");
+    let at_the_taken = format!("\"http://{taken}\"");
+    assert!(
+        gcs.settings()
+            .iter()
+            .all(|(_, value)| !value.contains(&at_the_taken)),
+        "a client is sent to the test's own listener: {:?}",
+        gcs.settings()
+    );
+    let client = gcs_store(gcs.settings()).expect("the client is built");
+    let root = ObjectRoot::from_store(
+        Arc::new(client),
+        Path::default(),
+        AMPLE,
+        Arc::new(BlockCache::new(0)),
+    );
+    let (bytes, _) = resolve(&root, "a.tif").await.expect("the object resolves");
+    assert_eq!(bytes, "an object");
+}
+
+#[tokio::test]
+async fn an_emulator_that_gets_no_port_says_why_at_the_limit() {
+    let held = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a free local port");
+    let taken = held.local_addr().expect("the port is known");
+    let refused = emulators::gcs_at(&[], || Ok(taken), Duration::from_secs(5))
+        .err()
+        .expect("the port is taken")
+        .to_string();
+    assert!(refused.starts_with("fake-gcs-server: "), "{refused}");
+    assert!(
+        refused.contains(&format!("listen tcp {taken}: bind: ")),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
 async fn a_percent_encoded_key_is_named_by_its_own_letters() {
     const KEY: &str = "%C3%A9.tif";
     let object = Object::new(Bytes::from_static(b"encoded"), "encoded", 1_000);
@@ -335,12 +385,7 @@ async fn a_refused_signature_is_an_io_error() {
 
 #[tokio::test]
 async fn a_closed_endpoint_is_an_io_error() {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("a free local port");
-    let address = listener.local_addr().expect("the port is known");
-    drop(listener);
-    let root = s3_root(address, "", SECRET_KEY).expect("the root is built");
+    let root = s3_root(CLOSED, "", SECRET_KEY).expect("the root is built");
     let refused = resolve(&root, "top.tif")
         .await
         .expect_err("nothing is listening");

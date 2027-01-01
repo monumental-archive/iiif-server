@@ -25,7 +25,7 @@ use std::io::{self, BufRead, Cursor, Read, Seek, SeekFrom};
 
 use super::{
     Advice, CodecError, Commands, Ladder, Master, MasterKind, Orientation, Preparation, Remedy,
-    StatedOrientation, advice_on_orientation, frame_header, guard_resident_pixels,
+    StatedOrientation, Step, advice_on_orientation, frame_header, guard_resident_pixels,
     outside_the_matrix, sides, unread_colour,
 };
 use image_webp::WebPDecoder;
@@ -1135,7 +1135,10 @@ fn undecoded_jpeg(err: &DecodeErrors, coding: Coding) -> CodecError {
                     JPEG_INPUT,
                     Vec::new(),
                     // The end marker (EOI, ITU-T T.81 B.1.1.3), and nothing else.
-                    format!("{{ cat {JPEG_INPUT}; printf '\\377\\331'; }} > {output}"),
+                    Step::Line {
+                        line: format!("{{ cat {JPEG_INPUT}; printf '\\377\\331'; }} > {output}"),
+                        does: "write a copy of it with the two bytes FF D9 after its last",
+                    },
                     output,
                 ),
             )),

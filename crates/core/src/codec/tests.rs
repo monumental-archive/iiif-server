@@ -51,47 +51,59 @@ use tiled_tiff::{TiledImage, tiled_tiff};
 /// The committed pyramidal TIFF: 1024×768 in 256 px tiles.
 const PYRAMID: &[u8] = include_bytes!("../../../../tests/fixtures/rgb_pyramid.tif");
 
-/// The file `output` once a shell has run `commands` in a directory that
+/// The file `output` once the `steps` have run, in order, in a directory that
 /// holds `file` under the name `input`.
 ///
 /// # Errors
 ///
-/// A command fails: which one, how it ends and what it says. Or there is no
-/// scratch directory, no shell or no such output.
-pub(crate) fn run(
-    input: (&str, &[u8]),
-    commands: &[String],
-    output: &str,
-) -> Result<Vec<u8>, String> {
-    run_on(&[input], commands, output)
+/// A step fails: which one, how it ends and what it says. Or there is no
+/// scratch directory, no such program or no such output.
+pub(crate) fn run(input: (&str, &[u8]), steps: &[Step], output: &str) -> Result<Vec<u8>, String> {
+    run_on(&[input], steps, [output]).map(|[file]| file)
 }
 
-/// The same in a directory that holds each of `files` under its name.
+/// The same in a directory that holds each of `files` under its name, and each
+/// of the `outputs`.
 ///
 /// # Errors
 ///
 /// As [`run`].
-pub(crate) fn run_on(
+pub(super) fn run_on<const COUNT: usize>(
     files: &[(&str, &[u8])],
-    commands: &[String],
-    output: &str,
-) -> Result<Vec<u8>, String> {
+    steps: &[Step],
+    outputs: [&str; COUNT],
+) -> Result<[Vec<u8>; COUNT], String> {
     let scratch = TempDir::new().map_err(|err| err.to_string())?;
     for (name, file) in files {
         fs::write(scratch.path().join(name), file).map_err(|err| err.to_string())?;
     }
-    for command in commands {
-        let ran = Command::new("sh")
-            .args(["-c", command])
+    for step in steps {
+        let mut command = match step {
+            Step::Program(program, arguments) => {
+                let mut command = Command::new(program);
+                command.args(arguments);
+                command
+            }
+            Step::Line { line, does: _ } => {
+                let mut command = Command::new("sh");
+                command.args(["-c", line]);
+                command
+            }
+        };
+        let ran = command
             .current_dir(scratch.path())
             .output()
-            .map_err(|err| format!("sh: {err}"))?;
+            .map_err(|err| format!("{step}: {err}"))?;
         if !ran.status.success() {
             let said = String::from_utf8_lossy(&ran.stderr);
-            return Err(format!("{command}: {}, {said}", ran.status));
+            return Err(format!("{step}: {}, {said}", ran.status));
         }
     }
-    fs::read(scratch.path().join(output)).map_err(|err| format!("{output}: {err}"))
+    let mut read = outputs.map(|_| Vec::new());
+    for (file, output) in read.iter_mut().zip(outputs) {
+        *file = fs::read(scratch.path().join(output)).map_err(|err| format!("{output}: {err}"))?;
+    }
+    Ok(read)
 }
 
 /// The pixels a copy must hold, every one as it is here.
@@ -111,9 +123,9 @@ pub(super) struct Remedied {
     pub master: Box<dyn Master>,
 }
 
-/// The copy that `remedy` makes of a `master`, its commands run as they are
-/// printed. It leaves nothing to the operator, and the copy opens. `what` names
-/// the master where one of these is not so.
+/// The copy that the commands of `remedy` make of a `master`. It leaves nothing
+/// to the operator, and the copy opens. `what` names the master where one of
+/// these is not so.
 fn copied(what: &str, master: &[u8], remedy: &Remedy) -> Remedied {
     assert_eq!(remedy.first, None, "{what}: the commands are enough");
     let Commands {
@@ -125,20 +137,36 @@ fn copied(what: &str, master: &[u8], remedy: &Remedy) -> Remedied {
     let file = run((input, master), in_order, output)
         .map_err(|err| format!("{what}: {err}"))
         .expect("each command succeeds");
-    let copy = open_master(
+    opened_copy(what, file)
+}
+
+/// The copy in `file`, which opens, of the master that `what` names.
+fn opened_copy(what: &str, file: Vec<u8>) -> Remedied {
+    let master = open_master(
         Cursor::new(file.clone()),
         DEFAULT_MAX_DECODE_PIXELS,
         &Engine::default(),
     )
     .map_err(|err| format!("{what}: {err}"))
     .expect("the copy opens");
-    Remedied { file, master: copy }
+    Remedied { file, master }
 }
 
 /// The copy that `remedy` makes of a `master`, which is as [`copied`] has it,
 /// needs no remedy of its own, and has the pixels `held`.
 pub(super) fn remedied(what: &str, master: &[u8], remedy: &Remedy, held: &Held<'_>) -> Remedied {
-    let mut copy = copied(what, master, remedy);
+    let copy = copied(what, master, remedy);
+    assert_holds(what, copy, held)
+}
+
+/// The copy in `file` of the master that `what` names, as [`remedied`] has it.
+pub(super) fn held_copy(what: &str, file: Vec<u8>, held: &Held<'_>) -> Remedied {
+    assert_holds(what, opened_copy(what, file), held)
+}
+
+/// Check that a `copy` needs no remedy of its own, and has the pixels `held`. It
+/// is given back.
+fn assert_holds(what: &str, mut copy: Remedied, held: &Held<'_>) -> Remedied {
     assert_eq!(copy.master.advisories(), [], "{what}");
     match held {
         Held::Whole(pixels) => assert_same(what, &whole(copy.master.as_mut()), pixels),
@@ -208,21 +236,43 @@ pub(super) fn converted_by_vips(
     };
     let depth = if is_deep { "16" } else { "8" };
     let channels = if model == Model::Gray { "1" } else { "3" };
-    let convert = if model == Model::Cmyk || !is_deep {
-        format!("vips icc_transform {input} srgb.v srgb --embedded --depth {depth}")
+    let mut steps = if model == Model::Cmyk || !is_deep {
+        vec![Step::program(
+            "vips",
+            &[
+                "icc_transform",
+                input,
+                "srgb.v",
+                "srgb",
+                "--embedded",
+                "--depth",
+                depth,
+            ],
+        )]
     } else {
-        format!(
-            "vips icc_import {input} lab.v --embedded && \
-            vips icc_export lab.v srgb.v --output-profile srgb --depth {depth}"
-        )
+        vec![
+            Step::program("vips", &["icc_import", input, "lab.v", "--embedded"]),
+            Step::program(
+                "vips",
+                &[
+                    "icc_export",
+                    "lab.v",
+                    "srgb.v",
+                    "--output-profile",
+                    "srgb",
+                    "--depth",
+                    depth,
+                ],
+            ),
+        ]
     };
-    let commands = [
-        convert,
-        // A PNM file cannot say what its colours are. A PNG that libvips writes
-        // has the code points of the master, whatever it is told to leave out.
-        format!("vips extract_band srgb.v srgb.pnm 0 --n {channels}"),
-    ];
-    let made = run((input, file), &commands, "srgb.pnm").expect("libvips converts it");
+    // A PNM file cannot say what its colours are. A PNG that libvips writes has
+    // the code points of the master, whatever it is told to leave out.
+    steps.push(Step::program(
+        "vips",
+        &["extract_band", "srgb.v", "srgb.pnm", "0", "--n", channels],
+    ));
+    let made = run((input, file), &steps, "srgb.pnm").expect("libvips converts it");
     (of_a_pnm(&made), most)
 }
 
@@ -862,20 +912,85 @@ fn a_command_for_any_other_coding_runs_on_windows() {
 }
 
 #[test]
+fn a_step_prints_an_argument_in_quotes_where_it_needs_them() {
+    for (step, printed) in [
+        (
+            Step::program("a", &["--b=c_d", "-e", "f/g.h", "i:0", "J"]),
+            "a --b=c_d -e f/g.h i:0 J",
+        ),
+        (Step::program("a", &["-b", "{1,2}"]), "a -b \"{1,2}\""),
+        (Step::program("a", &["b[c=d]", "e"]), "a \"b[c=d]\" e"),
+        (
+            Step::Line {
+                line: "{ cat a; } > b".to_owned(),
+                does: "copy a to b",
+            },
+            "{ cat a; } > b",
+        ),
+    ] {
+        assert_eq!(step.to_string(), printed);
+    }
+}
+
+#[test]
+fn several_steps_are_told_apart_on_windows() {
+    let commands = |first| Commands::new("in.a", vec![first], Step::program("d", &["c"]), "out.g");
+    let programs = Remedy::commands(commands(Step::program("b", &["in.a", "c"])));
+    assert_eq!(programs.told(false), "convert with: b in.a c && d c");
+    assert_eq!(programs.told(true), "convert with: b in.a c, then: d c");
+    let of_a_bmp = Preparation::of("in.bmp").keeping(3, 4).pyramid();
+    assert_eq!(
+        Remedy::commands(of_a_bmp).told(true),
+        "convert with: vips extract_band \"in.bmp[fail_on=warning]\" extract_band.v 0 --n 3, \
+        then: vips tiffsave extract_band.v out.tif --tile --pyramid --compression deflate \
+        \u{2014} these commands need libvips' `all` build"
+    );
+    // A line for a POSIX shell is in words there, wherever it stands.
+    let line = || Step::Line {
+        line: "cat in.a > c".to_owned(),
+        does: "copy it to c",
+    };
+    let line_first = Remedy::commands(commands(line()));
+    assert_eq!(line_first.told(false), "convert with: cat in.a > c && d c");
+    assert_eq!(line_first.told(true), "copy it to c, then: d c");
+    let steps = vec![Step::program("b", &["in.a"])];
+    let line_last = Remedy::commands(Commands::new("in.a", steps, line(), "c"));
+    assert_eq!(
+        line_last.told(false),
+        "convert with: b in.a && cat in.a > c"
+    );
+    assert_eq!(
+        line_last.told(true),
+        "convert with: b in.a, then: copy it to c"
+    );
+}
+
+#[test]
 fn a_remedy_prints_its_words_its_commands_or_both() {
     let commands = || {
-        let steps = ["b in.a c", "d c e"].map(str::to_owned);
-        Commands::new("in.a", steps.to_vec(), "f e out.g".to_owned(), "out.g")
+        let steps = vec![
+            Step::program("b", &["in.a", "c"]),
+            Step::program("d", &["c", "e"]),
+        ];
+        Commands::new("in.a", steps, Step::program("f", &["e", "out.g"]), "out.g")
     };
     for (remedy, printed) in [
         (Remedy::words("look at it"), "look at it"),
         (
             Remedy::commands(commands()),
-            "convert with: b in.a c && d c e && f e out.g",
+            if cfg!(windows) {
+                "convert with: b in.a c, then: d c e, then: f e out.g"
+            } else {
+                "convert with: b in.a c && d c e && f e out.g"
+            },
         ),
         (
             Remedy::words_then_commands("look at it", commands()),
-            "look at it, then convert with: b in.a c && d c e && f e out.g",
+            if cfg!(windows) {
+                "look at it, then convert with: b in.a c, then: d c e, then: f e out.g"
+            } else {
+                "look at it, then convert with: b in.a c && d c e && f e out.g"
+            },
         ),
     ] {
         assert_eq!(remedy.to_string(), printed);
@@ -1577,9 +1692,10 @@ fn packed(bytes: &[u8], row: usize, compression: CompressionMethod) -> Vec<u8> {
 
 /// The TIFF that `vips tiffsave` makes of an image, in a `compression` and with
 /// the options that follow it.
-fn saved(strip: &Strip, compression: &str) -> Vec<u8> {
-    let command = format!("vips tiffsave in.tif made.tif --compression {compression}");
-    run(("in.tif", &strip.file()), &[command], "made.tif").expect("it is made")
+fn saved(strip: &Strip, compression: &[&str]) -> Vec<u8> {
+    let save = ["tiffsave", "in.tif", "made.tif", "--compression"];
+    let step = Step::program("vips", &[&save, compression].concat());
+    run(("in.tif", &strip.file()), &[step], "made.tif").expect("it is made")
 }
 
 /// `bytes` compressed with Zstandard: the strip of a gray image that vips is
@@ -1596,7 +1712,13 @@ fn packed_by_vips(bytes: &[u8], row: usize) -> Vec<u8> {
     };
     let file = saved(
         &gray,
-        &format!("zstd --predictor none --tile-height {rows}"),
+        &[
+            "zstd",
+            "--predictor",
+            "none",
+            "--tile-height",
+            &rows.to_string(),
+        ],
     );
     let mut decoder = Decoder::new(Cursor::new(&file)).expect("it is a TIFF");
     let [start, length] = [Tag::StripOffsets, Tag::StripByteCounts].map(|tag| {
@@ -1800,45 +1922,51 @@ fn assert_copied_either_way(what: &str, file: Vec<u8>, pixels: &Raster) {
 #[test]
 fn the_commands_told_copy_fax() {
     let (bitonal, pixels) = of_few_bits(BlackIsZero, 1);
-    let fax = saved(&bitonal, "ccittfax4 --bitdepth 1");
+    let fax = saved(&bitonal, &["ccittfax4", "--bitdepth", "1"]);
     assert_copied_either_way("fax", fax, &pixels);
 }
 
 #[test]
 fn the_commands_told_copy_webp() {
     let colours = Strip::varied(RGB, 8, &[]);
-    let web = saved(&colours, "webp --lossless");
+    let web = saved(&colours, &["webp", "--lossless"]);
     copy_of("WebP", &web, &raster(SIZE, colours.data));
 }
 
 /// An image in one JPEG as vips writes it `how` it is told, in a strip, and its
 /// pixels: this server reads the same JPEG from a tile.
-fn in_a_jpeg(color: PhotometricInterpretation, how: &str) -> (Vec<u8>, Raster) {
+fn in_a_jpeg(color: PhotometricInterpretation, how: &[&str]) -> (Vec<u8>, Raster) {
     let strip = Strip::varied(color, 8, &[]);
-    let in_a_strip = saved(&strip, &format!("{how} --tile-height 256"));
+    let in_a_strip = saved(&strip, &[how, &["--tile-height", "256"]].concat());
     let in_a_tile = saved(
         &strip,
-        &format!("{how} --tile --tile-width 256 --tile-height 256"),
+        &[
+            how,
+            &["--tile", "--tile-width", "256", "--tile-height", "256"],
+        ]
+        .concat(),
     );
     (in_a_strip, served(in_a_tile))
 }
 
 #[test]
 fn the_commands_told_copy_a_gray_jpeg() {
-    let (file, pixels) = in_a_jpeg(BlackIsZero, "jpeg");
+    let (file, pixels) = in_a_jpeg(BlackIsZero, &["jpeg"]);
     assert_copied_either_way("a gray JPEG", file, &pixels);
 }
 
 /// At a quality of 90 it is of RGB, and below it of luma and chroma.
 #[rstest]
-fn the_commands_told_copy_a_jpeg_of_colours(#[values("jpeg", "jpeg --Q 90")] how: &str) {
+fn the_commands_told_copy_a_jpeg_of_colours(
+    #[values(&["jpeg"][..], &["jpeg", "--Q", "90"])] how: &[&str],
+) {
     let (file, pixels) = in_a_jpeg(RGB, how);
-    copy_of(how, &file, &pixels);
+    copy_of(&how.join(" "), &file, &pixels);
 }
 
 #[test]
 fn the_commands_told_copy_a_jpeg_of_inks() {
-    let (file, pixels) = in_a_jpeg(CMYK, "jpeg");
+    let (file, pixels) = in_a_jpeg(CMYK, &["jpeg"]);
     copy_of("CMYK, jpeg", &file, &pixels);
 }
 
@@ -2531,7 +2659,10 @@ fn a_lossless_tile_outside_the_served_shapes_is_refused_by_name(
         remedied(shape, &file, &remedy, &Held::Whole(&served(read.file())));
     } else {
         assert_eq!(remedy, Remedy::words("export it again from its source"));
-        let read = [format!("vips rawsave {} samples.raw", strictly(TIFF_INPUT))];
+        let read = [Step::program(
+            "vips",
+            &["rawsave", &strictly(TIFF_INPUT), "samples.raw"],
+        )];
         run((TIFF_INPUT, &file), &read, "samples.raw").expect_err("libvips does not read it");
     }
 }
@@ -2750,8 +2881,7 @@ fn pages(file: &[u8]) -> Result<u32, String> {
 /// The gray picture of this `size` that libvips reads in the image numbered
 /// `ifd` of a TIFF.
 fn image_by_vips(file: &[u8], ifd: usize, size: (u16, u16)) -> Raster {
-    let step = format!("copy \"in.tif[fail_on=warning,page={ifd}]\" OUT");
-    raster(size, read_by_vips(file, &[&step]))
+    decoded_by_vips(size, &format!("in.tif[fail_on=warning,page={ifd}]"), file)
 }
 
 #[test]
@@ -3700,11 +3830,11 @@ pub(super) fn pnm_of_bytes(size: (u16, u16), samples: &[u8]) -> Vec<u8> {
 fn after_steps(
     size: (u16, u16),
     (input, file): (&str, &[u8]),
-    mut steps: Vec<String>,
+    mut steps: Vec<Step>,
     made: &str,
 ) -> Raster {
     let (name, _) = input.split_once('[').unwrap_or((input, ""));
-    steps.push(format!("vips rawsave \"{made}\" whole.raw"));
+    steps.push(Step::program("vips", &["rawsave", made, "whole.raw"]));
     raster(
         size,
         run((name, file), &steps, "whole.raw").expect("vips reads it"),
@@ -3721,26 +3851,34 @@ pub(super) fn decoded_by_vips(size: (u16, u16), input: &str, file: &[u8]) -> Ras
 /// nearest.
 pub(super) fn flattened_by_vips(size: (u16, u16), input: &str, file: &[u8]) -> Raster {
     let steps = vec![
-        format!("vips cast \"{input}\" double.v double"),
-        "vips flatten double.v flat.v --background 255".to_owned(),
-        "vips round flat.v round.v rint".to_owned(),
-        "vips cast round.v whole.v uchar".to_owned(),
+        Step::program("vips", &["cast", input, "double.v", "double"]),
+        Step::program(
+            "vips",
+            &["flatten", "double.v", "flat.v", "--background", "255"],
+        ),
+        Step::program("vips", &["round", "flat.v", "round.v", "rint"]),
+        Step::program("vips", &["cast", "round.v", "whole.v", "uchar"]),
     ];
     after_steps(size, (input, file), steps, "whole.v")
 }
 
+/// The `vips` operation `saves`, its name and its options, from the file `input`
+/// to the file `output`.
+pub(super) fn saving(saves: &[&str], input: &str, output: &str) -> Step {
+    Step::program("vips", &[saves, &[input, output]].concat())
+}
+
 /// The file `output` that the `vips` operation `saves` makes of a picture of
 /// this `size`, whose samples are `samples`.
-pub(super) fn saved_as(size: (u16, u16), samples: &[u8], saves: &str, output: &str) -> Vec<u8> {
-    let (operation, options) = saves.split_once(' ').unwrap_or((saves, ""));
-    let command = format!("vips {operation} in.ppm {output} {options}");
-    run(("in.ppm", &pnm_of_bytes(size, samples)), &[command], output).expect("vips saves it")
+pub(super) fn saved_as(size: (u16, u16), samples: &[u8], saves: &[&str], output: &str) -> Vec<u8> {
+    let step = saving(saves, "in.ppm", output);
+    run(("in.ppm", &pnm_of_bytes(size, samples)), &[step], output).expect("vips saves it")
 }
 
 /// The file `output` that the `vips` operation `saves` makes of a picture of
 /// the size [`ODD`] whose alpha is the number of its row.
-pub(super) fn saved_with_alpha(saves: &str, output: &str) -> Vec<u8> {
-    let (operation, options) = saves.split_once(' ').unwrap_or((saves, ""));
+pub(super) fn saved_with_alpha(saves: &[&str], output: &str) -> Vec<u8> {
+    let (width, height) = (ODD.0.to_string(), ODD.1.to_string());
     let samples: Vec<_> = places(ODD)
         .flat_map(|(x, y)| {
             let [alpha, ..] = y.to_le_bytes();
@@ -3753,20 +3891,26 @@ pub(super) fn saved_with_alpha(saves: &str, output: &str) -> Vec<u8> {
         })
         .collect();
     let steps = [
-        format!("vips rawload in.raw loaded.v {} {} 4", ODD.0, ODD.1),
-        "vips copy loaded.v rgba.v --interpretation srgb".to_owned(),
-        format!("vips {operation} rgba.v {output} {options}"),
+        Step::program(
+            "vips",
+            &["rawload", "in.raw", "loaded.v", &width, &height, "4"],
+        ),
+        Step::program(
+            "vips",
+            &["copy", "loaded.v", "rgba.v", "--interpretation", "srgb"],
+        ),
+        saving(saves, "rgba.v", output),
     ];
     run(("in.raw", &samples), &steps, output).expect("vips saves it")
 }
 
 #[rstest]
-#[case::webp("webpsave --lossless", "out.webp", 3)]
-#[case::bmp("magicksave --format bmp", "out.bmp", 3)]
-#[case::ppm("ppmsave", "out.ppm", 3)]
-#[case::pgm("ppmsave", "out.pgm", 1)]
+#[case::webp(&["webpsave", "--lossless"], "out.webp", 3)]
+#[case::bmp(&["magicksave", "--format", "bmp"], "out.bmp", 3)]
+#[case::ppm(&["ppmsave"], "out.ppm", 3)]
+#[case::pgm(&["ppmsave"], "out.pgm", 1)]
 fn a_master_of_a_kind_without_loss_is_its_picture(
-    #[case] saves: &str,
+    #[case] saves: &[&str],
     #[case] output: &str,
     #[case] channels: u8,
 ) {
@@ -3777,14 +3921,14 @@ fn a_master_of_a_kind_without_loss_is_its_picture(
 
 /// A GIF loses colours as it is made, and WebP may lose more.
 #[rstest]
-#[case::gif("gifsave", "out.gif")]
-#[case::interlaced_gif("gifsave --interlace", "out.gif")]
-#[case::webp("webpsave", "out.webp")]
-#[case::coarse_webp("webpsave --Q 10", "out.webp")]
-fn a_master_of_a_kind_with_loss_is_what_vips_reads(#[case] saves: &str, #[case] output: &str) {
+#[case::gif(&["gifsave"], "out.gif")]
+#[case::interlaced_gif(&["gifsave", "--interlace"], "out.gif")]
+#[case::webp(&["webpsave"], "out.webp")]
+#[case::coarse_webp(&["webpsave", "--Q", "10"], "out.webp")]
+fn a_master_of_a_kind_with_loss_is_what_vips_reads(#[case] saves: &[&str], #[case] output: &str) {
     let file = saved_as(ODD, &odd_samples(3), saves, output);
     let pixels = decoded_by_vips(ODD, output, &file);
-    assert_same(saves, &served(file), &pixels);
+    assert_same(&saves.join(" "), &served(file), &pixels);
 }
 
 #[rstest]
@@ -3817,17 +3961,18 @@ fn a_pnm_is_served_on_the_scale_it_states() {
 }
 
 #[rstest]
-#[case::gif("gifsave", "out.gif", flattened_by_vips)]
-#[case::webp("webpsave --lossless", "out.webp", decoded_by_vips)]
+#[case::gif(&["gifsave"], "out.gif", flattened_by_vips)]
+#[case::webp(&["webpsave", "--lossless"], "out.webp", decoded_by_vips)]
 fn the_first_frame_of_an_animation_is_the_picture(
-    #[case] saves: &str,
+    #[case] saves: &[&str],
     #[case] output: &str,
     #[case] read: fn((u16, u16), &str, &[u8]) -> Raster,
 ) {
     let first = odd_samples(3);
     let second = first.iter().map(|sample| !sample);
     let both: Vec<_> = first.iter().copied().chain(second).collect();
-    let saves_pages = format!("{saves} --page-height {}", ODD.1);
+    let height = ODD.1.to_string();
+    let saves_pages = [saves, &["--page-height", &height]].concat();
     let file = saved_as((ODD.0, 512), &both, &saves_pages, output);
     let [shown, next] = ["0", "1"].map(|page| read(ODD, &format!("{output}[page={page}]"), &file));
     assert_ne!(shown, next, "there are two frames, and they differ");
@@ -3835,13 +3980,13 @@ fn the_first_frame_of_an_animation_is_the_picture(
 }
 
 #[rstest]
-#[case::gif("gifsave", "out.gif")]
-#[case::webp("webpsave --lossless", "out.webp")]
-#[case::lossy_webp("webpsave", "out.webp")]
-fn a_transparent_pixel_is_laid_over_white(#[case] saves: &str, #[case] output: &str) {
+#[case::gif(&["gifsave"], "out.gif")]
+#[case::webp(&["webpsave", "--lossless"], "out.webp")]
+#[case::lossy_webp(&["webpsave"], "out.webp")]
+fn a_transparent_pixel_is_laid_over_white(#[case] saves: &[&str], #[case] output: &str) {
     let file = saved_with_alpha(saves, output);
     let pixels = flattened_by_vips(ODD, output, &file);
-    assert_same(saves, &served(file), &pixels);
+    assert_same(&saves.join(" "), &served(file), &pixels);
 }
 
 /// A GIF whose screen is 8×6 pixels, of a frame of 4×3 at `left`, `top`. The
@@ -3966,12 +4111,15 @@ pub(super) fn attempted(file: &[u8]) -> Result<Raster, CodecError> {
 }
 
 #[rstest]
-#[case::gif("gifsave", "out.gif")]
-#[case::webp("webpsave", "out.webp")]
-#[case::lossless_webp("webpsave --lossless", "out.webp")]
-#[case::bmp("magicksave --format bmp", "out.bmp")]
-#[case::ppm("ppmsave", "out.ppm")]
-fn a_master_cut_short_is_an_error_and_never_a_picture(#[case] saves: &str, #[case] output: &str) {
+#[case::gif(&["gifsave"], "out.gif")]
+#[case::webp(&["webpsave"], "out.webp")]
+#[case::lossless_webp(&["webpsave", "--lossless"], "out.webp")]
+#[case::bmp(&["magicksave", "--format", "bmp"], "out.bmp")]
+#[case::ppm(&["ppmsave"], "out.ppm")]
+fn a_master_cut_short_is_an_error_and_never_a_picture(
+    #[case] saves: &[&str],
+    #[case] output: &str,
+) {
     let file = saved_as(ODD, &odd_samples(3), saves, output);
     attempted(&file).expect("it is sound whole");
     for parts in 0..16 {
@@ -4083,8 +4231,8 @@ pub(crate) fn answered(file: &[u8], request: &str) -> Raster {
 
 /// What `vips autorot` makes of `file`, which it reads by the name `input`.
 fn autorotated((input, file): (&str, &[u8])) -> Raster {
-    let command = format!("vips autorot {} upright.png", strictly(input));
-    served(run((input, file), &[command], "upright.png").expect("libvips turns it"))
+    let step = Step::program("vips", &["autorot", &strictly(input), "upright.png"]);
+    served(run((input, file), &[step], "upright.png").expect("libvips turns it"))
 }
 
 /// The picture is libvips's, which applies the same tag.
@@ -4320,29 +4468,59 @@ const IN_TILES: &str = "tile,tile_width=256,tile_height=256,compression=deflate"
 /// `profile`, in samples of so many bits: a file of this `name`, whose options
 /// are after it. As sRGB is no profile's until it is said to be, it is.
 fn exported(name: &str, options: &str, profile: &str, depth: u8) -> Vec<u8> {
-    let commands = [
-        "vips icc_import in.png lab.v --input-profile srgb".to_owned(),
-        format!(
-            "vips icc_export lab.v \"{name}[{options}]\" --output-profile {profile} --depth {depth}"
+    let steps = [
+        Step::program(
+            "vips",
+            &["icc_import", "in.png", "lab.v", "--input-profile", "srgb"],
+        ),
+        Step::program(
+            "vips",
+            &[
+                "icc_export",
+                "lab.v",
+                &format!("{name}[{options}]"),
+                "--output-profile",
+                profile,
+                "--depth",
+                &depth.to_string(),
+            ],
         ),
     ];
-    run(("in.png", KNOWN), &commands, name).expect("libvips converts it")
+    run(("in.png", KNOWN), &steps, name).expect("libvips converts it")
 }
 
 /// The picture in the PNG `file` as a TIFF in tiles, its samples as they are,
 /// which says that their colours are those of the `profile`.
 fn labelled(file: &[u8], profile: &[u8]) -> Vec<u8> {
-    let command = "vips tiffsave in.png made.tif --tile --tile-width 256 --tile-height 256 \
-        --compression deflate --profile stated.icc"
-        .to_owned();
+    let step = Step::program(
+        "vips",
+        &[
+            "tiffsave",
+            "in.png",
+            "made.tif",
+            "--tile",
+            "--tile-width",
+            "256",
+            "--tile-height",
+            "256",
+            "--compression",
+            "deflate",
+            "--profile",
+            "stated.icc",
+        ],
+    );
     let files = [("in.png", file), ("stated.icc", profile)];
-    run_on(&files, &[command], "made.tif").expect("libvips labels it")
+    let [made] = run_on(&files, &[step], ["made.tif"]).expect("libvips labels it");
+    made
 }
 
 /// The gray PNG that these tests label with profiles.
 fn gray_png() -> Vec<u8> {
-    let command = "vips extract_band in.png \"gray.png[keep=none]\" 1".to_owned();
-    run(("in.png", KNOWN), &[command], "gray.png").expect("libvips takes one channel")
+    let step = Step::program(
+        "vips",
+        &["extract_band", "in.png", "gray.png[keep=none]", "1"],
+    );
+    run(("in.png", KNOWN), &[step], "gray.png").expect("libvips takes one channel")
 }
 
 /// What a master says its colours are, and what is advised of it.
@@ -4376,7 +4554,10 @@ fn a_master_is_served_in_the_colours_its_profile_states() {
 #[test]
 fn a_level_is_converted_as_its_picture_is() {
     let master = exported("made.tif", &format!("{IN_TILES},pyramid"), "p3", 8);
-    let page = "vips tiffload made.tif level.png --page 1".to_owned();
+    let page = Step::program(
+        "vips",
+        &["tiffload", "made.tif", "level.png", "--page", "1"],
+    );
     let level = run(("made.tif", &master), &[page], "level.png").expect("libvips reads it");
     let (right, most) = converted_by_vips(("level.png", &level), Model::Rgb, false);
     let mut tiff =
@@ -4450,7 +4631,7 @@ fn a_tiff_is_converted_by_the_profile_in_it(
 #[case::of_libvips(exported("made.tif", IN_TILES, "srgb", 8))]
 #[case::of_the_engine(labelled(KNOWN, &encoded(&ColorProfile::new_srgb())))]
 fn a_master_that_is_srgb_is_served_as_it_is_stored(#[case] master: Vec<u8>) {
-    let plain = "vips tiffload in.tif \"plain.png[keep=none]\"".to_owned();
+    let plain = Step::program("vips", &["tiffload", "in.tif", "plain.png[keep=none]"]);
     let stored = run(("in.tif", &master), &[plain], "plain.png").expect("libvips reads it");
     assert_same("sRGB", &served(master), &served(stored));
 }
@@ -4623,26 +4804,28 @@ fn a_reference_is_read_as_it_was_written() {
 /// A step that changes the colours leaves the profile, and one that lays alpha
 /// over white does so before the colours are converted.
 #[rstest]
-#[case::alpha("vips addalpha in.tif made.tif")]
-#[case::lab("vips colourspace in.tif made.v lab && vips tiffsave made.v made.tif")]
-fn a_profile_beside_alpha_or_lab_is_told_in_words(#[case] command: &str) {
+#[case::alpha(&[Step::program("vips", &["addalpha", "in.tif", "made.tif"])])]
+#[case::lab(&[
+    Step::program("vips", &["colourspace", "in.tif", "made.v", "lab"]),
+    Step::program("vips", &["tiffsave", "made.v", "made.tif"]),
+])]
+fn a_profile_beside_alpha_or_lab_is_told_in_words(#[case] steps: &[Step]) {
     let labelled = exported("made.tif", IN_TILES, "p3", 8);
-    let master =
-        run(("in.tif", &labelled), &[command.to_owned()], "made.tif").expect("libvips makes it");
+    let master = run(("in.tif", &labelled), steps, "made.tif").expect("libvips makes it");
     let told = told_of(&master);
-    assert_eq!(told.first, Some(MADE_PLAIN), "{command}");
+    assert_eq!(told.first, Some(MADE_PLAIN), "{steps:?}");
 }
 
 /// One side is past what the `zune` decoders take by themselves, and the
 /// pixels are few.
 #[rstest]
-#[case::jpeg((LONG_SIDE, 64), "jpegsave --Q 95", "out.jpg")]
-#[case::tall_jpeg((64, LONG_SIDE), "jpegsave --Q 95", "out.jpg")]
-#[case::bmp((LONG_SIDE, 64), "magicksave --format bmp", "out.bmp")]
-#[case::ppm((LONG_SIDE, 64), "ppmsave", "out.ppm")]
+#[case::jpeg((LONG_SIDE, 64), &["jpegsave", "--Q", "95"], "out.jpg")]
+#[case::tall_jpeg((64, LONG_SIDE), &["jpegsave", "--Q", "95"], "out.jpg")]
+#[case::bmp((LONG_SIDE, 64), &["magicksave", "--format", "bmp"], "out.bmp")]
+#[case::ppm((LONG_SIDE, 64), &["ppmsave"], "out.ppm")]
 fn a_side_past_the_decoders_default_is_served(
     #[case] size: (u16, u16),
-    #[case] saves: &str,
+    #[case] saves: &[&str],
     #[case] output: &str,
 ) {
     let samples: Vec<_> = places(size)
@@ -4652,25 +4835,38 @@ fn a_side_past_the_decoders_default_is_served(
     let pixels = decoded_by_vips(size, output, &file);
     // The two JPEG decoders round luma and chroma each its own way.
     let most = u8::from(output == "out.jpg");
-    assert_near(saves, &served(file), &pixels, most);
+    assert_near(&saves.join(" "), &served(file), &pixels, most);
 }
 
 /// [`KNOWN`] in Display P3, as the file `output` that these `saves` make of it.
-fn in_p3(saves: &str, output: &str) -> Vec<u8> {
-    let (operation, options) = saves.split_once(' ').unwrap_or((saves, ""));
-    let commands = [
-        "vips icc_import in.png lab.v --input-profile srgb".to_owned(),
-        "vips icc_export lab.v p3.v --output-profile p3 --depth 8".to_owned(),
-        format!("vips {operation} p3.v {output} {options}"),
+fn in_p3(saves: &[&str], output: &str) -> Vec<u8> {
+    let steps = [
+        Step::program(
+            "vips",
+            &["icc_import", "in.png", "lab.v", "--input-profile", "srgb"],
+        ),
+        Step::program(
+            "vips",
+            &[
+                "icc_export",
+                "lab.v",
+                "p3.v",
+                "--output-profile",
+                "p3",
+                "--depth",
+                "8",
+            ],
+        ),
+        saving(saves, "p3.v", output),
     ];
-    run(("in.png", KNOWN), &commands, output).expect("libvips converts it")
+    run(("in.png", KNOWN), &steps, output).expect("libvips converts it")
 }
 
 #[rstest]
-#[case::webp("webpsave --lossless", "out.webp")]
-#[case::bmp("magicksave --format bmp", "out.bmp")]
+#[case::webp(&["webpsave", "--lossless"], "out.webp")]
+#[case::bmp(&["magicksave", "--format", "bmp"], "out.bmp")]
 fn a_webp_and_a_bmp_are_served_in_the_colours_their_profile_states(
-    #[case] saves: &str,
+    #[case] saves: &[&str],
     #[case] output: &str,
 ) {
     let file = in_p3(saves, output);
@@ -4687,8 +4883,11 @@ fn a_webp_and_a_bmp_are_served_in_the_colours_their_profile_states(
 /// of the frame.
 #[test]
 fn a_gif_is_served_in_the_colours_its_profile_states() {
-    let file = in_p3("magicksave --format gif", "out.gif");
-    let label = "vips pngsave out.gif frame.png --profile p3".to_owned();
+    let file = in_p3(&["magicksave", "--format", "gif"], "out.gif");
+    let label = Step::program(
+        "vips",
+        &["pngsave", "out.gif", "frame.png", "--profile", "p3"],
+    );
     let frame = run(("out.gif", &file), &[label], "frame.png").expect("libvips labels it");
     let (right, most) = converted_by_vips(("frame.png", &frame), Model::Rgb, false);
     assert_near("a GIF", &served(file.clone()), &right, most);
@@ -4741,28 +4940,29 @@ fn an_orientation_of_a_webp_that_is_not_read_is_advised_on() {
 }
 /// What lays a picture over white in libvips, rounded to the nearest: of whole
 /// numbers, `flatten` rounds down.
-const OVER_WHITE: [&str; 4] = [
-    "cast IN OUT double",
-    "flatten IN OUT --background 255",
-    "round IN OUT rint",
-    "cast IN OUT uchar",
+const OVER_WHITE: [Operation; 4] = [
+    ("cast", &["double"]),
+    ("flatten", &["--background", "255"]),
+    ("round", &["rint"]),
+    ("cast", &["uchar"]),
 ];
 
-/// What libvips reads of a TIFF, strictly, once the `steps` have made another of
-/// it: each reads the last one's output, the first the TIFF.
-fn read_by_vips(file: &[u8], steps: &[&str]) -> Vec<u8> {
+/// An operation of `vips`, and what follows its input and its output.
+type Operation = (&'static str, &'static [&'static str]);
+
+/// What libvips reads of a TIFF, strictly, once the `operations` have made
+/// another of it: each reads the last one's output, the first the TIFF.
+fn read_by_vips(file: &[u8], operations: &[Operation]) -> Vec<u8> {
     let mut read = strictly(TIFF_INPUT);
-    let mut commands = Vec::new();
-    for (number, step) in steps.iter().enumerate() {
+    let mut steps = Vec::new();
+    for (number, (operation, arguments)) in operations.iter().enumerate() {
         let made = format!("step{number}.v");
-        commands.push(format!(
-            "vips {}",
-            step.replace("IN", &read).replace("OUT", &made)
-        ));
+        let files = [*operation, &read, &made];
+        steps.push(Step::program("vips", &[&files, *arguments].concat()));
         read = made;
     }
-    commands.push(format!("vips rawsave {read} samples.raw"));
-    run((TIFF_INPUT, file), &commands, "samples.raw").expect("libvips reads it")
+    steps.push(Step::program("vips", &["rawsave", &read, "samples.raw"]));
+    run((TIFF_INPUT, file), &steps, "samples.raw").expect("libvips reads it")
 }
 
 /// Check that every sample of a TIFF is served no more than `most` from these.
@@ -4817,22 +5017,23 @@ fn assert_regions(what: &str, file: &[u8]) {
 
 /// The sizes of the strips of an image are vips's own: 128 rows.
 #[rstest]
-#[case("deflate", 0)]
-#[case("lzw", 0)]
-#[case("none", 0)]
-#[case("jpeg", 1)]
-#[case("jpeg --Q 95", 0)]
-#[case("deflate --tile-height 100", 0)]
-#[case("jpeg --tile-height 112", 1)]
-fn an_untiled_tiff_is_served(#[case] how: &str, #[case] most: u8) {
+#[case(&["deflate"], 0)]
+#[case(&["lzw"], 0)]
+#[case(&["none"], 0)]
+#[case(&["jpeg"], 1)]
+#[case(&["jpeg", "--Q", "95"], 0)]
+#[case(&["deflate", "--tile-height", "100"], 0)]
+#[case(&["jpeg", "--tile-height", "112"], 1)]
+fn an_untiled_tiff_is_served(#[case] how: &[&str], #[case] most: u8) {
     let file = saved(&Strip::varied(RGB, 8, &[]), how);
-    assert_served(how, &file, &read_by_vips(&file, &[]), most);
-    assert_regions(how, &file);
+    let what = how.join(" ");
+    assert_served(&what, &file, &read_by_vips(&file, &[]), most);
+    assert_regions(&what, &file);
 }
 
 #[test]
 fn an_untiled_tiff_states_no_tiles() {
-    let file = saved(&Strip::varied(RGB, 8, &[]), "deflate");
+    let file = saved(&Strip::varied(RGB, 8, &[]), &["deflate"]);
     let master = open_master(
         Cursor::new(file),
         DEFAULT_MAX_DECODE_PIXELS,
@@ -4882,12 +5083,14 @@ fn with_a_long(file: &[u8], tag: Tag, value: u32) -> Vec<u8> {
 #[rstest]
 fn a_tiff_of_1_bit_samples_is_served_black_and_white(
     #[values("ccittfax4", "none", "deflate", "lzw", "packbits")] compression: &str,
-    #[values("", " --tile --tile-width 48 --tile-height 48")] tiles: &str,
-    #[values("", " --miniswhite")] zero: &str,
+    #[values(&[][..], &["--tile", "--tile-width", "48", "--tile-height", "48"])] tiles: &[&str],
+    #[values(&[][..], &["--miniswhite"])] zero: &[&str],
 ) {
-    let how = format!("{compression} --predictor none --bitdepth 1{tiles}{zero}");
+    let plain = [compression, "--predictor", "none", "--bitdepth", "1"];
+    let options = [&plain, tiles, zero].concat();
+    let how = options.join(" ");
     let (bitonal, pixels) = of_few_bits(BlackIsZero, 1);
-    let file = saved(&bitonal, &how);
+    let file = saved(&bitonal, &options);
     let samples = read_by_vips(&file, &[]);
     assert!(samples.iter().all(|sample| matches!(sample, 0 | 255)));
     // The last pixels of a row are the first of a byte's no longer.
@@ -4900,18 +5103,18 @@ fn a_tiff_of_1_bit_samples_is_served_black_and_white(
 fn a_tiffs_alpha_is_laid_over_white(
     #[values(BlackIsZero, RGB)] color: PhotometricInterpretation,
     #[values(ALPHA, MULTIPLIED)] alpha: u16,
-    #[values("deflate", "deflate --tile", "lzw", "none --tile")] how: &str,
+    #[values(&["deflate"][..], &["deflate", "--tile"], &["lzw"], &["none", "--tile"])]
+    how: &[&str],
 ) {
-    let multiplied = if alpha == MULTIPLIED {
-        " --premultiply"
-    } else {
-        ""
-    };
-    let options = format!("{how}{multiplied}");
+    let mut options = how.to_vec();
+    if alpha == MULTIPLIED {
+        options.push("--premultiply");
+    }
     let file = saved(&Strip::varied(color, 8, &[ALPHA]), &options);
     let flattened = read_by_vips(&file, &OVER_WHITE);
-    assert_served(&options, &file, &flattened, 0);
-    assert_regions(&options, &file);
+    let what = options.join(" ");
+    assert_served(&what, &file, &flattened, 0);
+    assert_regions(&what, &file);
 }
 
 /// Each colour, and the alpha, has tiles of its own.
@@ -4949,17 +5152,15 @@ fn the_alpha_of_gray_in_a_plane_is_laid_over_white(#[case] alpha: u16, #[case] s
 
 #[rstest]
 fn a_tiff_of_lossless_webp_is_served(
-    #[values("", " --tile", " --tile-height 100")] chunks: &str,
+    #[values(&[][..], &["--tile"], &["--tile-height", "100"])] chunks: &[&str],
     #[values(&[][..], &[ALPHA])] extra: &[u16],
 ) {
     let strip = Strip::varied(RGB, 8, extra);
-    let how = format!("webp --lossless{chunks}");
-    let file = saved(&strip, &how);
-    let mut steps = Vec::new();
-    if !extra.is_empty() {
-        steps.extend(OVER_WHITE);
-    }
-    assert_served(&how, &file, &read_by_vips(&file, &steps), 0);
+    let options = [&["webp", "--lossless"], chunks].concat();
+    let how = options.join(" ");
+    let file = saved(&strip, &options);
+    let flattening: &[Operation] = if extra.is_empty() { &[] } else { &OVER_WHITE };
+    assert_served(&how, &file, &read_by_vips(&file, flattening), 0);
     assert_regions(&how, &file);
 }
 
@@ -5052,7 +5253,10 @@ fn a_predictor_of_a_compression_that_has_none_is_refused(
 #[test]
 fn what_group_4_is_not_read_of_is_refused_when_opened() {
     let (bitonal, pixels) = of_few_bits(BlackIsZero, 1);
-    let fax = saved(&bitonal, "ccittfax4 --bitdepth 1 --tile-height 256");
+    let fax = saved(
+        &bitonal,
+        &["ccittfax4", "--bitdepth", "1", "--tile-height", "256"],
+    );
     let high = with_a_long(&fax, Tag::RowsPerStrip, u32::MAX);
     assert_refused(
         &high,
@@ -5277,10 +5481,10 @@ fn a_large_untiled_tiff_is_advised() {
 /// The decoder makes its JPEG decoder with a limit on a side. libvips reads
 /// such strips, and no such tiles.
 #[rstest]
-#[case::untiled("", "strips", None)]
-#[case::tiled(" --tile --tile-width 16400", "tiles", Some(STORED_PLAINLY))]
+#[case::untiled(&[], "strips", None)]
+#[case::tiled(&["--tile", "--tile-width", "16400"], "tiles", Some(STORED_PLAINLY))]
 fn a_jpeg_wider_than_its_decoder_reads_is_refused_when_opened(
-    #[case] tiles: &str,
+    #[case] tiles: &[&str],
     #[case] chunks: &str,
     #[case] words: Option<&str>,
 ) {
@@ -5290,7 +5494,7 @@ fn a_jpeg_wider_than_its_decoder_reads_is_refused_when_opened(
         data: places(size).map(|(x, y)| sample_at(x, y, 0)).collect(),
         ..Strip::of(BlackIsZero, 8, &[0], &[])
     };
-    let jpeg = |how: &str| saved(&strip, &format!("jpeg --tile-height 16{how}"));
+    let jpeg = |how: &[&str]| saved(&strip, &[&["jpeg", "--tile-height", "16"], how].concat());
     let file = jpeg(tiles);
     assert_refused(
         &file,
@@ -5302,7 +5506,7 @@ fn a_jpeg_wider_than_its_decoder_reads_is_refused_when_opened(
     let remedy = remedy_of(refused(&file));
     assert_eq!(remedy.first, words);
     // The strip is the same JPEG as the tile, which is stored anew so.
-    let read = jpeg("");
+    let read = jpeg(&[]);
     let pixels = raster(size, read_by_vips(&read, &[]));
     let commands = Remedy::commands(remedy.commands.expect("there are commands"));
     remedied(chunks, &read, &commands, &Held::Whole(&pixels));
@@ -5327,12 +5531,12 @@ fn a_webp_tile_wider_than_any_webp_is_refused_when_opened() {
 
 /// The longest side that each decoder reads is read.
 #[rstest]
-#[case::jpeg(0x4000, 8, "jpeg --tile-height 16")]
-#[case::fax(u16::MAX, 1, "ccittfax4 --bitdepth 1 --tile-height 16")]
+#[case::jpeg(0x4000, 8, &["jpeg", "--tile-height", "16"])]
+#[case::fax(u16::MAX, 1, &["ccittfax4", "--bitdepth", "1", "--tile-height", "16"])]
 fn a_side_at_the_limit_of_its_decoder_is_served(
     #[case] width: u16,
     #[case] bits: u16,
-    #[case] how: &str,
+    #[case] how: &[&str],
 ) {
     let size = (width, 16);
     let row = usize::from(width).saturating_mul(bits.into()).div_ceil(8);
@@ -5343,7 +5547,7 @@ fn a_side_at_the_limit_of_its_decoder_is_served(
         ..Strip::of(BlackIsZero, 8, &[0], &[])
     };
     let file = saved(&strip, how);
-    assert_served(how, &file, &read_by_vips(&file, &[]), 0);
+    assert_served(&how.join(" "), &file, &read_by_vips(&file, &[]), 0);
 }
 
 /// Inks with alpha that no profile describes, of `bits` to a sample, and the
@@ -5389,9 +5593,21 @@ fn colours_are_converted_before_their_alpha_is_laid_over_white(
     let profile = encoded(&ColorProfile::new_display_p3());
     let labelled = |extra: &[u16]| {
         let file = Strip::varied(RGB, bits, extra).file();
-        let command = "vips tiffsave in.tif made.tif --compression deflate --profile stated.icc";
+        let step = Step::program(
+            "vips",
+            &[
+                "tiffsave",
+                "in.tif",
+                "made.tif",
+                "--compression",
+                "deflate",
+                "--profile",
+                "stated.icc",
+            ],
+        );
         let files = [("in.tif", file.as_slice()), ("stated.icc", &profile)];
-        run_on(&files, &[command.to_owned()], "made.tif").expect("libvips labels it")
+        let [made] = run_on(&files, &[step], ["made.tif"]).expect("libvips labels it");
+        made
     };
     // The colours alone are converted as another test shows to be right.
     let opaque = served(labelled(&[]));
@@ -5403,8 +5619,18 @@ fn colours_are_converted_before_their_alpha_is_laid_over_white(
     let right = raster(SIZE, seen.collect());
     let master = if alpha == MULTIPLIED {
         let file = labelled(&[ALPHA]);
-        let command = "vips tiffsave in.tif made.tif --compression deflate --premultiply";
-        run(("in.tif", &file), &[command.to_owned()], "made.tif").expect("libvips multiplies it")
+        let step = Step::program(
+            "vips",
+            &[
+                "tiffsave",
+                "in.tif",
+                "made.tif",
+                "--compression",
+                "deflate",
+                "--premultiply",
+            ],
+        );
+        run(("in.tif", &file), &[step], "made.tif").expect("libvips multiplies it")
     } else {
         labelled(&[ALPHA])
     };
@@ -5415,9 +5641,12 @@ fn colours_are_converted_before_their_alpha_is_laid_over_white(
 /// 128. libtiff warns of the rows past the image, and drops them.
 #[test]
 fn a_last_strip_of_jpeg_coded_as_high_as_any_is_served() {
-    let whole = saved(&Strip::varied(RGB, 8, &[]), "jpeg --Q 95 --tile-height 128");
+    let whole = saved(
+        &Strip::varied(RGB, 8, &[]),
+        &["jpeg", "--Q", "95", "--tile-height", "128"],
+    );
     let file = retagged(whole, Tag::ImageLength, &[0, 1], &[200, 0]);
-    let read = ["vips rawsave in.tif samples.raw".to_owned()];
+    let read = [Step::program("vips", &["rawsave", "in.tif", "samples.raw"])];
     let samples = run((TIFF_INPUT, &file), &read, "samples.raw").expect("libvips reads it");
     assert_eq!(samples.len(), 256 * 200 * 3);
     assert_served("a high last strip", &file, &samples, 0);
@@ -5568,7 +5797,7 @@ fn alpha_in_a_jpeg_is_laid_over_white(
 #[test]
 fn a_predictor_of_a_fax_is_refused_and_told_the_command() {
     let (bitonal, pixels) = of_few_bits(BlackIsZero, 1);
-    let fax = saved(&bitonal, "ccittfax4 --bitdepth 1");
+    let fax = saved(&bitonal, &["ccittfax4", "--bitdepth", "1"]);
     let stated = with_a_tag(&fax, Tag::Predictor, 2);
     let what = "states a Predictor of 2 and is compressed with Fax4, which has none";
     assert_refused(&stated, what);
@@ -5587,14 +5816,14 @@ fn a_colour_divided_by_its_alpha_is_rounded_to_the_nearest() {
     assert_eq!(kept, Samples::Eight(vec![100, 99, 250, 0, 7, 9]));
 }
 
-/// The command that saves a JPEG XL. It has one thread, so that each run of a
+/// The operation that saves a JPEG XL. It has one thread, so that each run of a
 /// test makes its file the same way.
-pub(super) const JXLSAVE: &str = "vips jxlsave --vips-concurrency=1";
+pub(super) const JXLSAVE: [&str; 2] = ["jxlsave", "--vips-concurrency=1"];
 
 /// The image of `strip` as libvips saves it in JPEG XL, with these `options`.
-fn as_jpeg_xl(strip: &Strip, options: &str) -> Vec<u8> {
-    let command = format!("{JXLSAVE} in.tif out.jxl {options}");
-    run(("in.tif", &strip.file()), &[command], "out.jxl").expect("libvips saves the image")
+fn as_jpeg_xl(strip: &Strip, options: &[&str]) -> Vec<u8> {
+    let step = saving(&[&JXLSAVE, options].concat(), "in.tif", "out.jxl");
+    run(("in.tif", &strip.file()), &[step], "out.jxl").expect("libvips saves the image")
 }
 
 #[rstest]
@@ -5602,21 +5831,21 @@ fn a_lossless_jpeg_xl_is_served_as_its_picture(
     #[values(BlackIsZero, RGB)] color: PhotometricInterpretation,
     #[values(8, 16)] bits: u16,
 ) {
-    let file = as_jpeg_xl(&Strip::varied(color, bits, &[]), "--lossless");
+    let file = as_jpeg_xl(&Strip::varied(color, bits, &[]), &["--lossless"]);
     let picture = laid_over_white(color, &[]);
     assert_same("the master", &served(file), &picture);
 }
 
 #[test]
 fn a_jpeg_xl_with_alpha_is_laid_over_white() {
-    let file = as_jpeg_xl(&Strip::varied(RGB, 8, &[ALPHA]), "--lossless");
+    let file = as_jpeg_xl(&Strip::varied(RGB, 8, &[ALPHA]), &["--lossless"]);
     let picture = laid_over_white(RGB, &[ALPHA]);
     assert_same("the master", &served(file), &picture);
 }
 
 #[test]
 fn a_region_of_a_jpeg_xl_is_cut_from_the_whole() {
-    let file = as_jpeg_xl(&Strip::varied(RGB, 8, &[]), "--lossless");
+    let file = as_jpeg_xl(&Strip::varied(RGB, 8, &[]), &["--lossless"]);
     let mut master = open_master(
         Cursor::new(file),
         DEFAULT_MAX_DECODE_PIXELS,
@@ -5646,7 +5875,7 @@ fn a_region_of_a_jpeg_xl_is_cut_from_the_whole() {
 
 #[test]
 fn a_jpeg_xl_cut_in_half_is_refused_when_it_is_opened() {
-    let mut file = as_jpeg_xl(&Strip::varied(RGB, 8, &[]), "--lossless");
+    let mut file = as_jpeg_xl(&Strip::varied(RGB, 8, &[]), &["--lossless"]);
     file.truncate(file.len() / 2);
     assert_eq!(
         refused(&file).to_string(),
@@ -5656,14 +5885,34 @@ fn a_jpeg_xl_cut_in_half_is_refused_when_it_is_opened() {
 
 /// A lossy JPEG XL of 2048 by 2048 pixels.
 fn large_lossy_jpeg_xl() -> Vec<u8> {
-    let commands = [
-        "vips resize in.png large.v 4".to_owned(),
-        "vips extract_area large.v square.v 0 0 2048 1536".to_owned(),
-        "vips embed square.v whole.v 0 0 2048 2048 --extend mirror".to_owned(),
-        format!("{JXLSAVE} whole.v out.jxl --effort 3"),
+    let steps = [
+        Step::program("vips", &["resize", "in.png", "large.v", "4"]),
+        Step::program(
+            "vips",
+            &[
+                "extract_area",
+                "large.v",
+                "square.v",
+                "0",
+                "0",
+                "2048",
+                "1536",
+            ],
+        ),
+        Step::program(
+            "vips",
+            &[
+                "embed", "square.v", "whole.v", "0", "0", "2048", "2048", "--extend", "mirror",
+            ],
+        ),
+        saving(
+            &[&JXLSAVE[..], &["--effort", "3"]].concat(),
+            "whole.v",
+            "out.jxl",
+        ),
     ];
     let picture = include_bytes!("../../../../tests/fixtures/rgb_plain.png");
-    run(("in.png", picture), &commands, "out.jxl").expect("libvips saves the image")
+    run(("in.png", picture), &steps, "out.jxl").expect("libvips saves the image")
 }
 
 /// The first 512 by 512 pixels.
@@ -5721,10 +5970,14 @@ fn the_command_for_a_jpeg_xl_keeps_its_pixels(
     #[case] bits: u16,
     #[case] extra: &[u16],
 ) {
-    let small = as_jpeg_xl(&Strip::varied(color, bits, extra), "--lossless");
+    let small = as_jpeg_xl(&Strip::varied(color, bits, extra), &["--lossless"]);
     let enlarge = [
-        "vips replicate in.jxl large.v 8 8".to_owned(),
-        format!("{JXLSAVE} large.v out.jxl --lossless --effort 1"),
+        Step::program("vips", &["replicate", "in.jxl", "large.v", "8", "8"]),
+        saving(
+            &[&JXLSAVE[..], &["--lossless", "--effort", "1"]].concat(),
+            "large.v",
+            "out.jxl",
+        ),
     ];
     let file = run(("in.jxl", &small), &enlarge, "out.jxl").expect("libvips saves the image");
     let mut master = open_master(
@@ -5737,7 +5990,12 @@ fn the_command_for_a_jpeg_xl_keeps_its_pixels(
     let pixels = whole(master.as_mut());
     remedied("the master", &file, &advice.remedy, &Held::Whole(&pixels));
     let on_windows = advice.remedy.told(true);
-    assert!(on_windows.ends_with(NEEDS_THE_ALL_BUILD), "{on_windows}");
+    let needs = if on_windows.contains(", then: ") {
+        " \u{2014} these commands need libvips' `all` build"
+    } else {
+        " \u{2014} this command needs libvips' `all` build"
+    };
+    assert!(on_windows.ends_with(needs), "{on_windows}");
 }
 
 #[test]
@@ -5761,14 +6019,14 @@ fn two_decodes_of_one_jpeg_xl_do_not_share_a_limit() {
 #[test]
 fn a_jpeg_xl_decode_counts_its_extra_channel() {
     let picture = include_bytes!("../../../../tests/fixtures/rgb_plain.png");
-    let saved = |steps: &[&str]| {
-        let commands: Vec<_> = steps.iter().map(ToString::to_string).collect();
-        run(("in.png", picture), &commands, "out.jxl").expect("libvips saves the image")
+    let saved = |steps: &[Step]| {
+        run(("in.png", picture), steps, "out.jxl").expect("libvips saves the image")
     };
-    let plain = saved(&[&format!("{JXLSAVE} in.png out.jxl --lossless")]);
+    let lossless = [&JXLSAVE[..], &["--lossless"]].concat();
+    let plain = saved(&[saving(&lossless, "in.png", "out.jxl")]);
     let with_alpha = saved(&[
-        "vips bandjoin_const in.png alpha.v 100",
-        &format!("{JXLSAVE} alpha.v out.jxl --lossless"),
+        Step::program("vips", &["bandjoin_const", "in.png", "alpha.v", "100"]),
+        saving(&lossless, "alpha.v", "out.jxl"),
     ]);
     // 14 bytes for each of its 512 by 384 pixels: the colours take 12, and
     // alpha 4 beside them.
@@ -5795,7 +6053,7 @@ fn a_jpeg_xl_decode_counts_its_extra_channel() {
 fn a_lossy_jpeg_xl_is_as_libvips_decodes_it(
     #[values(BlackIsZero, RGB)] color: PhotometricInterpretation,
 ) {
-    let file = as_jpeg_xl(&Strip::varied(color, 8, &[]), "");
+    let file = as_jpeg_xl(&Strip::varied(color, 8, &[]), &[]);
     let right = decoded_by_vips(SIZE, "in.jxl", &file);
     assert_near("a lossy JPEG XL", &served(file), &right, 1);
 }
@@ -5804,14 +6062,17 @@ fn a_lossy_jpeg_xl_is_as_libvips_decodes_it(
 /// high byte of it at 16 bits is 3.
 #[test]
 fn a_lossy_jpeg_xl_of_8_bits_is_rounded_and_not_cut() {
-    let commands = [
-        "vips black black.v 64 64 --bands 3".to_owned(),
-        "vips linear black.v four.v 1 4".to_owned(),
-        "vips cast four.v flat.v uchar".to_owned(),
-        "vips copy flat.v picture.v --interpretation srgb".to_owned(),
-        format!("{JXLSAVE} picture.v out.jxl"),
+    let steps = [
+        Step::program("vips", &["black", "black.v", "64", "64", "--bands", "3"]),
+        Step::program("vips", &["linear", "black.v", "four.v", "1", "4"]),
+        Step::program("vips", &["cast", "four.v", "flat.v", "uchar"]),
+        Step::program(
+            "vips",
+            &["copy", "flat.v", "picture.v", "--interpretation", "srgb"],
+        ),
+        saving(&JXLSAVE, "picture.v", "out.jxl"),
     ];
-    let file = run(("in.png", KNOWN), &commands, "out.jxl").expect("libvips saves the image");
+    let file = run(("in.png", KNOWN), &steps, "out.jxl").expect("libvips saves the image");
     assert_same(
         "the master",
         &served(file),
@@ -5821,17 +6082,17 @@ fn a_lossy_jpeg_xl_of_8_bits_is_rounded_and_not_cut() {
 
 /// [`KNOWN`] in Display P3 at `depth`, as libvips saves it in JPEG XL with these
 /// `options`.
-pub(super) fn p3_in_jpeg_xl(depth: u8, options: &str) -> Vec<u8> {
+pub(super) fn p3_in_jpeg_xl(depth: u8, options: &[&str]) -> Vec<u8> {
     let labelled = exported("made.tif", IN_TILES, "p3", depth);
-    let command = format!("{JXLSAVE} made.tif out.jxl {options}");
-    run(("made.tif", &labelled), &[command], "out.jxl").expect("libvips saves the image")
+    let step = saving(&[&JXLSAVE, options].concat(), "made.tif", "out.jxl");
+    run(("made.tif", &labelled), &[step], "out.jxl").expect("libvips saves the image")
 }
 
 /// At 16 bits the picture it was made from is what is right. Samples of 8 bits
 /// in Display P3 do not hold it, and libvips is the reference.
 #[rstest]
 fn a_lossless_jpeg_xl_is_served_in_the_colours_its_profile_states(#[values(8, 16)] depth: u8) {
-    let file = p3_in_jpeg_xl(depth, "--lossless");
+    let file = p3_in_jpeg_xl(depth, &["--lossless"]);
     let (right, most) = if depth == 16 {
         (served(KNOWN.to_vec()), 2)
     } else {
@@ -5845,7 +6106,7 @@ fn a_lossless_jpeg_xl_is_served_in_the_colours_its_profile_states(#[values(8, 16
 /// several of its red, so the mean is what is held.
 #[test]
 fn a_lossy_jpeg_xl_in_other_colours_is_served_as_srgb() {
-    let file = p3_in_jpeg_xl(8, "");
+    let file = p3_in_jpeg_xl(8, &[]);
     let (right, _) = converted_by_vips(("in.jxl", &file), Model::Rgb, false);
     let made = served(file);
     let apart = made.data().iter().zip(right.data());
@@ -5860,7 +6121,7 @@ fn a_lossy_jpeg_xl_in_other_colours_is_served_as_srgb() {
 /// A lossless JPEG XL of 16 bits whose colours are multiplied by their alpha:
 /// one that libvips saves, which says they are not, with that bit changed.
 pub(super) fn of_multiplied_colours() -> Vec<u8> {
-    let mut file = as_jpeg_xl(&Strip::varied(RGB, 16, &[ALPHA]), "--lossless");
+    let mut file = as_jpeg_xl(&Strip::varied(RGB, 16, &[ALPHA]), &["--lossless"]);
     let start = file.windows(2).position(|pair| pair == b"\xFF\x0A");
     let flag = file
         .get_mut(start.expect("it has a codestream")..)
@@ -5889,12 +6150,16 @@ fn a_jpeg_xl_of_multiplied_colours_is_laid_over_white() {
 /// it is stored turned so: one that libvips saves, which says it is not, with
 /// the three bits that hold the number less one changed.
 fn animated_and_turned(orientation: u8) -> Vec<u8> {
-    let commands = [
-        "vips invert in.png next.v".to_owned(),
-        "vips join in.png next.v both.v vertical".to_owned(),
-        format!("{JXLSAVE} both.v out.jxl --lossless --page-height 384"),
+    let steps = [
+        Step::program("vips", &["invert", "in.png", "next.v"]),
+        Step::program("vips", &["join", "in.png", "next.v", "both.v", "vertical"]),
+        saving(
+            &[&JXLSAVE[..], &["--lossless", "--page-height", "384"]].concat(),
+            "both.v",
+            "out.jxl",
+        ),
     ];
-    let mut file = run(("in.png", KNOWN), &commands, "out.jxl").expect("libvips saves the image");
+    let mut file = run(("in.png", KNOWN), &steps, "out.jxl").expect("libvips saves the image");
     let start = file.windows(2).position(|pair| pair == b"\xFF\x0A");
     let field = file
         .get_mut(start.expect("it has a codestream")..)

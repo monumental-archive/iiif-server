@@ -13,7 +13,8 @@ use rstest::rstest;
 use super::*;
 use crate::{
     codec::tests::{
-        Held, advice_of, assert_near, converted_by_vips, nonzero, remedied, run, whole,
+        Held, Remedied, advice_of, assert_near, converted_by_vips, held_copy, nonzero, remedied,
+        run_on, whole,
     },
     colour::{description, tests::encoded},
     encode::{JpegQuality, encode},
@@ -441,8 +442,13 @@ fn debug_shows_everything_but_the_bytes() {
 
 #[test]
 fn only_a_large_master_without_a_pyramid_is_advised_to_grow_one() {
-    let remedy = "convert with: opj_decompress -i in.jp2 -o plain.ppm && ojph_compress -i \
-        plain.ppm -o out.j2c -reversible true -num_decomps 5 -tile_size \"{1024,1024}\"";
+    let remedy = if cfg!(windows) {
+        "convert with: opj_decompress -i in.jp2 -o plain.ppm, then: ojph_compress -i plain.ppm \
+        -o out.j2c -reversible true -num_decomps 5 -tile_size \"{1024,1024}\""
+    } else {
+        "convert with: opj_decompress -i in.jp2 -o plain.ppm && ojph_compress -i plain.ppm \
+        -o out.j2c -reversible true -num_decomps 5 -tile_size \"{1024,1024}\""
+    };
     for (width, resolution_levels, what) in [
         (2001, 1, Some(ONE_LEVEL)),
         // Four million pixels exactly are not large.
@@ -696,22 +702,33 @@ fn enlarged(mut master: Jp2Master) -> Jp2Master {
     master
 }
 
-/// Check that `OpenJPEG` decodes `master`, and the copy which `remedy` makes of
-/// it, to the samples it was made of: every bit of them, where this server
-/// decodes to 8.
-fn assert_made_of(pnm: &[u8], master: &[u8], remedy: &Remedy, what: &str) {
-    let commands = remedy.commands.as_ref().expect("the remedy has commands");
-    let decompressed = if *remedy == to_htj2k(Layout::Gray8) {
-        "plain.pgm"
-    } else {
-        "plain.ppm"
+/// The HTJ2K copy of `master`, which has its `pixels`. `OpenJPEG` decodes the
+/// two to the samples the master was made of, the end of the file `pnm`: every
+/// bit of them, where this server decodes to 8.
+fn copied_to_htj2k(what: &str, master: &[u8], pixels: &Raster, pnm: &[u8]) -> Remedied {
+    let (decompressed, again) = match pixels.layout() {
+        Layout::Gray8 => ("plain.pgm", "again.pgm"),
+        Layout::Rgb8 => ("plain.ppm", "again.ppm"),
     };
-    let again = format!("again-{decompressed}");
-    let mut in_order = commands.in_order.clone();
-    in_order.push(format!("opj_decompress -i {} -o {again}", commands.output));
-    in_order.push(format!("cmp {decompressed} {again}"));
-    let decoded = run((commands.input, master), &in_order, decompressed).expect("it is the same");
+    let Commands {
+        input,
+        in_order: mut steps,
+        output,
+        windows: _,
+    } = to_htj2k(pixels.layout())
+        .commands
+        .expect("the remedy has commands");
+    steps.push(Step::program(
+        "opj_decompress",
+        &["-i", output, "-o", again],
+    ));
+    let [copy, decoded, decoded_again] =
+        run_on(&[(input, master)], &steps, [output, decompressed, again])
+            .map_err(|err| format!("{what}: {err}"))
+            .expect("each command succeeds");
     assert!(decoded.ends_with(pnm), "{what}");
+    assert!(decoded_again == decoded, "{what}: the copy has others");
+    held_copy(what, copy, &Held::Whole(pixels))
 }
 
 /// What a large master with one level is told that it is.
@@ -737,9 +754,7 @@ fn assert_htj2k_copy_holds(named: &Named) {
     };
     assert_eq!(advice.what, expected);
     assert_eq!(advice.remedy, to_htj2k(layout));
-    let what = "a named master";
-    remedied(what, &bytes, &advice.remedy, &Held::Whole(&pixels));
-    assert_made_of(&named.pnm(), &bytes, &advice.remedy, what);
+    copied_to_htj2k("a named master", &bytes, &pixels, &named.pnm());
 }
 
 /// One channel has no colours to transform. An HTJ2K master with levels has no
@@ -826,8 +841,7 @@ fn a_one_level_jp2_is_told_the_htj2k_command(
     assert_eq!(advice.what, ONE_LEVEL);
     assert_eq!(advice.remedy, to_htj2k(Layout::Rgb8));
     let pixels = whole(&mut master);
-    let what = "a large one";
-    let copy = remedied(what, &bytes, &advice.remedy, &Held::Whole(&pixels));
+    let copy = copied_to_htj2k("a large one", &bytes, &pixels, &pnm_samples(size, depth));
     let factors: Vec<_> = copy
         .master
         .describe()
@@ -836,8 +850,6 @@ fn a_one_level_jp2_is_told_the_htj2k_command(
         .map(|tiles| tiles.scale_factors.clone())
         .collect();
     assert_eq!(factors, [[1, 2, 4, 8, 16, 32]]);
-    let pnm = pnm_samples(size, depth);
-    assert_made_of(&pnm, &bytes, &advice.remedy, what);
 }
 
 /// Lossless masters of 96 × 64 pixels in the classic coding, of each kind that
@@ -961,7 +973,10 @@ fn a_command_on_a_jp2_names_the_build_it_needs_on_windows() {
         );
     }
     let by_openjpeg = to_htj2k(Layout::Rgb8);
-    assert_eq!(by_openjpeg.told(true), by_openjpeg.told(false));
+    assert_eq!(
+        by_openjpeg.told(true),
+        by_openjpeg.told(false).replace(" && ", ", then: ")
+    );
 }
 
 #[test]
