@@ -300,7 +300,7 @@ fn simple_masters_describe_honestly() {
 
 #[test]
 fn declared_dimension_bomb_is_rejected_before_allocating() {
-    // Regression: found by fuzzing (fuzz/fuzz_targets/master_open.rs).
+    // Regression: found by fuzzing (fuzz/fuzz_targets/master_png.rs).
     // A 90-byte PNG header claiming 512×16777335 drove a 25 GB
     // allocation before any pixel arrived; the whole-decode ceiling now
     // rejects it at the header, with conversion advice.

@@ -2,8 +2,9 @@
 # adopts the belt's Rust mutation. The gate mutates what a pull request
 # changes (`test:rust-mutants`), unless the repository's Actions variable
 # GATE_MUTANTS is `off`; the canon's repo-mutants.yml mutates the whole
-# workspace weekly (`audit:mutants`). Every workspace member is in both;
-# the fuzz crate is one, and holds nothing cargo-mutants changes.
+# workspace weekly (`audit:mutants`). Every workspace member is in both,
+# the fuzz crate among them: what stands inside its `fuzz_target!` is not
+# changed, and its library is.
 #
 # The measure is no unexplained surviving mutant, never a score. A
 # survivor is first a question about the code, and takes the first of

@@ -69,8 +69,8 @@ SPDX-License-Identifier = "AGPL-3.0-only AND CC0-1.0"
 # (tests/fixtures/PROVENANCE.md).
 [[annotations]]
 path = [
-  "fuzz/corpus/master_open/empty_tiles_1024_thumbnail.j2c",
-  "fuzz/corpus/master_open/one_tile_65536x32768.j2c",
+  "fuzz/corpus/master_jpeg2000/empty_tiles_1024_thumbnail.j2c",
+  "fuzz/corpus/master_jpeg2000/one_tile_65536x32768.j2c",
 ]
 precedence = "override"
 SPDX-FileCopyrightText = "Copyright (c) 2026 frames-sg contributors"

@@ -175,14 +175,19 @@ changed.
   `audit:fuzz` runs them under AddressSanitizer on the dated nightly
   toolchain, every night (`deep-tests.yml`).
   Each target's corpus is committed under `fuzz/corpus/<target>/`:
-  `master_open` links to the image fixtures, and holds `request_*`
-  files, each a small fixture followed by the eight bytes that are its
-  image request (in a `free` box in a JP2 file), and one hostile file of
-  `j2k`'s corpus, which a server test reads there, and
+  the nine `master_*` targets, one for each decoder of masters, link to
+  the image fixtures and to every test file of the suites under
+  `vendor/`, and hold `request_*` files, each a small fixture followed by
+  the eight bytes that are its image request (in a `free` box in a JP2
+  file). `master_jpeg2000` also holds one hostile file of `j2k`'s
+  corpus, which a server test reads there, and
   `one_tile_65536x32768.j2c`, a copy of that file whose one tile is the
-  whole picture; the other targets hold
+  whole picture. The other targets hold
   `seed-NN` files curated from the tests' own literals. A crash
   input the fuzzer finds is committed beside them as a regression seed.
+  The nine share `fuzz/src/lib.rs`, a library with tests of its own,
+  which passes over a file of another target's kind, and does not
+  compile while a `MasterKind` has no target.
 - **A new Rust or shell file carries the same two-line SPDX header every
   other one carries** — a copyright line and a licence-identifier line
   naming AGPL-3.0-only — above the `//!` docs in Rust and below the

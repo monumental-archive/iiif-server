@@ -7,8 +7,9 @@
 //! reads its header. They have no pyramid or tiles to exploit, so the first crop
 //! decodes the whole image, and every crop is cut from it.
 //!
-//! A further kind is a signature in `opener`, the function that opens it, and
-//! a variant of `Encoded`, which the compiler then asks how to decode.
+//! A further kind is a signature in [`kind_by_signature`](super::kind_by_signature),
+//! an arm of [`open_master`](super::open_master), and a variant of `Encoded`,
+//! which the compiler then asks how to decode.
 //!
 //! `check` advises converting large ones to pyramids; small images are fine
 //! here.
@@ -109,23 +110,6 @@ pub(super) const BMP_INPUT: &str = "in.bmp";
 
 /// The name a command reads a PGM or a PPM by.
 pub(super) const PNM_INPUT: &str = "in.ppm";
-
-/// What opens a master of one of these kinds, given the whole file.
-type Opener = fn(Vec<u8>, NonZeroU64, &Engine) -> Result<SimpleMaster, CodecError>;
-
-/// What opens the file whose first 12 bytes are `magic`, where it is of one of
-/// these kinds.
-pub(super) fn opener(magic: &[u8]) -> Option<Opener> {
-    Some(match magic {
-        [0xFF, 0xD8, ..] => SimpleMaster::from_jpeg,
-        [0x89, b'P', b'N', b'G', ..] => SimpleMaster::from_png,
-        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => SimpleMaster::from_gif,
-        [b'B', b'M', ..] => SimpleMaster::from_bmp,
-        [b'P', b'5' | b'6', ..] => SimpleMaster::from_pnm,
-        _ if magic.starts_with(b"RIFF") && magic.ends_with(b"WEBP") => SimpleMaster::from_webp,
-        _ => return None,
-    })
-}
 
 impl Encoded {
     /// Decode the whole image to sRGB by `colour`, as `layout`: of this `size`

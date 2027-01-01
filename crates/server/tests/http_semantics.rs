@@ -1077,7 +1077,7 @@ async fn a_file_that_declares_far_more_than_it_holds_is_answered_at_once() {
     // held.
     let app = Arc::new(App {
         roots: Roots::One(SourceRoot::Local(
-            LocalRoot::new(&repository("fuzz/corpus/master_open")).expect("the corpus opens"),
+            LocalRoot::new(&repository("fuzz/corpus/master_jpeg2000")).expect("the corpus opens"),
         )),
         ..unshared_app().expect("the fixture root opens")
     });

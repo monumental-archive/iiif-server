@@ -49,8 +49,24 @@ use tempfile::TempDir;
 
 use crate::{Run, audit::Findings, bytes, git, repository};
 
-/// Where the masters are: what the nightly search kept, and the fixtures.
-const MASTERS: [&str; 2] = ["fuzz/corpus/master_open", "tests/fixtures"];
+/// Where the masters are: what the nightly search of each decoder kept, and the
+/// fixtures.
+const MASTERS: [&str; 10] = [
+    "fuzz/corpus/master_tiff",
+    "fuzz/corpus/master_jpeg2000",
+    "fuzz/corpus/master_jpeg",
+    "fuzz/corpus/master_png",
+    "fuzz/corpus/master_gif",
+    "fuzz/corpus/master_webp",
+    "fuzz/corpus/master_bmp",
+    "fuzz/corpus/master_pnm",
+    "fuzz/corpus/master_jxl",
+    "tests/fixtures",
+];
+
+/// Where the suites of test files are, each of which has a test of its own that
+/// judges its files by its own rule.
+const SUITES: &str = "vendor";
 
 /// The furthest a sample may be from libvips's where each converts the colour of
 /// gray or RGB of 8 bits by the master's profile: libvips is within 1 of exact
@@ -481,7 +497,8 @@ pub(crate) fn decoded_or_refused(
 }
 
 /// Every tracked file under [`MASTERS`] in the repository at `root`, once
-/// each: the corpus links to the fixtures.
+/// each: the corpus links to the fixtures. A link into [`SUITES`] is passed
+/// over.
 ///
 /// # Errors
 ///
@@ -493,6 +510,7 @@ fn tracked(run: Run<'_>, root: &Path) -> Result<BTreeSet<PathBuf>, String> {
             .args(["ls-files", "-z", "--"])
             .args(MASTERS),
     )?;
+    let suites = root.join(SUITES);
     String::from_utf8_lossy(&listed)
         .split_terminator('\0')
         .map(|name| {
@@ -500,6 +518,7 @@ fn tracked(run: Run<'_>, root: &Path) -> Result<BTreeSet<PathBuf>, String> {
                 .canonicalize()
                 .map_err(|err| format!("{name}: {err}"))
         })
+        .filter(|master| !master.as_ref().is_ok_and(|path| path.starts_with(&suites)))
         .collect()
 }
 
@@ -3080,6 +3099,42 @@ mod tests {
     }
 
     #[test]
+    fn a_link_into_a_suite_is_not_voted_on() {
+        let planted = planted(|fixtures| {
+            copied(&["rgb_plain.png"], fixtures)?;
+            let root = fixtures
+                .ancestors()
+                .nth(2)
+                .ok_or("the fixtures are two directories down")?;
+            let corpus = root.join("fuzz/corpus/master_png");
+            let suite = root.join("vendor/suite");
+            for directory in [&corpus, &suite] {
+                fs::create_dir_all(directory).map_err(|err| err.to_string())?;
+            }
+            copied(&["cut_rgb.png"], &corpus)?;
+            copied(&["layout_palette.png"], &suite)?;
+            for (to, name) in [
+                (["vendor", "suite", "layout_palette.png"], "of_a_suite.png"),
+                (["tests", "fixtures", "rgb_plain.png"], "of_a_fixture.png"),
+            ] {
+                // Windows takes no `/` in what a link holds.
+                let target: PathBuf = [".."; 3].into_iter().chain(to).collect();
+                link(target, &corpus.join(name)).map_err(|err| err.to_string())?;
+            }
+            Ok(())
+        })
+        .expect("a repository");
+        let root = planted.path().canonicalize().expect("it is there");
+        assert_eq!(
+            tracked(&output, &root),
+            Ok(BTreeSet::from([
+                root.join("fuzz/corpus/master_png/cut_rgb.png"),
+                root.join("tests/fixtures/rgb_plain.png"),
+            ]))
+        );
+    }
+
+    #[test]
     fn masters_that_every_reference_refuses_fail_the_vote_and_are_named() {
         let root = planted(|fixtures| {
             copied(
@@ -3199,7 +3254,7 @@ mod tests {
     fn a_master_too_large_to_decode_whole_has_no_opinion() {
         let root = planted(|fixtures| {
             let seed = fs::read(repository(
-                "fuzz/corpus/master_open/one_tile_65536x32768.j2c",
+                "fuzz/corpus/master_jpeg2000/one_tile_65536x32768.j2c",
             ))
             .map_err(|err| err.to_string())?;
             // The sides of the picture, and those of its one tile.
@@ -3444,14 +3499,20 @@ mod tests {
     fn a_master_stored_turned_is_judged_as_viewed() {
         let root = planted(|fixtures| {
             for (seed, name) in [
-                ("request_full_max_0_default_png_turned_6.tif", "turned.tif"),
                 (
-                    "request_pixels_max_0_default_png_turned_5.jpg",
+                    "master_tiff/request_full_max_0_default_png_turned_6.tif",
+                    "turned.tif",
+                ),
+                (
+                    "master_jpeg/request_pixels_max_0_default_png_turned_5.jpg",
                     "turned.jpg",
                 ),
-                ("request_pct_w_0_default_png_turned_8.png", "turned.png"),
+                (
+                    "master_png/request_pct_w_0_default_png_turned_8.png",
+                    "turned.png",
+                ),
             ] {
-                let from = repository("fuzz/corpus/master_open").join(seed);
+                let from = repository("fuzz/corpus").join(seed);
                 fs::copy(&from, fixtures.join(name))
                     .map_err(|err| format!("{}: {err}", from.display()))?;
             }
