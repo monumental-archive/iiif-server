@@ -3,7 +3,8 @@
 
 //! `jxl-reference`: whether this server decodes each case of the JPEG XL
 //! conformance suite as near to the standard's own picture as the standard
-//! asks. One it does not is a failure.
+//! asks, and serves the picture of those whose stream is not in this repository
+//! as libvips does. One it does not is a failure.
 
 use std::{
     env,
@@ -12,39 +13,49 @@ use std::{
     process::ExitCode,
 };
 
-use iiif_harness::{audit, jxl_reference, output, repository};
+use iiif_harness::{audit::report, jxl_reference as suite, output, repository, suite::check};
+use tempfile::TempDir;
 
 /// Run the audit, and report.
 ///
 /// # Errors
 ///
 /// The report cannot be written.
-fn check() -> io::Result<ExitCode> {
+fn audit() -> io::Result<ExitCode> {
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
     if env::args().nth(1).is_some() {
         writeln!(stderr, "usage: jxl-reference")?;
         return Ok(ExitCode::FAILURE);
     }
+    let fetched = TempDir::new()?;
+    if let Err(why) = suite::fetch_streams(&output, &suite::ELSEWHERE, fetched.path()) {
+        writeln!(stderr, "{why}")?;
+        return Ok(ExitCode::FAILURE);
+    }
+    let of_the_standard = suite::check(
+        &output,
+        &repository("vendor/jxl-conformance/testcases"),
+        &suite::UPSTREAM,
+        fetched.path(),
+    );
+    let of_libvips = check(
+        fetched.path(),
+        suite::call,
+        |served| suite::apart_from_libvips(&output, served),
+        &[],
+    );
     let summary = env::var_os("GITHUB_STEP_SUMMARY");
-    let passed = audit::report(
-        jxl_reference::check(
-            &output,
-            &repository("vendor/jxl-conformance/testcases"),
-            &jxl_reference::UPSTREAM,
-            &jxl_reference::ELSEWHERE,
-        ),
-        &mut stdout,
-        &mut stderr,
-        summary.as_deref().map(Path::new),
-    )?;
-    Ok(if passed {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    let mut code = ExitCode::SUCCESS;
+    for found in [of_the_standard, of_libvips] {
+        let to = summary.as_deref().map(Path::new);
+        if !report(found, &mut stdout, &mut stderr, to)? {
+            code = ExitCode::FAILURE;
+        }
+    }
+    Ok(code)
 }
 
 fn main() -> ExitCode {
-    check().unwrap_or(ExitCode::FAILURE)
+    audit().unwrap_or(ExitCode::FAILURE)
 }

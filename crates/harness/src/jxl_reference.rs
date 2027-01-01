@@ -21,7 +21,44 @@ use std::{fs, path::Path};
 use iiif_core::codec::jxl::stored_samples;
 use serde::Deserialize;
 
-use crate::{Run, audit::Findings, fetched::fetch};
+use crate::{
+    Run,
+    audit::Findings,
+    fetched::fetch,
+    suite::{Call, Served},
+    vote::{Stop, served_apart},
+};
+
+/// Why libvips is not followed where it decodes at 8 bits.
+const AT_8_BITS: &str =
+    "it makes 8 bits of the samples in the file's own colours, and converts those";
+
+/// Why libvips is not followed where it does not decode.
+const UNDECODED: &str = "it does not decode a file with so many channels";
+
+/// The cases in which libvips is not followed, and why. Each was settled by the
+/// standard's own reference, which `check` holds this server to.
+pub const SETTLED: [(&str, &str); 13] = [
+    (
+        "alpha_premultiplied",
+        "it takes the colours for ones that are not multiplied by their alpha",
+    ),
+    ("bike", AT_8_BITS),
+    ("bike_5", AT_8_BITS),
+    ("cafe", AT_8_BITS),
+    ("cafe_5", AT_8_BITS),
+    ("cmyk_layers", UNDECODED),
+    ("grayscale", AT_8_BITS),
+    ("grayscale_5", AT_8_BITS),
+    ("patches", AT_8_BITS),
+    ("patches_5", AT_8_BITS),
+    ("progressive", AT_8_BITS),
+    ("progressive_5", AT_8_BITS),
+    ("spot", UNDECODED),
+];
+
+/// The name of the stream in the directory of its case.
+const STREAM: &str = "input.jxl";
 
 /// The suite's lists of the cases of the main profile, one for each level.
 const LISTS: [&str; 2] = ["main_level5.txt", "main_level10.txt"];
@@ -195,22 +232,53 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|err| format!("{}: {err}", path.display()))
 }
 
-/// The stream of the case `name`: the one in its `directory`, or the one of
-/// this SHA-256 that is `elsewhere`.
+/// Fetch each stream of `elsewhere`, a case with the SHA-256 of its stream, into
+/// the directory `into`, laid out as the suite is.
 ///
 /// # Errors
 ///
-/// It cannot be read or fetched.
-fn stream_of(
-    run: Run<'_>,
-    directory: &Path,
-    name: &str,
-    elsewhere: Option<&str>,
-) -> Result<Vec<u8>, String> {
-    elsewhere.map_or_else(
-        || read(&directory.join("input.jxl")),
-        |sha256| fetch(run, &format!("{REPOSITORY}/{name}/input.jxl"), sha256),
-    )
+/// One cannot be fetched or written.
+#[inline]
+pub fn fetch_streams(run: Run<'_>, elsewhere: &[(&str, &str)], into: &Path) -> Result<(), String> {
+    for (name, sha256) in elsewhere {
+        let stream = fetch(run, &format!("{REPOSITORY}/{name}/{STREAM}"), sha256)?;
+        let case = into.join(name);
+        fs::create_dir(&case)
+            .and_then(|()| fs::write(case.join(STREAM), stream))
+            .map_err(|err| format!("{}: {err}", case.display()))?;
+    }
+    Ok(())
+}
+
+/// What the suite says of its file `name`: that every stream is sound.
+#[inline]
+#[must_use = "this only says what the suite does: nothing is decoded"]
+pub fn call(name: &str) -> Option<Call> {
+    (Path::new(name).file_name()? == STREAM).then_some(Call::Sound)
+}
+
+/// How the picture that is served of a stream differs from libvips's, as the vote
+/// holds a JPEG XL, or `None` where it does not. Of one of [`SETTLED`] it is
+/// expected to, and it is a difference where it does not.
+///
+/// # Errors
+///
+/// As [`served_apart`].
+#[inline]
+pub fn apart_from_libvips(run: Run<'_>, served: Served<'_>) -> Result<Option<String>, Stop> {
+    let said = served_apart(run, served.path, served.bytes, served.picture);
+    let case = served.path.parent().and_then(Path::file_name);
+    let Some((_, why)) = SETTLED.iter().find(|(name, _)| case == Some(name.as_ref())) else {
+        return said;
+    };
+    match said {
+        Ok(None) => Ok(Some(format!(
+            "libvips makes the same of it: delete its entry from the settled ones (it was there \
+             because {why})"
+        ))),
+        Ok(Some(_)) | Err(Stop::Failed(_)) => Ok(None),
+        broken @ Err(Stop::Broken(_)) => broken,
+    }
 }
 
 /// How far the decode of `stream` is from the reference of its case, which is in
@@ -259,8 +327,8 @@ fn judged(run: Run<'_>, directory: &Path, stream: &[u8]) -> Result<(Distance, Al
 /// Hold this server's decode of every case of the main profile, in the suite's
 /// directory `suite`, to the standard's reference. Those of `outside` are
 /// expected to be further from it than the standard allows, each for its reason,
-/// and one that is not is a fault as well. The streams of `elsewhere` are
-/// fetched, each by its SHA-256.
+/// and one that is not is a fault as well. A stream that the suite's directory
+/// lacks is read from `fetched`, where [`fetch_streams`] put it.
 ///
 /// # Errors
 ///
@@ -270,16 +338,20 @@ pub fn check(
     run: Run<'_>,
     suite: &Path,
     outside: &[(&str, &str)],
-    elsewhere: &[(&str, &str)],
+    fetched: &Path,
 ) -> Result<Findings, String> {
-    let fetched: BTreeMap<_, _> = elsewhere.iter().copied().collect();
     let (mut measured, mut faults) = (Vec::new(), Vec::new());
     let mut unmet: BTreeMap<_, _> = outside.iter().copied().collect();
     for name in cases(suite)? {
         let expected = unmet.remove(name.as_str());
         let directory = suite.join(&name);
-        let found = stream_of(run, &directory, &name, fetched.get(name.as_str()).copied())
-            .and_then(|stream| judged(run, &directory, &stream));
+        let held = directory.join(STREAM);
+        let found = read(&if held.exists() {
+            held
+        } else {
+            fetched.join(&name).join(STREAM)
+        })
+        .and_then(|stream| judged(run, &directory, &stream));
         let (distance, allowed) = match found {
             Ok(judged) => judged,
             Err(why) => {
@@ -316,7 +388,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::{failed, failure_of, line, repository};
+    use crate::{failed, failure_of, line, output, repository, suite};
 
     /// A small case, whose stream holds the profile that its samples are in.
     const CASE: &str = "grayscale_jpeg";
@@ -398,7 +470,7 @@ mod tests {
 
     /// The one fault of the audit of `suite` by what `run` answers.
     fn fault(run: Run<'_>, suite: &TempDir) -> String {
-        let found = check(run, suite.path(), &[], &[]).expect("the suite is judged");
+        let found = check(run, suite.path(), &[], suite.path()).expect("the suite is judged");
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let passed = crate::audit::report(Ok(found), &mut out, &mut err, None);
         assert!(!passed.expect("a report"), "no fault");
@@ -503,7 +575,8 @@ mod tests {
     #[test]
     fn a_case_within_the_allowance_passes() {
         let suite = suite_of(|_, _| {}, &sums());
-        let found = check(&publisher, suite.path(), &[], &[]).expect("the suite is judged");
+        let found =
+            check(&publisher, suite.path(), &[], suite.path()).expect("the suite is judged");
         let measured = format!("{CASE}: rms 0.0e0 of 1.0e-3, peak 0.0e0 of 1.0e-3");
         assert_eq!(found, Findings::new(vec![measured], Vec::new()));
     }
@@ -532,7 +605,8 @@ mod tests {
         };
         let listed = [(CASE, "a fault")];
         let outside = suite_of(further, &sums());
-        let found = check(&publisher, outside.path(), &listed, &[]).expect("the suite is judged");
+        let found = check(&publisher, outside.path(), &listed, outside.path())
+            .expect("the suite is judged");
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let passed = crate::audit::report(Ok(found), &mut out, &mut err, None);
         assert!(
@@ -551,7 +625,7 @@ mod tests {
                 &publisher,
                 within.path(),
                 &[(CASE, "a fault"), ("gone", "a fault")],
-                &[]
+                within.path()
             ),
             Ok(Findings::new(
                 Vec::new(),
@@ -624,27 +698,27 @@ mod tests {
 
     #[test]
     fn a_stream_that_is_elsewhere_is_fetched() {
-        let suite = suite_of(|_, _| {}, &sums());
-        let held = suite.path().join(CASE).join("input.jxl");
-        fs::remove_file(&held).expect("the stream was there");
-        let missing = fault(&publisher, &suite);
-        let path = held.display().to_string();
-        assert!(
-            missing.starts_with(&format!("{CASE}: {path}: ")),
-            "{missing}"
-        );
-
         // The SHA-256 of `abc` (FIPS 180-4's own example).
         let sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        let run = |asked: &mut Command| {
+        let asked_for = |asked: &mut Command| {
             let address = format!(" {REPOSITORY}/{CASE}/input.jxl");
-            if line(asked).ends_with(&address) {
-                Ok(crate::printed("abc"))
-            } else {
-                publisher(asked)
-            }
+            assert!(line(asked).ends_with(&address), "{asked:?}");
+            Ok(crate::printed("abc"))
         };
-        let found = check(&run, suite.path(), &[], &[(CASE, sha256)]).expect("it is judged");
+        let fetched = TempDir::new().expect("a scratch directory");
+        let listed = [(CASE, sha256)];
+        assert_eq!(fetch_streams(&asked_for, &listed, fetched.path()), Ok(()));
+        let twice = fetch_streams(&asked_for, &listed, fetched.path()).expect_err("it is there");
+        let case = fetched.path().join(CASE).display().to_string();
+        assert!(twice.starts_with(&format!("{case}: ")), "{twice}");
+
+        // The suite's own is read first.
+        let suite = suite_of(|_, _| {}, &sums());
+        let of_the_suite = check(&publisher, suite.path(), &[], fetched.path());
+        let measured = format!("{CASE}: rms 0.0e0 of 1.0e-3, peak 0.0e0 of 1.0e-3");
+        assert_eq!(of_the_suite, Ok(Findings::new(vec![measured], Vec::new())));
+        fs::remove_file(suite.path().join(CASE).join(STREAM)).expect("the stream was there");
+        let found = check(&publisher, suite.path(), &[], fetched.path()).expect("it is judged");
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let passed = crate::audit::report(Ok(found), &mut out, &mut err, None);
         assert!(!passed.expect("a report"), "`abc` is no picture");
@@ -655,16 +729,65 @@ mod tests {
         );
     }
 
+    /// A stream that libvips makes another picture of, under a settled name and
+    /// under one that is not, and one that it makes the same of, under a settled
+    /// name.
+    #[test]
+    fn a_settled_case_is_expected_to_be_apart_from_libvips() {
+        let suite = TempDir::new().expect("a scratch directory");
+        let streams = repository("vendor/jxl-conformance/testcases");
+        for (name, from) in [
+            ("grayscale", "grayscale"),
+            ("another", "grayscale"),
+            ("patches", "grayscale_jpeg"),
+        ] {
+            let case = suite.path().join(name);
+            fs::create_dir(&case).expect("a directory");
+            fs::copy(streams.join(from).join(STREAM), case.join(STREAM)).expect("a copy");
+        }
+        let judge = |served: Served<'_>| apart_from_libvips(&output, served);
+        let found = suite::check(suite.path(), call, judge, &[]);
+        assert_eq!(
+            found,
+            Ok(Findings::new(
+                vec![
+                    "1 sound served as judged, 0 broken refused, 0 sound refused as expected, 2 \
+                     faults"
+                        .to_owned()
+                ],
+                vec![
+                    "another/input.jxl: the pixel at 35,0 is [6, 6, 6] here, [0, 0, 0] vips"
+                        .to_owned(),
+                    format!(
+                        "patches/input.jxl: libvips makes the same of it: delete its entry from \
+                         the settled ones (it was there because {AT_8_BITS})"
+                    ),
+                ]
+            ))
+        );
+        let broken = |_: &mut Command| Err("vips: no such program".to_owned());
+        let unasked = |served: Served<'_>| apart_from_libvips(&broken, served);
+        let failure = suite::check(suite.path(), call, unasked, &[]).expect_err("it is not asked");
+        assert!(failure.ends_with("vips: no such program"), "{failure}");
+    }
+
+    #[test]
+    fn a_stream_is_sound_and_no_other_file_is_called_anything() {
+        assert_eq!(call("testcases/spot/input.jxl"), Some(Call::Sound));
+        assert_eq!(call("testcases/spot/test.json"), None);
+    }
+
     #[test]
     fn a_suite_of_no_case_is_no_pass() {
         let suite = TempDir::new().expect("a scratch directory");
-        let missing = check(&publisher, suite.path(), &[], &[]).expect_err("there is no list");
+        let missing =
+            check(&publisher, suite.path(), &[], suite.path()).expect_err("there is no list");
         assert!(missing.contains("main_level5.txt: "), "{missing}");
         for list in LISTS {
             fs::write(suite.path().join(list), "").expect("a list");
         }
         assert_eq!(
-            check(&publisher, suite.path(), &[], &[]),
+            check(&publisher, suite.path(), &[], suite.path()),
             Err(format!("{}: no case to judge", suite.path().display()))
         );
     }

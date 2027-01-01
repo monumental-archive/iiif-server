@@ -46,6 +46,11 @@ path = "tests/conformance_exif_orientation.rs"
 required-features = ["vote"]
 
 [[test]]
+name = "conformance_jxl"
+path = "tests/conformance_jxl.rs"
+required-features = ["vote"]
+
+[[test]]
 name = "conformance_pngsuite"
 path = "tests/conformance_pngsuite.rs"
 required-features = ["vote"]
