@@ -34,10 +34,10 @@ anything here:
   versions and their settings arrive with that pin.
 - **The canon writes its own files here.** Every workflow, `lefthook.yml`,
   `.github/CODEOWNERS`, `.miserc.toml`, `mise.linux.toml`,
-  `.config/mise/conf.d/canon.toml`, `SECURITY-INSIGHTS.yml`,
-  `renovate.json`, the top of `.editorconfig`, of `mise.toml` and of each
-  `mise.<env>.toml`, down to the marker line, and this file's "Code
-  standard" section are generated.
+  `.config/mise/conf.d/canon.toml`, `.claude/settings.json`,
+  `SECURITY-INSIGHTS.yml`, `renovate.json`, the top of `.editorconfig`,
+  of `mise.toml` and of each `mise.<env>.toml`, down to the marker line,
+  and this file's "Code standard" section are generated.
   Change `.github/canon.toml`, which holds this repository's inputs, and
   run `mise run fix:canon-files`; never edit one by hand.
 - **There is no repo lint config.** clippy, rustfmt, typos, yamllint,
