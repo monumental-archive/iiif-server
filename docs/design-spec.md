@@ -397,10 +397,11 @@ components, a palette and a colour profile, in a JP2 file, in a JPH file or as a
 bare codestream of either coding, which holds no palette · plain JPEG in Huffman
 or in arithmetic coding, with loss or without, incl. CMYK/YCCK (zune-jpeg) · PNG
 of every colour type and depth · GIF, its first frame on the logical screen ·
-WebP, lossy and lossless, the first frame of an animation · BMP of 1, 4, 8, 16,
-24 and 32 bits to a pixel and in run lengths · PNM, which is binary PGM and PPM
-(P5 and P6), of 8 or 16 bits · JPEG XL, lossy and lossless, of gray, RGB or
-CMYK, as a bare codestream or in boxes, the first frame of an animation.
+WebP, lossy and lossless, the first frame of an animation · BMP of 1, 2, 4, 8,
+16, 24 and 32 bits to a pixel, in run lengths, or holding a whole JPEG or PNG ·
+PNM, which is binary PGM and PPM (P5 and P6), of 8 or 16 bits · JPEG XL, lossy
+and lossless, of gray, RGB or CMYK, as a bare codestream or in boxes, the first
+frame of an animation.
 
 A TIFF holds one page or several, and each is a master. An image that is not
 marked reduced begins a page. A refused page keeps no other from being served,
@@ -474,7 +475,7 @@ beside gray whose zero is white, or beside another sample after gray · a TIFF
 whose alpha is not the one sample after its colour that is said to be alpha, and
 the first · a JPEG whose height is not in its header but after its image data
 (DNL) · a lossless JPEG of three components that are not said to be RGB · a JPEG
-of 12 bits a sample · a hierarchical JPEG · a BMP of 1 or 4 bits to a pixel
+of 12 bits a sample · a hierarchical JPEG · a BMP of 1, 2 or 4 bits to a pixel
 whose rows end in padding, and not in run lengths · a BMP of 8 bits, or in run
 lengths, without a palette · anything else outside the matrix. A tile or a strip
 of a TIFF that is a lossless JPEG in arithmetic coding, or in Huffman coding of
@@ -541,7 +542,27 @@ it: the decoder does not tell the two apart. One exception is a fault of
 the cut is served, its missing data taken for zeros, and passes `check`, until a
 release of the decoder refuses it ([#423]).
 
-`zune-bmp` reads the rows of a BMP of 1 or 4 bits to a pixel one after another,
+A BMP whose file says what cannot be is refused as corrupt, though `zune-bmp`
+makes a picture of it: planes other than one, a palette larger than the room
+before the pixels, a negative width, run lengths from the top row down, a colour
+whose mask has no bits, a file or pixels shorter than its headers state, a run
+length that goes outside the picture, or a pixel of a colour that the palette has
+not. The last four are found when it is decoded, and the others when it is
+opened.
+
+Five kinds of BMP wait on a release of `zune-bmp` that reads them, and are
+rejected until then: one in Huffman coding, one in run lengths of 24 bits, one of
+64 bits to a pixel, one with its alpha's mask after a header of 40 bytes, and an
+OS/2 bitmap array. The decoder takes the first for a BMP with masks and makes a
+picture of its codes, so the server rejects it by name.
+
+A sample of a BMP of other than 8 bits is served as its value times 255, divided
+by the largest value of its width and rounded to the nearest, as the reference
+pictures of bmpsuite are. `zune-bmp` repeats the bits instead, which is 1 from
+that in many samples, so the server reads the pixels of a BMP of 16 bits, or of
+32 with masks, by itself until a release corrects it.
+
+`zune-bmp` reads the rows of a BMP of 1, 2 or 4 bits to a pixel one after another,
 where the format ends each in padding to a multiple of 4 bytes. So one whose
 rows have padding is rejected when it is opened, with a command: `vips` reads it
 right.

@@ -6307,3 +6307,430 @@ fn a_jpeg_xl_stored_turned_is_served_as_viewed(#[values(2, 3, 4, 5, 6, 7, 8)] or
         .expect("the region decodes");
     assert_same("a region", &decoded, &cut);
 }
+
+/// A BMP of 4×2 pixels of 8 bits, whose palette is of black and of the gray 9,
+/// and whose pixels are `coded` in run lengths, or in none.
+fn small_bmp(is_in_runs: bool, coded: &[u8]) -> Vec<u8> {
+    [
+        b"BM\0\0\0\0\0\0\0\0\x3E\0\0\0",
+        b"\x28\0\0\0\x04\0\0\0\x02\0\0\0\x01\0\x08\0".as_slice(),
+        &[is_in_runs.into(), 0, 0, 0],
+        &[0; 12],
+        b"\x02\0\0\0\0\0\0\0",
+        b"\0\0\0\0\x09\x09\x09\0",
+        coded,
+    ]
+    .concat()
+}
+
+/// The same file with `bytes` in place of those at `at`.
+fn with_bytes(mut file: Vec<u8>, at: usize, bytes: &[u8]) -> Vec<u8> {
+    file.get_mut(at..)
+        .and_then(|rest| rest.get_mut(..bytes.len()))
+        .expect("the file has them")
+        .copy_from_slice(bytes);
+    file
+}
+
+/// What is said of a `file` that is refused when it is opened, or else when it is
+/// decoded.
+fn words_of_the_refusal(file: Vec<u8>) -> String {
+    open_master(
+        Cursor::new(file),
+        DEFAULT_MAX_DECODE_PIXELS,
+        &Engine::default(),
+    )
+    .and_then(|mut master| {
+        let (width, height) = master.dimensions();
+        let all = CropRect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        master.decode_crop(all, (width, height))
+    })
+    .expect_err("it is refused")
+    .to_string()
+}
+
+/// The pixels of [`small_bmp`], the bottom row first: each is sound as it is.
+const PLAIN: [u8; 8] = [0, 1, 0, 1, 1, 1, 0, 0];
+
+#[rstest]
+#[case::planes(26, &[2, 0], "BMP headers: they say 2 planes, where a BMP has one")]
+#[case::a_palette(46, &[3], "BMP headers: they say a palette of 3 colours in 8 bytes")]
+#[case::a_width(18, &[0xFC, 0xFF, 0xFF, 0xFF], "BMP headers: they say a width of -4")]
+#[case::the_length(2, &[71], "BMP decode: the file ends before its image data does")]
+#[case::the_pixels(34, &[9], "BMP decode: the file ends before its image data does")]
+fn a_bmp_whose_headers_say_what_cannot_be_is_corrupt(
+    #[case] at: usize,
+    #[case] bytes: &[u8],
+    #[case] why: &str,
+) {
+    let file = with_bytes(small_bmp(false, &PLAIN), at, bytes);
+    assert_eq!(words_of_the_refusal(file), format!("corrupt master: {why}"));
+}
+
+/// Lengths that are those of the file, and a height that puts the top row first.
+#[test]
+fn a_bmp_whose_headers_say_what_is_so_is_served() {
+    let sound = with_bytes(with_bytes(small_bmp(false, &PLAIN), 2, &[70]), 34, &[8]);
+    let gray = |rows: [u8; 8]| rows.map(|index| [index.saturating_mul(9); 3]).concat();
+    assert_eq!(served(sound.clone()).data(), gray([1, 1, 0, 0, 0, 1, 0, 1]));
+    let from_the_top = with_bytes(sound, 22, &[0xFE, 0xFF, 0xFF, 0xFF]);
+    assert_eq!(served(from_the_top).data(), gray(PLAIN));
+}
+
+#[test]
+fn a_bmp_in_run_lengths_from_the_top_row_down_is_corrupt() {
+    let file = small_bmp(true, &[4, 1, 0, 0, 4, 0, 0, 1]);
+    assert_eq!(served(file.clone()).data().first(), Some(&0));
+    assert_eq!(
+        words_of_the_refusal(with_bytes(file, 22, &[0xFE, 0xFF, 0xFF, 0xFF])),
+        "corrupt master: BMP headers: they say run lengths from the top row down, which only \
+         pixels that are not coded may be"
+    );
+}
+
+/// Each picture is the indices of its pixels from the bottom row up. A pixel that
+/// is skipped is of the first colour.
+#[rstest]
+#[case::runs(&[4, 1, 0, 0, 3, 0, 1, 1, 0, 1], [1, 1, 1, 1, 0, 0, 0, 1])]
+#[case::as_they_are(&[0, 3, 1, 0, 1, 0, 1, 1, 0, 0, 0, 4, 0, 1, 1, 0, 0, 1], [1, 0, 1, 1, 0, 1, 1, 0])]
+#[case::a_move(&[0, 2, 2, 1, 2, 1, 0, 1], [0, 0, 0, 0, 0, 0, 1, 1])]
+#[case::a_move_to_the_corner(&[4, 1, 0, 2, 0, 1, 0, 1], [1, 1, 1, 1, 0, 0, 0, 0])]
+fn a_bmp_in_run_lengths_is_served(#[case] codes: &[u8], #[case] rows: [u8; 8]) {
+    let (bottom, top) = rows.split_at(4);
+    let expected: Vec<_> = [top, bottom]
+        .concat()
+        .iter()
+        .flat_map(|index| [index.saturating_mul(9); 3])
+        .collect();
+    assert_eq!(served(small_bmp(true, codes)).data(), expected);
+}
+
+#[rstest]
+#[case::a_run_past_the_side(&[5, 1, 0, 1])]
+#[case::indices_past_the_side(&[2, 1, 0, 3, 1, 1, 1, 0, 0, 1])]
+#[case::a_move_past_the_side(&[0, 2, 5, 0, 0, 1])]
+#[case::a_move_past_the_top(&[0, 2, 0, 2, 0, 1])]
+#[case::a_run_past_the_top(&[4, 1, 0, 0, 4, 1, 0, 0, 1, 1, 0, 1])]
+fn a_bmp_whose_run_lengths_go_outside_it_is_corrupt(#[case] codes: &[u8]) {
+    assert_eq!(
+        words_of_the_refusal(small_bmp(true, codes)),
+        "corrupt master: BMP decode: its run lengths go outside the picture"
+    );
+}
+
+#[test]
+fn a_bmp_whose_run_lengths_end_too_soon_is_corrupt() {
+    for codes in [&[4, 1][..], &[4, 1, 0, 2], &[4, 1, 0, 0, 0, 4, 1]] {
+        let said = words_of_the_refusal(small_bmp(true, codes));
+        assert!(
+            said.starts_with("corrupt master: BMP decode: "),
+            "{codes:?}: {said}"
+        );
+    }
+}
+
+/// The same file with two pixels to a byte, in run lengths or in rows of eight.
+fn in_nibbles(is_in_runs: bool, coded: &[u8]) -> Vec<u8> {
+    let file = with_bytes(small_bmp(is_in_runs, coded), 28, &[4]);
+    if is_in_runs {
+        with_bytes(file, 30, &[2])
+    } else {
+        with_bytes(file, 18, &[8])
+    }
+}
+
+/// The palette has two colours, whether the header says so or not.
+#[rstest]
+#[case::in_rows(small_bmp(false, &[0, 1, 0, 1, 1, 1, 0, 2]), "2")]
+#[case::of_a_palette_that_fills_its_room(
+    with_bytes(small_bmp(false, &[0, 1, 0, 1, 1, 1, 0, 2]), 46, &[0]),
+    "2"
+)]
+#[case::in_runs(small_bmp(true, &[4, 7, 0, 1]), "7")]
+#[case::two_to_a_byte(in_nibbles(false, &[0x01, 0x10, 0, 0, 0, 0, 0, 0x03]), "3")]
+#[case::two_to_a_byte_in_runs(in_nibbles(true, &[4, 0x15, 0, 1]), "5")]
+fn a_bmp_with_a_pixel_of_no_colour_of_its_palette_is_corrupt(
+    #[case] file: Vec<u8>,
+    #[case] index: &str,
+) {
+    assert_eq!(
+        words_of_the_refusal(file),
+        format!(
+            "corrupt master: BMP decode: a pixel has the colour numbered {index} of a palette of 2"
+        )
+    );
+}
+
+/// The second index of a run of one is of no pixel.
+#[test]
+fn a_bmp_whose_unused_bits_are_of_no_colour_is_served() {
+    let picture = served(in_nibbles(true, &[1, 0x15, 0, 1]));
+    assert_eq!(
+        picture.data().get(12..18),
+        Some([9, 9, 9, 0, 0, 0].as_slice())
+    );
+}
+
+/// A BMP of one pixel of 16 bits, with these masks for its colours.
+fn masked_bmp(masks: [u32; 3]) -> Vec<u8> {
+    [
+        b"BM\0\0\0\0\0\0\0\0\x42\0\0\0".as_slice(),
+        b"\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x10\0\x03\0\0\0",
+        &[0; 20],
+        &masks.map(u32::to_le_bytes).concat(),
+        b"\xE0\xFF\0\0",
+    ]
+    .concat()
+}
+
+#[test]
+fn a_bmp_with_a_colour_of_no_bits_is_corrupt() {
+    assert_eq!(
+        served(masked_bmp([0xF800, 0x07E0, 0x1F])).data(),
+        [255, 255, 0]
+    );
+    for masks in [[0, 0x07E0, 0x1F], [0xF800, 0, 0x1F], [0xF800, 0x07E0, 0]] {
+        assert_eq!(
+            words_of_the_refusal(masked_bmp(masks)),
+            "corrupt master: BMP headers: they say a mask of no bits for a colour"
+        );
+    }
+}
+
+#[test]
+fn a_bmp_in_huffman_coding_is_refused_by_name() {
+    let said = words_of_the_refusal(
+        include_bytes!("../../../../vendor/bmpsuite/q/pal1huffmsb.bmp").to_vec(),
+    );
+    assert!(
+        said.starts_with(
+            "unsupported master: a BMP in Huffman coding, which the BMP decoder takes for pixels"
+        ),
+        "{said}"
+    );
+}
+
+/// A BMP that says it is of 512×384 pixels and that they are this `held` file, of
+/// the kind numbered `compression`.
+fn holding(compression: u8, held: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(held.len()).expect("it is short");
+    [
+        b"BM\0\0\0\0\0\0\0\0\x36\0\0\0".as_slice(),
+        b"\x28\0\0\0\0\x02\0\0\x80\x01\0\0\x01\0\0\0",
+        &[compression, 0, 0, 0],
+        &length.to_le_bytes(),
+        &[0; 16],
+        held,
+    ]
+    .concat()
+}
+
+#[test]
+fn a_bmp_that_holds_a_jpeg_or_a_png_is_that_picture() {
+    let files: [(u8, &[u8]); 2] = [
+        (
+            4,
+            include_bytes!("../../../../tests/fixtures/rgb_plain.jpg"),
+        ),
+        (
+            5,
+            include_bytes!("../../../../tests/fixtures/rgb_plain.png"),
+        ),
+    ];
+    for (compression, held) in files {
+        // The fixture that is a JPEG is larger than the PNG.
+        let picture = served(held.to_vec());
+        let sides = [picture.width(), picture.height()]
+            .map(u32::to_le_bytes)
+            .concat();
+        let file = with_bytes(holding(compression, held), 18, &sides);
+        assert_same("the picture", &served(file.clone()), &picture);
+        assert_eq!(
+            simple::stored_samples_of_a_bmp(&file).expect("it decodes"),
+            picture.data()
+        );
+
+        assert_eq!(
+            words_of_the_refusal(with_bytes(file.clone(), 18, &[7])),
+            "corrupt master: BMP headers: the picture that it holds is not of the size they say"
+        );
+        let (cut, _) = file.split_at(file.len().saturating_sub(1));
+        assert_eq!(
+            words_of_the_refusal(cut.to_vec()),
+            "corrupt master: BMP decode: the file ends before its image data does"
+        );
+    }
+}
+
+/// What is said of a held file never names a file that the operator has not got.
+#[test]
+fn a_bmp_whose_held_file_is_refused_is_told_of_as_a_bmp() {
+    let held = include_bytes!("../../../../tests/fixtures/rgb_plain.jpg");
+    let ceiling = NonZeroU64::MIN;
+    let too_large = open_master(Cursor::new(holding(4, held)), ceiling, &Engine::default())
+        .err()
+        .expect("it has more than one pixel")
+        .to_string();
+    let deep = with_bytes(
+        held.to_vec(),
+        held.array_windows()
+            .position(|pair| pair == b"\xFF\xC0")
+            .expect("it has a frame"),
+        b"\xFF\xC5",
+    );
+    for said in [too_large, words_of_the_refusal(holding(4, &deep))] {
+        assert!(
+            said.contains("in.bmp") && !said.contains("in.jpg"),
+            "{said}"
+        );
+    }
+    assert!(words_of_the_refusal(holding(5, b"none")).starts_with("corrupt master: PNG"));
+}
+
+/// Three samples to a pixel, or four where a mask says which bits are alpha.
+#[test]
+fn the_stored_samples_of_a_bmp() {
+    let stored = |file: &[u8]| simple::stored_samples_of_a_bmp(file).expect("it decodes");
+    assert_eq!(
+        stored(&small_bmp(false, &PLAIN)),
+        [1, 1, 0, 0, 0, 1, 0, 1]
+            .map(|index: u8| [index.saturating_mul(9); 3])
+            .concat()
+    );
+    let samples = stored(include_bytes!("../../../../vendor/bmpsuite/q/rgba32-1.bmp"));
+    assert_eq!(samples.len(), 127 * 64 * 4);
+    assert_eq!(samples.first_chunk(), Some(&[255, 0, 0, 255]));
+    let failure = simple::stored_samples_of_a_bmp(b"BM").expect_err("it has no header");
+    assert_eq!(
+        failure.to_string(),
+        "corrupt master: BMP headers: the file ends in them"
+    );
+}
+
+/// A BMP of one row of pixels of so many `bits`, which are these `words`, whose
+/// header is of 40 bytes where `masks` are three, and of 108 where they are four.
+/// With none it states no masks.
+fn bmp_of_words(bits: u8, masks: &[u32], words: &[u32]) -> Vec<u8> {
+    let (header, pixels_at, further) = match masks.len() {
+        0 => (40_u8, 54_u8, 0),
+        3 => (40, 66, 0),
+        // The colour space that such a header ends in.
+        _ => (108, 122, 52),
+    };
+    let bytes = usize::from(bits / 8);
+    let mut row: Vec<_> = words
+        .iter()
+        .flat_map(|word| word.to_le_bytes().into_iter().take(bytes))
+        .collect();
+    row.resize(row.len().next_multiple_of(4), 0xFF);
+    [
+        b"BM\0\0\0\0\0\0\0\0".as_slice(),
+        &[pixels_at, 0, 0, 0, header, 0, 0, 0],
+        &u32::try_from(words.len())
+            .expect("they are few")
+            .to_le_bytes(),
+        &[1, 0, 0, 0, 1, 0, bits, 0],
+        &[if masks.is_empty() { 0 } else { 3 }, 0, 0, 0],
+        &[0; 20],
+        &masks
+            .iter()
+            .flat_map(|mask| mask.to_le_bytes())
+            .collect::<Vec<_>>(),
+        &vec![0; further],
+        &row,
+    ]
+    .concat()
+}
+
+/// A sample of other than 8 bits is `value × 255 / largest`, rounded. Three
+/// pixels of 16 bits end their row in padding.
+#[rstest]
+#[case::five_bits(
+    bmp_of_words(16, &[], &[3, 0x0C00, 0xFFFF]),
+    &[0, 0, 25, 25, 0, 0, 255, 255, 255]
+)]
+#[case::six_bits(
+    bmp_of_words(16, &[0xF800, 0x07E0, 0x001F], &[0x00E0, 0x00C0]),
+    &[0, 28, 0, 255, 0, 24, 0, 255]
+)]
+#[case::one_two_and_nine_bits(
+    bmp_of_words(16, &[0x0800, 0x01FF, 0x0600], &[0x0A33]),
+    &[255, 25, 85, 255]
+)]
+#[case::eight_bits(
+    bmp_of_words(32, &[0xFF00_0000, 0x0000_FF00, 0x0000_00FF], &[0x0109_020B]),
+    &[1, 2, 11, 255]
+)]
+#[case::every_bit(
+    bmp_of_words(32, &[u32::MAX, u32::MAX, u32::MAX], &[0x8080_8080]),
+    &[128, 128, 128, 255]
+)]
+#[case::with_alpha(
+    bmp_of_words(16, &[0x0F00, 0x00F0, 0x000F, 0xF000], &[0x4321]),
+    &[51, 34, 17, 68]
+)]
+fn the_stored_samples_of_a_bmp_with_masks(#[case] file: Vec<u8>, #[case] expected: &[u8]) {
+    assert_eq!(
+        simple::stored_samples_of_a_bmp(&file).expect("it decodes"),
+        expected
+    );
+    let mut cut = file;
+    // What pads the row is no part of the picture.
+    cut.truncate(cut.len().saturating_sub(3));
+    assert_eq!(
+        simple::stored_samples_of_a_bmp(&cut).map_err(|err| err.to_string()),
+        Err("corrupt master: BMP decode: the file ends before its image data does".to_owned())
+    );
+}
+
+#[test]
+fn a_bmp_with_masks_is_stored_from_the_bottom_row_unless_it_says_not() {
+    let two_rows = with_bytes(bmp_of_words(16, &[], &[1, 2, 3, 4]), 18, &[2, 0, 0, 0, 2]);
+    let blue = |file: &[u8]| -> Vec<u8> {
+        simple::stored_samples_of_a_bmp(file)
+            .expect("it decodes")
+            .into_iter()
+            .skip(2)
+            .step_by(3)
+            .collect()
+    };
+    assert_eq!(blue(&two_rows), [25, 33, 8, 16]);
+    let from_the_top = with_bytes(two_rows, 22, &[0xFE, 0xFF, 0xFF, 0xFF]);
+    assert_eq!(blue(&from_the_top), [8, 16, 25, 33]);
+}
+
+/// What `zune-bmp` makes of a `file` by itself, or nothing where it refuses it.
+fn by_zune_bmp(file: &[u8]) -> Option<Vec<u8>> {
+    zune_bmp::BmpDecoder::new(Cursor::new(file)).decode().ok()
+}
+
+/// The faults of `zune-bmp` that this server works around, by their rows of
+/// iiif-server#423. One that is gone is red here: its workaround goes with it.
+#[test]
+fn zune_bmp_still_repeats_the_bits_of_a_sample() {
+    let file = bmp_of_words(16, &[], &[3, 0]);
+    assert_eq!(by_zune_bmp(&file), Some(vec![0, 0, 24, 0, 0, 0]));
+}
+
+#[test]
+fn zune_bmp_still_takes_huffman_codes_for_pixels() {
+    let coded = include_bytes!("../../../../vendor/bmpsuite/q/pal1huffmsb.bmp");
+    let picture = by_zune_bmp(include_bytes!("../../../../vendor/bmpsuite/g/pal1.bmp"));
+    let made = by_zune_bmp(coded);
+    assert!(made.is_some() && made != picture);
+}
+
+#[rstest]
+#[case::planes(include_bytes!("../../../../vendor/bmpsuite/b/badplanes.bmp"))]
+#[case::a_palette(include_bytes!("../../../../vendor/bmpsuite/b/badpalettesize.bmp"))]
+#[case::a_colour(include_bytes!("../../../../vendor/bmpsuite/b/pal8badindex.bmp"))]
+#[case::runs_from_the_top(include_bytes!("../../../../vendor/bmpsuite/b/rletopdown.bmp"))]
+#[case::runs(include_bytes!("../../../../vendor/bmpsuite/b/badrle4bis.bmp"))]
+fn zune_bmp_still_makes_a_picture_of_a_broken_file(#[case] file: &[u8]) {
+    assert!(by_zune_bmp(file).is_some());
+}

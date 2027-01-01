@@ -416,12 +416,14 @@ impl SimpleMaster {
     }
 
     /// Open a BMP master of at most `ceiling` pixels by its header. A palette
-    /// is applied. `engine` makes what converts it, by the profile in it.
+    /// is applied. `engine` makes what converts it, by the profile in it. One
+    /// that holds a JPEG or a PNG is that picture.
     ///
     /// # Errors
     ///
-    /// [`CodecError::Corrupt`] when the file ends in its header, or has pixels
-    /// that need a palette and none, or lacks the profile it says is in it;
+    /// [`CodecError::Corrupt`] when the file ends in its header, or that says
+    /// what cannot be, or has pixels that need a palette and none, or lacks the
+    /// profile it says is in it;
     /// [`CodecError::Unsupported`] for a kind of BMP that is not read, or that
     /// the decoder reads wrongly; [`CodecError::LimitExceeded`] when it declares
     /// too many pixels.
@@ -431,13 +433,24 @@ impl SimpleMaster {
         ceiling: NonZeroU64,
         engine: &Engine,
     ) -> Result<Self, CodecError> {
-        let (size, conversion, stored) = {
+        let stored = StoredBmp::read(&bytes).ok_or_else(ends_in_headers)?;
+        stored.refuse_broken()?;
+        if let Some(held) = stored.held_file(&bytes)? {
+            let master = Self::held_in_a_bmp(held, ceiling, engine)?;
+            let (width, height) = stored.size();
+            return if master.ladder.size == sides(width, height)? {
+                Ok(master)
+            } else {
+                Err(CodecError::corrupt(
+                    "BMP headers: the picture that it holds is not of the size they say",
+                ))
+            };
+        }
+        let (size, conversion) = {
             let is_cut = Cell::new(false);
             let mut decoder = bmp_reader(&bytes, &is_cut);
             decoder.decode_headers().map_err(|err| bmp_refusal(&err))?;
             let size = stated_size(decoder.dimensions(), "BMP")?;
-            let stored = StoredBmp::read(&bytes)
-                .ok_or_else(|| CodecError::corrupt("BMP headers: the file ends in them"))?;
             let colour = decoder.colorspace();
             stored.refuse_unread(size.0, colour)?;
             let profile = decoder.icc_profile().map(Vec::as_slice);
@@ -451,7 +464,7 @@ impl SimpleMaster {
             } else {
                 Model::Rgb
             };
-            (size, by_profile(engine, profile, model), stored)
+            (size, by_profile(engine, profile, model))
         };
         let remedy = stored.remedy();
         Self::opened(
@@ -460,6 +473,35 @@ impl SimpleMaster {
             (Encoded::Bmp(bytes), Layout::Rgb8, conversion),
             remedy,
         )
+    }
+
+    /// Open the picture that a BMP holds as the file it is. What the commands
+    /// make of such a BMP no test shows, so its remedy is to make it plain.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::from_jpeg`] and [`Self::from_png`].
+    fn held_in_a_bmp(
+        held: HeldFile<'_>,
+        ceiling: NonZeroU64,
+        engine: &Engine,
+    ) -> Result<Self, CodecError> {
+        let remedy = Remedy::made_plain_first(BMP_INPUT);
+        let opened = match held {
+            HeldFile::Jpeg(file) => Self::from_jpeg(file.to_vec(), ceiling, engine),
+            HeldFile::Png(file) => Self::from_png(file.to_vec(), ceiling, engine),
+        };
+        match opened {
+            Ok(master) => Ok(Self { remedy, ..master }),
+            Err(CodecError::Unsupported { what, remedy: _ }) => {
+                Err(CodecError::Unsupported { what, remedy })
+            }
+            Err(CodecError::LimitExceeded { what, remedy: _ }) => {
+                Err(CodecError::LimitExceeded { what, remedy })
+            }
+            Err(CodecError::Corrupt { what, remedy: _ }) => Err(CodecError::corrupt(what)),
+            Err(other) => Err(other),
+        }
     }
 
     /// Open a binary PGM or PPM master of at most `ceiling` pixels by its
@@ -953,38 +995,315 @@ fn bmp_refusal(err: &BmpDecoderErrors) -> CodecError {
     }
 }
 
-/// How the pixels of a BMP are stored, which its decoder does not tell.
+/// Why a BMP whose headers are cut short is refused.
+fn ends_in_headers() -> CodecError {
+    CodecError::corrupt("BMP headers: the file ends in them")
+}
+
+/// Why a BMP whose pixels are cut short is refused.
+fn ends_in_pixels() -> CodecError {
+    CodecError::corrupt("BMP decode: the file ends before its image data does")
+}
+
+/// The four bytes at `at`, lowest first.
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(*bytes.get(at..)?.first_chunk()?))
+}
+
+/// The two bytes at `at`, lowest first.
+fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(*bytes.get(at..)?.first_chunk()?))
+}
+
+/// A file of another kind that a BMP holds in place of pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeldFile<'bmp> {
+    /// A JPEG.
+    Jpeg(&'bmp [u8]),
+    /// A PNG.
+    Png(&'bmp [u8]),
+}
+
+/// How the pixels of a BMP are coded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BmpCoding {
+    /// Not at all.
+    Plain,
+    /// In run lengths of indices of 8 or of 4 bits.
+    Runs,
+    /// Not at all, with a mask for each colour.
+    Masked,
+    /// As a whole JPEG.
+    Jpeg,
+    /// As a whole PNG.
+    Png,
+    /// In the Huffman coding of an OS/2 bitmap.
+    Huffman,
+    /// In a way that its decoder refuses by itself.
+    Other,
+}
+
+impl BmpCoding {
+    /// The coding of the number `compression` in a header of `length` bytes. The
+    /// one of 64 bytes is OS/2's, which has other codings after the first three.
+    const fn of(length: u32, compression: u32) -> Self {
+        match (length, compression) {
+            (_, 0) => Self::Plain,
+            (_, 1 | 2) => Self::Runs,
+            (64, 3) => Self::Huffman,
+            (64, _) => Self::Other,
+            (_, 3) => Self::Masked,
+            (_, 4) => Self::Jpeg,
+            (_, 5) => Self::Png,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// What the headers of a BMP say, much of which its decoder does not tell, or
+/// does not hold the file to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct StoredBmp {
+    /// The length of the file, or of its headers alone.
+    file_length: u32,
+    /// Where the pixels start.
+    pixels_at: u32,
+    /// The length of the header that says how they are stored.
+    header_length: u32,
+    /// The number of planes.
+    planes: u16,
     /// Bits to a pixel.
     bits: u16,
-    /// The number of the compression: 0 is none, 1 and 2 are run lengths of 8
-    /// and of 4 bits, and 3 is none, with a mask for each colour.
-    compression: u32,
+    /// How the pixels are coded.
+    coding: BmpCoding,
+    /// The width, and the height, which is negative where the top row is first.
+    sides: (i32, i32),
+    /// The length of the pixels, or 0 where it is not said.
+    pixels_length: u32,
+    /// Colours in the palette, or 0 where it is not said.
+    colours: u32,
+    /// Where the bits of red, green, blue and alpha are in a pixel, for one of 16
+    /// bits or with masks. The mask of alpha is of no bits where there is none.
+    masks: Option<[u32; 4]>,
     /// Whether the header says that a profile is in the file.
     has_profile: bool,
 }
 
 impl StoredBmp {
-    /// What the header of a BMP says, or nothing where the file ends in it.
+    /// What the headers of a BMP say, or nothing where the file ends in them.
     fn read(bytes: &[u8]) -> Option<Self> {
-        let (length, header) = bytes.get(14..)?.split_first_chunk()?;
-        // The header of 12 bytes has sides of 16 bits, and no compression.
-        if u32::from_le_bytes(*length) == 12 {
-            let bits = header.get(6..)?.first_chunk()?;
+        let header_length = u32_at(bytes, 14)?;
+        let start = Self {
+            file_length: u32_at(bytes, 2)?,
+            pixels_at: u32_at(bytes, 10)?,
+            header_length,
+            planes: u16_at(bytes, 26)?,
+            bits: u16_at(bytes, 28)?,
+            coding: BmpCoding::Plain,
+            sides: (0_i32, 0_i32),
+            pixels_length: 0,
+            colours: 0,
+            masks: None,
+            has_profile: false,
+        };
+        // The header of 12 bytes has sides of 16 bits, and nothing further.
+        if header_length == 12 {
             return Some(Self {
-                bits: u16::from_le_bytes(*bits),
-                compression: 0,
-                has_profile: false,
+                planes: u16_at(bytes, 22)?,
+                bits: u16_at(bytes, 24)?,
+                sides: (u16_at(bytes, 18)?.into(), u16_at(bytes, 20)?.into()),
+                ..start
             });
         }
-        let (bits, after) = header.get(10..)?.split_first_chunk()?;
+        let sides = (
+            u32_at(bytes, 18)?.cast_signed(),
+            u32_at(bytes, 22)?.cast_signed(),
+        );
+        // One of 16 bytes ends with the bits.
+        if header_length < 40 {
+            return Some(Self { sides, ..start });
+        }
+        let coding = BmpCoding::of(header_length, u32_at(bytes, 30)?);
+        let bits = u16_at(bytes, 28)?;
+        let masks = match (coding, bits) {
+            (BmpCoding::Masked, 16 | 32) => {
+                let mask = |at| u32_at(bytes, at);
+                // A header of 40 or of 52 bytes has none for alpha.
+                let alpha = if header_length < 56 { 0 } else { mask(66)? };
+                Some([mask(54)?, mask(58)?, mask(62)?, alpha])
+            }
+            (BmpCoding::Plain, 16) => Some([0x7C00, 0x03E0, 0x001F, 0]),
+            _ => None,
+        };
         Some(Self {
-            bits: u16::from_le_bytes(*bits),
-            compression: u32::from_le_bytes(*after.first_chunk()?),
+            coding,
+            sides,
+            pixels_length: u32_at(bytes, 34)?,
+            colours: u32_at(bytes, 46)?,
+            masks,
             // The type of its colour space, in the longest header alone.
-            has_profile: u32::from_le_bytes(*length) == 124 && header.get(52..56) == Some(b"DEBM"),
+            has_profile: header_length == 124 && bytes.get(70..74) == Some(b"DEBM"),
+            ..start
         })
+    }
+
+    /// The bytes from the headers to the pixels, where a palette is.
+    const fn palette_room(&self) -> u32 {
+        self.pixels_at
+            .saturating_sub(self.header_length)
+            .saturating_sub(14)
+    }
+
+    /// The width and the height.
+    const fn size(&self) -> (u32, u32) {
+        (self.sides.0.unsigned_abs(), self.sides.1.unsigned_abs())
+    }
+
+    /// The same, to count rows and the pixels of one by.
+    fn places(&self) -> (usize, usize) {
+        let (width, height) = self.size();
+        let count = |side: u32| usize::try_from(side).unwrap_or(usize::MAX);
+        (count(width), count(height))
+    }
+
+    /// Whether a file of this `length` ends before its headers say that it does.
+    fn is_cut(&self, length: usize) -> bool {
+        let pixels_end = u64::from(self.pixels_at).saturating_add(self.pixels_length.into());
+        u64::try_from(length).is_ok_and(|there| there < pixels_end.max(self.file_length.into()))
+    }
+
+    /// Refuse one whose headers say what cannot be. Its decoder reads past most
+    /// of that.
+    ///
+    /// # Errors
+    ///
+    /// [`CodecError::Corrupt`] with what it is.
+    fn refuse_broken(&self) -> Result<(), CodecError> {
+        let (width, height) = self.sides;
+        let what = if self.planes != 1 {
+            format!("{} planes, where a BMP has one", self.planes)
+        } else if u64::from(self.colours).saturating_mul(4) > self.palette_room().into() {
+            format!(
+                "a palette of {} colours in {} bytes",
+                self.colours,
+                self.palette_room()
+            )
+        } else if width < 0_i32 {
+            format!("a width of {width}")
+        } else if height < 0_i32 && self.coding == BmpCoding::Runs {
+            "run lengths from the top row down, which only pixels that are not coded may be"
+                .to_owned()
+        } else if matches!(self.masks, Some([0, ..] | [_, 0, ..] | [_, _, 0, _])) {
+            "a mask of no bits for a colour".to_owned()
+        } else {
+            return Ok(());
+        };
+        Err(CodecError::corrupt(format!("BMP headers: they say {what}")))
+    }
+
+    /// The JPEG or the PNG that `bytes`, which are this BMP, hold, if they do.
+    ///
+    /// # Errors
+    ///
+    /// [`CodecError::Corrupt`] where it is not there.
+    fn held_file<'bmp>(&self, bytes: &'bmp [u8]) -> Result<Option<HeldFile<'bmp>>, CodecError> {
+        let kind = match self.coding {
+            BmpCoding::Jpeg => HeldFile::Jpeg,
+            BmpCoding::Png => HeldFile::Png,
+            BmpCoding::Plain
+            | BmpCoding::Runs
+            | BmpCoding::Masked
+            | BmpCoding::Huffman
+            | BmpCoding::Other => return Ok(None),
+        };
+        self.pixels(bytes)
+            .and_then(|held| held.get(..usize::try_from(self.pixels_length).ok()?))
+            .map(|held| Some(kind(held)))
+            .ok_or_else(ends_in_pixels)
+    }
+
+    /// Those of `bytes`, which are this BMP, from its pixels on.
+    fn pixels<'bmp>(&self, bytes: &'bmp [u8]) -> Option<&'bmp [u8]> {
+        bytes.get(usize::try_from(self.pixels_at).ok()?..)
+    }
+
+    /// The samples of `bytes`, which are this BMP, where its pixels have the bits of
+    /// their colours in `masks`: scaled to 8 bits and rounded to the nearest, four
+    /// to a pixel where masks are stated and three where they are not.
+    ///
+    /// The decoder repeats the bits of a sample, which is 1 from that in many.
+    ///
+    /// # Errors
+    ///
+    /// [`CodecError::Corrupt`] where the file ends before its pixels do.
+    fn masked_samples(&self, bytes: &[u8], masks: [u32; 4]) -> Result<Vec<u8>, CodecError> {
+        let (width, height) = self.places();
+        let pixel_length = usize::from(self.bits / 8);
+        let row_length = width.saturating_mul(pixel_length);
+        let mut rows: Vec<_> = self
+            .pixels(bytes)
+            .unwrap_or_default()
+            .chunks(row_length.next_multiple_of(4))
+            .take(height)
+            .filter_map(|padded| padded.get(..row_length))
+            .collect();
+        if rows.len() != height {
+            return Err(ends_in_pixels());
+        }
+        if self.sides.1 > 0_i32 {
+            rows.reverse();
+        }
+        let channels = if self.coding == BmpCoding::Masked {
+            4
+        } else {
+            3
+        };
+        Ok(rows
+            .into_iter()
+            .flat_map(|row| row.chunks(pixel_length))
+            .flat_map(|pixel| samples_by(pixel, masks).into_iter().take(channels))
+            .collect())
+    }
+
+    /// Refuse `bytes`, which are this BMP, where a pixel is of no colour of the
+    /// palette, or a run length goes outside the picture. The decoder makes a
+    /// picture of either.
+    ///
+    /// # Errors
+    ///
+    /// [`CodecError::Corrupt`] with which it is.
+    fn refuse_bad_indices(&self, bytes: &[u8]) -> Result<(), CodecError> {
+        if self.bits > 8 {
+            return Ok(());
+        }
+        let room = self.palette_room();
+        let colours = match (self.colours, self.header_length) {
+            (0, 12) => room / 3,
+            (0, _) => room / 4,
+            (stated, _) => stated,
+        };
+        let pixels = self.pixels(bytes).unwrap_or_default();
+        let (width, height) = self.places();
+        let most = if self.coding == BmpCoding::Runs {
+            most_in_runs(pixels, self.bits, (width, height)).ok_or_else(|| {
+                CodecError::corrupt("BMP decode: its run lengths go outside the picture")
+            })?
+        } else {
+            let words = width.saturating_mul(self.bits.into()).div_ceil(32);
+            pixels
+                .chunks(words.saturating_mul(4))
+                .take(height)
+                .flat_map(|row| indices(row, self.bits, width))
+                .max()
+                .unwrap_or_default()
+        };
+        if u32::from(most) < colours {
+            Ok(())
+        } else {
+            Err(CodecError::corrupt(format!(
+                "BMP decode: a pixel has the colour numbered {most} of a palette of {colours}"
+            )))
+        }
     }
 
     /// Refuse one of this `width` that the decoder reads wrongly. It gives
@@ -994,10 +1313,17 @@ impl StoredBmp {
     ///
     /// [`CodecError::Corrupt`] for run lengths, or pixels of 8 bits, without a
     /// palette: the decoder makes black of the first, and moves the samples of
-    /// the second. [`CodecError::Unsupported`] for pixels of fewer than 8 bits
-    /// in rows that end in padding, which the decoder takes for pixels.
+    /// the second. [`CodecError::Unsupported`] for pixels in Huffman coding, or
+    /// of fewer than 8 bits in rows that end in padding: the decoder takes the
+    /// codes and the padding for pixels.
     fn refuse_unread(self, width: u32, colour: Option<ColorSpace>) -> Result<(), CodecError> {
-        let is_in_runs = matches!(self.compression, 1 | 2);
+        let is_in_runs = self.coding == BmpCoding::Runs;
+        if self.coding == BmpCoding::Huffman {
+            return Err(outside_the_matrix(
+                "a BMP in Huffman coding, which the BMP decoder takes for pixels",
+                BMP_INPUT,
+            ));
+        }
         if (is_in_runs || self.bits == 8) && colour != Some(ColorSpace::RGB) {
             return Err(CodecError::corrupt(
                 "BMP headers: its pixels need a palette, and it has none",
@@ -1021,17 +1347,107 @@ impl StoredBmp {
 
     /// What makes a pyramid of it.
     ///
-    /// `vips` rounds the colours of 5 or 6 bits another way. It takes the
+    /// No test compares a copy of one of 16 bits or with masks. `vips` takes the
     /// fourth byte of a pixel for alpha, which is alpha only where there is a
     /// mask that says so.
     fn remedy(self) -> Remedy {
         let source = Preparation::of(BMP_INPUT);
-        match (self.bits, self.compression) {
-            (16, _) | (_, 3) => Remedy::made_plain_first(BMP_INPUT),
+        match (self.bits, self.coding) {
+            (16, _) | (_, BmpCoding::Masked) => Remedy::made_plain_first(BMP_INPUT),
             (32, _) => Remedy::commands(source.keeping(3, 4).pyramid()),
             _ => Remedy::commands(source.pyramid()),
         }
     }
+}
+
+/// The red, green, blue and alpha of a stored `pixel`, whose bits are in `masks`.
+/// Where that of alpha is of no bits, the pixel covers.
+fn samples_by(pixel: &[u8], masks: [u32; 4]) -> [u8; 4] {
+    let word = pixel
+        .iter()
+        .rev()
+        .fold(0, |word, byte| (word << 8_u32) | u32::from(*byte));
+    masks.map(|mask| {
+        if mask == 0 {
+            u8::MAX
+        } else {
+            widened(word, mask)
+        }
+    })
+}
+
+/// The sample that is the bits of `mask` in the pixel `word`, scaled so that the
+/// largest is 255 and rounded to the nearest. The mask has a bit.
+fn widened(word: u32, mask: u32) -> u8 {
+    let place = mask.trailing_zeros();
+    let largest = u64::from(mask >> place);
+    let sample = u64::from((word & mask) >> place);
+    let nearest = sample
+        .saturating_mul(255)
+        .saturating_add(largest / 2)
+        .div_euclid(largest);
+    u8::try_from(nearest).unwrap_or(u8::MAX)
+}
+
+/// The first `count` indices of so many `bits` that `bytes` hold, the highest bits
+/// of a byte first.
+fn indices(bytes: &[u8], bits: u16, count: usize) -> impl Iterator<Item = u8> {
+    let unused = 8_u16.saturating_sub(bits);
+    bytes
+        .iter()
+        .flat_map(move |byte| {
+            (0_u8..8)
+                .step_by(bits.into())
+                .map(move |before| (byte << before) >> unused)
+        })
+        .take(count)
+}
+
+/// The highest index of so many `bits` in the run lengths `codes` of a picture of
+/// this width and height, or nothing where they go outside it. A decoder finds for
+/// itself that they end too soon.
+fn most_in_runs(codes: &[u8], bits: u16, (width, height): (usize, usize)) -> Option<u8> {
+    let mut left = codes;
+    let (mut across, mut row, mut most) = (0_usize, 0_usize, 0);
+    while let Some((&[first, second], after)) = left.split_first_chunk() {
+        left = after;
+        let repeated = [second];
+        let (count, own) = match (first, second) {
+            (0, 0) => {
+                across = 0;
+                row = row.saturating_add(1);
+                continue;
+            }
+            (0, 1) => break,
+            // A move to the right and up.
+            (0, 2) => {
+                let Some((&[right, up], moved)) = left.split_first_chunk() else {
+                    break;
+                };
+                left = moved;
+                across = across.saturating_add(right.into());
+                row = row.saturating_add(up.into());
+                (0, [].as_slice())
+            }
+            // So many indices as they are, padded to an even number of bytes.
+            (0, literal) => {
+                let length = usize::from(literal)
+                    .saturating_mul(bits.into())
+                    .div_ceil(8)
+                    .next_multiple_of(2);
+                let (own, others) = left.split_at(length.min(left.len()));
+                left = others;
+                (literal, own)
+            }
+            (run, _) => (run, repeated.as_slice()),
+        };
+        across = across.saturating_add(count.into());
+        if across > width || row >= height {
+            return None;
+        }
+        most = indices(own, bits, count.into()).fold(most, u8::max);
+    }
+    Some(most)
 }
 
 /// The samples of a whole BMP.
@@ -1040,9 +1456,49 @@ impl StoredBmp {
 ///
 /// [`CodecError::Corrupt`] when the image data does not decode, or is cut short.
 fn decode_bmp(bytes: &[u8]) -> Result<Samples, CodecError> {
+    stored_samples_of_plain_bmp(bytes).map(Samples::Eight)
+}
+
+/// The samples of a BMP as they are stored.
+///
+/// Those of each pixel are together, row after row from the top, before any
+/// conversion of colours and not laid over white. A palette is applied, and a
+/// sample of other than 8 bits is made one. There are three to a pixel, or four
+/// with its alpha.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] when it does not decode, and [`CodecError::Unsupported`]
+/// where it is of a kind that is not read.
+#[inline]
+pub fn stored_samples_of_a_bmp(bmp: &[u8]) -> Result<Vec<u8>, CodecError> {
+    let stored = StoredBmp::read(bmp).ok_or_else(ends_in_headers)?;
+    match stored.held_file(bmp)? {
+        Some(HeldFile::Jpeg(file)) => {
+            decode_jpeg(file, Model::Rgb).map_err(|err| undecoded_jpeg(&err, Coding::of(file)))
+        }
+        Some(HeldFile::Png(file)) => stored_samples_of_a_png(file),
+        None => stored_samples_of_plain_bmp(bmp),
+    }
+}
+
+/// The same of a BMP that holds pixels, and no file of another kind.
+///
+/// # Errors
+///
+/// As [`stored_samples_of_a_bmp`].
+fn stored_samples_of_plain_bmp(bytes: &[u8]) -> Result<Vec<u8>, CodecError> {
     let is_cut = Cell::new(false);
     let mut decoder = bmp_reader(bytes, &is_cut);
     decoder.decode_headers().map_err(|err| bmp_refusal(&err))?;
+    let stored = StoredBmp::read(bytes).ok_or_else(ends_in_headers)?;
+    if stored.is_cut(bytes.len()) {
+        return Err(ends_in_pixels());
+    }
+    if let Some(masks) = stored.masks {
+        return stored.masked_samples(bytes, masks);
+    }
+    stored.refuse_bad_indices(bytes)?;
     // The decoder looks for a profile wherever the longest header points, and
     // most of those have none.
     is_cut.set(false);
@@ -1050,11 +1506,9 @@ fn decode_bmp(bytes: &[u8]) -> Result<Samples, CodecError> {
         .decode()
         .map_err(|err| CodecError::corrupt(format!("BMP decode: {}", said(&err))))?;
     if is_cut.get() {
-        return Err(CodecError::corrupt(
-            "BMP decode: the file ends before its image data does",
-        ));
+        return Err(ends_in_pixels());
     }
-    Ok(Samples::Eight(samples))
+    Ok(samples)
 }
 
 /// The decoder of a binary PGM or PPM.

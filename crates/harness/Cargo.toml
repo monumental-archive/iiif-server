@@ -7,6 +7,11 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
+name = "bmpsuite"
+path = "src/bin/bmpsuite.rs"
+required-features = ["vote"]
+
+[[bin]]
 name = "check-binary"
 path = "src/bin/check-binary.rs"
 
@@ -38,6 +43,11 @@ path = "src/bin/validate-image.rs"
 [[bin]]
 name = "vote"
 path = "src/bin/vote.rs"
+required-features = ["vote"]
+
+[[test]]
+name = "conformance_bmpsuite"
+path = "tests/conformance_bmpsuite.rs"
 required-features = ["vote"]
 
 [[test]]

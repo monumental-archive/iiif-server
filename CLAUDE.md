@@ -70,6 +70,9 @@ in this repository's toolchain as `MISE_ENV=rust mise x -- cargo …`.
 - `mise run test` — the test suite (`cargo nextest run --workspace
   --all-features --locked`, less the test binaries named
   `conformance*`), after `test:doc` and every `test:conformance-*`
+- `mise run test:conformance-bmpsuite` — bmpsuite, a suite of test files:
+  each sound BMP is served with the suite's own picture and each broken one
+  refused
 - `mise run test:conformance-exif-orientation` — photographs in every EXIF
   orientation: decoded, served and turned right
 - `mise run test:conformance-jxl` — the streams of the JPEG XL conformance
@@ -111,6 +114,9 @@ in this repository's toolchain as `MISE_ENV=rust mise x -- cargo …`.
   OpenJPEG, JasPer, libvips or the reference software of JPEG, which is
   the locked project in `tools/jpeg-reference/` (cron); a picture they do
   not make is red
+- `mise run audit:conformance-bmpsuite` — the one file of bmpsuite that is
+  not committed, read from the suite's published archive (cron); a picture
+  that is not the suite's is red
 - `mise run audit:conformance-jxl` — the JPEG XL conformance suite, decoded
   here and held to the standard's own pictures by the standard's allowance;
   it fetches them from the suite's publisher (cron)
