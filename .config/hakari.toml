@@ -1,0 +1,21 @@
+# What cargo-hakari writes crates/workspace-hack from. `mise run
+# fix:hakari` writes the crate, and `mise run lint:hakari` is red where it
+# is stale. The options are at
+# https://docs.rs/cargo-hakari/latest/cargo_hakari/config.
+hakari-package = "workspace-hack"
+
+# The form of the generated section, which a new version of the tool keeps
+# until this names a later one.
+dep-format-version = "4"
+
+# The resolver of the workspace, as the root Cargo.toml names it.
+resolver = "3"
+
+# The platforms of shards.toml, by their target triples: the builds of tests
+# this crate unifies are those of these four.
+platforms = [
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "aarch64-apple-darwin",
+  "x86_64-pc-windows-msvc",
+]

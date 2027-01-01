@@ -1050,6 +1050,7 @@ dependencies = [
  "strum",
  "tempfile",
  "tiff",
+ "workspace-hack",
  "zune-bmp",
  "zune-jpeg",
  "zune-ppm",
@@ -1065,6 +1066,7 @@ dependencies = [
  "iiif-sources",
  "libfuzzer-sys",
  "tokio",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1076,6 +1078,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1102,6 +1105,7 @@ dependencies = [
  "tracing-layer-win-eventlog",
  "tracing-subscriber",
  "windows-service",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1123,6 +1127,7 @@ dependencies = [
  "s3s",
  "tempfile",
  "tokio",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3575,6 +3580,46 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "workspace-hack"
+version = "0.5.0"
+dependencies = [
+ "bitflags",
+ "cc",
+ "digest 0.11.3",
+ "either",
+ "errno",
+ "futures-channel",
+ "futures-sink",
+ "futures-util",
+ "getrandom 0.4.4",
+ "httparse",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "log",
+ "md-5",
+ "memchr",
+ "once_cell",
+ "proc-macro2",
+ "quote",
+ "rand",
+ "regex-automata",
+ "regex-syntax",
+ "rustix",
+ "serde_core",
+ "slab",
+ "smallvec",
+ "subtle",
+ "syn 3.0.12",
+ "sync_wrapper",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -76,7 +76,11 @@ in this repository's toolchain as `MISE_ENV=rust mise x -- cargo …`.
   or an advice prints, and need the mise tools (`conda:libvips`,
   `conda:openjpeg`, `conda:openjph`)
 - `mise run lint:docs` — rustdoc with warnings as errors
-- `mise run fix` — every write-mode fixer (rustfmt, taplo, shfmt, rumdl)
+- `mise run lint:hakari` — every outside package is built with one set of
+  features, whichever member is built; red where `crates/workspace-hack`
+  lacks one, which `mise run fix:hakari` writes
+- `mise run fix` — every write-mode fixer (rustfmt, taplo, shfmt, rumdl,
+  cargo-hakari)
 - `mise run coverage:check` — the committed `.coverage-floor` ratchet
 - `mise run audit:fuzz` — the sanitized fuzz run (cron; needs the dated
   nightly pinned in `mise.rust.toml`)
@@ -221,6 +225,13 @@ other servers (`audit:decoders`, `audit:formats`, `audit:load`,
 Validator tests that are broken in the validator itself are expected to
 fail, by name, and the match is exact: one that starts to pass is red
 until its entry is deleted.
+
+A fifth, `crates/workspace-hack`, holds no code. Its `Cargo.toml` names
+the outside packages with the features all the members ask for together,
+and every member has it as a development dependency, so a member built
+alone compiles no package again. cargo-hakari writes it from
+`.config/hakari.toml`; never edit its generated section by hand. A package
+it adds goes by hand into the list for `lint:machete` above that section.
 
 Correctness is enforced three ways and new work should slot into them:
 the official IIIF validators against the built server in the gate and the

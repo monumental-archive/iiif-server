@@ -54,6 +54,8 @@ iiif-harness = { workspace = true, features = ["vote"] }
 proptest.workspace = true
 rstest.workspace = true
 tempfile.workspace = true
+# Generated: the features every member's tests are built with.
+workspace-hack = { path = "../workspace-hack" }
 
 [[bench]]
 name = "serve"

@@ -67,6 +67,8 @@ object_store = { workspace = true, features = ["azure-base", "reqwest"] }
 s3s.workspace = true
 serde_json = { workspace = true }
 tempfile.workspace = true
+# Generated: the features every member's tests are built with.
+workspace-hack = { path = "../workspace-hack" }
 
 [features]
 # The allocator is mimalloc version 3 with its basic mitigations. Shipping

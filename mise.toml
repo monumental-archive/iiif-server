@@ -7,13 +7,13 @@
 # belt's tools are locked in this repository's mise.lock, so a change of
 # commit is followed by `MISE_LOCKED=0 mise run belt -- lock-follow`.
 include = [
-  "git::https://github.com/monumental-archive/.github.git//mise/include/base.toml?ref=9e86b7294f1d098e2cda57315eafb0eaa214a7a3", # v9.0.3
+  "git::https://github.com/monumental-archive/.github.git//mise/include/base.toml?ref=a4e521e2cd751de02c661f1e0af4d6dac280ed9b", # v10.0.0
 ]
 
 # The belt's tasks, then this repository's: where two define one name,
 # the later wins.
 task_config.includes = [
-  "git::https://github.com/monumental-archive/.github.git//mise/tasks?ref=9e86b7294f1d098e2cda57315eafb0eaa214a7a3", # v9.0.3
+  "git::https://github.com/monumental-archive/.github.git//mise/tasks?ref=a4e521e2cd751de02c661f1e0af4d6dac280ed9b", # v10.0.0
   "mise-tasks",
 ]
 
@@ -28,6 +28,6 @@ task_config.includes = [
 # "nightly" — a moving channel is not a pinned input, and this is the
 # one pin in the org Renovate cannot bump.
 FUZZ_TOOLCHAIN = "nightly-2026-07-20"
-# The parts a commit title may name: the four crates under crates/, by
-# their short names. Work on anything else takes no scope.
+# The parts a commit title may name: the crates under crates/ that hold
+# code, by their short names. Work on anything else takes no scope.
 ORG_COMMIT_SCOPES = "core,server,sources,harness"
