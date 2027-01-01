@@ -1122,6 +1122,48 @@ fn a_file_shorter_than_any_signature_is_unrecognized() {
     }
 }
 
+#[rstest]
+#[case::tiff(b"II*\0\x08\0\0\0, and more", Some(MasterKind::Tiff))]
+#[case::tiff_from_the_high_byte(b"MM\0*\0\0\0\x08, and more", Some(MasterKind::Tiff))]
+#[case::bigtiff(b"II+\0\x08\0\0\0, and more", Some(MasterKind::Tiff))]
+#[case::bigtiff_from_the_high_byte(b"MM\0+\0\x08\0\0, and more", Some(MasterKind::Tiff))]
+#[case::jp2(b"\0\0\0\x0CjP  \r\n\x87\n, and more", Some(MasterKind::Jp2))]
+#[case::jpeg_2000_codestream(b"\xFF\x4F\xFF\x51, and more", Some(MasterKind::Jpeg2000Codestream))]
+#[case::jpeg(b"\xFF\xD8\xFF\xE0, and more", Some(MasterKind::Jpeg))]
+#[case::png(b"\x89PNG\r\n\x1A\n, and more", Some(MasterKind::Png))]
+#[case::gif_87(b"GIF87a, and more", Some(MasterKind::Gif))]
+#[case::gif_89(b"GIF89a, and more", Some(MasterKind::Gif))]
+#[case::bmp(b"BM, and more of it", Some(MasterKind::Bmp))]
+#[case::pgm(b"P5 8 8 255, and more", Some(MasterKind::Pnm))]
+#[case::ppm(b"P6 8 8 255, and more", Some(MasterKind::Pnm))]
+#[case::webp(b"RIFF\0\0\0\0WEBP, and more", Some(MasterKind::Webp))]
+#[case::jpeg_xl_codestream(b"\xFF\x0A, and more of it", Some(MasterKind::JpegXl))]
+#[case::jpeg_xl_in_boxes(b"\0\0\0\x0CJXL \r\n\x87\n, and more", Some(MasterKind::JpegXl))]
+#[case::riff_of_another_kind(b"RIFF\0\0\0\0WAVE, and more", None)]
+#[case::webp_outside_a_riff(b"RIFX\0\0\0\0WEBP, and more", None)]
+#[case::cut_tiff(b"II*", None)]
+#[case::cut_jp2(b"\0\0\0\x0CjP  \r\n\x87", None)]
+#[case::cut_codestream(b"\xFF\x4F\xFF", None)]
+#[case::cut_jpeg(b"\xFF", None)]
+#[case::cut_png(b"\x89PN", None)]
+#[case::cut_gif(b"GIF89", None)]
+#[case::cut_bmp(b"B", None)]
+#[case::cut_pnm(b"P", None)]
+#[case::cut_webp(b"RIFF\0\0\0\0WEB", None)]
+#[case::cut_jpeg_xl(b"\0\0\0\x0CJXL \r\n\x87", None)]
+#[case::empty(b"", None)]
+fn a_master_is_taken_for_the_kind_its_first_bytes_are(
+    #[case] file: &[u8],
+    #[case] expected: Option<MasterKind>,
+) {
+    let mut reader = Cursor::new(file);
+    assert_eq!(
+        kind_by_signature(&mut reader).map_err(|err| err.to_string()),
+        Ok(expected)
+    );
+    assert_eq!(reader.position(), 0, "the reader is back at its start");
+}
+
 #[test]
 fn the_refusal_of_an_unrecognized_file_names_every_kind() {
     let refusal = opened(b"not an image".to_vec()).expect_err("it is no master");
