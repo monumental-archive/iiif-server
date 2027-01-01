@@ -47,7 +47,7 @@ use iiif_core::{
 };
 use tempfile::TempDir;
 
-use crate::{Run, audit::Findings, bytes, repository};
+use crate::{Run, audit::Findings, bytes, git, repository};
 
 /// Where the masters are: what the nightly search kept, and the fixtures.
 const MASTERS: [&str; 2] = ["fuzz/corpus/master_open", "tests/fixtures"];
@@ -431,9 +431,7 @@ fn decoded(master: &mut dyn Master) -> Result<Option<Raster>, String> {
 fn tracked(run: Run<'_>, root: &Path) -> Result<BTreeSet<PathBuf>, String> {
     let listed = bytes(
         run,
-        Command::new("git")
-            .arg("-C")
-            .arg(root)
+        git::command(root)
             .args(["ls-files", "-z", "--"])
             .args(MASTERS),
     )?;
@@ -2799,18 +2797,9 @@ mod tests {
         let root = TempDir::new().map_err(|err| err.to_string())?;
         let fixtures = root.path().join("tests/fixtures");
         fs::create_dir_all(&fixtures).map_err(|err| err.to_string())?;
-        run_well(
-            Command::new("git")
-                .args(["init", "--quiet"])
-                .arg(root.path()),
-        )?;
+        run_well(git::command(root.path()).args(["init", "--quiet"]))?;
         plant(&fixtures)?;
-        run_well(
-            Command::new("git")
-                .arg("-C")
-                .arg(root.path())
-                .args(["add", "."]),
-        )?;
+        run_well(git::command(root.path()).args(["add", "."]))?;
         Ok(root)
     }
 

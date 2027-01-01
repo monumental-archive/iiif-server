@@ -23,6 +23,7 @@ pub mod binary;
 pub mod cases;
 pub mod container;
 pub mod formats;
+mod git;
 pub mod health;
 pub mod image;
 pub mod load;
