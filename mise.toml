@@ -28,6 +28,6 @@ task_config.includes = [
 # "nightly" — a moving channel is not a pinned input, and this is the
 # one pin in the org Renovate cannot bump.
 FUZZ_TOOLCHAIN = "nightly-2026-07-20"
-# The parts a commit title may name: the four crates under crates/, by
-# their short names. Work on anything else takes no scope.
+# The parts a commit title may name: the crates under crates/ that hold
+# code, by their short names. Work on anything else takes no scope.
 ORG_COMMIT_SCOPES = "core,server,sources,harness"
