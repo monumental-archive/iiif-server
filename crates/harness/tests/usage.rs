@@ -55,6 +55,11 @@ fn an_audit_takes_no_argument() {
         (env!("CARGO_BIN_EXE_bmpsuite"), "usage: bmpsuite\n"),
         #[cfg(feature = "vote")]
         (
+            env!("CARGO_BIN_EXE_conformance-webp"),
+            "usage: conformance-webp\n",
+        ),
+        #[cfg(feature = "vote")]
+        (
             env!("CARGO_BIN_EXE_jxl-reference"),
             "usage: jxl-reference\n",
         ),

@@ -4072,6 +4072,32 @@ pub(super) fn webp_of_a_part(has_alpha: bool) -> Vec<u8> {
     ])
 }
 
+/// A profile and an orientation change what is served, and no stored sample.
+#[rstest]
+#[case::of_colours(image_webp::ColorType::Rgb8, 0, &[1, 2, 3, 250, 0, 9])]
+#[case::with_alpha(image_webp::ColorType::Rgba8, 0x10, &[1, 2, 3, 0, 250, 0, 9, 128])]
+fn the_stored_samples_of_a_webp(
+    #[case] color: image_webp::ColorType,
+    #[case] alpha: u8,
+    #[case] samples: &[u8],
+) {
+    let mut plain = Vec::new();
+    image_webp::WebPEncoder::new(&mut plain)
+        .encode(samples, 2, 1, color)
+        .expect("the picture encodes");
+    let pixels = plain.get(12..).expect("a chunk follows the signature");
+    let stated = webp(&[
+        webp_canvas(0x28 | alpha, (2, 1)),
+        webp_chunk(*b"ICCP", &encoded(&ColorProfile::new_display_p3())),
+        pixels.to_vec(),
+        webp_chunk(*b"EXIF", &exif_of(6)),
+    ]);
+    for file in [plain, stated] {
+        let stored = simple::stored_samples_of_a_webp(&file).expect("it decodes");
+        assert_eq!(stored, samples);
+    }
+}
+
 #[rstest]
 fn what_the_frame_of_a_webp_leaves_bare_is_white(#[values(false, true)] has_alpha: bool) {
     let file = webp_of_a_part(has_alpha);

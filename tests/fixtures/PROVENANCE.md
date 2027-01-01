@@ -1223,6 +1223,25 @@ one through this server. It is another project's work, byte for byte.
   `grayscale_public_university`, and Microsoft's for `progressive` and
   `progressive_5`.
 
+## `tests/suites/webp/`
+
+The list of the WebP project's test data, and none of the data. The list has the
+address, the commit and the SHA-256 of each file, by which
+`mise run audit:conformance-webp` fetches it every week. It is of a suite and no
+fixture, so it has a directory of its own.
+
+- **Source:**
+  [webmproject/libwebp-test-data](https://github.com/webmproject/libwebp-test-data)
+  at commit `06ddd96e276c2c638a72d39d3c0f340afd61978c`: every WebP file of it,
+  131, and what the project's decoder, `dwebp`, makes of them. That is
+  `libwebp_tests.md5`, which has the MD5 of what it writes of 96, and, for the 33
+  that `test_lossless.sh` pairs with a picture, the picture.
+
+- **Licence:** none is stated for the pictures, so they are not copied. The
+  repository holds no licence file, and each of its three scripts says that it is
+  itself "distributed under the same terms as libwebp". The project was asked on
+  2026-12-31 whether that is so of the whole repository.
+
 ## What a refused master is told to run
 
 No fixture. The commands the server prints are run by the tests of
