@@ -167,8 +167,8 @@ Two consequences:
 
 ## When one of this repository's checks is red
 
-Five checks here belong to this repository and not to the shared pipeline.
-Two stop a release, and three run every Monday on what is already on `main` or
+Six checks here belong to this repository and not to the shared pipeline.
+Two stop a release, and four run every Monday on what is already on `main` or
 published.
 
 | Check | Where it runs | A red one stops a release |
@@ -178,6 +178,7 @@ published.
 | [`audit:iiif-validate`](#the-weekly-validators-auditiiif-validate) | the weekly `own-audits` run, on the published image | no |
 | [`audit:formats`](#the-output-formats-auditformats) | the weekly `own-audits` run, on the server built from `main` | no |
 | [`audit:load`](#the-server-under-load-auditload) | the weekly `own-audits` run, on the server built from `main` | no |
+| [`audit:conformance-bmpsuite`](#the-file-of-bmpsuite-that-is-not-committed-auditconformance-bmpsuite) | the weekly `own-audits` run, on the decoders built from `main` | no |
 
 `audit:speed`, the nightly comparison with the last release, is not one of them:
 it is the organisation's, it times the requests of [`speed.toml`](../speed.toml),
@@ -333,6 +334,23 @@ For both audits the cause, where it is in the tree, is fixed on `main` and
 released as the next version, and there is nothing to dispatch: they judge
 `main`, and not a release. Where `cargo ended with exit status: <code>` is all
 that either prints, the server was not built, and nothing was measured.
+
+### The file of bmpsuite that is not committed: `audit:conformance-bmpsuite`
+
+The gate holds the BMP decoder to the files of bmpsuite in `vendor/bmpsuite/`.
+One file, `q/rgb24prof2.bmp`, embeds a profile whose terms do not allow a copy,
+so this audit fetches the suite's archive and holds the file there. It stops no
+release.
+
+| It prints | It means |
+| --- | --- |
+| `q/rgb24prof2.bmp: <what is wrong>` | the file is refused, or its picture is not the suite's: a fault of the server |
+| `<address>: curl ended with exit status: <code>: <curl's words>` | the suite's publisher did not answer |
+| `<address>: its SHA-256 is <hash>, expected <hash>` | the archive at that address is another one |
+
+The first is fixed on `main`. For the second, run the `own-audits` workflow
+again. For the third, read what the publisher changed before the hash is moved,
+here and in `vendor/bmpsuite/PINNED.toml`.
 
 ### The owner's step
 

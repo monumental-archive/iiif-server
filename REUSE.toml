@@ -85,6 +85,31 @@ precedence = "override"
 SPDX-FileCopyrightText = "(c) Willem van Schaik, 1996, 2011"
 SPDX-License-Identifier = "LicenseRef-PngSuite"
 
+# bmpsuite, a suite of test files for decoders of BMP. Its readme puts the BMP
+# files in the public domain, and the rest of it is under the GPL
+# (tests/fixtures/PROVENANCE.md).
+[[annotations]]
+path = "vendor/bmpsuite/**/*.bmp"
+precedence = "override"
+SPDX-FileCopyrightText = "Jason Summers"
+SPDX-License-Identifier = "LicenseRef-Public-Domain-bmpsuite"
+
+# The one of them that embeds a profile of the International Color Consortium.
+[[annotations]]
+path = "vendor/bmpsuite/q/rgb24prof.bmp"
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "Jason Summers",
+  "Copyright International Color Consortium, 2009",
+]
+SPDX-License-Identifier = "LicenseRef-Public-Domain-bmpsuite AND LicenseRef-ICC-profile"
+
+[[annotations]]
+path = ["vendor/bmpsuite/html/**", "vendor/bmpsuite/readme.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "Copyright (C) 2012-2023 Jason Summers"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
 # Cantaloupe's sample configuration, with the few settings changed that
 # each file's own header names: another project's work under its own
 # licence.

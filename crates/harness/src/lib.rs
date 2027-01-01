@@ -13,7 +13,8 @@
 //! answer, and the `scoreboard` binary times it beside other servers. The
 //! `vote` binary, of the feature `vote`, holds what `iiif-core` decodes to
 //! what other decoders make of the same masters, and the module `suite`, of
-//! the same feature, holds it to what a suite of test files says of each. The
+//! the same feature, holds it to what a suite of test files says of each: the
+//! `bmpsuite` binary to the file of that suite that is not committed. The
 //! server's tests start the server with [`local`], and the benchmark of
 //! `iiif-core` times the [`cases`] of `speed.toml`.
 //! Nothing here is shipped.
@@ -22,8 +23,12 @@
 
 pub mod audit;
 pub mod binary;
+#[cfg(feature = "vote")]
+pub mod bmpsuite;
 pub mod cases;
 pub mod container;
+#[cfg(feature = "vote")]
+pub mod fetched;
 pub mod formats;
 mod git;
 pub mod health;
