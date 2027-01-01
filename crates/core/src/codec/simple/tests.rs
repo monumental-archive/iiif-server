@@ -1390,10 +1390,10 @@ fn a_bmp_cut_short_is_an_error_and_never_a_picture(#[case] file: Vec<u8>) {
 /// Transparent pixels, frames that cover their screen or not, and samples of
 /// more than 8 bits.
 #[rstest]
-#[case::gif(SimpleMaster::from_gif, saved_as(ODD, &odd_samples(3), "gifsave", "out.gif"))]
-#[case::keyed_gif(SimpleMaster::from_gif, saved_with_alpha("gifsave", "out.gif"))]
-#[case::webp(SimpleMaster::from_webp, saved_as(ODD, &odd_samples(3), "webpsave", "out.webp"))]
-#[case::webp_with_alpha(SimpleMaster::from_webp, saved_with_alpha("webpsave", "out.webp"))]
+#[case::gif(SimpleMaster::from_gif, saved_as(ODD, &odd_samples(3), &["gifsave"], "out.gif"))]
+#[case::keyed_gif(SimpleMaster::from_gif, saved_with_alpha(&["gifsave"], "out.gif"))]
+#[case::webp(SimpleMaster::from_webp, saved_as(ODD, &odd_samples(3), &["webpsave"], "out.webp"))]
+#[case::webp_with_alpha(SimpleMaster::from_webp, saved_with_alpha(&["webpsave"], "out.webp"))]
 #[case::frame_with_alpha(SimpleMaster::from_webp, webp_of_a_part(true))]
 #[case::pgm(SimpleMaster::from_pnm, pnm_of_bytes(ODD, &odd_samples(1)))]
 #[case::deep_ppm(

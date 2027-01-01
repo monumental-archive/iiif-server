@@ -1131,10 +1131,10 @@ and a 16×16 lossless JPEG that ends where its data would start. Read by
 ## What a refused master is told to run
 
 No fixture. The commands the server prints are run by the tests of
-`crates/core/src/codec`, as they are printed, on masters those tests make, and
-the pixels of each copy are compared with the right ones. They run with the
-tools `mise.toml` pins: libvips 8.19.0 (`conda:libvips`) and OpenJPEG 2.5.4
-(`conda:openjpeg`).
+`crates/core/src/codec`, each program with the arguments that are printed, on
+masters those tests make, and the pixels of each copy are compared with the
+right ones. They run with the tools `mise.toml` pins: libvips 8.19.0
+(`conda:libvips`) and OpenJPEG 2.5.4 (`conda:openjpeg`).
 
 A copy whose colour the commands change, as from Lab, is compared with what the
 same libvips makes of the same colours at the greatest depth a TIFF gives them.

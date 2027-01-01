@@ -749,7 +749,7 @@ pub(crate) mod tests {
     use tiff::{decoder::Decoder, tags::Tag as TiffTag};
 
     use super::*;
-    use crate::codec::tests::run;
+    use crate::codec::{Step, tests::run};
 
     /// The committed picture, whose copy libvips labels.
     const PICTURE: &[u8] = include_bytes!("../../../tests/fixtures/rgb_plain.png");
@@ -767,9 +767,16 @@ pub(crate) mod tests {
 
     /// The sRGB profile that libvips has in it.
     fn srgb_of_libvips() -> Vec<u8> {
-        let command = "vips icc_export in.png out.png --output-profile srgb".to_owned();
+        let arguments = [
+            "icc_export",
+            "in.png",
+            "out.png",
+            "--output-profile",
+            "srgb",
+        ];
+        let step = Step::program("vips", &arguments);
         let labelled =
-            run(("in.png", PICTURE), &[command], "out.png").expect("libvips labels a picture");
+            run(("in.png", PICTURE), &[step], "out.png").expect("libvips labels a picture");
         let reader = png::Decoder::new(Cursor::new(labelled))
             .read_info()
             .expect("it is a PNG");
