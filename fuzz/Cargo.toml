@@ -47,8 +47,64 @@ doc = false
 bench = false
 
 [[bin]]
-name = "master_open"
-path = "fuzz_targets/master_open.rs"
+name = "master_tiff"
+path = "fuzz_targets/master_tiff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "master_jpeg2000"
+path = "fuzz_targets/master_jpeg2000.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "master_jpeg"
+path = "fuzz_targets/master_jpeg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "master_png"
+path = "fuzz_targets/master_png.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "master_gif"
+path = "fuzz_targets/master_gif.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "master_webp"
+path = "fuzz_targets/master_webp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "master_bmp"
+path = "fuzz_targets/master_bmp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "master_pnm"
+path = "fuzz_targets/master_pnm.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "master_jxl"
+path = "fuzz_targets/master_jxl.rs"
 test = false
 doc = false
 bench = false

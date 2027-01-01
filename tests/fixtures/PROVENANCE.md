@@ -213,9 +213,9 @@ tile of each, whose colours the server converts.
 
   [REUSE.toml](../../REUSE.toml) says so of each.
 
-## `rgb_plain.jxl` and `fuzz/corpus/master_open/lossy_rgb.jxl`
+## `rgb_plain.jxl` and `fuzz/corpus/master_jxl/lossy_rgb.jxl`
 
-A lossless JPEG XL, and a lossy one. The fuzz target `master_open` reads both,
+A lossless JPEG XL, and a lossy one. The fuzz target `master_jxl` reads both,
 and `crates/core/tests/pixel_props.rs` and `speed.toml` the first.
 
 - **Source:** `rgb_plain.png`.
@@ -228,7 +228,7 @@ and `crates/core/tests/pixel_props.rs` and `speed.toml` the first.
   ```bash
   vips jxlsave rgb_plain.png rgb_plain.jxl --lossless
   vips crop rgb_plain.png $tmp/small.v 200 100 128 96
-  vips jxlsave $tmp/small.v ../../fuzz/corpus/master_open/lossy_rgb.jxl
+  vips jxlsave $tmp/small.v ../../fuzz/corpus/master_jxl/lossy_rgb.jxl
   ```
 
 - **Licence:** this repository's own, as their source is.
@@ -269,7 +269,7 @@ A picture one pixel high with the overviews GDAL gives it, 3000×1, 1500×1 and
 750×1, and libvips' decode of the three side by side. Both are read by
 `crates/core/tests/codec_masters.rs`, and the pyramid by
 `crates/core/tests/pixel_props.rs`, `crates/server/tests/http_semantics.rs` and
-the fuzz target `master_open`.
+the fuzz target `master_tiff`.
 `vips tiffsave --pyramid` writes one level for such a picture.
 
 - **Source:** the first row of the pattern above, 3000 pixels of it, written to
@@ -663,7 +663,7 @@ test runs, so they have no golden, by `crates/core/tests/pixel_props.rs` and by
 - **Licence:** this repository's own: the pattern is its own code's
   output, and the files hold nothing else.
 
-## `fuzz/corpus/master_open/empty_tiles_1024_thumbnail.j2c`
+## `fuzz/corpus/master_jpeg2000/empty_tiles_1024_thumbnail.j2c`
 
 A JPEG 2000 codestream of 130 bytes that declares 65536×32768 pixels in
 empty tiles: a hostile input and no master, so it is a seed of the fuzz
@@ -679,11 +679,11 @@ Read by `crates/server/tests/http_semantics.rs`.
   the source repository says. The copyright line is the one in its
   `LICENSE-MIT`, of which [MIT.txt](../../LICENSES/MIT.txt) is a copy.
 
-## `fuzz/corpus/master_open/one_tile_65536x32768.j2c`
+## `fuzz/corpus/master_jpeg2000/one_tile_65536x32768.j2c`
 
 A JPEG 2000 codestream of 130 bytes that declares 65536×32768 pixels in
 one empty tile. No tile is missing, so it opens, and the fuzz target
-`master_open` decodes it. It is another project's work, changed.
+`master_jpeg2000` decodes it. It is another project's work, changed.
 
 - **Source:** `empty_tiles_1024_thumbnail.j2c`, of the section above, with
   bytes 24 to 31, the sides of a tile, set to bytes 8 to 15, the sides of
@@ -692,12 +692,12 @@ one empty tile. No tile is missing, so it opens, and the fuzz target
 
 - **Licence:** that file's, MIT or Apache-2.0.
 
-## `fuzz/corpus/master_open/request_*_turned_*`
+## `fuzz/corpus/master_*/request_*_turned_*`
 
 A TIFF, a JPEG and a PNG of 50×38 pixels that state the orientation their
 names end with, each followed by the eight bytes of its request. Read by the
-fuzz target `master_open`, `mise run audit:decoders` and the tests of
-`crates/harness/src/vote.rs`.
+fuzz targets `master_tiff`, `master_jpeg` and `master_png`, by
+`mise run audit:decoders` and by the tests of `crates/harness/src/vote.rs`.
 
 - **Source:** `rgb_plain.png`.
 
@@ -1133,8 +1133,9 @@ and a 16×16 lossless JPEG that ends where its data would start. Read by
 PngSuite, the test files that Willem van Schaik made of every kind of PNG:
 162 that a decoder is to read, and 14, whose names start with `x`, that it is
 to refuse. It is another's work, so it is where the linters change nothing.
-Read by `crates/harness/tests/conformance_pngsuite.rs` and
-`crates/server/src/cli.rs`.
+Read by `crates/harness/tests/conformance_pngsuite.rs`,
+`crates/server/src/cli.rs` and, by links in its corpus, the fuzz target
+`master_png`.
 
 - **Source:** `PngSuite-2017jul19.tgz` of
   [www.schaik.com/pngsuite](http://www.schaik.com/pngsuite/), SHA-256
@@ -1153,7 +1154,8 @@ Read by `crates/harness/tests/conformance_pngsuite.rs` and
 bmpsuite, the test files that Jason Summers made of every kind of BMP, with a
 reference picture for each kind that has one. It is another's work. Read by
 `crates/harness/src/bmpsuite.rs`, which holds what the suite's page says of each
-file, and by tests of `crates/core/src/codec/tests.rs`.
+file, by tests of `crates/core/src/codec/tests.rs` and, by links in its corpus,
+by the fuzz target `master_bmp`.
 
 - **Source:** [PINNED.toml](../../vendor/bmpsuite/PINNED.toml) names the archive
   and its hash, and that of each file. The archive was fetched on 2026-12-31.
@@ -1177,7 +1179,8 @@ A landscape and a portrait photograph, each as nine JPEGs: one whose
 orientation tag says 0, which is no orientation, and one for each of the
 eight that EXIF defines. They are a suite of the gate and another project's
 work, so they are not in this directory. Read by
-`crates/harness/tests/conformance_exif_orientation.rs`.
+`crates/harness/tests/conformance_exif_orientation.rs` and, by links in its
+corpus, the fuzz target `master_jpeg`.
 
 - **Source:**
   [recurser/exif-orientation-examples](https://github.com/recurser/exif-orientation-examples).
@@ -1212,7 +1215,8 @@ its case's `test.json` names first.
 ## `vendor/jxl-conformance/`
 
 The test streams of ISO/IEC 18181-3, of which `test:conformance-jxl` puts every
-one through this server. It is another project's work, byte for byte.
+one through this server, and to which the corpus of the fuzz target `master_jxl`
+links. It is another project's work, byte for byte.
 
 - **Source:** [its manifest](../../vendor/jxl-conformance/PINNED.toml) names the
   repository, the commit, every file's SHA-256 and what was not taken. Each of

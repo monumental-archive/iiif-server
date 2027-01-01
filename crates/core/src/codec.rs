@@ -506,6 +506,42 @@ where
     TiffPyramid::open_page(reader, page, engine).map(viewed_pyramid)
 }
 
+/// The kind that a master is taken for by its first bytes, and the reader back
+/// at its start. `None` where they are no supported kind's.
+///
+/// [`open_master`] chooses a decoder by it, and nothing else of the file is
+/// read. So a file that is taken for a kind may still be refused as one, and an
+/// HTJ2K codestream, which only its own header tells from a classic one, is
+/// taken for the classic kind in the same wrapping: one decoder reads both, and
+/// [`Master::kind`] tells them apart.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] where the master cannot be read.
+#[inline]
+pub fn kind_by_signature<R>(reader: &mut R) -> Result<Option<MasterKind>, CodecError>
+where
+    R: Read + Seek,
+{
+    let magic = magic_of(reader)?;
+    Ok(Some(match *magic.as_slice() {
+        _ if is_a_tiff(&magic) => MasterKind::Tiff,
+        _ if magic.get(4..) == Some(b"jP  \r\n\x87\n".as_slice()) => MasterKind::Jp2,
+        [0xFF, 0x4F, 0xFF, 0x51, ..] => MasterKind::Jpeg2000Codestream,
+        [0xFF, 0xD8, ..] => MasterKind::Jpeg,
+        [0x89, b'P', b'N', b'G', ..] => MasterKind::Png,
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => MasterKind::Gif,
+        [b'B', b'M', ..] => MasterKind::Bmp,
+        [b'P', b'5' | b'6', ..] => MasterKind::Pnm,
+        _ if magic.starts_with(b"RIFF") && magic.ends_with(b"WEBP") => MasterKind::Webp,
+        // A bare codestream.
+        [0xFF, 0x0A, ..] => MasterKind::JpegXl,
+        // The box that a file in boxes starts with.
+        _ if magic.starts_with(b"\0\0\0\x0CJXL \r\n\x87\n") => MasterKind::JpegXl,
+        _ => return Ok(None),
+    }))
+}
+
 /// Sniff the container format and open the right decoder.
 ///
 /// Of a master of several pages it is the first, and [`open_page`] opens any.
@@ -539,39 +575,47 @@ pub fn open_master<R>(
 where
     R: Read + Seek + Send + 'static,
 {
-    let magic = magic_of(&mut reader)?;
-    if is_a_tiff(&magic) {
-        return TiffPyramid::open(reader, engine).map(viewed_pyramid);
-    }
-    if magic.get(4..12) == Some(b"jP  \r\n\x87\n".as_slice())
-        || magic.starts_with(b"\xFF\x4F\xFF\x51")
-    {
-        return Ok(Box::new(jp2::Jp2Master::new(read_whole(reader)?, engine)?));
-    }
-    if let Some(open) = simple::opener(&magic) {
-        let master = open(read_whole(reader)?, ceiling, engine)?;
-        let stated = master.stated_orientation().clone();
-        return Ok(as_viewed(Box::new(master), &stated));
-    }
-    // A bare codestream, then the box that a file in boxes starts with.
-    if magic.starts_with(b"\xFF\x0A") || magic.starts_with(b"\0\0\0\x0CJXL \r\n\x87\n") {
-        return Ok(Box::new(jxl::JxlMaster::new(
-            read_whole(reader)?,
-            ceiling,
-            engine,
-        )?));
-    }
+    let open = match kind_by_signature(&mut reader)? {
+        Some(MasterKind::Tiff) => return TiffPyramid::open(reader, engine).map(viewed_pyramid),
+        Some(
+            MasterKind::Jp2
+            | MasterKind::Jph
+            | MasterKind::Jpeg2000Codestream
+            | MasterKind::Htj2kCodestream,
+        ) => return Ok(Box::new(jp2::Jp2Master::new(read_whole(reader)?, engine)?)),
+        Some(MasterKind::JpegXl) => {
+            return Ok(Box::new(jxl::JxlMaster::new(
+                read_whole(reader)?,
+                ceiling,
+                engine,
+            )?));
+        }
+        Some(MasterKind::Jpeg) => simple::SimpleMaster::from_jpeg,
+        Some(MasterKind::Png) => simple::SimpleMaster::from_png,
+        Some(MasterKind::Gif) => simple::SimpleMaster::from_gif,
+        Some(MasterKind::Webp) => simple::SimpleMaster::from_webp,
+        Some(MasterKind::Bmp) => simple::SimpleMaster::from_bmp,
+        Some(MasterKind::Pnm) => simple::SimpleMaster::from_pnm,
+        None => return Err(unrecognized()),
+    };
+    let master = open(read_whole(reader)?, ceiling, engine)?;
+    let stated = master.stated_orientation().clone();
+    Ok(as_viewed(Box::new(master), &stated))
+}
+
+/// The refusal of a file of no supported kind.
+fn unrecognized() -> CodecError {
     let supported: Vec<_> = MasterKind::VARIANTS
         .iter()
         .map(ToString::to_string)
         .collect();
-    Err(outside_the_matrix(
+    outside_the_matrix(
         format_args!(
             "unrecognized master format (supported: {})",
             supported.join(", ")
         ),
         "in",
-    ))
+    )
 }
 
 /// Every byte of a master, read at once into a buffer of its length.

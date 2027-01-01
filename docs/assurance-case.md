@@ -37,8 +37,10 @@ part of it.
 image root or the bucket. A hostile master is therefore an availability
 problem rather than a code-execution problem — but only because every
 decoder is Rust that meets the bar in
-[the design spec](design-spec.md). The `master_open` fuzz target covers this
-path, with the image request drawn from the same input. If a decoder here
+[the design spec](design-spec.md). A fuzz target for each decoder covers
+this path, `master_tiff`, `master_jpeg2000`, `master_jpeg`, `master_png`,
+`master_gif`, `master_webp`, `master_bmp`, `master_pnm` and `master_jxl`, with
+the image request drawn from the same input. If a decoder here
 were C, this row would be the most serious in the table instead of the
 least.
 
@@ -148,7 +150,7 @@ are true.
 | Weakness class | Countermeasure | Evidence |
 | --- | --- | --- |
 | Memory corruption (CWE-119 family) | `unsafe_code = "forbid"` workspace-wide; every decoder is pure Rust including JPEG 2000/HTJ2K and JPEG XL, and one that holds `unsafe` code is maintained and has a seed in the nightly fuzz run under AddressSanitizer | `Cargo.toml`; the dependency doctrine in design-spec.md |
-| Crash, hang or panic on hostile input | The `cargo-fuzz` targets `url_grammar`, `v2_grammar`, `identifier`, `master_open` and `front_door` compile in the gate on every commit (`lint:fuzz-build`, `--locked`) and run under AddressSanitizer on the nightly deep-tests run (`audit:fuzz`) | `fuzz/fuzz_targets/`, `mise.toml`, `mise.rust.toml`, `mise.fuzz.toml`, `ci.yml`, `deep-tests.yml` |
+| Crash, hang or panic on hostile input | The `cargo-fuzz` targets `url_grammar`, `v2_grammar`, `identifier` and `front_door`, and a `master_*` target for each decoder, compile in the gate on every commit (`lint:fuzz-build`, `--locked`) and run under AddressSanitizer on the nightly deep-tests run (`audit:fuzz`) | `fuzz/fuzz_targets/`, `mise.toml`, `mise.rust.toml`, `mise.fuzz.toml`, `ci.yml`, `deep-tests.yml` |
 | Parser differentials between the two API versions | One grammar, one typed request; v2.1 translates rather than re-parses; property tests over round-trip and canonicalization | `grammar.rs`, `v2.rs` |
 | Spec-conformance drift presenting as a security bug | Official IIIF validators (3.0 and 2.1, every level), from a hash-locked project, run in the gate against the server built from every pull request, and on the Monday own-audits run against the published image of the current release (`audit:iiif-validate`); a run passes only when the tests that fail are exactly those listed as broken in the validator itself; they do not run in the publish path | `crates/server/tests/conformance.rs`, `crates/harness/src/validator.rs`, `tools/iiif-validator/uv.lock`, `mise.rust.toml`, `own-audits.yml` |
 | Path traversal / identifier confusion | Dedicated resolution layer with its own fuzz target | `ident.rs`, `fuzz/fuzz_targets/identifier.rs` |

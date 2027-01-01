@@ -1,21 +1,28 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Every decoder boundary: hostile bytes may be rejected, never panic. A
-//! master that opens is served through the full pipeline (decode → resize →
-//! mirror → rotate → quality → encode).
+//! What the nine `master_*` targets share: one decoder boundary each, where
+//! hostile bytes may be rejected, never panic. A master that opens is served
+//! through the full pipeline (decode → resize → mirror → rotate → quality →
+//! encode).
+//!
+//! Bytes of a kind that another target is for are passed over before anything
+//! decodes them, so each search spends its time, and grows its corpus, on its
+//! own decoder alone.
 //!
 //! The input is a master, and its last eight bytes are also the request made
 //! of it. A JP2 file holds them in a `free` box at its end; a master of any
 //! other kind is read the same with eight bytes after it.
 //! Of a master of several pages, the byte before those is the page.
-#![no_main]
 
 use core::num::NonZero;
 use std::io;
 
 use iiif_core::{
-    codec::{CodecError, DEFAULT_MAX_DECODE_PIXELS, count_pages, open_master, open_page},
+    codec::{
+        CodecError, DEFAULT_MAX_DECODE_PIXELS, MasterKind, count_pages, kind_by_signature,
+        open_master, open_page,
+    },
     colour::Engine,
     encode::JpegQuality,
     eval::evaluate,
@@ -23,7 +30,6 @@ use iiif_core::{
     info::Limits,
     pipeline::execute,
 };
-use libfuzzer_sys::fuzz_target;
 
 /// The most pixels a master without tiles may have. Such a master is decoded
 /// whole, or in strips each of which may be the whole of it, so its cost is its
@@ -40,11 +46,65 @@ const MAX_PIXELS: u64 = 16_000_000;
 /// output stays small.
 const MAX_SIDE: NonZero<u32> = NonZero::<u32>::MIN.saturating_add(255);
 
-fuzz_target!(|data: &[u8]| {
+/// The targets, each named for the kinds of master that one decoder reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Target {
+    /// `master_tiff`.
+    Tiff,
+    /// `master_jpeg2000`.
+    Jpeg2000,
+    /// `master_jpeg`.
+    Jpeg,
+    /// `master_png`.
+    Png,
+    /// `master_gif`.
+    Gif,
+    /// `master_webp`.
+    Webp,
+    /// `master_bmp`.
+    Bmp,
+    /// `master_pnm`.
+    Pnm,
+    /// `master_jxl`.
+    JpegXl,
+}
+
+impl Target {
+    /// The target that a `kind` of master is for. A kind added to `iiif-core`
+    /// does not compile here until it has one.
+    const fn of(kind: MasterKind) -> Self {
+        match kind {
+            MasterKind::Tiff => Self::Tiff,
+            MasterKind::Jp2
+            | MasterKind::Jph
+            | MasterKind::Jpeg2000Codestream
+            | MasterKind::Htj2kCodestream => Self::Jpeg2000,
+            MasterKind::Jpeg => Self::Jpeg,
+            MasterKind::Png => Self::Png,
+            MasterKind::Gif => Self::Gif,
+            MasterKind::Webp => Self::Webp,
+            MasterKind::Bmp => Self::Bmp,
+            MasterKind::Pnm => Self::Pnm,
+            MasterKind::JpegXl => Self::JpegXl,
+        }
+    }
+}
+
+/// Serve the master and the request that `data` is, where the master is of a
+/// kind that `target` is for.
+///
+/// # Panics
+///
+/// The decoder or the pipeline does, or a page that was counted is not there:
+/// each is a fault the search is for.
+pub(crate) fn serve(target: Target, data: &[u8]) {
     let Some(&[place, x, y, across, down, wide, high, resizing, output]) = data.last_chunk() else {
         return;
     };
     let mut file = io::Cursor::new(data.to_vec());
+    if !matches!(kind_by_signature(&mut file), Ok(Some(kind)) if Target::of(kind) == target) {
+        return;
+    }
     let engine = Engine::default();
     let opened = match count_pages(&mut file) {
         Ok(count) if count > NonZero::<u32>::MIN => {
@@ -97,15 +157,15 @@ fuzz_target!(|data: &[u8]| {
     // The grammar takes a percentage over 100 with the `^` flag alone.
     let enlarges = matches!(kind, SizeKind::Percent(share) if share > 100.0_f64);
     let size = Size::new(resizing & 8 != 0 || enlarges, kind);
-    let sixteenths = f64::from(resizing >> 4);
+    let sixteenths = f64::from(resizing >> 4_u32);
     let rotation = Rotation::new(output & 4 != 0, sixteenths * 22.5_f64);
-    let quality = match (output >> 3) & 3 {
+    let quality = match (output >> 3_u32) & 3 {
         0 => Quality::Default,
         1 => Quality::Color,
         2 => Quality::Gray,
         _ => Quality::Bitonal,
     };
-    let format = match output >> 5 {
+    let format = match output >> 5_u32 {
         0 => Format::Jpg,
         1 => Format::Tif,
         2 => Format::Png,
@@ -122,4 +182,4 @@ fuzz_target!(|data: &[u8]| {
         let jpeg_quality = JpegQuality::new(across).unwrap_or(JpegQuality::DEFAULT);
         drop(execute(master.as_mut(), &plan, jpeg_quality));
     }
-});
+}
