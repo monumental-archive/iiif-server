@@ -6158,6 +6158,34 @@ pub(super) fn p3_in_jpeg_xl(depth: u8, options: &[&str]) -> Vec<u8> {
     run(("made.tif", &labelled), &[step], "out.jxl").expect("libvips saves the image")
 }
 
+/// A file of the format's conformance suite, in inks and with alpha, whose
+/// profile is of the press it is for. libvips opens it and does not decode it, so
+/// what is right is a TIFF of the same inks: the tests hold that to libvips.
+#[test]
+fn a_jpeg_xl_in_inks_is_served_as_a_tiff_of_the_same_inks() {
+    let file = include_bytes!(
+        "../../../../vendor/jxl-conformance/testcases/cmyk_layers/input.jxl"
+    );
+    let stored = jxl::stored_samples(file, None).expect("the samples are read");
+    assert_eq!(stored.shape, [512, 512, 5]);
+    // What each ink leaves of white, of black too, and then the alpha.
+    let inks_and_alpha = stored.samples.as_chunks().0.iter().flat_map(
+        |&[cyan, magenta, yellow, black, alpha]: &[f32; 5]| {
+            [1.0 - cyan, 1.0 - magenta, 1.0 - yellow, 1.0 - black, alpha]
+        },
+    );
+    let strip = Strip {
+        size: (512, 512),
+        data: inks_and_alpha
+            .map(|part| (part * 255.0).round().to_u8().expect("it is a part of 255"))
+            .collect(),
+        ..Strip::of(CMYK, 8, &[0; 5], &[ALPHA])
+    };
+    let profile = stored.profile.expect("the file has a profile");
+    let right = served(labelled(&strip.file(), &profile));
+    assert_same("the master", &served(file.to_vec()), &right);
+}
+
 /// At 16 bits the picture it was made from is what is right. Samples of 8 bits
 /// in Display P3 do not hold it, and libvips is the reference.
 #[rstest]

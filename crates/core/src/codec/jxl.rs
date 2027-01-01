@@ -8,12 +8,14 @@
 //! drawn from.
 //!
 //! Samples stored in the colours of an ICC profile are converted by it as those
-//! of any other master are. Any others the decoder makes sRGB by itself.
+//! of any other master are, inks among them. Any others the decoder makes sRGB
+//! by itself.
 
 use core::{
     error::Error,
     iter,
     num::{NonZeroU32, NonZeroU64},
+    ops::Not,
 };
 
 use jxl_grid::OutOfMemory;
@@ -25,8 +27,8 @@ use jxl_oxide::{
 use num_traits::cast::ToPrimitive as _;
 
 use super::{
-    Advice, Alpha, CodecError, Ladder, Master, MasterKind, Preparation, Remedy, as_served, sides,
-    unread_colour,
+    Advice, Alpha, CodecError, DEFAULT_MAX_DECODE_PIXELS, Ladder, Master, MasterKind, Preparation,
+    Remedy, as_served, samples_to_a_pixel, sides, unread_colour,
 };
 use crate::{
     colour::{Conversion, Depth, Engine, Model, Samples, Statement},
@@ -85,7 +87,12 @@ impl JxlMaster {
             ));
         }
         let metadata = &image.image_header().metadata;
-        let (model, layout) = if metadata.grayscale() {
+        let profile = profile_of(&image);
+        // A file in inks has a profile of them: the format has no other word
+        // for them.
+        let (model, layout) = if profile.is_some() && image.pixel_format().has_black() {
+            (Model::Cmyk, Layout::Rgb8)
+        } else if metadata.grayscale() {
             (Model::Gray, Layout::Gray8)
         } else {
             (Model::Rgb, Layout::Rgb8)
@@ -95,7 +102,7 @@ impl JxlMaster {
         } else {
             Depth::Eight
         };
-        let colour = engine.conversion(profile_of(&image), model, depth);
+        let colour = engine.conversion(profile, model, depth);
         let alpha = metadata
             .ec_info
             .iter()
@@ -131,6 +138,49 @@ fn read(bytes: &[u8], ceiling: NonZeroU64) -> jxl_oxide::Result<JxlImage> {
     JxlImage::builder()
         .alloc_tracker(AllocTracker::with_limit(limit))
         .read(bytes)
+}
+
+/// A picture as the decoder makes it, before anything of it is cut to 8 bits,
+/// laid over white or converted to be served.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Stored {
+    /// How many rows it has, how many columns, and how many channels.
+    pub shape: [usize; 3],
+    /// Its samples, by rows, each channel of a pixel after another: its colours,
+    /// and then the extra ones as the file lists them. What a file holds as a
+    /// whole number is a part of the largest it can hold.
+    pub samples: Vec<f32>,
+    /// The profile that the file holds.
+    pub profile: Option<Vec<u8>>,
+}
+
+/// The first frame of the JPEG XL in `file`, turned as it is viewed, in the
+/// colours of the ICC profile `colours`, or without one in those the file is in.
+///
+/// This is what the decoder is held to the standard's reference pictures by. A
+/// spot colour is a channel in them and not ink on the others, so it is here.
+///
+/// # Errors
+///
+/// As [`JxlMaster::new`], or the decoder cannot make those colours.
+#[inline]
+pub fn stored_samples(file: &[u8], colours: Option<&[u8]>) -> Result<Stored, CodecError> {
+    let remedy = Remedy::made_plain_first(INPUT);
+    let refused = |err: Box<dyn Error + Send + Sync>| {
+        refusal(err.as_ref(), DEFAULT_MAX_DECODE_PIXELS, &remedy)
+    };
+    let mut image = read(file, DEFAULT_MAX_DECODE_PIXELS).map_err(refused)?;
+    image.set_render_spot_color(false);
+    if let Some(profile) = colours {
+        image.request_icc(profile).map_err(refused)?;
+    }
+    let picture = image.render_frame(0).map_err(refused)?.image_all_channels();
+    Ok(Stored {
+        shape: [picture.height(), picture.width(), picture.channels()],
+        samples: picture.buf().to_vec(),
+        profile: image.original_icc().map(<[u8]>::to_vec),
+    })
 }
 
 /// Why the decoder stopped: at the limit that `ceiling` sets, which a copy that
@@ -172,7 +222,11 @@ fn remedy_of(metadata: &ImageMetadata, alpha: Option<Alpha>, colour: &Conversion
         ColourEncoding::Enum(stated) => stated.is_srgb(),
     };
     // libvips takes the colours of every file for ones not multiplied.
-    if metadata.xyb_encoded || !is_kept || alpha == Some(Alpha::Associated) {
+    if metadata.xyb_encoded
+        || !is_kept
+        || alpha == Some(Alpha::Associated)
+        || colour.model() == Model::Cmyk
+    {
         return Remedy::words("make a pyramid from its source");
     }
     let source = Preparation::of(INPUT);
@@ -187,6 +241,20 @@ fn remedy_of(metadata: &ImageMetadata, alpha: Option<Alpha>, colour: &Conversion
 /// Whether a file has more than 8 bits to a sample.
 fn is_deep(metadata: &ImageMetadata) -> bool {
     metadata.bit_depth.bits_per_sample() > 8
+}
+
+/// Turn the light that each ink leaves, which the format stores of a file in
+/// inks (ISO/IEC 18181-1), into the ink, in pixels of so many samples. An alpha
+/// after the four is no ink.
+fn to_inks<S>(samples: &mut [S], to_a_pixel: usize)
+where
+    S: Copy + Not<Output = S>,
+{
+    for pixel in samples.chunks_mut(to_a_pixel) {
+        for sample in pixel.iter_mut().take(4) {
+            *sample = !*sample;
+        }
+    }
 }
 
 /// Every sample of `render`, its alpha after each colour, of 16 bits where
@@ -276,7 +344,15 @@ impl Master for JxlMaster {
         });
         // An animation's first frame.
         let render = image.render_frame(0).map_err(refused)?;
-        let samples = samples_of(&render, is_deep(&image.image_header().metadata));
+        let mut samples = samples_of(&render, is_deep(&image.image_header().metadata));
+        let model = self.colour.model();
+        if model == Model::Cmyk {
+            let to_a_pixel = samples_to_a_pixel(model, self.alpha);
+            match &mut samples {
+                Samples::Eight(stored) => to_inks(stored, to_a_pixel),
+                Samples::Sixteen(stored) => to_inks(stored, to_a_pixel),
+            }
+        }
         as_served(
             samples,
             self.alpha,
