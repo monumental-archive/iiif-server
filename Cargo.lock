@@ -1074,8 +1074,10 @@ name = "iiif-harness"
 version = "0.5.0"
 dependencies = [
  "iiif-core",
+ "md-5",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "toml",
  "workspace-hack",
@@ -3610,6 +3612,7 @@ dependencies = [
  "regex-syntax",
  "rustix",
  "serde_core",
+ "sha2",
  "slab",
  "smallvec",
  "subtle",

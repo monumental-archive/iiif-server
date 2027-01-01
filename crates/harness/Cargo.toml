@@ -19,6 +19,11 @@ name = "compare-formats"
 path = "src/bin/compare-formats.rs"
 
 [[bin]]
+name = "conformance-webp"
+path = "src/bin/conformance-webp.rs"
+required-features = ["vote"]
+
+[[bin]]
 name = "load-server"
 path = "src/bin/load-server.rs"
 
@@ -50,12 +55,16 @@ required-features = ["vote"]
 # decoders among them. A program of
 # the release's smoke tests is built without it, and so without the decoder:
 # a slow runner compiles that for more than half an hour.
-vote = ["dep:iiif-core"]
+vote = ["dep:iiif-core", "dep:md-5", "dep:sha2"]
 
 [dependencies]
 iiif-core = { workspace = true, optional = true }
+# The answers of the WebP project's test data are MD5s.
+md-5 = { version = "0.11", default-features = false, optional = true }
 serde.workspace = true
 serde_json = { workspace = true }
+# Holds a fetched file to the hash that this repository names it by.
+sha2 = { version = "0.11", default-features = false, optional = true }
 tempfile.workspace = true
 # Reads speed.toml.
 toml = { version = "1", default-features = false, features = [
@@ -69,6 +78,10 @@ toml = { version = "1", default-features = false, features = [
 iiif-core.workspace = true
 # Generated: the features every member's tests are built with.
 workspace-hack = { path = "../workspace-hack" }
+
+[package.metadata.cargo-machete]
+# It is used as `md5`, the name of its library, and is looked for as `md_5`.
+ignored = ["md-5"]
 
 [lints]
 workspace = true

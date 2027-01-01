@@ -52,6 +52,11 @@ fn an_audit_takes_no_argument() {
         (env!("CARGO_BIN_EXE_load-server"), "usage: load-server\n"),
         (env!("CARGO_BIN_EXE_scoreboard"), "usage: scoreboard\n"),
         #[cfg(feature = "vote")]
+        (
+            env!("CARGO_BIN_EXE_conformance-webp"),
+            "usage: conformance-webp\n",
+        ),
+        #[cfg(feature = "vote")]
         (env!("CARGO_BIN_EXE_vote"), "usage: vote\n"),
     ] {
         assert_eq!(
