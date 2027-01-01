@@ -188,7 +188,7 @@ log = { version = "0.4", default-features = false, features = ["std"] }
 sync_wrapper = { version = "1", default-features = false, features = [
   "futures",
 ] }
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Wdk_Foundation",
   "Wdk_Storage_FileSystem",
   "Wdk_System_IO",
