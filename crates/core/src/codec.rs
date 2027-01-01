@@ -1948,7 +1948,7 @@ fn as_served(
     let colours = colour.to_srgb(stored)?;
     let pixels = colours
         .chunks(layout.channels())
-        .zip(covering.at_8_bits())
+        .zip(colour.at_8_bits(covering))
         .flat_map(|(one, over)| one.iter().copied().chain([over]))
         .collect();
     let picture = AlphaRaster::new(width, height, layout, pixels)?;

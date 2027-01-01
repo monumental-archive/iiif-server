@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Carl Allen
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! What makes a pyramid of a JPEG XL, by what is private to one. What it is
-//! served as is tested beside the other kinds.
+//! What makes a pyramid of a JPEG XL, and the depth that its samples are
+//! converted at, by what is private to one. What it is served as is tested beside
+//! the other kinds.
 
 use rstest::rstest;
 
@@ -71,4 +72,102 @@ fn the_command_keeps_the_profile() {
     let mut master = opened(file.clone());
     let pixels = whole(&mut master);
     remedied("Display P3", &file, &master.remedy, &Held::Whole(&pixels));
+}
+
+/// A JPEG with a profile, repacked: coded by transform, of 8 bits.
+const REPACKED: &[u8] =
+    include_bytes!("../../../../../vendor/jxl-conformance/testcases/grayscale_jpeg/input.jxl");
+
+/// What `file`, of a `model` and 8 bits, is to be served as where its samples
+/// are converted at `depth`.
+fn converted_at(file: &[u8], model: Model, depth: Depth) -> Vec<u8> {
+    let stored = stored_samples(file, None).expect("the samples are read");
+    let parts = stored.samples.iter().map(|part| part.clamp(0.0, 1.0));
+    let samples = if depth == Depth::Eight {
+        let levels = parts.map(|part| (part * 255.0).round().to_u8());
+        Samples::Eight(levels.collect::<Option<_>>().expect("each is a level"))
+    } else {
+        let levels = parts.map(|part| (part * 65_535.0).round().to_u16());
+        Samples::Sixteen(levels.collect::<Option<_>>().expect("each is a level"))
+    };
+    let profile = stored.profile.expect("it holds a profile");
+    Engine::default()
+        .conversion([Statement::Profile(profile.into())], model, depth)
+        .to_srgb(samples)
+        .expect("they are whole pixels")
+}
+
+#[test]
+fn a_jpeg_xl_coded_by_transform_is_converted_at_16_bits() {
+    let made = whole(&mut opened(REPACKED.to_vec()));
+    let of = |depth| converted_at(REPACKED, Model::Gray, depth);
+    assert_eq!(made.data(), of(Depth::SixteenOfEight));
+    assert_ne!(made.data(), of(Depth::Eight));
+}
+
+/// Its samples are whole numbers of 8 bits, as those of a PNG are, and are
+/// converted as they are.
+#[test]
+fn a_jpeg_xl_coded_without_transform_is_served_as_before() {
+    let file = p3_in_jpeg_xl(8, &["--lossless"]);
+    let made = whole(&mut opened(file.clone()));
+    let of = |depth| converted_at(&file, Model::Rgb, depth);
+    assert_eq!(made.data(), of(Depth::Eight));
+    assert_ne!(made.data(), of(Depth::SixteenOfEight));
+}
+
+/// Two frames, the first coded without transform and the second cut off it for
+/// one that is all by default, by transform too, and whose parts are empty.
+/// libvips puts a file with nothing to keep in no boxes, so a place in the
+/// codestream is one in the file.
+fn followed_by_a_transform() -> Vec<u8> {
+    let mut file = made_by(&[
+        Step::program("vips", &["join", "in.png", "in.png", "both.v", "vertical"]),
+        saving(
+            &[
+                &JXLSAVE[..],
+                &["--lossless", "--page-height", "384", "--keep", "none"],
+            ]
+            .concat(),
+            "both.v",
+            "out.jxl",
+        ),
+    ]);
+    let image = read(&file, DEFAULT_MAX_DECODE_PIXELS).expect("it is read");
+    let second = image.frame_offset(1).expect("it has two frames");
+    file.truncate(second);
+    file.extend([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    file
+}
+
+/// By every frame up to the first that is shown, which is the picture served.
+#[rstest]
+#[case::by_transform(REPACKED.to_vec(), &[Encoding::VarDct], true)]
+#[case::in_its_last_part(
+    include_bytes!("../../../../../vendor/jxl-conformance/testcases/patches/input.jxl").to_vec(),
+    &[Encoding::Modular, Encoding::VarDct],
+    true
+)]
+#[case::in_no_part(
+    include_bytes!(
+        "../../../../../vendor/jxl-conformance/testcases/patches_lossless/input.jxl"
+    ).to_vec(),
+    &[Encoding::Modular, Encoding::Modular],
+    false
+)]
+#[case::in_a_later_picture(
+    followed_by_a_transform(),
+    &[Encoding::Modular, Encoding::VarDct],
+    false
+)]
+fn a_picture_is_coded_by_transform_where_a_frame_of_it_is(
+    #[case] file: Vec<u8>,
+    #[case] frames: &[Encoding],
+    #[case] is_so: bool,
+) {
+    let image = read(&file, DEFAULT_MAX_DECODE_PIXELS).expect("it is read");
+    let coded = (0..).map_while(|at| image.frame(at));
+    let codings: Vec<_> = coded.map(|frame| frame.header().encoding).collect();
+    assert_eq!(codings, frames);
+    assert_eq!(is_by_transform(&image), is_so);
 }

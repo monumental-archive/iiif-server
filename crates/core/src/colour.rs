@@ -103,12 +103,25 @@ pub(crate) enum Depth {
     Eight,
     /// 16.
     Sixteen,
+    /// 16, for a sample that its file states as 8 or fewer: the decoder has more
+    /// of it than the file says.
+    SixteenOfEight,
 }
 
 impl Depth {
     /// The one that holds samples of so many `bits`.
     pub(crate) const fn holding(bits: u16) -> Self {
         if bits > 8 { Self::Sixteen } else { Self::Eight }
+    }
+
+    /// What brings a sample of 16 bits to 8. One that its file states as more
+    /// than 8 is its high byte, as the `png` crate has it, so that an image is
+    /// served the same from any format; any other is the nearest.
+    fn cut(self) -> fn(u16) -> u8 {
+        match self {
+            Self::SixteenOfEight => nearest,
+            Self::Eight | Self::Sixteen => high_byte,
+        }
     }
 }
 
@@ -121,21 +134,22 @@ pub(crate) enum Samples {
     Sixteen(Vec<u16>),
 }
 
-impl Samples {
-    /// These at 8 bits: one of 16 is its high byte, as the `png` crate has it,
-    /// so that an image is served the same from any format.
-    pub(crate) fn at_8_bits(self) -> Vec<u8> {
-        match self {
-            Self::Eight(samples) => samples,
-            Self::Sixteen(samples) => samples.into_iter().map(high_byte).collect(),
-        }
-    }
-}
-
 /// The high byte of a sample of 16 bits.
 const fn high_byte(sample: u16) -> u8 {
     let [high, _] = sample.to_be_bytes();
     high
+}
+
+/// The nearest of 8 bits to a sample of 16.
+fn nearest(sample: u16) -> u8 {
+    let most = u32::from(u16::MAX);
+    // `most` is odd, so no sample lies halfway.
+    u32::from(sample)
+        .saturating_mul(u8::MAX.into())
+        .saturating_add(most >> 1_u32)
+        .checked_div(most)
+        .and_then(|level| level.to_u8())
+        .unwrap_or(u8::MAX)
 }
 
 /// One way in which a file says what its colours are.
@@ -492,12 +506,14 @@ fn read(statement: &Statement, model: Model, depth: Depth) -> Result<Reading, St
         }
         Ok(Some(match depth {
             Depth::Eight => Transform::Eight(of_8_bits(&profile, model)?),
-            Depth::Sixteen => Transform::Sixteen(profile.create_transform_16bit(
-                model.layout(),
-                &destination(model),
-                model.converted().layout(),
-                options(),
-            )?),
+            Depth::Sixteen | Depth::SixteenOfEight => {
+                Transform::Sixteen(profile.create_transform_16bit(
+                    model.layout(),
+                    &destination(model),
+                    model.converted().layout(),
+                    options(),
+                )?)
+            }
         }))
     };
     let made = transform().map_err(|err: CmsError| err.to_string())?;
@@ -553,6 +569,7 @@ impl Engine {
                 Ok((transform, name)) => {
                     return Conversion {
                         model,
+                        depth,
                         transform,
                         said: Said::Followed { name, is_profile },
                     };
@@ -563,6 +580,7 @@ impl Engine {
         }
         Conversion {
             model,
+            depth,
             transform: None,
             said,
         }
@@ -606,6 +624,8 @@ enum Said {
 pub(crate) struct Conversion {
     /// What the samples are.
     model: Model,
+    /// How many bits they have.
+    depth: Depth,
     /// What converts them, where they are not served as they are stored.
     transform: Option<Transform>,
     /// What the file says of them.
@@ -641,6 +661,17 @@ impl Conversion {
         self.model
     }
 
+    /// How many bits its samples are to be taken at. What is not converted is
+    /// rounded once, by the decoder, so a sample stated as 8 is taken at 8.
+    pub(crate) const fn depth(&self) -> Depth {
+        let is_converted = self.is_needed() || matches!(self.model, Model::Cmyk);
+        match self.depth {
+            Depth::SixteenOfEight if is_converted => Depth::SixteenOfEight,
+            Depth::SixteenOfEight | Depth::Eight => Depth::Eight,
+            Depth::Sixteen => Depth::Sixteen,
+        }
+    }
+
     /// Whether a TIFF that libvips makes of the master, its samples as they
     /// are, is served in the same colours. libvips hands a profile on to one,
     /// and nothing else that says what the colours are.
@@ -660,7 +691,16 @@ impl Conversion {
         self.transform.is_some()
     }
 
-    /// `samples` as sRGB at 8 bits, converted at the depth they come in.
+    /// `samples` that are not converted, at 8 bits.
+    pub(crate) fn at_8_bits(&self, samples: Samples) -> Vec<u8> {
+        match samples {
+            Samples::Eight(stored) => stored,
+            Samples::Sixteen(stored) => stored.into_iter().map(self.depth.cut()).collect(),
+        }
+    }
+
+    /// `samples` as sRGB at 8 bits, converted at the depth they come in and cut
+    /// after.
     ///
     /// # Errors
     ///
@@ -673,14 +713,14 @@ impl Conversion {
                 Ok(left_of_white(&inks, u8::MAX, identity))
             }
             (None, Samples::Sixteen(inks)) if model == Model::Cmyk => {
-                Ok(left_of_white(&inks, u16::MAX, high_byte))
+                Ok(left_of_white(&inks, u16::MAX, self.depth.cut()))
             }
-            (None, stored) => Ok(stored.at_8_bits()),
+            (None, stored) => Ok(self.at_8_bits(stored)),
             (Some(Transform::Eight(transform)), Samples::Eight(stored)) => {
                 applied(transform.as_ref(), model, &stored, identity)
             }
             (Some(Transform::Sixteen(transform)), Samples::Sixteen(stored)) => {
-                applied(transform.as_ref(), model, &stored, high_byte)
+                applied(transform.as_ref(), model, &stored, self.depth.cut())
             }
             (Some(_), _) => return Err(CodecError::corrupt(OTHER_DEPTH)),
         };
@@ -1036,6 +1076,79 @@ pub(crate) mod tests {
                 .to_string()
                 .starts_with("corrupt master: colour conversion: ")
         );
+    }
+
+    /// The rule is of the file's depth, and the same for samples that nothing
+    /// converts and for inks that no profile describes.
+    #[rstest]
+    #[case::stated_as_more(Depth::Sixteen, 99)]
+    #[case::stated_as_8(Depth::SixteenOfEight, 100)]
+    fn a_sample_of_16_bits_is_cut_by_the_depth_its_file_states(
+        #[case] depth: Depth,
+        #[case] right: u8,
+    ) {
+        // Its high byte is 99, and it is 99.6 of 255.
+        let sample = 25_599;
+        let gray = Engine::default().conversion(None, Model::Gray, depth);
+        let stored = Samples::Sixteen(vec![sample]);
+        assert_eq!(gray.at_8_bits(stored.clone()), [right]);
+        assert_eq!(gray.to_srgb(stored).expect("it is a pixel"), [right]);
+        let inks = Engine::default().conversion(None, Model::Cmyk, depth);
+        let left = inks
+            .to_srgb(Samples::Sixteen(vec![!sample, 0, u16::MAX, 0]))
+            .expect("they are a pixel");
+        assert_eq!(left, [right, u8::MAX, 0]);
+    }
+
+    /// Of a gray in Adobe RGB, whose curve is a power alone.
+    #[test]
+    fn a_converted_sample_stated_as_8_bits_is_the_nearest_to_the_right_colour() {
+        let grays = (0..=u16::MAX).step_by(7);
+        let stored = grays.clone().flat_map(|gray| [gray; 3]).collect();
+        let made = conversion(Statement::AdobeRgbByExif, Model::Rgb, Depth::SixteenOfEight)
+            .to_srgb(Samples::Sixteen(stored))
+            .expect("they are whole pixels");
+        for (gray, pixel) in grays.zip(made.as_chunks::<3>().0) {
+            let light = (f64::from(gray) / 65_535.0_f64).powf(563.0_f64 / 256.0_f64);
+            let curved = if light <= 0.003_130_8_f64 {
+                12.92_f64 * light
+            } else {
+                1.055_f64.mul_add(light.powf(2.4_f64.recip()), -0.055_f64)
+            };
+            for level in pixel {
+                let apart = curved.mul_add(255.0_f64, -f64::from(*level)).abs();
+                assert!(apart < 0.55_f64, "{gray}: {pixel:?}, and {curved} is right");
+            }
+        }
+    }
+
+    /// A sample stated as 8 bits is taken at 16 where it is converted, and by its
+    /// decoder's own rounding where it is not.
+    #[rstest]
+    #[case::converted(Some(Statement::AdobeRgbByExif), Model::Rgb, Depth::SixteenOfEight)]
+    #[case::srgb(Some(Statement::Srgb), Model::Rgb, Depth::Eight)]
+    #[case::not_stated(None, Model::Gray, Depth::Eight)]
+    #[case::inks(None, Model::Cmyk, Depth::SixteenOfEight)]
+    fn a_sample_stated_as_8_bits_is_taken_at_16_to_be_converted(
+        #[case] stated: Option<Statement>,
+        #[case] model: Model,
+        #[case] taken: Depth,
+    ) {
+        let depth_of = |depth| {
+            let engine = Engine::default();
+            engine.conversion(stated.clone(), model, depth).depth()
+        };
+        assert_eq!(depth_of(Depth::SixteenOfEight), taken);
+        assert_eq!(depth_of(Depth::Sixteen), Depth::Sixteen);
+        assert_eq!(depth_of(Depth::Eight), Depth::Eight);
+    }
+
+    #[test]
+    fn a_sample_of_16_bits_has_the_nearest_of_8() {
+        for sample in 0..=u16::MAX {
+            let right = (f64::from(sample) / 257.0_f64).round();
+            assert_eq!(f64::from(nearest(sample)), right, "{sample}");
+        }
     }
 
     /// The light that inks leave, at every value of an ink and of black.
