@@ -6742,11 +6742,27 @@ fn the_alpha_of_a_bmp_with_a_header_of_56_bytes_is_read() {
     assert!(shortest.iter().skip(3).step_by(4).any(|alpha| *alpha == 0));
 }
 
-/// A width of nothing is the decoder's to refuse, and no negative one.
+/// A side of nothing is the decoder's to refuse, and no negative one.
+#[rstest]
+#[case::no_width(18, "Width is zero")]
+#[case::no_height(22, "Height is zero")]
+fn a_bmp_of_no_pixels_is_refused_in_the_decoders_words(#[case] side: usize, #[case] why: &str) {
+    for file in [small_bmp(false, &PLAIN), small_bmp(true, &[0, 1])] {
+        let said = words_of_the_refusal(with_bytes(file, side, &[0]));
+        assert!(said.contains(why), "{said}");
+    }
+}
+
+/// OS/2 gives its run lengths of 24 bits the number that Windows gives a JPEG.
 #[test]
-fn a_bmp_of_no_width_is_refused_in_the_decoders_words() {
-    let said = words_of_the_refusal(with_bytes(small_bmp(false, &PLAIN), 18, &[0]));
-    assert!(said.contains("Width is zero"), "{said}");
+fn a_bmp_in_run_lengths_of_24_bits_is_not_taken_for_a_held_jpeg() {
+    let said = words_of_the_refusal(
+        include_bytes!("../../../../vendor/bmpsuite/q/rgb24rle24.bmp").to_vec(),
+    );
+    assert!(
+        said.starts_with("unsupported master: a BMP that is not read: "),
+        "{said}"
+    );
 }
 
 /// What `zune-bmp` makes of a `file` by itself, or nothing where it refuses it.
