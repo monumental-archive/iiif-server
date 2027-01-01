@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Carl Allen
+# SPDX-License-Identifier: AGPL-3.0-only
+#MISE description="Every outside package is built with one set of features, whichever member is built (cargo-hakari)"
+#MISE mise_env="rust"
+#
+# A guard: a dependency that moves a feature leaves crates/workspace-hack
+# stale, and a member built alone then compiles again what the workspace
+# compiled. `mise run fix:hakari` writes the crate. This goes with the
+# crate when cargo's `resolver.feature-unification` is in a stable release.
+set -euo pipefail
+cargo hakari verify

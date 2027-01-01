@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Carl Allen
+# SPDX-License-Identifier: AGPL-3.0-only
+#MISE description="Write crates/workspace-hack from the features the members ask for (cargo-hakari)"
+#MISE mise_env="rust"
+#MISE lock="worktree {{config_root}}"
+#MISE depends_post=["fix:toml"]
+#
+# The tool writes each package on one line, which lint:toml refuses where
+# the line is long, so the org's formatter follows it.
+set -euo pipefail
+cargo hakari generate

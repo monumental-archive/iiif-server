@@ -38,8 +38,8 @@ every target on that target's own hardware.
 
 The class builds cargo's default members, which `default-members` in the root
 `Cargo.toml` names: the three crates of the product. The test tooling in
-`crates/harness` and the fuzz harness are not among them, so an archive holds
-`iiif-server` alone.
+`crates/harness`, the fuzz harness and the generated `crates/workspace-hack`
+are not among them, so an archive holds `iiif-server` alone.
 
 `binary:check` is that class's smoke test, as `image:check` is the image's.
 It asserts that `--version` prints the version this tree releases, that

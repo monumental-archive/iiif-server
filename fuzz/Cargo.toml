@@ -21,6 +21,10 @@ iiif-server.workspace = true
 iiif-sources.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
 
+[dev-dependencies]
+# Generated: the features every member's tests are built with.
+workspace-hack = { path = "../crates/workspace-hack" }
+
 [[bin]]
 name = "url_grammar"
 path = "fuzz_targets/url_grammar.rs"

@@ -61,6 +61,8 @@ proptest.workspace = true
 s3s.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "sync"] }
+# Generated: the features every member's tests are built with.
+workspace-hack = { path = "../workspace-hack" }
 
 [package.metadata.cargo-machete]
 # reqwest is never `use`d here: the direct dependency exists solely to pin

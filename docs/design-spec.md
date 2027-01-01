@@ -202,8 +202,10 @@ by deployment.
   identity; zero new deps).
 - **Workspace:** three product crates: `core` (pure library: grammar, pipeline,
   info.json, codec trait — the grammar layer does no I/O), `server` (library and
-  binary), `sources` (local and object-store backends). Two members are test
-  tooling and never shipped: `iiif-harness` and the fuzz harness.
+  binary), `sources` (local and object-store backends). Three members
+  are never shipped: `iiif-harness` and the fuzz harness, which are test tooling,
+  and `workspace-hack`, which is generated and holds no code: it gives every
+  member's tests the same features of each dependency.
   **`unsafe_code = "forbid"` workspace-wide** — the JP2 boundary crate from the
   original plan is deleted; it existed to contain unsafe, and there is none left
   to contain. **Licensed AGPL-3.0-only** (decided 2026-07-26); contributions are

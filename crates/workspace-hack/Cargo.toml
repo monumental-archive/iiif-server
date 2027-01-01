@@ -1,0 +1,217 @@
+# One set of features for every member's tests (#683): a member built alone
+# asks for what the whole workspace asks for, so no package is compiled
+# twice. cargo-hakari writes what is between the two HAKARI lines, from
+# .config/hakari.toml: `mise run fix:hakari`.
+[package]
+name = "workspace-hack"
+description = "The features every outside package is built with, for the tests of every member. Generated; it holds no code and is never shipped."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.cargo-machete]
+# The crate has no code, so it uses none of its dependencies. A package that
+# a later generation adds is added here by hand: lint:machete names it.
+ignored = [
+  "digest",
+  "either",
+  "futures-channel",
+  "futures-sink",
+  "futures-util",
+  "httparse",
+  "hyper",
+  "hyper-util",
+  "md-5",
+  "memchr",
+  "once_cell",
+  "rand",
+  "regex-automata",
+  "regex-syntax",
+  "serde_core",
+  "slab",
+  "smallvec",
+  "subtle",
+  "thiserror",
+  "tokio",
+  "tracing",
+  "tracing-core",
+]
+
+[lints]
+workspace = true
+
+### BEGIN HAKARI SECTION
+[dependencies]
+digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
+either = { version = "1", default-features = false, features = ["use_std"] }
+futures-channel = { version = "0.3", features = ["sink"] }
+futures-sink = { version = "0.3" }
+futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
+httparse = { version = "1" }
+hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
+hyper-util = { version = "0.1", features = ["server-auto", "server-graceful"] }
+md-5 = { version = "0.11" }
+memchr = { version = "2" }
+once_cell = { version = "1" }
+rand = { version = "0.10", default-features = false, features = ["thread_rng"] }
+regex-automata = { version = "0.4", default-features = false, features = [
+  "dfa-build",
+  "dfa-onepass",
+  "hybrid",
+  "meta",
+  "nfa-backtrack",
+  "perf-inline",
+  "perf-literal",
+  "std",
+  "unicode",
+] }
+regex-syntax = { version = "0.8" }
+serde_core = { version = "1", default-features = false, features = [
+  "alloc",
+  "result",
+  "std",
+] }
+slab = { version = "0.4" }
+smallvec = { version = "1", default-features = false, features = ["const_new"] }
+subtle = { version = "2" }
+thiserror = { version = "2" }
+tokio = { version = "1", features = [
+  "fs",
+  "io-util",
+  "macros",
+  "net",
+  "rt-multi-thread",
+  "signal",
+  "sync",
+  "time",
+] }
+tracing = { version = "0.1" }
+tracing-core = { version = "0.1" }
+
+[build-dependencies]
+cc = { version = "1", default-features = false, features = ["parallel"] }
+memchr = { version = "2" }
+proc-macro2 = { version = "1" }
+quote = { version = "1" }
+regex-automata = { version = "0.4", default-features = false, features = [
+  "dfa-build",
+  "dfa-onepass",
+  "hybrid",
+  "meta",
+  "nfa-backtrack",
+  "perf-inline",
+  "perf-literal",
+  "std",
+  "unicode",
+] }
+regex-syntax = { version = "0.8" }
+syn = { version = "3", features = [
+  "extra-traits",
+  "fold",
+  "full",
+  "visit",
+  "visit-mut",
+] }
+
+[target.x86_64-unknown-linux-gnu.dependencies]
+bitflags = { version = "2", default-features = false, features = ["std"] }
+getrandom = { version = "0.4", default-features = false, features = [
+  "std",
+  "sys_rng",
+] }
+hyper-util = { version = "0.1", default-features = false, features = [
+  "client-legacy",
+  "client-proxy",
+] }
+libc = { version = "0.2", features = ["extra_traits"] }
+log = { version = "0.4", default-features = false, features = ["std"] }
+rustix = { version = "1", features = ["fs", "termios"] }
+sync_wrapper = { version = "1", default-features = false, features = [
+  "futures",
+] }
+
+[target.x86_64-unknown-linux-gnu.build-dependencies]
+libc = { version = "0.2", features = ["extra_traits"] }
+
+[target.aarch64-unknown-linux-gnu.dependencies]
+bitflags = { version = "2", default-features = false, features = ["std"] }
+getrandom = { version = "0.4", default-features = false, features = [
+  "std",
+  "sys_rng",
+] }
+hyper-util = { version = "0.1", default-features = false, features = [
+  "client-legacy",
+  "client-proxy",
+] }
+libc = { version = "0.2", features = ["extra_traits"] }
+log = { version = "0.4", default-features = false, features = ["std"] }
+rustix = { version = "1", features = ["fs", "termios"] }
+sync_wrapper = { version = "1", default-features = false, features = [
+  "futures",
+] }
+
+[target.aarch64-unknown-linux-gnu.build-dependencies]
+libc = { version = "0.2", features = ["extra_traits"] }
+
+[target.aarch64-apple-darwin.dependencies]
+bitflags = { version = "2", default-features = false, features = ["std"] }
+errno = { version = "0.3" }
+getrandom = { version = "0.4", default-features = false, features = [
+  "std",
+  "sys_rng",
+] }
+hyper-util = { version = "0.1", default-features = false, features = [
+  "client-legacy",
+  "client-proxy",
+] }
+libc = { version = "0.2", features = ["extra_traits"] }
+log = { version = "0.4", default-features = false, features = ["std"] }
+rustix = { version = "1", features = ["fs", "termios"] }
+sync_wrapper = { version = "1", default-features = false, features = [
+  "futures",
+] }
+
+[target.aarch64-apple-darwin.build-dependencies]
+libc = { version = "0.2", features = ["extra_traits"] }
+
+[target.x86_64-pc-windows-msvc.dependencies]
+getrandom = { version = "0.4", default-features = false, features = [
+  "std",
+  "sys_rng",
+] }
+hyper-util = { version = "0.1", default-features = false, features = [
+  "client-legacy",
+  "client-proxy",
+] }
+log = { version = "0.4", default-features = false, features = ["std"] }
+sync_wrapper = { version = "1", default-features = false, features = [
+  "futures",
+] }
+windows-sys = { version = "0.61", features = [
+  "Wdk_Foundation",
+  "Wdk_Storage_FileSystem",
+  "Wdk_System_IO",
+  "Win32_Networking_WinSock",
+  "Win32_Security_Cryptography",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
+  "Win32_System_IO",
+  "Win32_System_Pipes",
+  "Win32_System_Power",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_Services",
+  "Win32_System_SystemInformation",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+  "Win32_System_WindowsProgramming",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.x86_64-pc-windows-msvc.build-dependencies]
+getrandom = { version = "0.4", default-features = false, features = [
+  "std",
+  "sys_rng",
+] }
+
+### END HAKARI SECTION
