@@ -29,6 +29,7 @@ ignored = [
   "regex-automata",
   "regex-syntax",
   "serde_core",
+  "sha2",
   "slab",
   "smallvec",
   "subtle",
