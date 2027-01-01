@@ -1691,27 +1691,36 @@ impl<'run> Vips<'run> {
         fs::read(&samples).map_err(|err| Stop::Broken(err.to_string()))
     }
 
-    /// The same as this server's own decoders give them: one of 16 bits has its
-    /// high byte first.
+    /// The same as this server's own decoders give them: one of 16 bits, or a
+    /// float of 32, has its high byte first.
     ///
     /// # Errors
     ///
     /// As [`Self::samples`].
     #[expect(
         clippy::host_endian_bytes,
-        reason = "`vips rawsave` writes a sample of 16 bits in the order of the \
-                  machine, and has no option for another"
+        reason = "`vips rawsave` writes a sample of 16 bits, and a float of \
+                  32, in the order of the machine, and has no option for another"
     )]
     fn stored(&self) -> Result<Vec<u8>, Stop> {
         let samples = self.samples()?;
-        if self.header()?.get("format") != "ushort" {
-            return Ok(samples);
-        }
-        let (pairs, _) = samples.as_chunks();
-        Ok(pairs
-            .iter()
-            .flat_map(|pair| u16::from_ne_bytes(*pair).to_be_bytes())
-            .collect())
+        Ok(match self.header()?.get("format") {
+            "ushort" => {
+                let (pairs, _) = samples.as_chunks();
+                pairs
+                    .iter()
+                    .flat_map(|pair| u16::from_ne_bytes(*pair).to_be_bytes())
+                    .collect()
+            }
+            "float" => {
+                let (floats, _) = samples.as_chunks();
+                floats
+                    .iter()
+                    .flat_map(|float| u32::from_ne_bytes(*float).to_be_bytes())
+                    .collect()
+            }
+            _ => samples,
+        })
     }
 
     /// The same as parts of the largest that their depth holds.
@@ -1720,28 +1729,21 @@ impl<'run> Vips<'run> {
     ///
     /// As [`Self::samples`], or [`Stop::Broken`] where the depth is another than
     /// 8 bits, 16, or a float of 32.
-    #[expect(
-        clippy::host_endian_bytes,
-        reason = "`vips rawsave` writes a sample of more than 8 bits in the \
-                  order of the machine, and has no option for another"
-    )]
     fn read(&self) -> Result<StoredSamples, Stop> {
-        let bytes = self.samples()?;
-        let (samples, largest) = match self.header()?.get("format") {
+        let bytes = self.stored()?;
+        let (samples, largest): (Vec<f32>, f32) = match self.header()?.get("format") {
             "uchar" => (bytes.into_iter().map(f32::from).collect(), 255.0),
-            "ushort" => (
-                bytes
-                    .as_chunks()
-                    .0
-                    .iter()
-                    .map(|pair| f32::from(u16::from_ne_bytes(*pair)))
-                    .collect(),
-                65_535.0,
-            ),
+            "ushort" => {
+                let pairs = bytes.as_chunks().0.iter().copied();
+                (
+                    pairs.map(u16::from_be_bytes).map(f32::from).collect(),
+                    65_535.0,
+                )
+            }
             "float" => {
-                let stored = bytes.as_chunks().0.iter().copied();
+                let floats = bytes.as_chunks().0.iter().copied();
                 return Ok(StoredSamples {
-                    samples: stored.map(f32::from_ne_bytes).collect(),
+                    samples: floats.map(f32::from_be_bytes).collect(),
                     level: 0.0,
                 });
             }
@@ -1751,9 +1753,8 @@ impl<'run> Vips<'run> {
                 )));
             }
         };
-        let parts = |stored: Vec<f32>| stored.into_iter().map(|sample| sample / largest).collect();
         Ok(StoredSamples {
-            samples: parts(samples),
+            samples: samples.into_iter().map(|sample| sample / largest).collect(),
             level: 1.0 / largest,
         })
     }
