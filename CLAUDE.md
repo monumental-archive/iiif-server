@@ -70,6 +70,9 @@ in this repository's toolchain as `MISE_ENV=rust mise x -- cargo …`.
 - `mise run test` — the test suite (`cargo nextest run --workspace
   --all-features --locked`, less the test binaries named
   `conformance*`), after `test:doc` and every `test:conformance-*`
+- `mise run test:conformance-pngsuite` — PngSuite, a suite of test files:
+  its sound files decoded to the samples libvips reads, its broken ones
+  refused
 - `mise run test:doc` — the doc tests (`cargo test --doc`, same
   arguments), which nextest does not run; a warning in one is an error
 - `cargo nextest run -p iiif-core --test <name> <filter>` — one test
@@ -223,7 +226,13 @@ the release's own checks of a built image (`image:check`) and of a built
 binary (`binary:check`), and the audits of the decoders beside others, of
 the output formats, of the server under load and of its speed beside
 other servers (`audit:decoders`, `audit:formats`, `audit:load`,
-`audit:scoreboard`).
+`audit:scoreboard`). It also holds a decoder to a suite of test files
+([suite.rs](crates/harness/src/suite.rs)): each suite is committed under
+`vendor/<name>/`, its files held to the SHA-256 of each in its `PINNED.toml`
+(`lint:vendored`), and is a test of its own
+(`crates/harness/tests/conformance_<name>.rs`) that a task of its own runs
+(`test:conformance-<name>`). A sound file that is refused is named in the
+test's list, with its reason, and the match is exact.
 Validator tests that are broken in the validator itself are expected to
 fail, by name, and the match is exact: one that starts to pass is red
 until its entry is deleted.

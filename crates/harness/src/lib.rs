@@ -12,8 +12,10 @@
 //! against another, the `load-server` binary asks it for more than it can
 //! answer, and the `scoreboard` binary times it beside other servers. The
 //! `vote` binary, of the feature `vote`, holds what `iiif-core` decodes to
-//! what other decoders make of the same masters. The server's tests start the server with [`local`],
-//! and the benchmark of `iiif-core` times the [`cases`] of `speed.toml`.
+//! what other decoders make of the same masters, and the module `suite`, of
+//! the same feature, holds it to what a suite of test files says of each. The
+//! server's tests start the server with [`local`], and the benchmark of
+//! `iiif-core` times the [`cases`] of `speed.toml`.
 //! Nothing here is shipped.
 
 #![doc(test(attr(deny(warnings))))]
@@ -31,6 +33,8 @@ pub mod local;
 mod released;
 mod reply;
 pub mod scoreboard;
+#[cfg(feature = "vote")]
+pub mod suite;
 #[cfg(unix)]
 mod unix;
 pub mod validator;

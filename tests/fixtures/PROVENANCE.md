@@ -1128,6 +1128,26 @@ and a 16×16 lossless JPEG that ends where its data would start. Read by
 
 - **Licence:** this repository's own.
 
+## `vendor/pngsuite/`
+
+PngSuite, the test files that Willem van Schaik made of every kind of PNG:
+162 that a decoder is to read, and 14, whose names start with `x`, that it is
+to refuse. It is another's work, so it is where the linters change nothing.
+Read by `crates/harness/tests/conformance_pngsuite.rs` and
+`crates/server/src/cli.rs`.
+
+- **Source:** `PngSuite-2017jul19.tgz` of
+  [www.schaik.com/pngsuite](http://www.schaik.com/pngsuite/), SHA-256
+  `0294b244c95a8342c01b00010cf34abdcabc7c6a34fd0fe1bd963917537bfdc8`,
+  fetched on 2026-12-31. All 178 files of it are here as they are: the 176
+  PNG files, `PngSuite.LICENSE` and `PngSuite.README`. The SHA-256 of each is
+  in [PINNED.toml](../../vendor/pngsuite/PINNED.toml).
+
+- **Licence:** its own, the words of its `PngSuite.LICENSE`, of which
+  [LicenseRef-PngSuite.txt](../../LICENSES/LicenseRef-PngSuite.txt) is a copy:
+  "Permission to use, copy, modify and distribute these images for any purpose
+  and without fee is hereby granted."
+
 ## What a refused master is told to run
 
 No fixture. The commands the server prints are run by the tests of

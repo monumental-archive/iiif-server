@@ -1,6 +1,6 @@
 [package]
 name = "iiif-harness"
-description = "Runs the official IIIF validators against a server or a container image, the release's checks of a built image and of a built binary, and the audits of the server's decoders beside others, of its output formats, of the server under load and of its speed beside other servers. Test tooling: never shipped."
+description = "Runs the official IIIF validators against a server or a container image, the release's checks of a built image and of a built binary, the test suites of the formats it decodes, and the audits of the server's decoders beside others, of its output formats, of the server under load and of its speed beside other servers. Test tooling: never shipped."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -35,8 +35,14 @@ name = "vote"
 path = "src/bin/vote.rs"
 required-features = ["vote"]
 
+[[test]]
+name = "conformance_pngsuite"
+path = "tests/conformance_pngsuite.rs"
+required-features = ["vote"]
+
 [features]
-# The vote of the decoders, with the server's own among them. A program of
+# The vote of the decoders and the suites of test files, with the server's own
+# decoders among them. A program of
 # the release's smoke tests is built without it, and so without the decoder:
 # a slow runner compiles that for more than half an hour.
 vote = ["dep:iiif-core"]

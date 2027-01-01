@@ -677,6 +677,28 @@ fn decode_png(bytes: &[u8], colour: &Conversion) -> Result<Samples, CodecError> 
     } else {
         png::Transformations::normalize_to_color8()
     };
+    let (depth, buf) = decode_png_by(bytes, transformations)?;
+    Ok(if depth == png::BitDepth::Sixteen {
+        let (pairs, _) = buf.as_chunks();
+        let samples = pairs.iter().copied().map(u16::from_be_bytes).collect();
+        // Both are whole pictures: one is held at a time where it can be.
+        drop(buf);
+        Samples::Sixteen(samples)
+    } else {
+        Samples::Eight(buf)
+    })
+}
+
+/// The bytes of a whole PNG's samples, decoded by `transformations`, and how
+/// many bits each sample then has.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] when it does not decode.
+fn decode_png_by(
+    bytes: &[u8],
+    transformations: png::Transformations,
+) -> Result<(png::BitDepth, Vec<u8>), CodecError> {
     let mut reader = png_reader(bytes, transformations)?;
     let mut buf = vec![
         0_u8;
@@ -688,15 +710,25 @@ fn decode_png(bytes: &[u8], colour: &Conversion) -> Result<Samples, CodecError> 
         .next_frame(&mut buf)
         .map_err(|err| png_refusal(&err))?;
     buf.truncate(info.buffer_size());
-    Ok(if info.bit_depth == png::BitDepth::Sixteen {
-        let (pairs, _) = buf.as_chunks();
-        let samples = pairs.iter().copied().map(u16::from_be_bytes).collect();
-        // Both are whole pictures: one is held at a time where it can be.
-        drop(buf);
-        Samples::Sixteen(samples)
-    } else {
-        Samples::Eight(buf)
-    })
+    Ok((info.bit_depth, buf))
+}
+
+/// The samples of a `png` as they are stored: those of each pixel together,
+/// row after row.
+///
+/// Their colours are not converted, and they are not turned or laid over white.
+/// One of 16 bits is two bytes, the high one first, and one of fewer than 8 is
+/// widened to 8. A palette is applied, and a transparent colour is a sample of
+/// alpha.
+///
+/// It is what the decoder is judged by, and no part of serving a master.
+///
+/// # Errors
+///
+/// [`CodecError::Corrupt`] when it does not decode.
+#[inline]
+pub fn stored_samples_of_a_png(png: &[u8]) -> Result<Vec<u8>, CodecError> {
+    decode_png_by(png, png::Transformations::EXPAND).map(|(_, samples)| samples)
 }
 
 /// A GIF read up to its first frame, whose pixels decode to RGB and alpha.

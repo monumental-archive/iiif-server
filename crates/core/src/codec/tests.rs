@@ -4201,12 +4201,82 @@ pub(super) fn png_with(exif: Vec<u8>) -> Vec<u8> {
     let picture = served(turned_tiff(1));
     let mut info = png::Info::with_size(picture.width(), picture.height());
     info.exif_metadata = Some(exif.into());
+    png_of(info, picture.data())
+}
+
+/// A PNG of these `stored` bytes, of the size, the colour and the depth that
+/// `info` has.
+fn png_of(info: png::Info<'_>, stored: &[u8]) -> Vec<u8> {
     let mut file = Vec::new();
     png::Encoder::with_info(&mut file, info)
         .and_then(png::Encoder::write_header)
-        .and_then(|mut writer| writer.write_image_data(picture.data()))
+        .and_then(|mut writer| writer.write_image_data(stored))
         .expect("the picture encodes");
     file
+}
+
+/// Each picture is one row, and `stored` holds its samples as the file does.
+#[rstest]
+#[case::of_1_bit(png::ColorType::Grayscale, 1, 3, &[0b1010_0000], &[255, 0, 255])]
+#[case::of_2_bits(png::ColorType::Grayscale, 2, 4, &[0b0001_1011], &[0, 85, 170, 255])]
+#[case::of_4_bits(png::ColorType::Grayscale, 4, 2, &[0x1F], &[17, 255])]
+#[case::of_8_bits(png::ColorType::Rgb, 8, 1, &[1, 2, 3], &[1, 2, 3])]
+#[case::of_16_bits(png::ColorType::Grayscale, 16, 2, &[1, 2, 3, 4], &[1, 2, 3, 4])]
+#[case::with_alpha(png::ColorType::GrayscaleAlpha, 8, 1, &[9, 4], &[9, 4])]
+#[case::with_deep_alpha(png::ColorType::GrayscaleAlpha, 16, 1, &[9, 8, 4, 3], &[9, 8, 4, 3])]
+#[case::of_a_palette(png::ColorType::Indexed, 2, 2, &[0b0100_0000], &[4, 5, 6, 1, 2, 3])]
+fn the_stored_samples_of_a_png(
+    #[case] color: png::ColorType,
+    #[case] bits: u8,
+    #[case] width: u32,
+    #[case] stored: &[u8],
+    #[case] expected: &[u8],
+    #[values(None, Some(45_455), Some(100_000))] gamma: Option<u32>,
+) {
+    let mut info = png::Info::with_size(width, 1);
+    info.color_type = color;
+    info.bit_depth = png::BitDepth::from_u8(bits).expect("a depth that a PNG has");
+    if color == png::ColorType::Indexed {
+        info.palette = Some((&[1, 2, 3, 4, 5, 6]).into());
+    }
+    info.source_gamma = gamma.map(png::ScaledFloat::from_scaled);
+    let file = png_of(info, stored);
+    assert_eq!(
+        file.array_windows().any(|name| name == b"gAMA"),
+        gamma.is_some()
+    );
+    let samples = simple::stored_samples_of_a_png(&file).expect("it decodes");
+    assert_eq!(samples, expected);
+}
+
+/// The transparency of a palette is an alpha for each of its first colours, and
+/// that of any other picture is the one colour that is transparent.
+#[rstest]
+#[case::of_a_palette(png::ColorType::Indexed, 8, &[7], &[1, 0], &[4, 5, 6, 255, 1, 2, 3, 7])]
+#[case::of_gray(png::ColorType::Grayscale, 8, &[0, 9], &[9, 8], &[9, 0, 8, 255])]
+#[case::of_deep_gray(
+    png::ColorType::Grayscale,
+    16,
+    &[1, 2],
+    &[1, 2, 1, 3],
+    &[1, 2, 0, 0, 1, 3, 255, 255]
+)]
+fn the_stored_samples_of_a_transparent_png(
+    #[case] color: png::ColorType,
+    #[case] bits: u8,
+    #[case] transparent: &[u8],
+    #[case] stored: &[u8],
+    #[case] expected: &[u8],
+) {
+    let mut info = png::Info::with_size(2, 1);
+    info.color_type = color;
+    info.bit_depth = png::BitDepth::from_u8(bits).expect("a depth that a PNG has");
+    if color == png::ColorType::Indexed {
+        info.palette = Some((&[1, 2, 3, 4, 5, 6]).into());
+    }
+    info.trns = Some(transparent.into());
+    let samples = simple::stored_samples_of_a_png(&png_of(info, stored)).expect("it decodes");
+    assert_eq!(samples, expected);
 }
 
 /// The same, stating the `orientation`.

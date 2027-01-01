@@ -70,6 +70,10 @@ const UNREAD: &str = "it does not read the colour that the file states";
 /// Why libvips has no opinion of a lossless JPEG in arithmetic coding.
 const UNCODED: &str = "it reads no lossless JPEG in arithmetic coding";
 
+/// What follows the name of a file that libvips is to refuse where it finds
+/// anything wrong with it.
+const STRICTLY: &str = "[fail_on=warning]";
+
 /// The statements that write the components of the JPEG that the first argument
 /// names, as the reference software decodes them, to a file that the second
 /// names. They print why where it does not decode, and fail where it is not
@@ -403,13 +407,25 @@ pub fn check(run: Run<'_>, root: &Path) -> Result<Findings, String> {
     Ok(Findings::new(said, faults))
 }
 
-/// The whole picture of `master` at its full size, which no limit cuts, or
-/// nothing where it does not decode.
+/// The whole picture of `master` at its full size, or nothing where it does not
+/// decode.
 ///
 /// # Errors
 ///
 /// The request for it cannot be made.
 fn decoded(master: &mut dyn Master) -> Result<Option<Raster>, String> {
+    decoded_or_refused(master).map(Result::ok)
+}
+
+/// The whole picture of `master` at its full size, which no limit cuts, or why
+/// it does not decode.
+///
+/// # Errors
+///
+/// The request for it cannot be made.
+pub(crate) fn decoded_or_refused(
+    master: &mut dyn Master,
+) -> Result<Result<Raster, CodecError>, String> {
     let (width, height) = master.dimensions();
     let request = ImageRequest::parse("full/max/0/default.png").map_err(|err| err.to_string())?;
     let limits = Limits::new(
@@ -419,7 +435,7 @@ fn decoded(master: &mut dyn Master) -> Result<Option<Raster>, String> {
     );
     let plan = evaluate(&request, width, height, master.layout(), limits)
         .map_err(|err| err.to_string())?;
-    Ok(master.decode_crop(plan.crop, (plan.out_w, plan.out_h)).ok())
+    Ok(master.decode_crop(plan.crop, (plan.out_w, plan.out_h)))
 }
 
 /// Every tracked file under [`MASTERS`] in the repository at `root`, once
@@ -1027,7 +1043,7 @@ fn ask_libvips(
     // `vips` counts every image of a TIFF as a page, the reduced ones too.
     strictly.push(match page.number {
         Some(_) => format!("[fail_on=warning,page={}]", page.image),
-        None => "[fail_on=warning]".to_owned(),
+        None => STRICTLY.to_owned(),
     });
     let mut vips = Vips::new(run, scratch, strictly.into());
     let read = vips.then("copy", &[]);
@@ -1113,6 +1129,39 @@ pub fn components_apart(run: Run<'_>, master: &[u8]) -> Result<Option<String>, S
     }
     let theirs = fs::read(&written).map_err(|err| broken(&err))?;
     Ok(header.difference(&ours, &theirs))
+}
+
+/// How the samples `ours` differ from those that libvips reads of the file at
+/// `path`, or `None` where they are equal.
+///
+/// Nothing converts, turns or cuts libvips's. One of 16 bits is two bytes in
+/// `ours`, the high one first.
+///
+/// # Errors
+///
+/// [`Stop::Failed`] with its words where libvips refuses the file, and
+/// [`Stop::Broken`] where it cannot be asked.
+#[inline]
+pub fn samples_apart(run: Run<'_>, path: &Path, ours: &[u8]) -> Result<Option<String>, Stop> {
+    let scratch = TempDir::new().map_err(|err| Stop::Broken(err.to_string()))?;
+    let mut strictly = path.as_os_str().to_owned();
+    strictly.push(STRICTLY);
+    let theirs = Vips::new(run, scratch.path(), strictly.into()).stored()?;
+    if ours.len() != theirs.len() {
+        return Ok(Some(format!(
+            "{} bytes of samples here, {} vips",
+            ours.len(),
+            theirs.len()
+        )));
+    }
+    Ok(ours
+        .iter()
+        .zip(&theirs)
+        .enumerate()
+        .find(|(_, (here, there))| here != there)
+        .map(|(at, (here, there))| {
+            format!("byte {at} of the samples is {here} here, {there} vips")
+        }))
 }
 
 /// A copy of a JPEG with 100 as the version in each Adobe segment that says 0.
@@ -1552,14 +1601,12 @@ impl<'run> Vips<'run> {
         Ok(Header { fields })
     }
 
-    /// The samples of the picture, one of 8-bit gray or RGB.
+    /// The bytes of the picture's samples, each in the order of this machine.
     ///
     /// # Errors
     ///
-    /// As [`Self::then`], or [`Stop::Broken`] where the picture is of another
-    /// kind: the steps above do not make of it what is served.
-    fn raster(&self) -> Result<Raster, Stop> {
-        let header = self.header()?;
+    /// As [`Self::then`], or [`Stop::Broken`] where they cannot be read.
+    fn samples(&self) -> Result<Vec<u8>, Stop> {
         let samples = self.scratch.join("samples");
         tried(
             self.run,
@@ -1568,17 +1615,50 @@ impl<'run> Vips<'run> {
                 .arg(&self.file)
                 .arg(&samples),
         )?;
+        fs::read(&samples).map_err(|err| Stop::Broken(err.to_string()))
+    }
+
+    /// The same as this server's own decoders give them: one of 16 bits has its
+    /// high byte first.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::samples`].
+    #[expect(
+        clippy::host_endian_bytes,
+        reason = "`vips rawsave` writes a sample of 16 bits in the order of the \
+                  machine, and has no option for another"
+    )]
+    fn stored(&self) -> Result<Vec<u8>, Stop> {
+        let samples = self.samples()?;
+        if self.header()?.get("format") != "ushort" {
+            return Ok(samples);
+        }
+        let (pairs, _) = samples.as_chunks();
+        Ok(pairs
+            .iter()
+            .flat_map(|pair| u16::from_ne_bytes(*pair).to_be_bytes())
+            .collect())
+    }
+
+    /// The picture, one of 8-bit gray or RGB.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::then`], or [`Stop::Broken`] where the picture is of another
+    /// kind: the steps above do not make of it what is served.
+    fn raster(&self) -> Result<Raster, Stop> {
+        let header = self.header()?;
         let layout = if header.number("bands") == 1 {
             Layout::Gray8
         } else {
             Layout::Rgb8
         };
-        let data = fs::read(&samples).map_err(|err| Stop::Broken(err.to_string()))?;
         Raster::new(
             header.number("width"),
             header.number("height"),
             layout,
-            data,
+            self.samples()?,
         )
         .map_err(|err| Stop::Broken(format!("vips gives neither 8-bit gray nor RGB: {err}")))
     }
@@ -1664,6 +1744,8 @@ fn rgb(picture: &Raster) -> Cow<'_, [u8]> {
 #[cfg(test)]
 mod tests {
     use core::cell::{Cell, RefCell};
+
+    use iiif_core::codec::simple::stored_samples_of_a_png;
 
     use super::*;
     use crate::{failed, line, link, output, platform, printed, repository};
@@ -2385,6 +2467,44 @@ mod tests {
         assert_eq!(
             of("nothing"),
             Say::Differs("2×1 pixels here, 203×149 vips".to_owned())
+        );
+    }
+
+    /// The file is of 512×384 pixels, each of three samples of 16 bits.
+    #[test]
+    fn stored_samples_are_held_to_those_of_libvips_byte_for_byte() {
+        let path = repository("tests/fixtures/layout_rgb16.png");
+        let png = fs::read(&path).expect("committed");
+        let ours = stored_samples_of_a_png(&png).expect("it decodes");
+        assert_eq!(samples_apart(&output, &path, &ours), Ok(None));
+
+        let mut changed = ours.clone();
+        let low = changed.get_mut(5).expect("it has three samples");
+        let theirs = *low;
+        *low ^= 1;
+        let here = *low;
+        assert_eq!(
+            samples_apart(&output, &path, &changed),
+            Ok(Some(format!(
+                "byte 5 of the samples is {here} here, {theirs} vips"
+            )))
+        );
+        assert_eq!(
+            samples_apart(&output, &path, ours.split_at(1024).0),
+            Ok(Some("1024 bytes of samples here, 1179648 vips".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_judge_of_stored_samples_that_refuses_the_file_is_told_from_one_that_cannot_be_asked() {
+        let path = repository("tests/fixtures/rgb_plain.png");
+        assert_eq!(
+            samples_apart(&|_| Ok(failed("no room")), &path, &[]),
+            Err(Stop::Failed("no room".to_owned()))
+        );
+        assert_eq!(
+            samples_apart(&|_| Err("no such program".to_owned()), &path, &[]),
+            Err(Stop::Broken("no such program".to_owned()))
         );
     }
 
