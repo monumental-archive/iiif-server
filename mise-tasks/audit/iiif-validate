@@ -6,8 +6,8 @@
 #
 # The gate runs the same validators, from the same locked project
 # (tools/iiif-validator) and against the same committed master, on the
-# server built from the tree: crates/server/tests/conformance.rs. This
-# task asks the other question, whether the bytes a stranger pulls
+# server built from the tree: crates/server/tests/conformance_iiif_*.rs.
+# This task asks the other question, whether the bytes a stranger pulls
 # conform, so it needs a registry and is audit:*, not lint:*.
 #
 # The image is the current release's, by the version in this workspace's
