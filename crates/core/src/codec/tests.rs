@@ -6444,6 +6444,30 @@ fn in_nibbles(is_in_runs: bool, coded: &[u8]) -> Vec<u8> {
     }
 }
 
+/// A BMP of 4×2 pixels of 8 bits whose header is one of OS/2's short ones, of 12 or
+/// of 16 bytes, which has no number of colours. The palette has two, and a pixel
+/// is of the third.
+fn of_a_short_header(length: u8) -> Vec<u8> {
+    let (sides, entry): (&[u8], usize) = if length == 12 {
+        (&[4, 0, 2, 0], 3)
+    } else {
+        (&[4, 0, 0, 0, 2, 0, 0, 0], 4)
+    };
+    let palette = vec![0; entry.saturating_mul(2)];
+    let headers = length.saturating_add(14);
+    let pixels_at = usize::from(headers).saturating_add(palette.len());
+    [
+        b"BM\0\0\0\0\0\0\0\0".as_slice(),
+        &u32::try_from(pixels_at).expect("it is short").to_le_bytes(),
+        &[length, 0, 0, 0],
+        sides,
+        &[1, 0, 8, 0],
+        &palette,
+        &[0, 1, 0, 1, 1, 1, 0, 2],
+    ]
+    .concat()
+}
+
 /// The palette has two colours, whether the header says so or not.
 #[rstest]
 #[case::in_rows(small_bmp(false, &[0, 1, 0, 1, 1, 1, 0, 2]), "2")]
@@ -6452,6 +6476,8 @@ fn in_nibbles(is_in_runs: bool, coded: &[u8]) -> Vec<u8> {
     "2"
 )]
 #[case::in_runs(small_bmp(true, &[4, 7, 0, 1]), "7")]
+#[case::of_the_oldest_header(of_a_short_header(12), "2")]
+#[case::of_a_header_of_16_bytes(of_a_short_header(16), "2")]
 #[case::two_to_a_byte(in_nibbles(false, &[0x01, 0x10, 0, 0, 0, 0, 0, 0x03]), "3")]
 #[case::two_to_a_byte_in_runs(in_nibbles(true, &[4, 0x15, 0, 1]), "5")]
 fn a_bmp_with_a_pixel_of_no_colour_of_its_palette_is_corrupt(
@@ -6702,6 +6728,25 @@ fn a_bmp_with_masks_is_stored_from_the_bottom_row_unless_it_says_not() {
     assert_eq!(blue(&two_rows), [25, 33, 8, 16]);
     let from_the_top = with_bytes(two_rows, 22, &[0xFE, 0xFF, 0xFF, 0xFF]);
     assert_eq!(blue(&from_the_top), [8, 16, 25, 33]);
+}
+
+/// The shortest header with a mask for alpha is of 56 bytes.
+#[test]
+fn the_alpha_of_a_bmp_with_a_header_of_56_bytes_is_read() {
+    let stored = |file: &[u8]| simple::stored_samples_of_a_bmp(file).expect("it decodes");
+    let shortest = stored(include_bytes!(
+        "../../../../vendor/bmpsuite/q/rgba32h56.bmp"
+    ));
+    let longest = stored(include_bytes!("../../../../vendor/bmpsuite/q/rgba32-2.bmp"));
+    assert!(shortest == longest);
+    assert!(shortest.iter().skip(3).step_by(4).any(|alpha| *alpha == 0));
+}
+
+/// A width of nothing is the decoder's to refuse, and no negative one.
+#[test]
+fn a_bmp_of_no_width_is_refused_in_the_decoders_words() {
+    let said = words_of_the_refusal(with_bytes(small_bmp(false, &PLAIN), 18, &[0]));
+    assert!(said.contains("Width is zero"), "{said}");
 }
 
 /// What `zune-bmp` makes of a `file` by itself, or nothing where it refuses it.

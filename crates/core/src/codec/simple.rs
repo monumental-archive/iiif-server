@@ -1101,38 +1101,33 @@ impl StoredBmp {
     /// What the headers of a BMP say, or nothing where the file ends in them.
     fn read(bytes: &[u8]) -> Option<Self> {
         let header_length = u32_at(bytes, 14)?;
+        // The header of 12 bytes has sides of 16 bits.
+        let (sides, planes_at, bits_at) = if header_length == 12 {
+            let side = |at| u16_at(bytes, at).map(i32::from);
+            ((side(18)?, side(20)?), 22, 24)
+        } else {
+            let side = |at| u32_at(bytes, at).map(u32::cast_signed);
+            ((side(18)?, side(22)?), 26, 28)
+        };
+        let bits = u16_at(bytes, bits_at)?;
         let start = Self {
             file_length: u32_at(bytes, 2)?,
             pixels_at: u32_at(bytes, 10)?,
             header_length,
-            planes: u16_at(bytes, 26)?,
-            bits: u16_at(bytes, 28)?,
+            planes: u16_at(bytes, planes_at)?,
+            bits,
             coding: BmpCoding::Plain,
-            sides: (0_i32, 0_i32),
+            sides,
             pixels_length: 0,
             colours: 0,
             masks: None,
             has_profile: false,
         };
-        // The header of 12 bytes has sides of 16 bits, and nothing further.
-        if header_length == 12 {
-            return Some(Self {
-                planes: u16_at(bytes, 22)?,
-                bits: u16_at(bytes, 24)?,
-                sides: (u16_at(bytes, 18)?.into(), u16_at(bytes, 20)?.into()),
-                ..start
-            });
-        }
-        let sides = (
-            u32_at(bytes, 18)?.cast_signed(),
-            u32_at(bytes, 22)?.cast_signed(),
-        );
-        // One of 16 bytes ends with the bits.
+        // One of 12 or of 16 bytes ends with the bits.
         if header_length < 40 {
-            return Some(Self { sides, ..start });
+            return Some(start);
         }
         let coding = BmpCoding::of(header_length, u32_at(bytes, 30)?);
-        let bits = u16_at(bytes, 28)?;
         let masks = match (coding, bits) {
             (BmpCoding::Masked, 16 | 32) => {
                 let mask = |at| u32_at(bytes, at);
@@ -1145,7 +1140,6 @@ impl StoredBmp {
         };
         Some(Self {
             coding,
-            sides,
             pixels_length: u32_at(bytes, 34)?,
             colours: u32_at(bytes, 46)?,
             masks,
@@ -1371,10 +1365,12 @@ impl StoredBmp {
 /// The red, green, blue and alpha of a stored `pixel`, whose bits are in `masks`.
 /// Where that of alpha is of no bits, the pixel covers.
 fn samples_by(pixel: &[u8], masks: [u32; 4]) -> [u8; 4] {
-    let word = pixel
-        .iter()
-        .rev()
-        .fold(0, |word, byte| (word << 8_u32) | u32::from(*byte));
+    // The lowest byte is first, and those that a shorter pixel has not are 0.
+    let mut bytes = [0; 4];
+    for (byte, stored) in bytes.iter_mut().zip(pixel) {
+        *byte = *stored;
+    }
+    let word = u32::from_le_bytes(bytes);
     masks.map(|mask| {
         if mask == 0 {
             u8::MAX
