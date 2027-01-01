@@ -531,7 +531,10 @@ lacks and does not say so, so the server notes itself whether the decoder read
 past the end of the file. A WebP states its own length, and one that is shorter
 does not open. Nor does a JPEG XL that is cut short. A JPEG that lacks only its
 end marker is refused with
-it: the decoder does not tell the two apart.
+it: the decoder does not tell the two apart. One exception is a fault of
+`zune-jpeg`: a progressive JPEG that is cut inside a scan and has a marker after
+the cut is served, its missing data taken for zeros, and passes `check`, until a
+release of the decoder refuses it ([#423]).
 
 `zune-bmp` reads the rows of a BMP of 1 or 4 bits to a pixel one after another,
 where the format ends each in padding to a multiple of 4 bytes. So one whose
@@ -824,5 +827,6 @@ what is built) · `qcms` 0.3.0 (rejected) · `fast_image_resize` 6.1.0 ·
 2019). v2.1 feature names enumerated from `iiif.io/api/image/2.1/compliance/`.
 
 [#351]: https://github.com/monumental-archive/iiif-server/issues/351
+[#423]: https://github.com/monumental-archive/iiif-server/issues/423
 [#424]: https://github.com/monumental-archive/iiif-server/issues/424
 [#626]: https://github.com/monumental-archive/iiif-server/issues/626
