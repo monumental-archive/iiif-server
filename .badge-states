@@ -13,7 +13,7 @@ licence AGPL-3.0-only
 # that enforces it. The release refuses an image over 28.5 MB unpacked.
 static mise-tasks/image/check image=<28.5 MB
 # The gate runs these tests, the official IIIF validators at each API
-# version and level, on every pull request. No count: it moves with the
-# validator's pin.
-static crates/server/tests/conformance.rs IIIF 3.0=official validator, every PR
-static crates/server/tests/conformance.rs IIIF 2.1=official validator, every PR
+# version, every level and optional feature, on every pull request. No
+# count: it moves with the validator's pin.
+static crates/server/tests/conformance_iiif_3_optional.rs IIIF 3.0=official validator, every PR
+static crates/server/tests/conformance_iiif_2_optional.rs IIIF 2.1=official validator, every PR

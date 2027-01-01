@@ -55,7 +55,7 @@ This is a dated record. Its method is in the tree at commit `b845e6c`:
 the Cantaloupe build recipe (Dockerfile + both properties files), the
 corpus generator, the harness `bench_cantaloupe.sh`, and Cantaloupe's
 conformance run, `validate_cantaloupe.sh`. Ours is
-`crates/server/tests/conformance.rs`.
+`crates/server/tests/conformance_iiif_*.rs`.
 
 A wider comparison, with IIPImage, libvips and a third request, now runs
 every week: its tables are in the summaries of the
