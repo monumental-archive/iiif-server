@@ -213,8 +213,6 @@ enum Verdict {
     Alone(String),
     /// There is no opinion, for this reason.
     Unheard(String),
-    /// This server refuses it.
-    Unjudged,
 }
 
 /// How many masters came to each verdict, and how many opinions there were.
@@ -232,8 +230,8 @@ struct Tally {
     alone: u32,
     /// Those of [`Verdict::Unheard`].
     unheard: u32,
-    /// Those of [`Verdict::Unjudged`].
-    unjudged: u32,
+    /// Those that open and do not decode, on which there is no vote.
+    undecoded: u32,
 }
 
 impl Tally {
@@ -246,13 +244,10 @@ impl Tally {
             Verdict::Undecided(_) => &mut self.undecided,
             Verdict::Alone(_) => &mut self.alone,
             Verdict::Unheard(_) => &mut self.unheard,
-            Verdict::Unjudged => &mut self.unjudged,
         };
         *masters = masters.saturating_add(1);
-        if *vote != Verdict::Unjudged {
-            let served = self.served.entry((kind, number)).or_default();
-            *served = served.saturating_add(1);
-        }
+        let served = self.served.entry((kind, number)).or_default();
+        *served = served.saturating_add(1);
     }
 }
 
@@ -262,7 +257,7 @@ impl fmt::Display for Tally {
             f,
             "{} agreed, {} findings, {} without a verdict, {} refused by their one reference, {} \
              without an opinion, {} not decoded here",
-            self.agreed, self.findings, self.undecided, self.alone, self.unheard, self.unjudged
+            self.agreed, self.findings, self.undecided, self.alone, self.unheard, self.undecoded
         )?;
         for ((kind, opinions), masters) in &self.served {
             write!(f, "; {masters} {kind} by {opinions}")?;
@@ -373,25 +368,15 @@ pub fn check(run: Run<'_>, root: &Path) -> Result<Findings, String> {
                 let why =
                     format!("its picture is {width}\u{d7}{height}, more than is decoded whole");
                 (0, Verdict::Unheard(why))
+            } else if let Ok(here) = decoded_or_refused(master.as_mut()).map_err(failed)? {
+                judged(run, (&path, page), &bytes, (kind, facts), &here).map_err(failed)?
             } else {
-                let ours = decoded(master.as_mut()).map_err(failed)?;
-                if let (MasterKind::Jpeg, Some(here)) = (kind, &ours) {
-                    let served = match unasked_of_libvips(&bytes) {
-                        Some(why) => Say::NoOpinion(format!("vips has no opinion: {why}")),
-                        None => of_the_picture(run, (&path, page), facts, here).map_err(failed)?,
-                    };
-                    let stored = of_the_components(components_apart(run, &bytes));
-                    verdict_on_a_jpeg(stored.map_err(failed)?, served)
-                } else {
-                    let Asked { opinions, most } =
-                        ask(run, &path, &bytes, page, facts).map_err(failed)?;
-                    let vote = verdict(ours.as_ref(), &opinions, most);
-                    (opinions.number(), vote)
-                }
+                tally.undecoded = tally.undecoded.saturating_add(1);
+                continue;
             };
             tally.count(kind, number, &vote);
             match vote {
-                Verdict::Agreed | Verdict::Unjudged => {}
+                Verdict::Agreed => {}
                 Verdict::AgreedWithout(why) => said.push(failed(format!("agreed by one: {why}"))),
                 Verdict::Finding(what) => faults.push(failed(what)),
                 Verdict::Undecided(what) => said.push(failed(format!("no verdict: {what}"))),
@@ -407,14 +392,71 @@ pub fn check(run: Run<'_>, root: &Path) -> Result<Findings, String> {
     Ok(Findings::new(said, faults))
 }
 
-/// The whole picture of `master` at its full size, or nothing where it does not
-/// decode.
+/// How the picture `here` that is served of a file differs from what the
+/// references of the vote make of it, or `None` where each of them agrees.
+///
+/// It is the whole picture of the file at `path`, whose bytes are `master`, and of
+/// one of several pages it is the first.
 ///
 /// # Errors
 ///
-/// The request for it cannot be made.
-fn decoded(master: &mut dyn Master) -> Result<Option<Raster>, String> {
-    decoded_or_refused(master).map(Result::ok)
+/// [`Stop::Failed`] where the references do not judge the picture, with the
+/// reason: one of them refuses the file or has no opinion of it, two differ, or
+/// the vote holds nothing of its kind. [`Stop::Broken`] where one cannot be asked,
+/// or this server does not open the file.
+#[inline]
+pub fn served_apart(
+    run: Run<'_>,
+    path: &Path,
+    master: &[u8],
+    here: &Raster,
+) -> Result<Option<String>, Stop> {
+    let broken = |what: &dyn fmt::Display| Stop::Broken(what.to_string());
+    let page = *pages_of(master)
+        .first()
+        .ok_or_else(|| broken(&"it has no page"))?;
+    let file = File::open(path).map_err(|err| broken(&err))?;
+    let kind = page
+        .open(file, &Engine::default())
+        .map_err(|err| broken(&err))?
+        .kind();
+    let facts = facts_of(kind, master, page).map_err(Stop::Failed)?;
+    let (_, vote) = judged(run, (path, page), master, (kind, facts), here).map_err(Stop::Broken)?;
+    match vote {
+        Verdict::Agreed => Ok(None),
+        Verdict::Finding(what) => Ok(Some(what)),
+        Verdict::AgreedWithout(why)
+        | Verdict::Undecided(why)
+        | Verdict::Alone(why)
+        | Verdict::Unheard(why) => Err(Stop::Failed(why)),
+    }
+}
+
+/// The vote on the picture `here` that is served of a page of the file at a path,
+/// whose bytes are `master`, and how many judged it. It is of a kind of which
+/// these facts are held.
+///
+/// # Errors
+///
+/// A reference cannot be asked.
+fn judged(
+    run: Run<'_>,
+    file: (&Path, Page),
+    master: &[u8],
+    (kind, facts): (MasterKind, Facts),
+    here: &Raster,
+) -> Result<(u8, Verdict), String> {
+    if kind == MasterKind::Jpeg {
+        let served = match unasked_of_libvips(master) {
+            Some(why) => Say::NoOpinion(format!("vips has no opinion: {why}")),
+            None => of_the_picture(run, file, facts, here)?,
+        };
+        let stored = of_the_components(components_apart(run, master))?;
+        return Ok(verdict_on_a_jpeg(stored, served));
+    }
+    let (path, page) = file;
+    let Asked { opinions, most } = ask(run, path, master, page, facts)?;
+    Ok((opinions.number(), verdict(here, &opinions, most)))
 }
 
 /// The whole picture of `master` at its full size, which no limit cuts, or why
@@ -1664,12 +1706,9 @@ impl<'run> Vips<'run> {
     }
 }
 
-/// What the vote on a master comes to, where this server makes `ours` of it,
-/// or nothing, and a sample may be `most` from another decoder's.
-fn verdict(ours: Option<&Raster>, opinions: &Opinions, most: u8) -> Verdict {
-    let Some(here) = ours else {
-        return Verdict::Unjudged;
-    };
+/// What the vote on a master comes to, where this server makes `here` of it, and
+/// a sample may be `most` from another decoder's.
+fn verdict(here: &Raster, opinions: &Opinions, most: u8) -> Verdict {
     match opinions {
         Opinions::None(why) => Verdict::Unheard(why.clone()),
         Opinions::One(Opinion { by, answer }) => match answer {
@@ -1767,12 +1806,12 @@ mod tests {
     /// answers of two references.
     fn of_two(ours: [u8; 2], one: Result<[u8; 2], &str>, two: Result<[u8; 2], &str>) -> Verdict {
         let references = Opinions::Two(by("one", one), by("two", two));
-        verdict(Some(&gray(ours)), &references, 1)
+        verdict(&gray(ours), &references, 1)
     }
 
     /// The vote where this server makes `ours`, and one reference `answer`.
     fn of_one(ours: [u8; 2], answer: Result<[u8; 2], &str>) -> Verdict {
-        verdict(Some(&gray(ours)), &Opinions::One(by("one", answer)), 1)
+        verdict(&gray(ours), &Opinions::One(by("one", answer)), 1)
     }
 
     #[test]
@@ -1807,11 +1846,7 @@ mod tests {
     #[test]
     fn a_master_of_which_no_reference_has_an_opinion_is_said_with_the_reason() {
         assert_eq!(
-            verdict(
-                Some(&gray([5, 9])),
-                &Opinions::None("no tool".to_owned()),
-                1
-            ),
+            verdict(&gray([5, 9]), &Opinions::None("no tool".to_owned()), 1),
             Verdict::Unheard("no tool".to_owned())
         );
     }
@@ -1827,7 +1862,7 @@ mod tests {
             speaks().beside(silent("no tool")),
             silent("no tool").beside(speaks()),
         ] {
-            assert_eq!(verdict(Some(&gray([5, 9])), &opinions, 1), finding);
+            assert_eq!(verdict(&gray([5, 9]), &opinions, 1), finding);
         }
         for (opinions, why) in [
             (silent("no tool").alone(), "no tool"),
@@ -1837,7 +1872,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                verdict(Some(&gray([5, 9])), &opinions, 1),
+                verdict(&gray([5, 9]), &opinions, 1),
                 Verdict::Unheard(why.to_owned())
             );
         }
@@ -1878,17 +1913,6 @@ mod tests {
             of_one([5, 9], Err("too odd")),
             Verdict::Alone("one refuses it: too odd".to_owned())
         );
-    }
-
-    #[test]
-    fn a_master_this_server_refuses_is_not_judged() {
-        for references in [
-            Opinions::None("no tool".to_owned()),
-            Opinions::One(by("one", Ok([5, 9]))),
-            Opinions::Two(by("one", Err("bad")), by("two", Err("bad"))),
-        ] {
-            assert_eq!(verdict(None, &references, 1), Verdict::Unjudged);
-        }
     }
 
     #[test]
@@ -3109,30 +3133,36 @@ mod tests {
         );
     }
 
+    /// Put in `fixtures` a TIFF that states its compression as a number of 32
+    /// bits, of which the vote reads the first 16: they are 0, which is no
+    /// compression's number.
+    ///
+    /// # Errors
+    ///
+    /// It cannot be made.
+    fn compression_in_32_bits(fixtures: &Path) -> Result<(), String> {
+        let mut master = fs::read(repository("tests/fixtures/layout_gray16.tif"))
+            .map_err(|err| err.to_string())?;
+        let entries = b"\x01\x03\0\x03\0\0\0\x01";
+        let at = master
+            .windows(entries.len())
+            .position(|window| window == entries)
+            .ok_or("no compression")?;
+        let (_, entry) = master.split_at_mut(at);
+        let [_, _, _, width, _, _, _, _, stated @ ..] = entry else {
+            return Err("no entry".to_owned());
+        };
+        *width = 4;
+        stated
+            .first_chunk_mut::<4>()
+            .ok_or("no value")?
+            .rotate_right(2);
+        fs::write(fixtures.join("long.tif"), master).map_err(|err| err.to_string())
+    }
+
     #[test]
     fn a_master_that_nothing_is_held_of_fails_the_vote_by_name() {
-        let root = planted(|fixtures| {
-            let mut master = fs::read(repository("tests/fixtures/layout_gray16.tif"))
-                .map_err(|err| err.to_string())?;
-            // Its compression as a number of 32 bits, of which the vote reads
-            // the first 16: they are 0, which is no compression's number.
-            let entries = b"\x01\x03\0\x03\0\0\0\x01";
-            let at = master
-                .windows(entries.len())
-                .position(|window| window == entries)
-                .ok_or("no compression")?;
-            let (_, entry) = master.split_at_mut(at);
-            let [_, _, _, width, _, _, _, _, stated @ ..] = entry else {
-                return Err("no entry".to_owned());
-            };
-            *width = 4;
-            stated
-                .first_chunk_mut::<4>()
-                .ok_or("no value")?
-                .rotate_right(2);
-            fs::write(fixtures.join("long.tif"), master).map_err(|err| err.to_string())
-        })
-        .expect("a repository");
+        let root = planted(compression_in_32_bits).expect("a repository");
         assert_eq!(
             check(&output, root.path()),
             Ok(Findings::new(
@@ -3319,6 +3349,119 @@ mod tests {
                     .to_owned()
                 ],
                 Vec::new()
+            ))
+        );
+    }
+
+    /// The fixture `name`: where it is, its bytes, and the whole picture that is
+    /// served of it, after `change` is made to its samples.
+    fn fixture(name: &str, change: impl FnOnce(&mut [u8])) -> (PathBuf, Vec<u8>, Raster) {
+        let path = repository("tests/fixtures").join(name);
+        let bytes = fs::read(&path).expect("committed");
+        let file = File::open(&path).expect("committed");
+        let mut master = first_of(&bytes)
+            .open(file, &Engine::default())
+            .expect("it opens");
+        let whole = decoded_or_refused(master.as_mut())
+            .expect("it is asked for")
+            .expect("it decodes");
+        let mut samples = whole.data().to_vec();
+        change(&mut samples);
+        let here = Raster::new(whole.width(), whole.height(), whole.layout(), samples)
+            .expect("as many samples");
+        (path, bytes, here)
+    }
+
+    /// What [`served_apart`] says of the fixture `name`, after `change` is made to
+    /// the samples that are served of it.
+    fn apart(
+        run: Run<'_>,
+        name: &str,
+        change: impl FnOnce(&mut [u8]),
+    ) -> Result<Option<String>, Stop> {
+        let (path, bytes, here) = fixture(name, change);
+        served_apart(run, &path, &bytes, &here)
+    }
+
+    #[test]
+    fn a_served_picture_is_held_to_the_references_by_the_allowance_of_its_kind() {
+        // A lossless kind, two references, one of several pages, and a JPEG.
+        for name in [
+            "rgb_plain.png",
+            "jp2_gray.jp2",
+            "two_pages.tif",
+            "rgb_plain.jpg",
+        ] {
+            assert_eq!(apart(&output, name, |_| {}), Ok(None), "{name}");
+            let words = apart(&output, name, |samples| {
+                if let Some(sample) = samples.first_mut() {
+                    *sample = sample.wrapping_add(128);
+                }
+            })
+            .map(|found| found.is_some_and(|words| words.starts_with("the pixel at 0,0 is ")));
+            assert_eq!(words, Ok(true), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_served_picture_that_is_not_judged_is_never_said_to_agree() {
+        let failed_with = |words: &str| Err(Stop::Failed(words.to_owned()));
+        let refuses = |program: &'static str| {
+            move |command: &mut Command| {
+                if command.get_program() == program {
+                    Ok(failed("not a picture"))
+                } else {
+                    output(command)
+                }
+            }
+        };
+        for (name, program, words) in [
+            ("rgb_plain.png", "vips", "vips refuses it: not a picture"),
+            (
+                "jp2_gray.jp2",
+                "opj_decompress",
+                "opj_decompress alone refuses it: not a picture",
+            ),
+            (
+                "gray_lossless_arithmetic.jpg",
+                "none",
+                "vips has no opinion: it reads no lossless JPEG in arithmetic coding",
+            ),
+        ] {
+            assert_eq!(
+                apart(&refuses(program), name, |_| {}),
+                failed_with(words),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            apart(
+                &|_| Err("vips: not found".to_owned()),
+                "rgb_plain.png",
+                |_| {}
+            ),
+            Err(Stop::Broken("vips: not found".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_file_that_does_not_open_or_of_which_nothing_is_held_is_not_judged() {
+        let here = gray([5, 9]);
+        let asked = |_: &mut Command| Err("asked".to_owned());
+        let path = repository("tests/fixtures/PROVENANCE.md");
+        let bytes = fs::read(&path).expect("committed");
+        let stop = served_apart(&asked, &path, &bytes, &here).expect_err("it is no master");
+        assert!(
+            matches!(&stop, Stop::Broken(words) if words != "asked"),
+            "{stop:?}"
+        );
+        let root = planted(compression_in_32_bits).expect("a repository");
+        let long = root.path().join("tests/fixtures/long.tif");
+        let master = fs::read(&long).expect("it is planted");
+        assert_eq!(
+            served_apart(&asked, &long, &master, &here),
+            Err(Stop::Failed(
+                "the vote holds nothing of a TIFF of compression 0".to_owned()
             ))
         );
     }

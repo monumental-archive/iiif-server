@@ -110,6 +110,14 @@ precedence = "override"
 SPDX-FileCopyrightText = "Copyright (C) 2012-2023 Jason Summers"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 
+# The EXIF orientation examples, a suite of the gate: another project's work
+# under its own licence (tests/fixtures/PROVENANCE.md).
+[[annotations]]
+path = "vendor/exif-orientation/*.jpg"
+precedence = "override"
+SPDX-FileCopyrightText = "Copyright (c) 2010 Dave Perrett, http://recursive-design.com/"
+SPDX-License-Identifier = "MIT"
+
 # Cantaloupe's sample configuration, with the few settings changed that
 # each file's own header names: another project's work under its own
 # licence.
