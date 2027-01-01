@@ -70,6 +70,9 @@ in this repository's toolchain as `MISE_ENV=rust mise x -- cargo …`.
 - `mise run test` — the test suite (`cargo nextest run --workspace
   --all-features --locked`, less the test binaries named
   `conformance*`), after `test:doc` and every `test:conformance-*`
+- `mise run test:conformance-pngsuite` — PngSuite, a suite of test files:
+  its sound files decoded to the samples libvips reads, its broken ones
+  refused
 - `mise run test:doc` — the doc tests (`cargo test --doc`, same
   arguments), which nextest does not run; a warning in one is an error
 - `cargo nextest run -p iiif-core --test <name> <filter>` — one test

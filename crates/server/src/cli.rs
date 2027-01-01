@@ -3276,7 +3276,7 @@ mod tests {
             assert_eq!(err, "");
             assert_eq!(
                 out.lines().collect::<Vec<_>>(),
-                [&*rejected(&path, why), "checked 1 file(s), 1 rejected",]
+                [&*rejected(&path, why), "checked 1 file(s), 1 rejected"]
             );
         }
     }

@@ -1132,8 +1132,10 @@ pub fn components_apart(run: Run<'_>, master: &[u8]) -> Result<Option<String>, S
 }
 
 /// How the samples `ours` differ from those that libvips reads of the file at
-/// `path`, before anything converts, turns or cuts them, or `None` where they are
-/// equal. One of 16 bits is two bytes in `ours`, the high one first.
+/// `path`, or `None` where they are equal.
+///
+/// Nothing converts, turns or cuts libvips's. One of 16 bits is two bytes in
+/// `ours`, the high one first.
 ///
 /// # Errors
 ///
@@ -1622,6 +1624,11 @@ impl<'run> Vips<'run> {
     /// # Errors
     ///
     /// As [`Self::samples`].
+    #[expect(
+        clippy::host_endian_bytes,
+        reason = "`vips rawsave` writes a sample of 16 bits in the order of the \
+                  machine, and has no option for another"
+    )]
     fn stored(&self) -> Result<Vec<u8>, Stop> {
         let samples = self.samples()?;
         if self.header()?.get("format") != "ushort" {

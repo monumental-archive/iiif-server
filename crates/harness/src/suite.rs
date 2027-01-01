@@ -21,6 +21,7 @@ use alloc::collections::BTreeMap;
 use core::fmt;
 use std::{
     fs::{self, File},
+    io,
     path::{Path, PathBuf},
 };
 
@@ -125,12 +126,16 @@ impl Refusal {
 /// A file cannot be read, the judge cannot be asked, or the suite calls no file
 /// sound or broken.
 #[inline]
-pub fn check(
+pub fn check<C, J>(
     directory: &Path,
-    call: impl Fn(&str) -> Option<Call>,
-    judge: impl Fn(Served<'_>) -> Result<Option<String>, Stop>,
+    call: C,
+    judge: J,
     refusals: &[Refusal],
-) -> Result<Findings, String> {
+) -> Result<Findings, String>
+where
+    C: Fn(&str) -> Option<Call>,
+    J: Fn(Served<'_>) -> Result<Option<String>, Stop>,
+{
     let engine = Engine::default();
     let (mut said, mut faults) = (Vec::new(), Vec::new());
     let (mut sound, mut broken, mut expected) = (0_u32, 0_u32, 0_u32);
@@ -230,7 +235,7 @@ fn files_under(directory: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
     let mut found = BTreeMap::new();
     let mut unread = vec![(String::new(), directory.to_owned())];
     while let Some((prefix, listed)) = unread.pop() {
-        let failed = |err: std::io::Error| format!("{}: {err}", listed.display());
+        let failed = |err: io::Error| format!("{}: {err}", listed.display());
         for entry in fs::read_dir(&listed).map_err(failed)? {
             let path = entry.map_err(failed)?.path();
             let own = path.file_name().unwrap_or_default().to_string_lossy();

@@ -714,10 +714,12 @@ fn decode_png_by(
 }
 
 /// The samples of a `png` as they are stored: those of each pixel together,
-/// row after row, before any conversion of colours, not turned and not laid
-/// over white. One of 16 bits is two bytes, the high one first, and one of
-/// fewer than 8 is widened to 8. A palette is applied, and a transparent colour
-/// is a sample of alpha.
+/// row after row.
+///
+/// Their colours are not converted, and they are not turned or laid over white.
+/// One of 16 bits is two bytes, the high one first, and one of fewer than 8 is
+/// widened to 8. A palette is applied, and a transparent colour is a sample of
+/// alpha.
 ///
 /// It is what the decoder is judged by, and no part of serving a master.
 ///
