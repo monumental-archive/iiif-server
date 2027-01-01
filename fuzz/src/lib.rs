@@ -127,7 +127,12 @@ pub fn serve(target: Target, data: &[u8]) -> Outcome {
     if kind.map(Target::of) != Some(target) {
         return Outcome::PassedOver;
     }
-    let Ok(mut master) = opened(file, place) else {
+    let opened = open(file, place);
+    assert!(
+        !matches!(opened, Err(CodecError::NoSuchPage)),
+        "a page that was counted is not there"
+    );
+    let Ok(mut master) = opened else {
         return Outcome::Refused;
     };
     let (width, height) = master.dimensions();
@@ -154,25 +159,16 @@ pub fn serve(target: Target, data: &[u8]) -> Outcome {
 ///
 /// # Errors
 ///
-/// It is refused.
-///
-/// # Panics
-///
-/// A page that was counted is not there.
-fn opened(mut file: Cursor<Vec<u8>>, place: u8) -> Result<Box<dyn Master>, CodecError> {
+/// It is refused, or a page that was counted is not there.
+fn open(mut file: Cursor<Vec<u8>>, place: u8) -> Result<Box<dyn Master>, CodecError> {
     let engine = Engine::default();
-    let opened = match count_pages(&mut file) {
+    match count_pages(&mut file) {
         Ok(count) if count > NonZero::<u32>::MIN => {
             let page = NonZero::<u32>::MIN.saturating_add(u32::from(place) % count);
             open_page(file, page, &engine)
         }
         _ => open_master(file, DEFAULT_MAX_DECODE_PIXELS, &engine),
-    };
-    assert!(
-        !matches!(opened, Err(CodecError::NoSuchPage)),
-        "a page that was counted is not there"
-    );
-    opened
+    }
 }
 
 /// The request that eight bytes make of a master of this `width` and `height`.
@@ -238,7 +234,10 @@ fn request_of(
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, fs};
+    extern crate alloc;
+
+    use alloc::collections::BTreeSet;
+    use std::fs;
 
     use iiif_harness::repository;
 
@@ -278,10 +277,10 @@ mod tests {
             (
                 3,
                 Region::Percent {
-                    x: 25.0,
-                    y: 12.5,
-                    width: 50.0,
-                    height: 100.0,
+                    x: 25.0_f64,
+                    y: 12.5_f64,
+                    width: 50.0_f64,
+                    height: 100.0_f64,
                 },
             ),
         ] {
@@ -290,17 +289,6 @@ mod tests {
             expected.region = region;
             assert_eq!(request, expected, "{output}");
         }
-        // No region is without pixels.
-        let least = NonZero::<u32>::MIN;
-        assert_eq!(
-            request_of([0, 0, 0, 0, 0, 0, 0, 2], (least, least)).region,
-            Region::Pixels {
-                x: 0,
-                y: 0,
-                width: 1,
-                height: 1,
-            }
-        );
 
         for (wide, resizing, upscale, kind) in [
             (19, 0, false, SizeKind::Width(20)),
@@ -324,8 +312,8 @@ mod tests {
         }
 
         for (sixteenths, degrees) in (0_u8..16).zip([
-            0.0, 22.5, 45.0, 67.5, 90.0, 112.5, 135.0, 157.5, 180.0, 202.5, 225.0, 247.5, 270.0,
-            292.5, 315.0, 337.5,
+            0.0_f64, 22.5_f64, 45.0_f64, 67.5_f64, 90.0_f64, 112.5_f64, 135.0_f64, 157.5_f64,
+            180.0_f64, 202.5_f64, 225.0_f64, 247.5_f64, 270.0_f64, 292.5_f64, 315.0_f64, 337.5_f64,
         ]) {
             for (output, mirror) in [(0, false), (4, true)] {
                 let request = made([0, 0, 0, 0, 0, 0, sixteenths << 4_u32, output]);
@@ -361,6 +349,20 @@ mod tests {
             expected.format = format;
             assert_eq!(request, expected, "{field}");
         }
+    }
+
+    #[test]
+    fn a_region_in_pixels_is_never_without_one() {
+        let least = NonZero::<u32>::MIN;
+        assert_eq!(
+            request_of([0, 0, 0, 0, 0, 0, 0, 2], (least, least)).region,
+            Region::Pixels {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            }
+        );
     }
 
     #[test]
@@ -427,7 +429,7 @@ mod tests {
         let path = repository("tests/fixtures/two_pages.tif");
         let file = fs::read(path).expect("the fixture is committed");
         for (place, sides) in [(0, (384, 256)), (1, (256, 320)), (2, (384, 256))] {
-            let master = opened(Cursor::new(file.clone()), place).expect("the page opens");
+            let master = open(Cursor::new(file.clone()), place).expect("the page opens");
             let (width, height) = master.dimensions();
             assert_eq!((width.get(), height.get()), sides, "{place}");
         }
