@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Carl Allen
+# SPDX-License-Identifier: AGPL-3.0-only
+#MISE description="Every file of the WebP project's test data is decoded to the picture its own decoder writes — fetches the data, never the gate"
+#MISE mise_env="rust"
+#
+# audit:*, not test:*: the project states no terms for its data, so the files
+# are fetched and not committed, and a gate that fetches is red when the
+# server it fetches from is down. The Monday own-audits run collects it.
+set -euo pipefail
+cargo run --release --locked -p iiif-harness --features vote --bin conformance-webp
