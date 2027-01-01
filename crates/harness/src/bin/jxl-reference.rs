@@ -14,55 +14,40 @@ use std::{
     process::ExitCode,
 };
 
-use iiif_harness::{audit::report, jxl_reference as suite, output, repository, suite::check};
-use tempfile::TempDir;
+use iiif_harness::{audit, jxl_reference, output, repository};
 
 /// Run the audit, and report.
 ///
 /// # Errors
 ///
 /// The report cannot be written.
-fn audit() -> io::Result<ExitCode> {
+fn check() -> io::Result<ExitCode> {
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
     if env::args().nth(1).is_some() {
         writeln!(stderr, "usage: jxl-reference")?;
         return Ok(ExitCode::FAILURE);
     }
-    let fetched = TempDir::new()?;
-    if let Err(why) = suite::fetch_streams(&output, &suite::ELSEWHERE, fetched.path()) {
-        writeln!(stderr, "{why}")?;
-        return Ok(ExitCode::FAILURE);
-    }
-    let cases = repository("vendor/jxl-conformance/testcases");
-    let of_the_standard = suite::check(&output, &cases, &suite::UPSTREAM, fetched.path());
-    let references = repository("tests/fixtures/jxl-conformance");
-    let of_libvips = check(
-        fetched.path(),
-        suite::call,
-        |served| suite::apart(&output, &cases, &references, served),
-        &[],
-    );
     let summary = env::var_os("GITHUB_STEP_SUMMARY");
-    // Both are reported, whatever the first comes to.
-    let passed = [of_the_standard, of_libvips]
-        .into_iter()
-        .map(|found| {
-            report(
-                found,
-                &mut stdout,
-                &mut stderr,
-                summary.as_deref().map(Path::new),
-            )
-        })
-        .collect::<io::Result<Vec<_>>>()?;
-    Ok(if passed.contains(&false) {
-        ExitCode::FAILURE
-    } else {
+    let passed = audit::report(
+        jxl_reference::audit(
+            &output,
+            &repository("vendor/jxl-conformance/testcases"),
+            &repository("tests/fixtures/jxl-conformance"),
+            &jxl_reference::UPSTREAM,
+            &jxl_reference::ELSEWHERE,
+        ),
+        &mut stdout,
+        &mut stderr,
+        summary.as_deref().map(Path::new),
+    )?;
+    Ok(if passed {
         ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     })
 }
 
 fn main() -> ExitCode {
-    audit().unwrap_or(ExitCode::FAILURE)
+    check().unwrap_or(ExitCode::FAILURE)
 }

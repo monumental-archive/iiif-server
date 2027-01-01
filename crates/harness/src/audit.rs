@@ -32,6 +32,15 @@ impl Findings {
     pub(crate) const fn new(measured: Vec<String>, faults: Vec<String>) -> Self {
         Self { measured, faults }
     }
+
+    /// These, and then those of `other`: an audit of two parts passes where
+    /// neither has a fault.
+    #[cfg(feature = "vote")]
+    pub(crate) fn and(mut self, other: Self) -> Self {
+        self.measured.extend(other.measured);
+        self.faults.extend(other.faults);
+        self
+    }
 }
 
 /// Build this tree's server as it is released, and return its path.

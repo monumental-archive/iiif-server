@@ -20,12 +20,13 @@ use std::{fs, path::Path};
 
 use iiif_core::codec::jxl::{Stored, stored_samples};
 use serde::Deserialize;
+use tempfile::TempDir;
 
 use crate::{
     Run,
     audit::Findings,
     fetched::{fetch, held},
-    suite::{Call, Served},
+    suite::{self, Call, Served},
     vote::{Stop, StoredSamples, read_by_libvips},
 };
 
@@ -458,17 +459,37 @@ pub fn check(
     Ok(Findings::new(measured, faults))
 }
 
+/// The weekly audit of the suite, whose cases are in the directory `cases`.
+///
+/// Each is held to the standard's reference by [`check`]. The streams of
+/// `elsewhere`, which are fetched, are held to what judges the others in the gate
+/// as well, by [`apart`].
+///
+/// # Errors
+///
+/// A stream cannot be fetched, a judge cannot be asked, or as [`check`].
+#[inline]
+pub fn audit(
+    run: Run<'_>,
+    cases: &Path,
+    references: &Path,
+    outside: &[(&str, &str)],
+    elsewhere: &[(&str, &str)],
+) -> Result<Findings, String> {
+    let fetched = TempDir::new().map_err(|err| err.to_string())?;
+    fetch_streams(run, elsewhere, fetched.path())?;
+    let of_the_standard = check(run, cases, outside, fetched.path())?;
+    let judge = |served: Served<'_>| apart(run, cases, references, served);
+    let of_the_gate = suite::check(fetched.path(), call, judge, &[])?;
+    Ok(of_the_standard.and(of_the_gate))
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::{Command, Output};
 
-    use tempfile::TempDir;
-
     use super::*;
-    use crate::{
-        audit::report, failed, failure_of, line, output, printed, repository,
-        suite::check as check_suite,
-    };
+    use crate::{audit::report, failed, failure_of, line, output, printed, repository};
 
     /// A small case, whose stream holds the profile that its samples are in.
     const CASE: &str = "grayscale_jpeg";
@@ -832,7 +853,7 @@ mod tests {
         }
         let judge = |served: Served<'_>| apart(&output, suite.path(), suite.path(), served);
         assert_eq!(
-            check_suite(suite.path(), call, judge, &[]),
+            suite::check(suite.path(), call, judge, &[]),
             Ok(Findings::new(
                 vec![
                     "alpha_premultiplied/test.json: passed over: it is no picture of the suite"
@@ -856,6 +877,48 @@ mod tests {
     fn a_stream_is_sound_and_no_other_file_is_called_anything() {
         assert_eq!(call("testcases/spot/input.jxl"), Some(Call::Sound));
         assert_eq!(call("testcases/spot/test.json"), None);
+    }
+
+    /// A stream that is fetched is held twice, and what either finds is said.
+    #[test]
+    fn the_audit_says_what_both_of_its_parts_find() {
+        let stream_sum = "346cc92b55864b0efb9f85cdddd02b586473ff18b03718e5a02fa03cb3e86844";
+        let recorded = |asked: &mut Command| {
+            if line(asked).ends_with(&format!("/{CASE}/{STREAM}")) {
+                Ok(Output {
+                    stdout: stream(),
+                    ..printed("")
+                })
+            } else if asked.get_program() == "curl" {
+                publisher(asked)
+            } else {
+                output(asked)
+            }
+        };
+        let judged = |suite: &TempDir| {
+            let cases = suite.path();
+            audit(&recorded, cases, cases, &[], &[(CASE, stream_sum)])
+        };
+        let of_the_gate = "1 sound served as judged, 0 broken refused, 0 sound refused as \
+                           expected, 0 faults";
+        let case = format!("{CASE}: rms 0.0e0 of 1.0e-3, peak 0.0e0 of 1.0e-3");
+        assert_eq!(
+            judged(&suite_of(|_, _| {}, &sums())),
+            Ok(Findings::new(
+                vec![case, of_the_gate.to_owned()],
+                Vec::new()
+            ))
+        );
+        let other = |shape: &mut [usize; 3], _: &mut [f32]| *shape = [100, 400, 1];
+        let sides = "rows, columns and channels are [200, 200, 1] here, [100, 400, 1] in the \
+                     reference";
+        assert_eq!(
+            judged(&suite_of(other, &sums())),
+            Ok(Findings::new(
+                vec![of_the_gate.to_owned()],
+                vec![format!("{CASE}: {sides}")]
+            ))
+        );
     }
 
     #[test]
