@@ -36,6 +36,11 @@ path = "src/bin/vote.rs"
 required-features = ["vote"]
 
 [[test]]
+name = "conformance_exif_orientation"
+path = "tests/conformance_exif_orientation.rs"
+required-features = ["vote"]
+
+[[test]]
 name = "conformance_pngsuite"
 path = "tests/conformance_pngsuite.rs"
 required-features = ["vote"]

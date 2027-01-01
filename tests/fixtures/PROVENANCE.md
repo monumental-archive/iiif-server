@@ -1148,6 +1148,29 @@ Read by `crates/harness/tests/conformance_pngsuite.rs` and
   "Permission to use, copy, modify and distribute these images for any purpose
   and without fee is hereby granted."
 
+## `vendor/exif-orientation/`
+
+A landscape and a portrait photograph, each as nine JPEGs: one whose
+orientation tag says 0, which is no orientation, and one for each of the
+eight that EXIF defines. They are a suite of the gate and another project's
+work, so they are not in this directory. Read by
+`crates/harness/tests/conformance_exif_orientation.rs`.
+
+- **Source:**
+  [recurser/exif-orientation-examples](https://github.com/recurser/exif-orientation-examples).
+  [PINNED.toml](../../vendor/exif-orientation/PINNED.toml) has the commit, the
+  SHA-256 of each file and what was not taken.
+
+- **What tells two of them apart:** that project's `generator/generate.rb`
+  draws each file's number in the middle of the photograph, turns the picture
+  and only then compresses it. So two files of one photograph are the same
+  picture as viewed, but for the number, and never the same samples.
+
+- **Licence:** MIT, as its `LICENSE` says, whose copyright line is the one
+  [REUSE.toml](../../REUSE.toml) names. Its `README.markdown` credits the
+  landscape photograph to Pierre Bouillot and the portrait to John Salvino,
+  both on Unsplash.
+
 ## What a refused master is told to run
 
 No fixture. The commands the server prints are run by the tests of
