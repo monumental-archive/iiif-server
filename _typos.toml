@@ -14,3 +14,9 @@ extend-exclude = ["*.ppm"]
 # numpy's np.arange — the function's name, inside the Python of
 # tests/fixtures/PROVENANCE.md. typos reads it as "arrange".
 arange = "arange"
+# The name of a company, in the copyright line that REUSE.toml quotes. typos
+# reads it as "Technique".
+Technik = "Technik"
+# Creative Commons's own spelling, in the texts of its licences 3.0, which are
+# kept word for word under LICENSES/.
+merchantibility = "merchantibility"

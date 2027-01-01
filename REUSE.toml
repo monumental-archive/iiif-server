@@ -101,3 +101,115 @@ path = "tools/bench/cantaloupe/*.properties"
 precedence = "override"
 SPDX-FileCopyrightText = "Copyright (c) 2015 The Board of Trustees at the University of Illinois"
 SPDX-License-Identifier = "NCSA"
+
+# The JPEG XL conformance suite: another project's work, whose own words and
+# figures are under its licence (tests/fixtures/PROVENANCE.md).
+[[annotations]]
+path = "vendor/jxl-conformance/**"
+precedence = "override"
+SPDX-FileCopyrightText = "Copyright (c) the JPEG XL Project Authors."
+SPDX-License-Identifier = "BSD-3-Clause"
+
+# Each of its streams is under the terms that its testcases/README.md gives for
+# the picture it was made of. The entries follow, one for each of those terms
+# and the holder.
+[[annotations]]
+path = [
+  "vendor/jxl-conformance/testcases/alpha_nonpremultiplied/input.jxl",
+  "vendor/jxl-conformance/testcases/alpha_premultiplied/input.jxl",
+  "vendor/jxl-conformance/testcases/animation_spline/input.jxl",
+  "vendor/jxl-conformance/testcases/animation_spline_5/input.jxl",
+  "vendor/jxl-conformance/testcases/bench_oriented_brg/input.jxl",
+  "vendor/jxl-conformance/testcases/bench_oriented_brg_5/input.jxl",
+  "vendor/jxl-conformance/testcases/bicycles/input.jxl",
+  "vendor/jxl-conformance/testcases/blendmodes/input.jxl",
+  "vendor/jxl-conformance/testcases/blendmodes_5/input.jxl",
+  "vendor/jxl-conformance/testcases/cmyk_layers/input.jxl",
+  "vendor/jxl-conformance/testcases/delta_palette/input.jxl",
+  "vendor/jxl-conformance/testcases/grayscale/input.jxl",
+  "vendor/jxl-conformance/testcases/grayscale_5/input.jxl",
+  "vendor/jxl-conformance/testcases/grayscale_jpeg/input.jxl",
+  "vendor/jxl-conformance/testcases/grayscale_jpeg_5/input.jxl",
+  "vendor/jxl-conformance/testcases/lossless_pfm/input.jxl",
+  "vendor/jxl-conformance/testcases/lz77_flower/input.jxl",
+  "vendor/jxl-conformance/testcases/mul_no_extra_channels/input.jxl",
+  "vendor/jxl-conformance/testcases/mul_no_extra_channels/reference_image.npy",
+  "vendor/jxl-conformance/testcases/noise/input.jxl",
+  "vendor/jxl-conformance/testcases/noise_5/input.jxl",
+  "vendor/jxl-conformance/testcases/opsin_inverse/input.jxl",
+  "vendor/jxl-conformance/testcases/opsin_inverse_5/input.jxl",
+  "vendor/jxl-conformance/testcases/patches/input.jxl",
+  "vendor/jxl-conformance/testcases/patches_5/input.jxl",
+  "vendor/jxl-conformance/testcases/patches_lossless/input.jxl",
+  "vendor/jxl-conformance/testcases/spot/input.jxl",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "Copyright (c) the JPEG XL Project Authors."
+SPDX-License-Identifier = "CC0-1.0"
+
+[[annotations]]
+path = [
+  "vendor/jxl-conformance/testcases/animation_icos4d/input.jxl",
+  "vendor/jxl-conformance/testcases/animation_icos4d_5/input.jxl",
+]
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "Copyright (c) the JPEG XL Project Authors.",
+  "Jason Hise",
+]
+SPDX-License-Identifier = "CC0-1.0"
+
+[[annotations]]
+path = [
+  "vendor/jxl-conformance/testcases/alpha_triangles/input.jxl",
+  "vendor/jxl-conformance/testcases/sunset_logo/input.jxl",
+]
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "Copyright (c) the JPEG XL Project Authors.",
+  "Jon Sneyers",
+]
+SPDX-License-Identifier = "CC0-1.0"
+
+[[annotations]]
+path = "vendor/jxl-conformance/testcases/grayscale_public_university/input.jxl"
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "Copyright (c) the JPEG XL Project Authors.",
+  "Arnold and Richter Cine Technik GmbH",
+]
+SPDX-License-Identifier = "CC-BY-3.0"
+
+[[annotations]]
+path = [
+  "vendor/jxl-conformance/testcases/upsampling/input.jxl",
+  "vendor/jxl-conformance/testcases/upsampling_5/input.jxl",
+]
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "Copyright (c) the JPEG XL Project Authors.",
+  "Daniel G., Ed g2s and CyberShadow",
+]
+SPDX-License-Identifier = "CC-BY-SA-3.0"
+
+[[annotations]]
+path = "vendor/jxl-conformance/testcases/animation_newtons_cradle/input.jxl"
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "Copyright (c) the JPEG XL Project Authors.",
+  "Dominique Toussaint",
+]
+SPDX-License-Identifier = "CC-BY-SA-3.0"
+
+[[annotations]]
+path = [
+  "vendor/jxl-conformance/testcases/progressive/input.jxl",
+  "vendor/jxl-conformance/testcases/progressive_5/input.jxl",
+  "vendor/jxl-conformance/testcases/progressive/source",
+]
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "Copyright (c) the JPEG XL Project Authors.",
+  "Copyright © 2003-2007 Microsoft Corporation",
+]
+SPDX-License-Identifier = "LicenseRef-Microsoft-Photo-Library"

@@ -1171,6 +1171,32 @@ work, so they are not in this directory. Read by
   landscape photograph to Pierre Bouillot and the portrait to John Salvino,
   both on Unsplash.
 
+## `vendor/jxl-conformance/`
+
+The test streams of ISO/IEC 18181-3, of which `test:conformance-jxl` puts every
+one through this server. It is another project's work, byte for byte.
+
+- **Source:** [its manifest](../../vendor/jxl-conformance/PINNED.toml) names the
+  repository, the commit, every file's SHA-256 and what was not taken. Each of
+  the 40 cases is a directory with `test.json`, which says how near a decoder
+  must be to the reference, and with the stream, `input.jxl`, but for four.
+
+- **What is fetched:** `test.json` names the references by SHA-256, and the
+  suite's publisher holds them at
+  `https://storage.googleapis.com/jxl-conformance/objects/`. The streams `bike`,
+  `bike_5`, `cafe` and `cafe_5` are of pictures of ITU-T T.24, whose notice bars
+  a copy here, and are in the suite's own repository.
+  `audit:conformance-jxl` fetches both. The reference picture of
+  `mul_no_extra_channels`, which no `test.json` names, is in that repository
+  too, and so here.
+
+- **Licence:** BSD-3-Clause for the suite's own words and figures. Each stream
+  is under the terms that `testcases/README.md` gives for the picture it is made
+  of, which [REUSE.toml](../../REUSE.toml) states: CC0 for most, CC BY-SA 3.0
+  for `animation_newtons_cradle`, `upsampling` and `upsampling_5`, CC BY 3.0 for
+  `grayscale_public_university`, and Microsoft's for `progressive` and
+  `progressive_5`.
+
 ## What a refused master is told to run
 
 No fixture. The commands the server prints are run by the tests of
