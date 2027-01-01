@@ -933,6 +933,22 @@ fn a_jpeg_cut_short_is_an_error_and_never_a_picture() {
     }
 }
 
+/// A fault of `zune-jpeg`, held until a release corrects it: the missing data is
+/// taken for zeros. This test then fails, and is to expect [`CUT_SHORT`].
+#[test]
+fn a_progressive_jpeg_cut_inside_a_scan_is_served_while_the_decoder_reads_it() {
+    // The cut is inside the seventh scan of ten, and an end marker follows it.
+    let cut = PROGRESSIVE.get(..4_672).expect("the fixture is longer");
+    let ended = [cut, b"\xFF\xD9"].concat();
+    let served = decoded(jpeg(&ended)).expect("the decoder reads it");
+    let whole = decoded(jpeg(PROGRESSIVE)).expect("the fixture is whole");
+    assert_eq!(
+        (served.width(), served.height()),
+        (whole.width(), whole.height())
+    );
+    assert!(served != whole, "the picture is the whole file's");
+}
+
 #[test]
 fn a_jpeg_without_its_end_marker_is_refused_like_a_cut_one() {
     for file in [
