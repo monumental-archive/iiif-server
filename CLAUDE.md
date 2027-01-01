@@ -68,8 +68,9 @@ in this repository's toolchain as `MISE_ENV=rust mise x -- cargo …`.
 - `mise run ci` — the whole gate: every org `lint:*`, this repo's
   `lint:*`, `test`, and the coverage ratchet
 - `mise run test` — the test suite (`cargo nextest run --workspace
-  --all-features --locked`, less the test binaries named
-  `conformance*`), after `test:doc` and every `test:conformance-*`
+  --all-features --locked`, less each test binary that a
+  `test:conformance-*` task runs), after `test:doc` and every one of those
+  tasks
 - `mise run test:conformance-bmpsuite` — bmpsuite, a suite of test files:
   each sound BMP is served with the suite's own picture and each broken one
   refused
@@ -103,7 +104,9 @@ in this repository's toolchain as `MISE_ENV=rust mise x -- cargo …`.
 - `mise run test:conformance-iiif-3-level-0`, `-level-1`, `-level-2` and
   `-optional`, and the same four of `iiif-2` — the official IIIF
   validator against the built server, at one API version and level, as
-  the gate runs each; they need the mise tools (`uv`, `conda:libmagic`)
+  the gate runs each, from a `conformance_iiif_*.rs` of its own in
+  `crates/server/tests/`; they need the mise tools (`uv`,
+  `conda:libmagic`)
 - `mise run audit:iiif-validate` — the same validators against the
   published image of the current release (cron), or against
   `IMAGE=<ref>`

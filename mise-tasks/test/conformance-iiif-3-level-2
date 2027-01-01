@@ -4,5 +4,4 @@
 #MISE description="The official IIIF validator, Image API 3.0, compliance level 2, against the built server"
 #MISE mise_env="rust"
 set -euo pipefail
-mise run belt -- measured cargo nextest run --workspace --all-features --locked \
-  --test conformance --filterset 'test(=iiif_3_level_2)'
+mise run belt -- measured cargo nextest run --workspace --all-features --locked --test conformance_iiif_3_level_2
