@@ -26,7 +26,7 @@ jobs:
       issues: write # the callee's report job: its workflow's red-check issue (#1887)
       actions: read # the callee's report job, and its Python search's last database (#1887, #3808)
       checks: read # a cancelled leg's annotations
-    uses: monumental-archive/.github/.github/workflows/repo-deep-tests.yml@0a10c0e163f46725c8a5361167024da9f8c59dda # v9.0.1
+    uses: monumental-archive/.github/.github/workflows/repo-deep-tests.yml@9e86b7294f1d098e2cda57315eafb0eaa214a7a3 # v9.0.3
     secrets:
       propose-app-private-key: ${{ secrets.PROPOSE_APP_PRIVATE_KEY }} # the propose job's token (#1897)
 ...

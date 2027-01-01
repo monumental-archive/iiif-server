@@ -7,13 +7,13 @@
 # belt's tools are locked in this repository's mise.lock, so a change of
 # commit is followed by `MISE_LOCKED=0 mise run belt -- lock-follow`.
 include = [
-  "git::https://github.com/monumental-archive/.github.git//mise/include/base.toml?ref=0a10c0e163f46725c8a5361167024da9f8c59dda", # v9.0.1
+  "git::https://github.com/monumental-archive/.github.git//mise/include/base.toml?ref=9e86b7294f1d098e2cda57315eafb0eaa214a7a3", # v9.0.3
 ]
 
 # The belt's tasks, then this repository's: where two define one name,
 # the later wins.
 task_config.includes = [
-  "git::https://github.com/monumental-archive/.github.git//mise/tasks?ref=0a10c0e163f46725c8a5361167024da9f8c59dda", # v9.0.1
+  "git::https://github.com/monumental-archive/.github.git//mise/tasks?ref=9e86b7294f1d098e2cda57315eafb0eaa214a7a3", # v9.0.3
   "mise-tasks",
 ]
 
