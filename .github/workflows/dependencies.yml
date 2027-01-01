@@ -36,7 +36,7 @@ jobs:
       issues: write # the callee's report job: its workflow's red-check issue (#1887)
       actions: read # the callee's report job: the run's job list and job logs (#1887)
       checks: read # a cancelled leg's annotations
-    uses: monumental-archive/.github/.github/workflows/repo-dependencies.yml@0a10c0e163f46725c8a5361167024da9f8c59dda # v9.0.1
+    uses: monumental-archive/.github/.github/workflows/repo-dependencies.yml@9e86b7294f1d098e2cda57315eafb0eaa214a7a3 # v9.0.3
     secrets:
       propose-app-private-key: ${{ secrets.PROPOSE_APP_PRIVATE_KEY }} # the two propose- jobs' token (#2728, #3461)
 ...
