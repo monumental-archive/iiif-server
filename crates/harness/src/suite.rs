@@ -38,11 +38,7 @@ use crate::{
 
 /// What a suite says of one of its files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "a suite that calls a file neither has nothing to hold it to, and \
-              says so with `None`"
-)]
+#[non_exhaustive]
 pub enum Call {
     /// A decoder is to read it.
     Sound,
@@ -273,15 +269,6 @@ mod tests {
     const DEEP: &str = "unsupported master: a JPEG of 12-bit samples \u{2014} export it again from \
                         its source";
 
-    /// A judge that finds every picture right.
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "the runner takes a judge that may find a difference or fail"
-    )]
-    const fn agrees(_: Served<'_>) -> Result<Option<String>, Stop> {
-        Ok(None)
-    }
-
     /// What the suite of the tests says of the file `name`: one in the directory
     /// `sound` or `broken` is that, and any other is no picture.
     fn by_directory(name: &str) -> Option<Call> {
@@ -334,7 +321,7 @@ mod tests {
                     ("broken/one.png", BROKEN),
                     ("LICENSE", "PROVENANCE.md"),
                 ],
-                agrees,
+                |_: Served<'_>| Ok(None),
                 &[],
             ),
             (
@@ -356,7 +343,7 @@ mod tests {
         assert_eq!(
             held(
                 &[("sound/a.png", BROKEN), ("sound/b.png", UNREAD)],
-                agrees,
+                |_: Served<'_>| Ok(None),
                 &[],
             ),
             (
@@ -379,7 +366,7 @@ mod tests {
         assert_eq!(
             held(
                 &[("sound/a.png", BROKEN), ("sound/b.png", BROKEN)],
-                agrees,
+                |_: Served<'_>| Ok(None),
                 &[
                     Refusal::by_design("sound/a.png", "the line of it"),
                     Refusal::upstream("sound/b.png", "png#1"),
@@ -404,7 +391,7 @@ mod tests {
         assert_eq!(
             held(
                 &[("sound/a.png", SOUND)],
-                agrees,
+                |_: Served<'_>| Ok(None),
                 &[Refusal::upstream("sound/a.png", "png#1")],
             )
             .2,
@@ -421,7 +408,12 @@ mod tests {
         let refusals = ["broken/a.png", "sound/gone.png"]
             .map(|name| Refusal::by_design(name, "the line of it"));
         assert_eq!(
-            held(&[("broken/a.png", BROKEN)], agrees, &refusals).2,
+            held(
+                &[("broken/a.png", BROKEN)],
+                |_: Served<'_>| Ok(None),
+                &refusals
+            )
+            .2,
             ["broken/a.png", "sound/gone.png"].map(|name| format!(
                 "{name}: the suite has no sound file of this name: delete its entry from the \
                  expected refusals"
@@ -432,7 +424,7 @@ mod tests {
     #[test]
     fn a_broken_file_that_is_served_is_at_fault_by_name() {
         assert_eq!(
-            held(&[("broken/a.png", SOUND)], agrees, &[]).2,
+            held(&[("broken/a.png", SOUND)], |_: Served<'_>| Ok(None), &[]).2,
             ["broken/a.png: the suite calls it broken, and it is served"]
         );
     }
@@ -479,7 +471,7 @@ mod tests {
     fn a_suite_of_no_picture_does_not_pass() {
         let suite = suite_of(&[("README", "PROVENANCE.md")]);
         assert_eq!(
-            check(suite.path(), by_directory, agrees, &[]),
+            check(suite.path(), by_directory, |_: Served<'_>| Ok(None), &[]),
             Err(format!(
                 "{}: no file that the suite calls sound or broken",
                 suite.path().display()
@@ -491,7 +483,8 @@ mod tests {
     fn a_directory_that_is_not_there_is_named() {
         let suite = suite_of(&[]);
         let absent = suite.path().join("absent");
-        let failure = check(&absent, by_directory, agrees, &[]).expect_err("it is not there");
+        let failure = check(&absent, by_directory, |_: Served<'_>| Ok(None), &[])
+            .expect_err("it is not there");
         assert!(
             failure.starts_with(&format!("{}: ", absent.display())),
             "{failure}"
