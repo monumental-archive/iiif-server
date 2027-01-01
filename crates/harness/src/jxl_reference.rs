@@ -141,37 +141,27 @@ struct Distance {
 }
 
 impl Distance {
-    /// How far `ours` is from `reference`, pictures of this many `channels`.
+    /// How far `ours` is from `reference`, pictures of this many `channels`. What
+    /// is no number is the furthest of all.
     fn between(ours: &[f32], reference: &[f32], channels: usize) -> Self {
-        let differences = |channel| {
+        let differences = || {
             ours.iter()
                 .zip(reference)
-                .skip(channel)
-                .step_by(channels.max(1))
                 .map(|(sample, wanted)| (f64::from(*sample) - f64::from(*wanted)).abs())
         };
-        (0..channels).map(differences).fold(
-            Self {
-                rms: 0.0,
-                peak: 0.0,
-            },
-            |furthest, channel| {
-                let (count, squares, peak) = channel.fold(
-                    (0.0_f64, 0.0_f64, 0.0_f64),
-                    |(count, squares, peak), each| {
-                        (
-                            count + 1.0_f64,
-                            each.mul_add(each, squares),
-                            larger(peak, each),
-                        )
-                    },
-                );
-                Self {
-                    rms: larger(furthest.rms, (squares / count).sqrt()),
-                    peak: larger(furthest.peak, peak),
-                }
-            },
-        )
+        let rms = |channel| {
+            let (count, squares) = differences()
+                .skip(channel)
+                .step_by(channels)
+                .fold((0.0_f64, 0.0_f64), |(count, squares), each| {
+                    (count + 1.0_f64, each.mul_add(each, squares))
+                });
+            (squares / count).sqrt()
+        };
+        Self {
+            rms: (0..channels).map(rms).max_by(f64::total_cmp).unwrap_or(0.0),
+            peak: differences().max_by(f64::total_cmp).unwrap_or(0.0),
+        }
     }
 
     /// How far `ours` is from the reference in the `file` of a picture.
@@ -202,15 +192,6 @@ impl Distance {
     /// Whether the standard allows it.
     fn is_within(self, allowed: Allowance) -> bool {
         self.rms <= allowed.rms_error && self.peak <= allowed.peak_error
-    }
-}
-
-/// The larger of two differences: what is no number is larger than any.
-fn larger(one: f64, other: f64) -> f64 {
-    if one.is_nan() || one > other {
-        one
-    } else {
-        other
     }
 }
 
@@ -409,11 +390,7 @@ fn judged(run: Run<'_>, directory: &Path, stream: &[u8]) -> Result<(Distance, Al
             |sha256| fetch(run, &format!("{STORE}/{sha256}"), sha256),
         )
     };
-    // Where the decode has to be exact, no conversion comes between.
-    let colours = (allowed.peak_error > 0.0_f64)
-        .then(|| reference("reference.icc"))
-        .transpose()?;
-    let ours = stored_samples(stream, colours.as_deref())
+    let ours = stored_samples(stream, Some(&reference("reference.icc")?))
         .map_err(|refusal| format!("not decoded here: {refusal}"))?;
     let distance = Distance::of(&ours, &reference(PICTURE)?)?;
     // A file without a profile names its colours by number, and the reference is

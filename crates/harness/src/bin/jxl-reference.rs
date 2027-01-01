@@ -44,14 +44,23 @@ fn audit() -> io::Result<ExitCode> {
         &[],
     );
     let summary = env::var_os("GITHUB_STEP_SUMMARY");
-    let mut code = ExitCode::SUCCESS;
-    for found in [of_the_standard, of_libvips] {
-        let to = summary.as_deref().map(Path::new);
-        if !report(found, &mut stdout, &mut stderr, to)? {
-            code = ExitCode::FAILURE;
-        }
-    }
-    Ok(code)
+    // Both are reported, whatever the first comes to.
+    let passed = [of_the_standard, of_libvips]
+        .into_iter()
+        .map(|found| {
+            report(
+                found,
+                &mut stdout,
+                &mut stderr,
+                summary.as_deref().map(Path::new),
+            )
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok(if passed.contains(&false) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 fn main() -> ExitCode {

@@ -22,7 +22,7 @@ use iiif_harness::{
 };
 
 /// The masters among the fixtures, those of the files that open, and what kind
-/// each opens as.
+/// each opens as. A directory among them holds no master.
 ///
 /// # Errors
 ///
@@ -31,6 +31,9 @@ fn masters() -> Result<BTreeMap<String, MasterKind>, Box<dyn Error>> {
     let mut found = BTreeMap::new();
     for entry in fs::read_dir(repository("tests/fixtures"))? {
         let fixture = entry?;
+        if fixture.file_type()?.is_dir() {
+            continue;
+        }
         if let Ok(master) = open_master(
             File::open(fixture.path())?,
             DEFAULT_MAX_DECODE_PIXELS,
