@@ -56,10 +56,10 @@ fn a_large_one_of_another_kind_is_told_in_words(#[case] small: Vec<u8>) {
 /// The alpha after the four inks is as it was, at either depth.
 #[test]
 fn the_light_that_inks_leave_is_turned_into_the_inks() {
-    let mut deep = [0, 1, 65_534, u16::MAX, 7, 2, 0, 0, 0, 9];
+    let mut deep = [0, 1, 0xFFFE, u16::MAX, 7, 2, 0, 0, 0, 9];
     to_inks(&mut deep, 5);
     let full = u16::MAX;
-    assert_eq!(deep, [full, 65_534, 1, 0, 7, 65_533, full, full, full, 9]);
+    assert_eq!(deep, [full, 0xFFFE, 1, 0, 7, 0xFFFD, full, full, full, 9]);
     let mut without_alpha = [0, 1, 254, u8::MAX, 7, 2, 0, 0];
     to_inks(&mut without_alpha, 4);
     assert_eq!(without_alpha, [u8::MAX, 254, 1, 0, 248, 253, 255, 255]);
