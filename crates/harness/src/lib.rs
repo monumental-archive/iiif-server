@@ -15,10 +15,9 @@
 //! what other decoders make of the same masters, and the module `suite`, of
 //! the same feature, holds it to what a suite of test files says of each. What
 //! may not be committed of a suite has a binary that fetches it: the WebP
-//! project's is `conformance-webp`, `bmpsuite` is that of one file of its suite,
-//! and `jxl-reference` holds the JPEG XL to the standard's own pictures. The
-//! server's tests start the server with [`local`], and the benchmark of
-//! `iiif-core` times the [`cases`] of `speed.toml`.
+//! project's is `conformance-webp`, and `jxl-reference` holds the JPEG XL to the
+//! standard's own pictures. The server's tests start the server with [`local`],
+//! and the benchmark of `iiif-core` times the [`cases`] of `speed.toml`.
 //! Nothing here is shipped.
 
 #![doc(test(attr(deny(warnings))))]

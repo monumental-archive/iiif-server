@@ -309,8 +309,8 @@ pub fn call(name: &str) -> Option<Call> {
 /// How the decode `ours`, its samples clipped to the range, differs from what
 /// libvips reads of the same stream, or `None` where it does not.
 ///
-/// A sample may be `peak` from the standard's own picture, and [`LEVELS`] further
-/// from libvips's.
+/// A sample may be `peak` from the standard's own picture, and a level and a half
+/// of the depth that libvips gives further from libvips's.
 #[inline]
 #[must_use = "this only compares: nothing is said of what it finds"]
 pub fn apart_from_libvips(ours: &[f32], theirs: &StoredSamples, peak: f64) -> Option<String> {
@@ -346,8 +346,8 @@ pub fn apart_from_libvips(ours: &[f32], theirs: &StoredSamples, peak: f64) -> Op
 /// How the decode of a stream differs from what judges it in the gate, or `None`
 /// where it does not.
 ///
-/// It is judged before its colours are converted: by what libvips reads, and of
-/// [`REFERENCED`] by the standard's own picture, which is in `references`. Each
+/// It is judged before its colours are converted: by what libvips reads, or where
+/// it reads none by the standard's own picture, which is in `references`. Each
 /// case's `test.json` is in the suite's directory `suite`. One of [`UPSTREAM`] is
 /// expected to be apart, and it is a difference where it is not.
 ///
