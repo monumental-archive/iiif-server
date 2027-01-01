@@ -1613,7 +1613,7 @@ mod tests {
     };
 
     use iiif_core::codec::Advice;
-    use iiif_harness::{link, repository};
+    use iiif_harness::{link, local::CLOSED, repository};
     use tempfile::TempDir;
     use tokio::sync::Semaphore;
 
@@ -1784,15 +1784,6 @@ mod tests {
             }
         });
         Ok(addr)
-    }
-
-    /// An address nothing listens on.
-    ///
-    /// # Errors
-    ///
-    /// No ephemeral port can be bound.
-    fn closed_port() -> io::Result<SocketAddr> {
-        TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()
     }
 
     /// The lines `check` writes for `paths`, which are all on the output.
@@ -2961,14 +2952,13 @@ mod tests {
     /// one platform to the next.
     #[test]
     fn a_failed_probe_says_why_on_the_error_stream() {
-        let addr = closed_port().expect("bind ephemeral port");
-        let refusal = net::TcpStream::connect(addr).expect_err("nothing listens");
+        let refusal = net::TcpStream::connect(CLOSED).expect_err("nothing listens");
         assert_eq!(
-            probed(addr),
+            probed(CLOSED),
             (
                 ControlFlow::Break(ExitCode::FAILURE),
                 String::new(),
-                format!("healthcheck: connect {addr}: {refusal}\n")
+                format!("healthcheck: connect {CLOSED}: {refusal}\n")
             )
         );
     }

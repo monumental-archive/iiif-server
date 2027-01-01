@@ -28,7 +28,7 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use iiif_harness::{
     health,
-    local::{Server, spawn, start},
+    local::{CLOSED, Server, spawn, start},
     output, repository,
 };
 use serde_json::Value;
@@ -734,11 +734,8 @@ async fn check_counts_a_store_and_a_directory_together() {
 #[tokio::test]
 async fn check_says_in_one_line_that_a_store_does_not_list() {
     let endpoint = collection_endpoint().await.expect("the endpoint starts");
-    let closed = TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("a free local port");
     let mut nowhere = s3_settings(&endpoint, SECRET_KEY);
-    nowhere[3].1 = format!("http://{closed}");
+    nowhere[3].1 = format!("http://{CLOSED}");
     for (what, settings) in [
         ("a closed port", nowhere),
         ("a refused listing", s3_settings(&endpoint, "wrong")),

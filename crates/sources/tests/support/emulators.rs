@@ -7,18 +7,16 @@
 
 use core::{error::Error, net::SocketAddr, time::Duration};
 use std::{
-    fs,
-    io::{BufRead as _, BufReader},
-    net::{TcpListener, TcpStream},
+    fs, io,
+    net::TcpListener,
     process::{ChildStdout, Command},
-    thread,
     time::Instant,
 };
 
 use bytes::Bytes;
 use iiif_harness::{
     health,
-    local::{Process, spawn},
+    local::{Process, announced, spawn},
 };
 use iiif_sources::init_tls;
 use object_store::{
@@ -42,11 +40,9 @@ pub(crate) struct Emulator {
     /// What a client of it is set up with.
     settings: Settings,
     _process: Process,
+    /// Its standard output, where that is not what says where it listens.
     /// Held open: a program whose output nobody can read may end.
-    _output: BufReader<ChildStdout>,
-    /// Where it reads its objects from, if it does. fake-gcs-server takes
-    /// connections before it has read them.
-    _data: Option<TempDir>,
+    _output: Option<ChildStdout>,
 }
 
 impl Emulator {
@@ -60,42 +56,87 @@ impl Emulator {
 ///
 /// # Errors
 ///
-/// It is not installed, or does not answer in time.
+/// As [`gcs_at`].
 pub(crate) fn gcs(objects: &[(&str, Bytes)]) -> Result<Emulator, Box<dyn Error>> {
+    gcs_at(objects, system_address, health::LIMIT)
+}
+
+/// A local address with a port the system picks. Its socket is gone, so
+/// another program may be given the port before it is used.
+///
+/// # Errors
+///
+/// The system has no port.
+pub(crate) fn system_address() -> io::Result<SocketAddr> {
+    TcpListener::bind("127.0.0.1:0")?.local_addr()
+}
+
+/// Start fake-gcs-server, holding `objects` by name, at the first of
+/// `addresses` that it can listen at. It cannot say which port the system
+/// picked for it, so it is given one, and another where it ends before it
+/// says that it listens.
+///
+/// # Errors
+///
+/// It is not installed, or there is no address, or it does not listen at
+/// one within `limit`.
+pub(crate) fn gcs_at<A>(
+    objects: &[(&str, Bytes)],
+    mut addresses: A,
+    limit: Duration,
+) -> Result<Emulator, Box<dyn Error>>
+where
+    A: FnMut() -> io::Result<SocketAddr>,
+{
+    // Read by the time it says that it listens.
     let data = TempDir::new()?;
     for (name, bytes) in objects {
         let path = data.path().join("masters").join(name);
         fs::create_dir_all(path.parent().ok_or("an object has a bucket")?)?;
         fs::write(path, bytes)?;
     }
-    // It cannot say which port the system picked for it.
-    let address = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
-    let (process, output) = spawn(
-        Command::new("fake-gcs-server")
-            .args(["-scheme", "http", "-backend", "memory"])
-            .args(["-host", "127.0.0.1", "-port", &address.port().to_string()])
-            // The host whose requests name an object by its path.
-            .args(["-public-host", &address.to_string()])
-            .arg("-data")
-            .arg(data.path()),
-    )?;
     let started = Instant::now();
-    while let Err(err) = TcpStream::connect(address) {
-        if started.elapsed() >= health::LIMIT {
-            return Err(format!("fake-gcs-server does not answer: {err}").into());
+    let mut before = String::new();
+    loop {
+        let address = addresses()?;
+        let (log, errors) = io::pipe()?;
+        let (process, output) = spawn(
+            Command::new("fake-gcs-server")
+                .args(["-scheme", "http", "-backend", "memory"])
+                .args(["-host", "127.0.0.1", "-port", &address.port().to_string()])
+                // The host whose requests name an object by its path.
+                .args(["-public-host", &address.to_string()])
+                .arg("-data")
+                .arg(data.path())
+                .stderr(errors),
+        )?;
+        let left = limit.saturating_sub(started.elapsed());
+        match announced(log, gcs_address, left) {
+            Ok(listening) => {
+                let key = format!(
+                    r#"{{"gcs_base_url": "http://{listening}", "disable_oauth": true,
+                        "client_email": "", "private_key": "", "private_key_id": ""}}"#
+                );
+                return Ok(Emulator {
+                    settings: vec![("GOOGLE_SERVICE_ACCOUNT_KEY", key)],
+                    _process: process,
+                    _output: Some(output),
+                });
+            }
+            Err(failure) if started.elapsed() >= limit => {
+                return Err(format!("fake-gcs-server: {failure}{before}").into());
+            }
+            // The last start may be cut off before it says anything.
+            Err(failure) => before = format!("\nthe start before it: {failure}"),
         }
-        thread::sleep(Duration::from_millis(20));
     }
-    let key = format!(
-        r#"{{"gcs_base_url": "http://{address}", "disable_oauth": true,
-            "client_email": "", "private_key": "", "private_key_id": ""}}"#
-    );
-    Ok(Emulator {
-        settings: vec![("GOOGLE_SERVICE_ACCOUNT_KEY", key)],
-        _process: process,
-        _output: BufReader::new(output),
-        _data: Some(data),
-    })
+}
+
+/// The address that `line` of fake-gcs-server's log states, where it is the
+/// one that says it listens.
+fn gcs_address(line: &str) -> Option<&str> {
+    let (_, after) = line.split_once("server started at http://")?;
+    after.strip_suffix('"')
 }
 
 /// Start Azurite, holding `objects` by name.
@@ -105,7 +146,7 @@ pub(crate) fn gcs(objects: &[(&str, Bytes)]) -> Result<Emulator, Box<dyn Error>>
 /// It is not installed, does not start, or refuses the container or an
 /// object.
 pub(crate) async fn azure(objects: &[(&str, Bytes)]) -> Result<Emulator, Box<dyn Error>> {
-    let (process, piped) = spawn(Command::new("azurite-blob").args([
+    let (process, output) = spawn(Command::new("azurite-blob").args([
         "--silent",
         "--inMemoryPersistence",
         "--blobHost",
@@ -113,8 +154,9 @@ pub(crate) async fn azure(objects: &[(&str, Bytes)]) -> Result<Emulator, Box<dyn
         "--blobPort",
         "0",
     ]))?;
-    let mut output = BufReader::new(piped);
-    let endpoint = format!("http://{}/{AZURE_ACCOUNT}", azurite_address(&mut output)?);
+    let address = announced(output, azurite_address, health::LIMIT)
+        .map_err(|failure| format!("azurite-blob: {failure}"))?;
+    let endpoint = format!("http://{address}/{AZURE_ACCOUNT}");
     let settings = vec![
         ("AZURE_STORAGE_ACCOUNT_NAME", AZURE_ACCOUNT.to_owned()),
         ("AZURE_STORAGE_ACCOUNT_KEY", AZURE_KEY.to_owned()),
@@ -129,24 +171,15 @@ pub(crate) async fn azure(objects: &[(&str, Bytes)]) -> Result<Emulator, Box<dyn
     Ok(Emulator {
         settings,
         _process: process,
-        _output: output,
-        _data: None,
+        _output: None,
     })
 }
 
-/// The address Azurite prints once it listens.
-///
-/// # Errors
-///
-/// Its output ends before that line.
-fn azurite_address(output: &mut BufReader<ChildStdout>) -> Result<SocketAddr, Box<dyn Error>> {
-    for read in output.lines() {
-        let line = read?;
-        if let Some((_, address)) = line.split_once("successfully listens on http://") {
-            return Ok(address.parse()?);
-        }
-    }
-    Err("azurite-blob ended before it was listening".into())
+/// The address that `line` of Azurite's output states, where it is the one
+/// that says it listens.
+fn azurite_address(line: &str) -> Option<&str> {
+    let (_, address) = line.split_once("successfully listens on http://")?;
+    Some(address)
 }
 
 /// Make the container `masters`, which the store's client cannot do.
