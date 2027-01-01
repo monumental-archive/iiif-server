@@ -13,9 +13,11 @@
 //! answer, and the `scoreboard` binary times it beside other servers. The
 //! `vote` binary, of the feature `vote`, holds what `iiif-core` decodes to
 //! what other decoders make of the same masters, and the module `suite`, of
-//! the same feature, holds it to what a suite of test files says of each. The
-//! server's tests start the server with [`local`], and the benchmark of
-//! `iiif-core` times the [`cases`] of `speed.toml`.
+//! the same feature, holds it to what a suite of test files says of each. A
+//! suite that may not be committed has a binary that fetches it: the WebP
+//! project's is `conformance-webp`. The server's tests start the server with
+//! [`local`], and the benchmark of `iiif-core` times the [`cases`] of
+//! `speed.toml`.
 //! Nothing here is shipped.
 
 #![doc(test(attr(deny(warnings))))]
@@ -42,6 +44,8 @@ mod unix;
 pub mod validator;
 #[cfg(feature = "vote")]
 pub mod vote;
+#[cfg(feature = "vote")]
+pub mod webp_suite;
 #[cfg(windows)]
 mod windows;
 

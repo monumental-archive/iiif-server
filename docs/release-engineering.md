@@ -167,8 +167,8 @@ Two consequences:
 
 ## When one of this repository's checks is red
 
-Five checks here belong to this repository and not to the shared pipeline.
-Two stop a release, and three run every Monday on what is already on `main` or
+Six checks here belong to this repository and not to the shared pipeline.
+Two stop a release, and four run every Monday on what is already on `main` or
 published.
 
 | Check | Where it runs | A red one stops a release |
@@ -178,6 +178,7 @@ published.
 | [`audit:iiif-validate`](#the-weekly-validators-auditiiif-validate) | the weekly `own-audits` run, on the published image | no |
 | [`audit:formats`](#the-output-formats-auditformats) | the weekly `own-audits` run, on the server built from `main` | no |
 | [`audit:load`](#the-server-under-load-auditload) | the weekly `own-audits` run, on the server built from `main` | no |
+| [`audit:conformance-webp`](#the-webp-projects-test-data-auditconformance-webp) | the weekly `own-audits` run, on the decoder built from `main` | no |
 
 `audit:speed`, the nightly comparison with the last release, is not one of them:
 it is the organisation's, it times the requests of [`speed.toml`](../speed.toml),
@@ -329,10 +330,30 @@ a busy day. `mise run audit:load` repeats it. The third can also be the
 runner: run the `own-audits` workflow again, and take it for the server's if it
 comes back.
 
-For both audits the cause, where it is in the tree, is fixed on `main` and
+### The WebP project's test data: `audit:conformance-webp`
+
+It fetches the 131 files that the WebP project tries its own decoder with, by the
+list in [`tests/suites/webp/suite.toml`](../tests/suites/webp/suite.toml), and
+decodes each. It stops no release.
+
+| It prints | It means |
+| --- | --- |
+| `<file>: its samples are not those that dwebp writes as <ppm or pam>` | the file is decoded wrongly: the project's own decoder makes another picture of it |
+| `<file>: the suite calls it sound, and it is refused: <words>` | the file is not served, and should be |
+| `<file>: the pixel at <place> is <words>` | it is decoded rightly, and what is served of it is not what libvips makes |
+| `<file>: it is served, and its judge refuses it: <words>` | libvips does not read it, so nothing judged what is served |
+
+The first three are faults of the server, and most likely came with a new
+version of the crate that decodes WebP. `mise run audit:conformance-webp`
+repeats them. A line that says that a file could not be fetched, or is not the
+one that the list has, means that nothing was decoded: the first can be
+GitHub's, so run the `own-audits` workflow again.
+
+For these three audits the cause, where it is in the tree, is fixed on `main` and
 released as the next version, and there is nothing to dispatch: they judge
 `main`, and not a release. Where `cargo ended with exit status: <code>` is all
-that either prints, the server was not built, and nothing was measured.
+that one of the first two prints, the server was not built, and nothing was
+measured.
 
 ### The owner's step
 
