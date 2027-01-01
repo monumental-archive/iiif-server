@@ -65,9 +65,10 @@ indent_size = unset
 
 # The canon writes what is above this line; what is below is this repository's.
 
-# A JPH file and a bare JPEG 2000 codestream are binary. editorconfig-checker
-# knows a JP2 as binary, and neither of these: it reads them as text.
-[tests/fixtures/*.{j2c,jhc,jph}]
+# A JPH file, a bare JPEG 2000 codestream and a NumPy file are binary.
+# editorconfig-checker knows a JP2 as binary, and none of these: it reads them as
+# text.
+[{tests/fixtures/*.{j2c,jhc,jph},tests/fixtures/jxl-conformance/*/*.npy}]
 charset = unset
 end_of_line = unset
 insert_final_newline = unset

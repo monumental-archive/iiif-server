@@ -29,6 +29,9 @@ fn opened(file: Vec<u8>) -> JxlMaster {
 /// No test shows that a copy of any of these holds the same pixels.
 #[rstest]
 #[case::multiplied(of_multiplied_colours())]
+#[case::inks(include_bytes!(
+    "../../../../../vendor/jxl-conformance/testcases/cmyk_layers/input.jxl"
+).to_vec())]
 #[case::lossy(made_by(&[saving(&JXLSAVE, "in.png", "out.jxl")]))]
 #[case::linear(made_by(&[
     Step::program("vips", &["colourspace", "in.png", "in.v", "scrgb"]),
@@ -48,6 +51,18 @@ fn a_large_one_of_another_kind_is_told_in_words(#[case] small: Vec<u8>) {
     master.ladder = Ladder::new((nonzero(2001), nonzero(2000)));
     let told = Remedy::words("make a pyramid from its source");
     assert_eq!(advice_of(&master).remedy, told);
+}
+
+/// The alpha after the four inks is as it was, at either depth.
+#[test]
+fn the_light_that_inks_leave_is_turned_into_the_inks() {
+    let mut deep = [0, 1, 0xFFFE, u16::MAX, 7, 2, 0, 0, 0, 9];
+    to_inks(&mut deep, 5);
+    let full = u16::MAX;
+    assert_eq!(deep, [full, 0xFFFE, 1, 0, 7, 0xFFFD, full, full, full, 9]);
+    let mut without_alpha = [0, 1, 254, u8::MAX, 7, 2, 0, 0];
+    to_inks(&mut without_alpha, 4);
+    assert_eq!(without_alpha, [u8::MAX, 254, 1, 0, 248, 253, 255, 255]);
 }
 
 #[test]

@@ -400,7 +400,8 @@ of every colour type and depth · GIF, its first frame on the logical screen ·
 WebP, lossy and lossless, the first frame of an animation · BMP of 1, 2, 4, 8,
 16, 24 and 32 bits to a pixel, in run lengths, or holding a whole JPEG or PNG ·
 PNM, which is binary PGM and PPM (P5 and P6), of 8 or 16 bits · JPEG XL, lossy
-and lossless, as a bare codestream or in boxes, the first frame of an animation.
+and lossless, of gray, RGB or CMYK, as a bare codestream or in boxes, the first
+frame of an animation.
 
 A TIFF holds one page or several, and each is a master. An image that is not
 marked reduced begins a page. A refused page keeps no other from being served,
@@ -614,15 +615,16 @@ say:
 A JPEG XL has no levels, so a request decodes its region at full size, and the
 master lists no tiles. Its decoder turns it as the file says it is viewed. A
 lossy one is stored in the format's own colour space, and the decoder makes sRGB
-of it, as it does of a lossless one that states its colours without a profile.
-A lossless one with a profile is converted by that, as a master of any other
-kind is. The crate's own use of `moxcms` stays off: it would turn on the SIMD
-paths of the one copy there is.
+of it, as it does of a lossless one that states its colours without a profile. A
+lossless one with a profile is converted by that, as a master of any other kind
+is. One in CMYK has a profile always, and stores the light that each ink leaves,
+black among the channels beside its colours. The crate's own use of `moxcms`
+stays off: it would turn on the SIMD paths of the one copy there is.
 
 A command makes a pyramid of a lossless one that is in sRGB or has a profile. One
 that is lossy, that states other colours without a profile, that has alpha
-beside a profile that is followed, or whose colours are multiplied by their
-alpha is told to be made a pyramid from its source.
+beside a profile that is followed, that is in CMYK, or whose colours are
+multiplied by their alpha is told to be made a pyramid from its source.
 
 The memory a decode of one takes depends on the file: how it is coded, its
 depth, and the channels it has beside its colours, each of which the decoder

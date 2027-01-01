@@ -57,6 +57,11 @@ fn an_audit_takes_no_argument() {
             "usage: conformance-webp\n",
         ),
         #[cfg(feature = "vote")]
+        (
+            env!("CARGO_BIN_EXE_jxl-reference"),
+            "usage: jxl-reference\n",
+        ),
+        #[cfg(feature = "vote")]
         (env!("CARGO_BIN_EXE_vote"), "usage: vote\n"),
     ] {
         assert_eq!(

@@ -1194,6 +1194,53 @@ work, so they are not in this directory. Read by
   landscape photograph to Pierre Bouillot and the portrait to John Salvino,
   both on Unsplash.
 
+## `jxl-conformance/*/reference_image.npy`
+
+The standard's own pictures of two cases of the JPEG XL conformance suite, the
+next entry, which libvips does not read. Read by
+`crates/harness/tests/conformance_jxl.rs`, which holds each to the SHA-256 that
+its case's `test.json` names first.
+
+- **Source:** the suite's publisher, at
+  `https://storage.googleapis.com/jxl-conformance/objects/<SHA-256>`, on
+  2026-12-31, as they are: `cmyk_layers` is
+  `a01913d4e4b1a89bd96e5de82a5dfb9925c7827ee6380ad60c0b1c4becb53880`, and `spot`
+  is `82de72e756db992792b8e3eb5eac5194ef83e9ab4dc03e846492fbedde7b58da`.
+
+- **Licence:** CC0, as the suite's `testcases/README.md` has it of both cases.
+
+## `vendor/jxl-conformance/`
+
+The test streams of ISO/IEC 18181-3, of which `test:conformance-jxl` puts every
+one through this server. It is another project's work, byte for byte.
+
+- **Source:** [its manifest](../../vendor/jxl-conformance/PINNED.toml) names the
+  repository, the commit, every file's SHA-256 and what was not taken. Each of
+  the 40 cases is a directory with `test.json`, which says how near a decoder
+  must be to the reference, and with the stream, `input.jxl`, but for four.
+
+- **What is fetched:** `test.json` names the references by SHA-256, and the
+  suite's publisher holds them at
+  `https://storage.googleapis.com/jxl-conformance/objects/`. The streams `bike`,
+  `bike_5`, `cafe` and `cafe_5` are of pictures of ITU-T T.24, whose notice bars
+  a copy here, and are in the suite's own repository.
+  `audit:conformance-jxl` fetches both. The reference picture of
+  `mul_no_extra_channels`, which no `test.json` names, is in that repository
+  too, and so here.
+
+- **Licence:** BSD-3-Clause for the suite's own words and figures. Each stream
+  is under the terms that `testcases/README.md` gives for the picture it is made
+  of, which [REUSE.toml](../../REUSE.toml) states: CC0 for most, CC BY-SA 3.0
+  for `animation_newtons_cradle`, `upsampling` and `upsampling_5`, CC BY 3.0 for
+  `grayscale_public_university`, and Microsoft's for `progressive` and
+  `progressive_5`.
+  Eleven streams hold a colour profile of somebody else's, whose own copyright
+  line stands there beside those terms: Adobe's in `grayscale`,
+  `grayscale_jpeg`, the `_5` of each and `cmyk_layers`, Apple's in `patches`,
+  `patches_5` and `patches_lossless`, Kodak's in `spot`, and Google's, which is
+  under CC BY-SA 3.0, in `progressive` and `progressive_5`. The references hold
+  no profile.
+
 ## `tests/suites/webp/`
 
 The list of the WebP project's test data, and none of the data. The list has the

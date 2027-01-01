@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Carl Allen
+# SPDX-License-Identifier: AGPL-3.0-only
+#MISE description="This server decodes the JPEG XL conformance suite within what the standard allows of its reference pictures — fetches them, never the gate"
+#MISE mise_env="rust"
+#
+# audit:*, not test:*: the reference pictures are in a store of the suite's
+# publisher, and a gate that fetches from it is red when it is down. The
+# Monday own-audits run collects it.
+set -euo pipefail
+cargo run --release --locked -p iiif-harness --features vote --bin jxl-reference

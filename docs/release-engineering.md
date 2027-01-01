@@ -167,8 +167,8 @@ Two consequences:
 
 ## When one of this repository's checks is red
 
-Six checks here belong to this repository and not to the shared pipeline.
-Two stop a release, and four run every Monday on what is already on `main` or
+Seven checks here belong to this repository and not to the shared pipeline.
+Two stop a release, and five run every Monday on what is already on `main` or
 published.
 
 | Check | Where it runs | A red one stops a release |
@@ -178,6 +178,7 @@ published.
 | [`audit:iiif-validate`](#the-weekly-validators-auditiiif-validate) | the weekly `own-audits` run, on the published image | no |
 | [`audit:formats`](#the-output-formats-auditformats) | the weekly `own-audits` run, on the server built from `main` | no |
 | [`audit:load`](#the-server-under-load-auditload) | the weekly `own-audits` run, on the server built from `main` | no |
+| [`audit:conformance-jxl`](#the-jpeg-xl-standards-own-pictures-auditconformance-jxl) | the weekly `own-audits` run, on the decoder built from `main` | no |
 | [`audit:conformance-webp`](#the-webp-projects-test-data-auditconformance-webp) | the weekly `own-audits` run, on the decoder built from `main` | no |
 
 `audit:speed`, the nightly comparison with the last release, is not one of them:
@@ -349,7 +350,26 @@ repeats them. A line that says that a file could not be fetched, or is not the
 one that the list has, means that nothing was decoded: the first can be
 GitHub's, so run the `own-audits` workflow again.
 
-For these three audits the cause, where it is in the tree, is fixed on `main` and
+### The JPEG XL standard's own pictures: `audit:conformance-jxl`
+
+It decodes the 40 cases of the conformance suite of ISO/IEC 18181-3 and holds each
+to the standard's own picture, by what the case's `test.json` allows. It fetches
+the pictures, and the four streams that are not in `vendor/jxl-conformance/`. It
+stops no release.
+
+| It prints | It means |
+| --- | --- |
+| `<case>: rms <figure> of <figure>, peak <figure> of <figure>: further than the standard allows` | the case is decoded wrongly |
+| `<case>: not decoded here: <words>` | the case is refused, and should be served |
+| `<case>: … it is within: delete its entry from the expected ones` | a library's fault is gone: delete the entry in `crates/harness/src/jxl_reference.rs` and its row of [#423](https://github.com/monumental-archive/iiif-server/issues/423) |
+| `<case>/input.jxl: sample <number> is <figure> here, <figure> vips, …` | one of the four fetched streams is not decoded to what libvips reads |
+| `<address>: curl ended with exit status: <code>: <curl's words>` | the suite's publisher, or GitHub, did not answer |
+
+The first, the second and the fourth are faults of the server, and most likely came
+with a new version of `jxl-oxide`. `mise run audit:conformance-jxl` repeats them.
+For the last, run the `own-audits` workflow again.
+
+For these four audits the cause, where it is in the tree, is fixed on `main` and
 released as the next version, and there is nothing to dispatch: they judge
 `main`, and not a release. Where `cargo ended with exit status: <code>` is all
 that one of the first two prints, the server was not built, and nothing was

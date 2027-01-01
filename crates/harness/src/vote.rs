@@ -1186,9 +1186,7 @@ pub fn components_apart(run: Run<'_>, master: &[u8]) -> Result<Option<String>, S
 #[inline]
 pub fn samples_apart(run: Run<'_>, path: &Path, ours: &[u8]) -> Result<Option<String>, Stop> {
     let scratch = TempDir::new().map_err(|err| Stop::Broken(err.to_string()))?;
-    let mut strictly = path.as_os_str().to_owned();
-    strictly.push(STRICTLY);
-    let theirs = Vips::new(run, scratch.path(), strictly.into()).stored()?;
+    let theirs = Vips::new(run, scratch.path(), strictly(path)).stored()?;
     if ours.len() != theirs.len() {
         return Ok(Some(format!(
             "{} bytes of samples here, {} vips",
@@ -1204,6 +1202,39 @@ pub fn samples_apart(run: Run<'_>, path: &Path, ours: &[u8]) -> Result<Option<St
         .map(|(at, (here, there))| {
             format!("byte {at} of the samples is {here} here, {there} vips")
         }))
+}
+
+/// The file at `path` as libvips is told to read it: to refuse it, and not to
+/// make up what is missing.
+fn strictly(path: &Path) -> PathBuf {
+    let mut told = path.as_os_str().to_owned();
+    told.push(STRICTLY);
+    told.into()
+}
+
+/// The samples that libvips reads of a file, before anything converts them.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct StoredSamples {
+    /// Each as a part of the largest that its depth holds, by rows, each channel
+    /// of a pixel after another. One that is stored as a float is as it is.
+    pub samples: Vec<f32>,
+    /// How far apart two samples next to each other in that depth are, as such a
+    /// part: floats have no such step.
+    pub level: f32,
+}
+
+/// The samples that libvips reads of the file at `path`, before anything converts,
+/// turns or cuts them, with their depth.
+///
+/// # Errors
+///
+/// As [`samples_apart`], and [`Stop::Broken`] where they are of a depth that this
+/// does not read.
+#[inline]
+pub fn read_by_libvips(run: Run<'_>, path: &Path) -> Result<StoredSamples, Stop> {
+    let scratch = TempDir::new().map_err(|err| Stop::Broken(err.to_string()))?;
+    Vips::new(run, scratch.path(), strictly(path)).read()
 }
 
 /// A copy of a JPEG with 100 as the version in each Adobe segment that says 0.
@@ -1660,27 +1691,72 @@ impl<'run> Vips<'run> {
         fs::read(&samples).map_err(|err| Stop::Broken(err.to_string()))
     }
 
-    /// The same as this server's own decoders give them: one of 16 bits has its
-    /// high byte first.
+    /// The same as this server's own decoders give them: one of 16 bits, or a
+    /// float of 32, has its high byte first.
     ///
     /// # Errors
     ///
     /// As [`Self::samples`].
     #[expect(
         clippy::host_endian_bytes,
-        reason = "`vips rawsave` writes a sample of 16 bits in the order of the \
-                  machine, and has no option for another"
+        reason = "`vips rawsave` writes a sample of 16 bits, and a float of \
+                  32, in the order of the machine, and has no option for another"
     )]
     fn stored(&self) -> Result<Vec<u8>, Stop> {
         let samples = self.samples()?;
-        if self.header()?.get("format") != "ushort" {
-            return Ok(samples);
-        }
-        let (pairs, _) = samples.as_chunks();
-        Ok(pairs
-            .iter()
-            .flat_map(|pair| u16::from_ne_bytes(*pair).to_be_bytes())
-            .collect())
+        Ok(match self.header()?.get("format") {
+            "ushort" => {
+                let (pairs, _) = samples.as_chunks();
+                pairs
+                    .iter()
+                    .flat_map(|pair| u16::from_ne_bytes(*pair).to_be_bytes())
+                    .collect()
+            }
+            "float" => {
+                let (floats, _) = samples.as_chunks();
+                floats
+                    .iter()
+                    .flat_map(|float| u32::from_ne_bytes(*float).to_be_bytes())
+                    .collect()
+            }
+            _ => samples,
+        })
+    }
+
+    /// The same as parts of the largest that their depth holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::samples`], or [`Stop::Broken`] where the depth is another than
+    /// 8 bits, 16, or a float of 32.
+    fn read(&self) -> Result<StoredSamples, Stop> {
+        let bytes = self.stored()?;
+        let (samples, largest): (Vec<f32>, f32) = match self.header()?.get("format") {
+            "uchar" => (bytes.into_iter().map(f32::from).collect(), 255.0),
+            "ushort" => {
+                let pairs = bytes.as_chunks().0.iter().copied();
+                (
+                    pairs.map(u16::from_be_bytes).map(f32::from).collect(),
+                    65_535.0,
+                )
+            }
+            "float" => {
+                let floats = bytes.as_chunks().0.iter().copied();
+                return Ok(StoredSamples {
+                    samples: floats.map(f32::from_be_bytes).collect(),
+                    level: 0.0,
+                });
+            }
+            other => {
+                return Err(Stop::Broken(format!(
+                    "vips gives samples of the kind {other}"
+                )));
+            }
+        };
+        Ok(StoredSamples {
+            samples: samples.into_iter().map(|sample| sample / largest).collect(),
+            level: 1.0 / largest,
+        })
     }
 
     /// The picture, one of 8-bit gray or RGB.
@@ -2441,6 +2517,49 @@ mod tests {
             .flat_map(|stored| of("b").map(|served| verdict_on_a_jpeg(stored.clone(), served)))
             .collect();
         assert_eq!(found, expected);
+    }
+
+    /// Of each depth, what libvips stores of a picture of two samples is read as
+    /// parts of the largest that it holds.
+    #[test]
+    fn what_libvips_stores_is_read_with_its_depth() {
+        let scratch = TempDir::new().expect("a scratch directory");
+        let at = |name: &str| scratch.path().join(name);
+        fs::write(at("two.pgm"), b"P5\n2 1\n255\n\x33\xFF").expect("a file");
+        fs::write(at("deep.pgm"), b"P5\n2 1\n65535\n\x33\x33\xFF\xFF").expect("a file");
+        let read = |name: &str| read_by_libvips(&output, &at(name));
+        let of = |level| StoredSamples {
+            samples: vec![0.2, 1.0],
+            level,
+        };
+        assert_eq!(read("two.pgm"), Ok(of(1.0 / 255.0)));
+        assert_eq!(read("deep.pgm"), Ok(of(1.0 / 65_535.0)));
+        for (format, name, expected) in [
+            (
+                "float",
+                "float.v",
+                Ok(StoredSamples {
+                    samples: vec![51.0, 255.0],
+                    level: 0.0,
+                }),
+            ),
+            (
+                "double",
+                "double.v",
+                Err(Stop::Broken(
+                    "vips gives samples of the kind double".to_owned(),
+                )),
+            ),
+        ] {
+            let mut cast = Command::new("vips");
+            cast.arg("cast")
+                .arg(at("two.pgm"))
+                .arg(at(name))
+                .arg(format);
+            let ran = output(&mut cast).expect("vips runs");
+            assert!(ran.status.success(), "{ran:?}");
+            assert_eq!(read(name), expected, "{format}");
+        }
     }
 
     #[test]

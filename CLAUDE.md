@@ -75,6 +75,9 @@ in this repository's toolchain as `MISE_ENV=rust mise x -- cargo …`.
   refused
 - `mise run test:conformance-exif-orientation` — photographs in every EXIF
   orientation: decoded, served and turned right
+- `mise run test:conformance-jxl` — the streams of the JPEG XL conformance
+  suite: each is served, and decoded to the samples libvips reads, or to the
+  standard's own picture where it reads none
 - `mise run test:conformance-pngsuite` — PngSuite, a suite of test files:
   its sound files decoded to the samples libvips reads, its broken ones
   refused
@@ -111,6 +114,9 @@ in this repository's toolchain as `MISE_ENV=rust mise x -- cargo …`.
   OpenJPEG, JasPer, libvips or the reference software of JPEG, which is
   the locked project in `tools/jpeg-reference/` (cron); a picture they do
   not make is red
+- `mise run audit:conformance-jxl` — the JPEG XL conformance suite, decoded
+  here and held to the standard's own pictures by the standard's allowance;
+  it fetches them from the suite's publisher (cron)
 - `mise run audit:conformance-webp` — the WebP project's test data, fetched
   by the list in `tests/suites/webp/`, since its project states no terms for
   it (cron); a file not decoded to what its own decoder writes is red
