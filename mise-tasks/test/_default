@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Carl Allen
 # SPDX-License-Identifier: AGPL-3.0-only
-#MISE description="The workspace test suite, all features, against the reviewed lockfile"
+#MISE description="The workspace test suite, all features, against the reviewed lockfile, and each official conformance suite"
 #MISE mise_env="rust"
-#MISE depends=["test:doc"]
+#MISE depends=["test:doc", "test:conformance-*"]
+#
+# An official suite is a task of its own, test:conformance-<name>, so the
+# gate gives it a row of its own and a pull request shows it by name. Its
+# tests are in a binary whose name starts with `conformance`, which its
+# own task runs and the line below leaves out.
 set -euo pipefail
-mise run belt -- measured cargo nextest run --workspace --all-features --locked
+mise run belt -- measured cargo nextest run --workspace --all-features --locked \
+  --filterset 'not binary(#conformance*)'

@@ -68,7 +68,8 @@ in this repository's toolchain as `MISE_ENV=rust mise x -- cargo …`.
 - `mise run ci` — the whole gate: every org `lint:*`, this repo's
   `lint:*`, `test`, and the coverage ratchet
 - `mise run test` — the test suite (`cargo nextest run --workspace
-  --all-features --locked`), after `test:doc`
+  --all-features --locked`, less the test binaries named
+  `conformance*`), after `test:doc` and every `test:conformance-*`
 - `mise run test:doc` — the doc tests (`cargo test --doc`, same
   arguments), which nextest does not run; a warning in one is an error
 - `cargo nextest run -p iiif-core --test <name> <filter>` — one test
@@ -88,9 +89,10 @@ in this repository's toolchain as `MISE_ENV=rust mise x -- cargo …`.
   write `surface.snapshot.txt`, the record of what a release promises, from
   the code; without the variable the test compares the two. A line that is
   changed or lost is a breaking change
-- `cargo nextest run -p iiif-server --test conformance` — the official
-  IIIF validators against the built server, as the gate runs them; they
-  need the mise tools (`uv`, `conda:libmagic`)
+- `mise run test:conformance-iiif-3-level-0`, `-level-1`, `-level-2` and
+  `-optional`, and the same four of `iiif-2` — the official IIIF
+  validator against the built server, at one API version and level, as
+  the gate runs each; they need the mise tools (`uv`, `conda:libmagic`)
 - `mise run audit:iiif-validate` — the same validators against the
   published image of the current release (cron), or against
   `IMAGE=<ref>`
