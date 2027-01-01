@@ -1374,7 +1374,7 @@ fn a_bmp_that_lacks_its_palette_is_corrupt() {
 #[test]
 fn a_bmp_of_a_kind_that_is_not_read_is_unsupported() {
     let file = Bmp {
-        compression: 4,
+        compression: 7,
         ..Bmp::plain((64, 4), 24, Vec::new())
     }
     .file();
