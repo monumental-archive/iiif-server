@@ -72,6 +72,7 @@ serde_core = { version = "1", default-features = false, features = [
   "result",
   "std",
 ] }
+sha2 = { version = "0.11" }
 slab = { version = "0.4" }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
 subtle = { version = "2" }
