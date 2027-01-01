@@ -12,13 +12,25 @@
 //! `scripts/conformance.py` computes them, on the samples of the decoder before
 //! they are cut to 8 bits. An animation is judged by its first frame, which is
 //! what is served of it.
+//!
+//! A stream that the audit fetches is served too. Where it holds a profile of a
+//! matrix and curves, the picture served is held to the reference converted by
+//! that profile in exact arithmetic.
 
 extern crate alloc;
 
 use alloc::collections::{BTreeMap, BTreeSet};
-use std::{fs, path::Path};
+use core::num::NonZero;
+use std::{fs, io::Cursor, path::Path};
 
-use iiif_core::codec::jxl::{Stored, stored_samples};
+use iiif_core::{
+    codec::{
+        DEFAULT_MAX_DECODE_PIXELS,
+        jxl::{Stored, stored_samples},
+        open_master,
+    },
+    colour::Engine,
+};
 use serde::Deserialize;
 use tempfile::TempDir;
 
@@ -27,7 +39,7 @@ use crate::{
     audit::Findings,
     fetched::{fetch, held},
     suite::{self, Call, Served},
-    vote::{Stop, StoredSamples, read_by_libvips},
+    vote::{Stop, StoredSamples, decoded_or_refused, read_by_libvips},
 };
 
 /// The cases whose stream libvips does not read, for it has more channels than
@@ -38,6 +50,19 @@ const REFERENCED: [&str; 2] = ["cmyk_layers", "spot"];
 /// libvips's, past what the standard allows: the one that libvips is from the
 /// standard's own picture at most, and the half that rounding to it loses.
 const LEVELS: f64 = 1.5;
+
+/// How many levels of 255 a served sample may be from its reference converted to
+/// sRGB: half of one is lost where the right one is rounded.
+const SERVED: f64 = 1.0;
+
+/// What red, green and blue of sRGB's light are of the X, Y and Z of a profile:
+/// the inverse of the matrix of its primaries (IEC 61966-2-1), adapted from D65
+/// to the D50 of ICC.1:2022 as its annex E has it.
+const SRGB_OF_XYZ: [[f64; 3]; 3] = [
+    [3.134_186_36, -1.617_208_96, -0.490_694_06],
+    [-0.978_748_5, 1.916_130_1, 0.033_433_4],
+    [0.071_963_93, -0.228_993_87, 1.405_753_73],
+];
 
 /// The name of the stream in the directory of its case.
 const STREAM: &str = "input.jxl";
@@ -165,21 +190,20 @@ impl Distance {
         }
     }
 
-    /// How far `ours` is from the reference in the `file` of a picture.
+    /// How far `ours` is from its reference.
     ///
     /// # Errors
     ///
-    /// The file is no such picture, or one of other sides or channels.
-    fn of(ours: &Stored, file: &[u8]) -> Result<Self, String> {
-        let (shape, wanted) = first_picture(file).map_err(|why| format!("{PICTURE}: {why}"))?;
-        if ours.shape != shape {
+    /// The reference is of other sides or channels.
+    fn of(ours: &Stored, (shape, wanted): &Picture) -> Result<Self, String> {
+        if ours.shape != *shape {
             return Err(format!(
                 "rows, columns and channels are {:?} here, {shape:?} in the reference",
                 ours.shape
             ));
         }
-        let [_, _, channels] = shape;
-        Ok(Self::between(&ours.samples, &wanted, channels))
+        let [_, _, channels] = *shape;
+        Ok(Self::between(&ours.samples, wanted, channels))
     }
 
     /// It, beside what the standard allows.
@@ -196,13 +220,24 @@ impl Distance {
     }
 }
 
-/// The first picture of a `NumPy` file of 32-bit floats, and its rows, columns
-/// and channels.
+/// The rows, columns and channels of a picture, and its samples.
+type Picture = ([usize; 3], Vec<f32>);
+
+/// The picture in the `file` of a reference.
+///
+/// # Errors
+///
+/// As [`first_picture`].
+fn reference_in(file: &[u8]) -> Result<Picture, String> {
+    first_picture(file).map_err(|why| format!("{PICTURE}: {why}"))
+}
+
+/// The first picture of a `NumPy` file of 32-bit floats.
 ///
 /// # Errors
 ///
 /// The file is not of that kind, or is cut short.
-fn first_picture(file: &[u8]) -> Result<([usize; 3], Vec<f32>), String> {
+fn first_picture(file: &[u8]) -> Result<Picture, String> {
     let (header, samples) = file
         .strip_prefix(b"\x93NUMPY\x01\x00")
         .and_then(|rest| rest.split_first_chunk())
@@ -356,7 +391,7 @@ pub fn apart(
         let path = references.join(name).join(PICTURE);
         let distance = read(&path)
             .and_then(|file| held(file, &path.display().to_string(), case.sha256(PICTURE)?))
-            .and_then(|file| Distance::of(&ours, &file))
+            .and_then(|file| Distance::of(&ours, &reference_in(&file)?))
             .map_err(Stop::Broken)?;
         (!distance.is_within(allowed)).then(|| distance.beside(allowed))
     } else {
@@ -374,14 +409,255 @@ pub fn apart(
     })
 }
 
-/// How far the decode of `stream` is from the reference of its case, which is in
-/// `directory`, and how far it may be.
+/// The curve that a profile has for one colour: the light of a sample.
+#[derive(Debug, PartialEq)]
+enum Curve {
+    /// The samples it is given at, from 0 to 1, each with its light. It is
+    /// straight between two (`curv`; ICC.1:2022, 10.6).
+    Points(Vec<(f64, f64)>),
+    /// A line, and from where it ends a power (`para`, function 3; ICC.1:2022,
+    /// 10.18, whose letters follow in their order).
+    Power {
+        /// The power: g.
+        power: f64,
+        /// What a sample is multiplied by before it: a.
+        scale: f64,
+        /// What is added before it: b.
+        offset: f64,
+        /// The slope of the line: c.
+        slope: f64,
+        /// Where the line ends: d.
+        end: f64,
+    },
+}
+
+impl Curve {
+    /// The one in a `tag`, or nothing where it is of another kind.
+    fn read(tag: &[u8]) -> Option<Self> {
+        if let Some(rest) = tag.strip_prefix(b"para\0\0\0\0\0\x03\0\0") {
+            let (numbers, _) = rest.as_chunks();
+            let [power, scale, offset, slope, end] = numbers.first_chunk()?.map(fixed);
+            return Some(Self::Power {
+                power,
+                scale,
+                offset,
+                slope,
+                end,
+            });
+        }
+        let (count, values) = tag
+            .strip_prefix(b"curv\0\0\0\0")?
+            .split_first_chunk::<4>()?;
+        // One of a single number is a power, and is no table.
+        let last = u32::from_be_bytes(*count)
+            .checked_sub(1)
+            .and_then(NonZero::new)?
+            .get();
+        let (pairs, _) = values.as_chunks();
+        let points: Vec<_> = (0..=last)
+            .zip(pairs)
+            .map(|(at, pair)| {
+                (
+                    f64::from(at) / f64::from(last),
+                    f64::from(u16::from_be_bytes(*pair)) / f64::from(u16::MAX),
+                )
+            })
+            .collect();
+        (points.last()?.0 >= 1.0_f64).then_some(Self::Points(points))
+    }
+
+    /// The light of a `sample`, from 0 to 1.
+    fn light(&self, sample: f64) -> f64 {
+        match self {
+            Self::Points(points) => {
+                let (before, after) =
+                    points.split_at(points.partition_point(|(at, _)| *at <= sample));
+                match (before.last(), after.first()) {
+                    (Some((from, low)), Some((to, high))) => {
+                        ((sample - from) / (to - from)).mul_add(high - low, *low)
+                    }
+                    (Some((_, light)), None) | (None, Some((_, light))) => *light,
+                    (None, None) => f64::NAN,
+                }
+            }
+            Self::Power {
+                power,
+                scale,
+                offset,
+                slope,
+                end,
+            } => {
+                if sample < *end {
+                    slope * sample
+                } else {
+                    scale.mul_add(sample, *offset).powf(*power)
+                }
+            }
+        }
+    }
+}
+
+/// The number that a profile has as these bytes (`s15Fixed16Number`; ICC.1:2022,
+/// 4.6).
+fn fixed(bytes: [u8; 4]) -> f64 {
+    f64::from(i32::from_be_bytes(bytes)) / 65_536.0_f64
+}
+
+/// A profile of a matrix and curves: for red, green and blue, its curve, and the
+/// X, Y and Z of its light.
+#[derive(Debug)]
+struct Matrix([(Curve, [f64; 3]); 3]);
+
+impl Matrix {
+    /// The one in the bytes of a `profile`, or nothing where it is not one.
+    ///
+    /// # Errors
+    ///
+    /// It is one, and a part of it is of a kind that this does not read.
+    fn read(profile: &[u8]) -> Result<Option<Self>, String> {
+        let (entries, _) = profile.get(132..).unwrap_or_default().as_chunks::<12>();
+        let tag = |name: [u8; 4]| {
+            let &[_, _, _, _, place @ .., _, _, _, _] =
+                entries.iter().find(|entry| entry.starts_with(&name))?;
+            profile.get(usize::try_from(u32::from_be_bytes(place)).ok()?..)
+        };
+        let colour = |place: &[u8], curve: &[u8]| {
+            let (numbers, _) = place.strip_prefix(b"XYZ \0\0\0\0")?.as_chunks();
+            Some((Curve::read(curve)?, numbers.first_chunk()?.map(fixed)))
+        };
+        let parts = [
+            (*b"rXYZ", *b"rTRC"),
+            (*b"gXYZ", *b"gTRC"),
+            (*b"bXYZ", *b"bTRC"),
+        ]
+        .map(|(place, curve)| tag(place).zip(tag(curve)));
+        let [Some(red), Some(green), Some(blue)] = parts else {
+            return Ok(None);
+        };
+        match [red, green, blue].map(|(place, curve)| colour(place, curve)) {
+            [Some(first), Some(second), Some(third)] => Ok(Some(Self([first, second, third]))),
+            _ => Err("the profile has a curve of a kind that is not read".to_owned()),
+        }
+    }
+
+    /// A `pixel` of its colours as sRGB, in levels of 255. What is outside the
+    /// range is clipped before and after.
+    fn to_srgb(&self, pixel: [f32; 3]) -> [f64; 3] {
+        let Self(colours) = self;
+        let mut light = [0.0_f64; 3];
+        for ((curve, place), sample) in colours.iter().zip(pixel) {
+            let own = curve.light(f64::from(sample).clamp(0.0, 1.0));
+            for (sum, part) in light.iter_mut().zip(place) {
+                *sum = own.mul_add(*part, *sum);
+            }
+        }
+        SRGB_OF_XYZ.map(|row| {
+            let sum: f64 = row.iter().zip(light).map(|(one, other)| one * other).sum();
+            let linear = sum.clamp(0.0, 1.0);
+            // The curve of IEC 61966-2-1.
+            let sample = if linear <= 0.003_130_8_f64 {
+                12.92_f64 * linear
+            } else {
+                1.055_f64.mul_add(linear.powf(2.4_f64.recip()), -0.055_f64)
+            };
+            sample * 255.0_f64
+        })
+    }
+}
+
+/// How the `served` samples of a stream are from its reference, `wanted`,
+/// converted by the `profile` of both: what is measured, or as an error the
+/// fault.
+///
+/// # Errors
+///
+/// One is more than [`SERVED`] from it, or there are not as many.
+fn beside_converted(served: &[u8], wanted: &[f32], profile: &Matrix) -> Result<String, String> {
+    if served.len() != wanted.len() {
+        return Err(format!(
+            "{} samples are served, {} are in the reference",
+            served.len(),
+            wanted.len()
+        ));
+    }
+    let right = wanted
+        .as_chunks()
+        .0
+        .iter()
+        .flat_map(|pixel| profile.to_srgb(*pixel));
+    let furthest = served
+        .iter()
+        .zip(right)
+        .enumerate()
+        .map(|(at, (level, exact))| ((f64::from(*level) - exact).abs(), at, *level, exact))
+        .max_by(|one, other| one.0.total_cmp(&other.0));
+    let (apart, at, level, exact) = furthest.ok_or("no sample is served")?;
+    if apart <= SERVED {
+        Ok(format!(
+            "served within {apart:.2} of a level of its reference converted, of {SERVED}"
+        ))
+    } else {
+        Err(format!(
+            "sample {at} is served as {level}, and is {exact:.2} in its reference converted: it \
+             may be {SERVED} from it"
+        ))
+    }
+}
+
+/// The samples that are served of a whole `stream`.
+///
+/// # Errors
+///
+/// It is refused.
+fn served_of(stream: &[u8]) -> Result<Vec<u8>, String> {
+    let refused = |refusal| format!("not served here: {refusal}");
+    let file = Cursor::new(stream.to_vec());
+    let mut master =
+        open_master(file, DEFAULT_MAX_DECODE_PIXELS, &Engine::default()).map_err(refused)?;
+    let picture = decoded_or_refused(master.as_mut())?.map_err(refused)?;
+    Ok(picture.data().to_vec())
+}
+
+/// What this server makes of a case, beside its reference.
+struct Judged {
+    /// How far the decode is from it.
+    distance: Distance,
+    /// How far it may be.
+    allowed: Allowance,
+    /// The samples of the reference.
+    wanted: Vec<f32>,
+    /// The profile that the stream holds.
+    profile: Option<Vec<u8>>,
+}
+
+impl Judged {
+    /// How what is served of its `stream` is from the reference converted, or why
+    /// nothing is said of that.
+    ///
+    /// # Errors
+    ///
+    /// As [`beside_converted`], or it is not served, or [`Matrix::read`] does not
+    /// read its profile.
+    fn served(&self, stream: &[u8]) -> Result<String, String> {
+        let matrix = self.profile.as_deref().map(Matrix::read).transpose()?;
+        match matrix.flatten() {
+            Some(profile) => beside_converted(&served_of(stream)?, &self.wanted, &profile),
+            None => Ok(
+                "what is served is not judged: it holds no profile of a matrix and curves"
+                    .to_owned(),
+            ),
+        }
+    }
+}
+
+/// The decode of `stream`, beside the reference of its case, which is in
+/// `directory`.
 ///
 /// # Errors
 ///
 /// The case or a reference of it cannot be read, or the decode is not of the
 /// reference's kind at all.
-fn judged(run: Run<'_>, directory: &Path, stream: &[u8]) -> Result<(Distance, Allowance), String> {
+fn judged(run: Run<'_>, directory: &Path, stream: &[u8]) -> Result<Judged, String> {
     let case = Case::of(directory)?;
     let allowed = case.allowed()?;
     // One the publisher does not hold is in the suite itself.
@@ -393,15 +669,22 @@ fn judged(run: Run<'_>, directory: &Path, stream: &[u8]) -> Result<(Distance, Al
     };
     let ours = stored_samples(stream, Some(&reference("reference.icc")?))
         .map_err(|refusal| format!("not decoded here: {refusal}"))?;
-    let distance = Distance::of(&ours, &reference(PICTURE)?)?;
+    let picture = reference_in(&reference(PICTURE)?)?;
+    let distance = Distance::of(&ours, &picture)?;
     // A file without a profile names its colours by number, and the reference is
     // the profile that another decoder writes for them.
-    if let Some(profile) = ours.profile
-        && profile != reference("original.icc")?
+    if let Some(profile) = &ours.profile
+        && *profile != reference("original.icc")?
     {
         return Err("the profile in the file is not the reference's".to_owned());
     }
-    Ok((distance, allowed))
+    let (_, wanted) = picture;
+    Ok(Judged {
+        distance,
+        allowed,
+        wanted,
+        profile: ours.profile,
+    })
 }
 
 /// Hold this server's decode of every case of the main profile, in the suite's
@@ -409,7 +692,8 @@ fn judged(run: Run<'_>, directory: &Path, stream: &[u8]) -> Result<(Distance, Al
 ///
 /// Those of `outside` are expected to be further from it than the standard allows, each for its reason,
 /// and one that is not is a fault as well. A stream that the suite's directory
-/// lacks is read from `fetched`, where [`fetch_streams`] put it.
+/// lacks is read from `fetched`, where [`fetch_streams`] put it, and what is
+/// served of it is held to the reference converted.
 ///
 /// # Errors
 ///
@@ -427,14 +711,19 @@ pub fn check(
         let expected = unmet.remove(name.as_str());
         let directory = suite.join(&name);
         let held = directory.join(STREAM);
-        let found = read(&if held.exists() {
-            held
-        } else {
+        let is_fetched = !held.exists();
+        let found = read(&if is_fetched {
             fetched.join(&name).join(STREAM)
+        } else {
+            held
         })
-        .and_then(|stream| judged(run, &directory, &stream));
-        let (distance, allowed) = match found {
-            Ok(judged) => judged,
+        .and_then(|stream| {
+            let case = judged(run, &directory, &stream)?;
+            let served = is_fetched.then(|| case.served(&stream));
+            Ok((case.distance, case.allowed, served))
+        });
+        let (distance, allowed, served) = match found {
+            Ok(case) => case,
             Err(why) => {
                 faults.push(format!("{name}: {why}"));
                 continue;
@@ -449,6 +738,11 @@ pub fn check(
                 "{line}: it is within: delete its entry from the expected ones (it was there for \
                  {why})"
             )),
+        }
+        match served {
+            Some(Ok(said)) => measured.push(format!("{name}: {said}")),
+            Some(Err(fault)) => faults.push(format!("{name}: {fault}")),
+            None => {}
         }
     }
     faults.extend(unmet.into_keys().map(|name| {
@@ -503,17 +797,31 @@ mod tests {
         peak_error: 0.004,
     };
 
+    /// A case whose stream holds a profile of a matrix and curves, which turns
+    /// its channels round.
+    const TURNED: &str = "bench_oriented_brg";
+
+    /// The stream of `case`.
+    fn stream_of(case: &str) -> Vec<u8> {
+        let path = format!("vendor/jxl-conformance/testcases/{case}/input.jxl");
+        read(&repository(&path)).expect("the stream")
+    }
+
     /// The stream of [`CASE`].
     fn stream() -> Vec<u8> {
-        let path = format!("vendor/jxl-conformance/testcases/{CASE}/input.jxl");
-        read(&repository(&path)).expect("the stream")
+        stream_of(CASE)
+    }
+
+    /// The profile that the stream of `case` holds.
+    fn profile_of(case: &str) -> Result<Vec<u8>, String> {
+        let held = stored_samples(&stream_of(case), None).map_err(|err| err.to_string())?;
+        held.profile.ok_or_else(|| "it holds no profile".to_owned())
     }
 
     /// The publisher's answer: the profile of [`CASE`], whatever is asked.
     fn publisher(_: &mut Command) -> Result<Output, String> {
-        let held = stored_samples(&stream(), None).map_err(|err| err.to_string())?;
         Ok(Output {
-            stdout: held.profile.ok_or("it holds no profile")?,
+            stdout: profile_of(CASE)?,
             ..printed("")
         })
     }
@@ -539,13 +847,23 @@ mod tests {
     /// as `changed` leaves its shape and its samples. The publisher holds the
     /// profiles that `sums` names.
     fn suite_of(changed: fn(&mut [usize; 3], &mut [f32]), sums: &str) -> TempDir {
+        suite_of_case(CASE, changed, sums)
+    }
+
+    /// The same of the case `name` alone.
+    fn suite_of_case(
+        name: &str,
+        changed: impl Fn(&mut [usize; 3], &mut [f32]),
+        sums: &str,
+    ) -> TempDir {
         let suite = TempDir::new().expect("a scratch directory");
-        let case = suite.path().join(CASE);
+        let case = suite.path().join(name);
         fs::create_dir_all(&case).expect("a directory");
-        let mut held = stored_samples(&stream(), None).expect("the stream decodes");
+        let stream = stream_of(name);
+        let mut held = stored_samples(&stream, None).expect("the stream decodes");
         changed(&mut held.shape, &mut held.samples);
-        for (name, file) in [
-            ("input.jxl", stream()),
+        for (part, contents) in [
+            ("input.jxl", stream),
             ("reference_image.npy", numpy(held.shape, &held.samples)),
             (
                 "test.json",
@@ -556,10 +874,10 @@ mod tests {
                 .into_bytes(),
             ),
         ] {
-            fs::write(case.join(name), file).expect("a file");
+            fs::write(case.join(part), contents).expect("a file");
         }
         for list in LISTS {
-            fs::write(suite.path().join(list), format!("{CASE}\n")).expect("a list");
+            fs::write(suite.path().join(list), format!("{name}\n")).expect("a list");
         }
         suite
     }
@@ -835,6 +1153,158 @@ mod tests {
         assert!(
             said.starts_with(&format!("{CASE}: not decoded here: ")),
             "{said}"
+        );
+    }
+
+    /// The stream is not in the suite's own directory, so it is served. One sample
+    /// of the reference is moved by so many levels, which its conversion keeps.
+    #[test]
+    fn a_stream_served_a_level_from_its_converted_reference_is_named() {
+        let sum = {
+            let directory = repository("vendor/jxl-conformance/testcases").join(TURNED);
+            let case = Case::of(&directory).expect("the case");
+            case.sha256("original.icc").expect("its profile").to_owned()
+        };
+        let sums = format!(r#""original.icc": "{sum}", "reference.icc": "{sum}""#);
+        let run = |_: &mut Command| {
+            Ok(Output {
+                stdout: profile_of(TURNED)?,
+                ..printed("")
+            })
+        };
+        for (levels, is_named) in [(0.0, false), (2.0, true), (-2.0, true)] {
+            let moved = |_: &mut [usize; 3], samples: &mut [f32]| {
+                let middle = samples
+                    .iter_mut()
+                    .find(|sample| (0.25..0.75).contains(*sample));
+                *middle.expect("the picture has one") += levels / 255.0;
+            };
+            let suite = suite_of_case(TURNED, moved, &sums);
+            let fetched = TempDir::new().expect("a scratch directory");
+            fs::rename(suite.path().join(TURNED), fetched.path().join(TURNED))
+                .expect("the case is moved");
+            fs::create_dir_all(suite.path().join(TURNED)).expect("a directory");
+            for file in ["test.json", PICTURE] {
+                let place = Path::new(TURNED).join(file);
+                fs::copy(fetched.path().join(&place), suite.path().join(&place)).expect("a copy");
+            }
+            let found = check(&run, suite.path(), &[], fetched.path()).expect("it is judged");
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let passed = report(Ok(found), &mut out, &mut err, None).expect("a report");
+            assert_eq!(passed, !is_named, "{levels}");
+            let said = String::from_utf8(if is_named { err } else { out }).expect("text");
+            let last = said.lines().last().expect("a line");
+            let (start, end) = if is_named {
+                (
+                    "sample ",
+                    " in its reference converted: it may be 1 from it",
+                )
+            } else {
+                (
+                    "served within 0.",
+                    " of a level of its reference converted, of 1",
+                )
+            };
+            assert!(
+                last.starts_with(&format!("{TURNED}: {start}")) && last.ends_with(end),
+                "{levels}: {last}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stream_without_a_matrix_and_curves_is_said_not_to_be_judged() {
+        for profile in [None, Some(profile_of(CASE).expect("a profile"))] {
+            let case = Judged {
+                distance: Distance {
+                    rms: 0.0,
+                    peak: 0.0,
+                },
+                allowed: PEAK,
+                wanted: Vec::new(),
+                profile,
+            };
+            assert_eq!(
+                case.served(&stream()),
+                Ok(
+                    "what is served is not judged: it holds no profile of a matrix and curves"
+                        .to_owned()
+                )
+            );
+        }
+    }
+
+    /// A white of a level less than it may be passes, and one more is named.
+    #[test]
+    fn what_is_served_is_held_to_as_many_samples_within_a_level() {
+        let profile = Matrix::read(&profile_of(TURNED).expect("a profile"))
+            .expect("it is read")
+            .expect("it is a matrix and curves");
+        let held = |served: &[u8]| beside_converted(served, &[1.0; 3], &profile);
+        assert_eq!(
+            held(&[255; 2]),
+            Err("2 samples are served, 3 are in the reference".to_owned())
+        );
+        let passed = held(&[255; 3]).expect("it is white");
+        assert!(passed.starts_with("served within 0.0"), "{passed}");
+        let named = held(&[255, 253, 255]).expect_err("it is two levels off");
+        assert!(
+            named.starts_with("sample 1 is served as 253, and is 25"),
+            "{named}"
+        );
+        assert_eq!(
+            beside_converted(&[], &[], &profile),
+            Err("no sample is served".to_owned())
+        );
+    }
+
+    /// The line and the power of Rec. 709's curve, and a table that is straight
+    /// between its points.
+    #[test]
+    fn a_curve_gives_the_light_of_a_sample() {
+        let number = |value: f64| {
+            let whole = (value * 65_536.0_f64).round().to_string();
+            whole.parse::<i32>().expect("a whole number").to_be_bytes()
+        };
+        let numbers = [2.0_f64, 0.75_f64, 0.25_f64, 0.125_f64, 0.5_f64]
+            .map(number)
+            .concat();
+        let power = [b"para\0\0\0\0\0\x03\0\0".to_vec(), numbers].concat();
+        let table = b"curv\0\0\0\0\0\0\0\x03\0\0\x33\x33\xFF\xFF".to_vec();
+        for (tag, sample, light) in [
+            (&power, 0.25_f64, 0.031_25_f64),
+            (&power, 0.5_f64, 0.390_625_f64),
+            (&power, 1.0_f64, 1.0_f64),
+            (&table, 0.0_f64, 0.0_f64),
+            (&table, 0.25_f64, 0.1_f64),
+            (&table, 0.5_f64, 0.2_f64),
+            (&table, 0.75_f64, 0.6_f64),
+            (&table, 1.0_f64, 1.0_f64),
+        ] {
+            let made = Curve::read(tag).expect("it is read").light(sample);
+            assert!((made - light).abs() < 1e-9_f64, "{sample}: {made}, {light}");
+        }
+    }
+
+    #[test]
+    fn a_curve_of_another_kind_is_not_read() {
+        let power = b"para\0\0\0\0\0\x00\0\0\0\x01\0\0".as_slice();
+        for tag in [
+            power,
+            b"curv\0\0\0\0\0\0\0\0",
+            b"curv\0\0\0\0\0\0\0\x01\x02\x33",
+            b"curv\0\0\0\0\0\0\0\x03\0\0\xFF\xFF",
+            b"text",
+        ] {
+            assert_eq!(Curve::read(tag), None, "{tag:?}");
+        }
+        let mut profile = profile_of(TURNED).expect("a profile");
+        while let Some(at) = profile.windows(4).position(|name| name == b"curv") {
+            *profile.get_mut(at).expect("it was found") = b'-';
+        }
+        assert_eq!(
+            Matrix::read(&profile).map(|read| read.is_some()),
+            Err("the profile has a curve of a kind that is not read".to_owned())
         );
     }
 

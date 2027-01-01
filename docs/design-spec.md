@@ -429,7 +429,10 @@ leaves what is left of white times what black leaves of it.
 
 The conversion is done as the samples are decoded, at their own depth, and is the
 first thing done to them: before they are cut to 8 bits, laid over white or
-resampled. Nothing after a decoder knows of it.
+resampled. Nothing after a decoder knows of it. A JPEG XL of 8 bits or fewer that
+is coded by transform has no whole numbers of that depth, and its decoder gives
+more: its samples are converted at 16 bits, and rounded to the nearest of 8
+after.
 
 Every master is served at 8 bits. A 16-bit TIFF, PNG, PNM or JPEG XL sample is
 its high
@@ -617,9 +620,11 @@ master lists no tiles. Its decoder turns it as the file says it is viewed. A
 lossy one is stored in the format's own colour space, and the decoder makes sRGB
 of it, as it does of a lossless one that states its colours without a profile. A
 lossless one with a profile is converted by that, as a master of any other kind
-is. One in CMYK has a profile always, and stores the light that each ink leaves,
-black among the channels beside its colours. The crate's own use of `moxcms`
-stays off: it would turn on the SIMD paths of the one copy there is.
+is, and so is a JPEG that was repacked as a JPEG XL, which is lossy and stays in
+the colours of its profile. One in CMYK has a profile always, and stores the
+light that each ink leaves, black among the channels beside its colours. The
+crate's own use of `moxcms` stays off: it would turn on the SIMD paths of the
+one copy there is.
 
 A command makes a pyramid of a lossless one that is in sRGB or has a profile. One
 that is lossy, that states other colours without a profile, that has alpha

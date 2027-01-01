@@ -22,6 +22,7 @@ use jxl_grid::OutOfMemory;
 use jxl_oxide::{
     AllocTracker, CropInfo, EnumColourEncoding, JxlImage, Render, RenderingIntent,
     color::{ColourEncoding, TransferFunction},
+    frame::Encoding,
     image::{ExtraChannelInfo, ImageMetadata},
 };
 use num_traits::cast::ToPrimitive as _;
@@ -99,6 +100,8 @@ impl JxlMaster {
         };
         let depth = if is_deep(metadata) {
             Depth::Sixteen
+        } else if is_by_transform(&image) {
+            Depth::SixteenOfEight
         } else {
             Depth::Eight
         };
@@ -256,6 +259,16 @@ fn is_deep(metadata: &ImageMetadata) -> bool {
     metadata.bit_depth.bits_per_sample() > 8
 }
 
+/// Whether any frame that makes the first picture is coded by transform, so that
+/// the decoder has more of a sample than the file states.
+fn is_by_transform(image: &JxlImage) -> bool {
+    (0..)
+        .map_while(|at| image.frame(at))
+        .map(|frame| frame.header())
+        .find(|header| header.encoding == Encoding::VarDct || header.is_keyframe())
+        .is_some_and(|header| header.encoding == Encoding::VarDct)
+}
+
 /// Turn the light that each ink leaves, which the format stores of a file in
 /// inks (ISO/IEC 18181-1), into the ink, in pixels of so many samples. An alpha
 /// after the four is no ink.
@@ -270,22 +283,24 @@ where
     }
 }
 
-/// Every sample of `render`, its alpha after each colour, of 16 bits where
-/// `is_deep`, a file of more than 8 to a sample, and of 8 where not.
-fn samples_of(render: &Render, is_deep: bool) -> Samples {
+/// Every sample of `render`, its alpha after each colour, at `depth`.
+fn samples_of(render: &Render, depth: Depth) -> Samples {
     let mut stream = render.stream();
     let count = [stream.width(), stream.height(), stream.channels()]
         .into_iter()
         .filter_map(|each| each.to_usize())
         .fold(1, usize::saturating_mul);
-    if is_deep {
-        let mut samples = vec![0; count];
-        stream.write_to_buffer(&mut samples);
-        Samples::Sixteen(samples)
-    } else {
-        let mut samples = vec![0; count];
-        stream.write_to_buffer(&mut samples);
-        Samples::Eight(samples)
+    match depth {
+        Depth::Eight => {
+            let mut samples = vec![0; count];
+            stream.write_to_buffer(&mut samples);
+            Samples::Eight(samples)
+        }
+        Depth::Sixteen | Depth::SixteenOfEight => {
+            let mut samples = vec![0; count];
+            stream.write_to_buffer(&mut samples);
+            Samples::Sixteen(samples)
+        }
     }
 }
 
@@ -357,7 +372,7 @@ impl Master for JxlMaster {
         });
         // An animation's first frame.
         let render = image.render_frame(0).map_err(refused)?;
-        let mut samples = samples_of(&render, is_deep(&image.image_header().metadata));
+        let mut samples = samples_of(&render, self.colour.depth());
         let model = self.colour.model();
         if model == Model::Cmyk {
             let to_a_pixel = samples_to_a_pixel(model, self.alpha);
