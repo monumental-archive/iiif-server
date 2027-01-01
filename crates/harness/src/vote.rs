@@ -3114,10 +3114,12 @@ mod tests {
             copied(&["cut_rgb.png"], &corpus)?;
             copied(&["layout_palette.png"], &suite)?;
             for (to, name) in [
-                ("../../../vendor/suite/layout_palette.png", "of_a_suite.png"),
-                ("../../../tests/fixtures/rgb_plain.png", "of_a_fixture.png"),
+                (["vendor", "suite", "layout_palette.png"], "of_a_suite.png"),
+                (["tests", "fixtures", "rgb_plain.png"], "of_a_fixture.png"),
             ] {
-                link(Path::new(to), &corpus.join(name)).map_err(|err| err.to_string())?;
+                // Windows takes no `/` in what a link holds.
+                let target: PathBuf = [".."; 3].into_iter().chain(to).collect();
+                link(target, &corpus.join(name)).map_err(|err| err.to_string())?;
             }
             Ok(())
         })
