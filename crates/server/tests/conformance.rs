@@ -5,45 +5,12 @@
 //! API version and compliance level, and for the optional features. Each is
 //! run by the task of `mise-tasks/test/` named for it, and by no other.
 
-#[path = "support/server.rs"]
-pub mod server;
+#[path = "support/official.rs"]
+mod official;
 
-use iiif_harness::{
-    health,
-    local::{spawn, start},
-    output, repository,
-    validator::{self, Level, Report, Version},
-};
+use iiif_harness::validator::{Level, Version};
 
-use crate::server::serve;
-
-/// The validator's draws, fixed: the gate asks the same requests on every
-/// run. The audit of the published image draws its own.
-const SEED: u32 = 0;
-
-/// Run the tests of `version` up to `level` against a server of its own.
-///
-/// # Errors
-///
-/// The server does not start, or the validator does not run to its end.
-fn validated(version: Version, level: Level) -> Result<Report, String> {
-    let server = start(
-        &spawn,
-        &mut serve(repository("tests/fixtures")),
-        health::LIMIT,
-    )?;
-    validator::run(&output, server.address(), version, level, Some(SEED))
-}
-
-/// Hold a run to its expected failures and no other.
-fn assert_passed(report: &Report) {
-    assert!(
-        report.departures.is_empty(),
-        "{}\n{}",
-        report.departures.join("; "),
-        report.log
-    );
-}
+use crate::official::{assert_passed, validated};
 
 #[test]
 fn iiif_3_level_0() {
