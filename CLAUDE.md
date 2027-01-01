@@ -108,6 +108,9 @@ in this repository's toolchain as `MISE_ENV=rust mise x -- cargo …`.
   OpenJPEG, JasPer, libvips or the reference software of JPEG, which is
   the locked project in `tools/jpeg-reference/` (cron); a picture they do
   not make is red
+- `mise run audit:conformance-jxl` — the JPEG XL conformance suite, decoded
+  here and held to the standard's own pictures by the standard's allowance;
+  it fetches them from the suite's publisher (cron)
 - `mise run audit:formats` — one picture in every output format (cron);
   one more than 4 times as slow as JPEG is red
 - `mise run audit:load` — more clients than the server admits (cron);

@@ -1,0 +1,671 @@
+// SPDX-FileCopyrightText: 2026 Carl Allen
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Whether this server decodes the JPEG XL conformance suite as near to the
+//! standard's own pictures as the standard asks (ISO/IEC 18181-3).
+//!
+//! Each case of the main profile has a reference picture and the profile that
+//! its samples are in, which its `test.json` names by their SHA-256 and the
+//! suite's publisher holds. The file says too how far a decoder may be from
+//! that picture: at the furthest sample, and by the root of the mean square of
+//! the differences of a channel. Both are computed here as the suite's
+//! `scripts/conformance.py` computes them, on the samples of the decoder before
+//! they are cut to 8 bits. An animation is judged by its first frame, which is
+//! what is served of it.
+
+extern crate alloc;
+
+use alloc::collections::{BTreeMap, BTreeSet};
+use std::{fs, path::Path};
+
+use iiif_core::codec::jxl::stored_samples;
+use serde::Deserialize;
+
+use crate::{Run, audit::Findings, fetched::fetch};
+
+/// The suite's lists of the cases of the main profile, one for each level.
+const LISTS: [&str; 2] = ["main_level5.txt", "main_level10.txt"];
+
+/// Where the suite's publisher holds each reference, by its SHA-256.
+const STORE: &str = "https://storage.googleapis.com/jxl-conformance/objects";
+
+/// The cases that this server is further from than the standard allows, each
+/// for a library's fault, which a row of iiif-server#423 records.
+pub const UPSTREAM: [(&str, &str); 1] = [(
+    "alpha_premultiplied",
+    "upstream, `jxl-color` 0.11.0, `linear_to_srgb`",
+)];
+
+/// The cases whose stream is not in this repository, for the terms of the
+/// picture it is made of, each with the SHA-256 of its stream. The suite has
+/// the two streams twice, and allows a decoder more of the second.
+pub const ELSEWHERE: [(&str, &str); 4] = [
+    ("bike", BIKE),
+    ("bike_5", BIKE),
+    ("cafe", CAFE),
+    ("cafe_5", CAFE),
+];
+
+/// The SHA-256 of the stream of `bike`.
+const BIKE: &str = "639efe13b89868688234ebb9ec36a0ed848ba01bde43681d3d37438d2e0c0370";
+
+/// The SHA-256 of the stream of `cafe`.
+const CAFE: &str = "cb4603bd089483fc1d63a039a3b758ec510f0090b74ce245b88b1e8feb54f0eb";
+
+/// Where the suite's own repository has the cases, at the commit that
+/// `vendor/jxl-conformance/PINNED.toml` names.
+const REPOSITORY: &str = "https://raw.githubusercontent.com/libjxl/conformance/\
+     b1d0f990b03e57bf6d137c365cd5dc8b470b9191/testcases";
+
+/// What a `test.json` says of its case.
+#[derive(Debug, Deserialize)]
+struct Case {
+    /// How far a decoder may be from the reference, for each frame.
+    frames: Vec<Allowance>,
+    /// The SHA-256 of each reference that the publisher holds, by its name.
+    sha256sums: BTreeMap<String, String>,
+}
+
+/// The furthest that a decoder may be from a reference.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+struct Allowance {
+    /// By the root of the mean square of the differences of one channel.
+    rms_error: f64,
+    /// At one sample.
+    peak_error: f64,
+}
+
+/// How far a picture is from its reference.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Distance {
+    /// The root of the mean square of the differences of the channel where that
+    /// is largest.
+    rms: f64,
+    /// The largest difference of one sample.
+    peak: f64,
+}
+
+impl Distance {
+    /// How far `ours` is from `reference`, pictures of this many `channels`.
+    fn between(ours: &[f32], reference: &[f32], channels: usize) -> Self {
+        let differences = |channel| {
+            ours.iter()
+                .zip(reference)
+                .skip(channel)
+                .step_by(channels.max(1))
+                .map(|(sample, wanted)| (f64::from(*sample) - f64::from(*wanted)).abs())
+        };
+        (0..channels).map(differences).fold(
+            Self {
+                rms: 0.0,
+                peak: 0.0,
+            },
+            |furthest, channel| {
+                let (count, squares, peak) = channel.fold(
+                    (0.0_f64, 0.0_f64, 0.0_f64),
+                    |(count, squares, peak), each| {
+                        (count + 1.0, each.mul_add(each, squares), larger(peak, each))
+                    },
+                );
+                Self {
+                    rms: larger(furthest.rms, (squares / count).sqrt()),
+                    peak: larger(furthest.peak, peak),
+                }
+            },
+        )
+    }
+
+    /// Whether the standard allows it.
+    fn is_within(self, allowed: Allowance) -> bool {
+        self.rms <= allowed.rms_error && self.peak <= allowed.peak_error
+    }
+}
+
+/// The larger of two differences: what is no number is larger than any.
+fn larger(one: f64, other: f64) -> f64 {
+    if one.is_nan() || one > other {
+        one
+    } else {
+        other
+    }
+}
+
+/// The first picture of a NumPy file of 32-bit floats, and its rows, columns
+/// and channels.
+///
+/// # Errors
+///
+/// The file is not of that kind, or is cut short.
+fn first_picture(file: &[u8]) -> Result<([usize; 3], Vec<f32>), String> {
+    let (header, samples) = file
+        .strip_prefix(b"\x93NUMPY\x01\x00")
+        .and_then(|rest| rest.split_first_chunk())
+        .and_then(|(length, rest)| rest.split_at_checked(u16::from_le_bytes(*length).into()))
+        .ok_or("it is no NumPy file of version 1")?;
+    let said = String::from_utf8_lossy(header);
+    if !said.contains("'descr': '<f4'") || !said.contains("'fortran_order': False") {
+        return Err(format!("it does not hold 32-bit floats by rows: {said}"));
+    }
+    let shape: Vec<usize> = said
+        .split_once("'shape': (")
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .into_iter()
+        .flat_map(|(sides, _)| sides.split(','))
+        .filter_map(|side| side.trim().parse().ok())
+        .collect();
+    let [_, height, width, channels] = shape.as_slice() else {
+        return Err(format!("it is not of frames of pictures: {said}"));
+    };
+    let count = height.saturating_mul(*width).saturating_mul(*channels);
+    let picture = samples
+        .as_chunks()
+        .0
+        .get(..count)
+        .ok_or("it ends before its first picture does")?;
+    Ok((
+        [*height, *width, *channels],
+        picture.iter().copied().map(f32::from_le_bytes).collect(),
+    ))
+}
+
+/// The names of the cases of the main profile, of both its levels.
+///
+/// # Errors
+///
+/// A list cannot be read, or they name none.
+fn cases(suite: &Path) -> Result<BTreeSet<String>, String> {
+    let mut names = BTreeSet::new();
+    for list in LISTS {
+        let text =
+            String::from_utf8(read(&suite.join(list))?).map_err(|err| format!("{list}: {err}"))?;
+        names.extend(text.lines().map(str::to_owned));
+    }
+    if names.is_empty() {
+        return Err(format!("{}: no case to judge", suite.display()));
+    }
+    Ok(names)
+}
+
+/// The bytes of the file at `path`.
+///
+/// # Errors
+///
+/// It cannot be read.
+fn read(path: &Path) -> Result<Vec<u8>, String> {
+    fs::read(path).map_err(|err| format!("{}: {err}", path.display()))
+}
+
+/// The stream of the case `name`: the one in its `directory`, or the one of
+/// this SHA-256 that is `elsewhere`.
+///
+/// # Errors
+///
+/// It cannot be read or fetched.
+fn stream_of(
+    run: Run<'_>,
+    directory: &Path,
+    name: &str,
+    elsewhere: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    elsewhere.map_or_else(
+        || read(&directory.join("input.jxl")),
+        |sha256| fetch(run, &format!("{REPOSITORY}/{name}/input.jxl"), sha256),
+    )
+}
+
+/// How far the decode of `stream` is from the reference of its case, which is in
+/// `directory`, and how far it may be.
+///
+/// # Errors
+///
+/// The case or a reference of it cannot be read, or the decode is not of the
+/// reference's kind at all.
+fn judged(run: Run<'_>, directory: &Path, stream: &[u8]) -> Result<(Distance, Allowance), String> {
+    let case: Case = serde_json::from_slice(&read(&directory.join("test.json"))?)
+        .map_err(|err| format!("test.json: {err}"))?;
+    let allowed = *case.frames.first().ok_or("test.json: it has no frame")?;
+    // One the publisher does not hold is in the suite itself.
+    let reference = |name: &str| {
+        case.sha256sums.get(name).map_or_else(
+            || read(&directory.join(name)),
+            |sha256| fetch(run, &format!("{STORE}/{sha256}"), sha256),
+        )
+    };
+    let (shape, wanted) = first_picture(&reference("reference_image.npy")?)
+        .map_err(|why| format!("reference_image.npy: {why}"))?;
+    // Where the decode has to be exact, no conversion comes between.
+    let colours = (allowed.peak_error > 0.0)
+        .then(|| reference("reference.icc"))
+        .transpose()?;
+    let ours = stored_samples(stream, colours.as_deref())
+        .map_err(|refusal| format!("not decoded here: {refusal}"))?;
+    if ours.shape != shape {
+        return Err(format!(
+            "rows, columns and channels are {:?} here, {shape:?} in the reference",
+            ours.shape
+        ));
+    }
+    // A file without a profile names its colours by number, and the reference is
+    // the profile that another decoder writes for them.
+    if let Some(held) = ours.profile
+        && held != reference("original.icc")?
+    {
+        return Err("the profile in the file is not the reference's".to_owned());
+    }
+    let [_, _, channels] = shape;
+    Ok((Distance::between(&ours.samples, &wanted, channels), allowed))
+}
+
+/// Hold this server's decode of every case of the main profile, in the suite's
+/// directory `suite`, to the standard's reference. Those of `outside` are
+/// expected to be further from it than the standard allows, each for its reason,
+/// and one that is not is a fault as well. The streams of `elsewhere` are
+/// fetched, each by its SHA-256.
+///
+/// # Errors
+///
+/// The lists of the cases cannot be read.
+#[inline]
+pub fn check(
+    run: Run<'_>,
+    suite: &Path,
+    outside: &[(&str, &str)],
+    elsewhere: &[(&str, &str)],
+) -> Result<Findings, String> {
+    let fetched: BTreeMap<_, _> = elsewhere.iter().copied().collect();
+    let (mut measured, mut faults) = (Vec::new(), Vec::new());
+    let mut unmet: BTreeMap<_, _> = outside.iter().copied().collect();
+    for name in cases(suite)? {
+        let expected = unmet.remove(name.as_str());
+        let directory = suite.join(&name);
+        let found = stream_of(run, &directory, &name, fetched.get(name.as_str()).copied())
+            .and_then(|stream| judged(run, &directory, &stream));
+        let (distance, allowed) = match found {
+            Ok(judged) => judged,
+            Err(why) => {
+                faults.push(format!("{name}: {why}"));
+                continue;
+            }
+        };
+        let line = format!(
+            "{name}: rms {:.1e} of {:.1e}, peak {:.1e} of {:.1e}",
+            distance.rms, allowed.rms_error, distance.peak, allowed.peak_error
+        );
+        match (distance.is_within(allowed), expected) {
+            (true, None) => measured.push(line),
+            (false, Some(why)) => measured.push(format!("{line}: outside as expected, {why}")),
+            (false, None) => faults.push(format!("{line}: further than the standard allows")),
+            (true, Some(why)) => faults.push(format!(
+                "{line}: it is within: delete its entry from the expected ones (it was there for \
+                 {why})"
+            )),
+        }
+    }
+    faults.extend(unmet.into_keys().map(|name| {
+        format!(
+            "{name}: the suite has no case of this name: delete its entry from the expected ones"
+        )
+    }));
+    Ok(Findings::new(measured, faults))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Command, Output};
+
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::{failed, failure_of, line, repository};
+
+    /// A small case, whose stream holds the profile that its samples are in.
+    const CASE: &str = "grayscale_jpeg";
+
+    /// The SHA-256 of that profile, by the case's own `test.json`.
+    const PROFILE: &str = "78001f4bf342ecf417b8dac5e3c7cf8da3ee25701951bc2a7e0868bc6dc81cac";
+
+    /// How far a decoder may be from the reference in the tests of one sample.
+    const PEAK: Allowance = Allowance {
+        rms_error: 1.0,
+        peak_error: 0.004,
+    };
+
+    /// The stream of [`CASE`].
+    fn stream() -> Vec<u8> {
+        let path = format!("vendor/jxl-conformance/testcases/{CASE}/input.jxl");
+        read(&repository(&path)).expect("the stream")
+    }
+
+    /// The publisher's answer: the profile of [`CASE`], whatever is asked.
+    fn publisher(_: &mut Command) -> Result<Output, String> {
+        let held = stored_samples(&stream(), None).map_err(|err| err.to_string())?;
+        Ok(Output {
+            stdout: held.profile.ok_or("it holds no profile")?,
+            ..crate::printed("")
+        })
+    }
+
+    /// A NumPy file of one picture of this `shape`.
+    fn numpy([height, width, channels]: [usize; 3], samples: &[f32]) -> Vec<u8> {
+        let said = format!(
+            "{{'descr': '<f4', 'fortran_order': False, 'shape': (1, {height}, {width}, \
+             {channels}), }}\n"
+        );
+        let mut file = b"\x93NUMPY\x01\x00".to_vec();
+        file.extend(
+            u16::try_from(said.len())
+                .expect("it is short")
+                .to_le_bytes(),
+        );
+        file.extend(said.into_bytes());
+        file.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
+        file
+    }
+
+    /// A suite of [`CASE`] alone, whose reference is this server's own decode,
+    /// as `changed` leaves its shape and its samples. The publisher holds the
+    /// profiles that `sums` names.
+    fn suite_of(changed: fn(&mut [usize; 3], &mut [f32]), sums: &str) -> TempDir {
+        let suite = TempDir::new().expect("a scratch directory");
+        let case = suite.path().join(CASE);
+        fs::create_dir(&case).expect("a directory");
+        let mut held = stored_samples(&stream(), None).expect("the stream decodes");
+        changed(&mut held.shape, &mut held.samples);
+        for (name, file) in [
+            ("input.jxl", stream()),
+            ("reference_image.npy", numpy(held.shape, &held.samples)),
+            (
+                "test.json",
+                format!(
+                    r#"{{"frames": [{{"rms_error": 0.001, "peak_error": 0.001}}],
+                    "sha256sums": {{{sums}}}}}"#
+                )
+                .into_bytes(),
+            ),
+        ] {
+            fs::write(case.join(name), file).expect("a file");
+        }
+        for list in LISTS {
+            fs::write(suite.path().join(list), format!("{CASE}\n")).expect("a list");
+        }
+        suite
+    }
+
+    /// Both profiles of [`CASE`], by the hash of the one that it holds.
+    fn sums() -> String {
+        format!(r#""original.icc": "{PROFILE}", "reference.icc": "{PROFILE}""#)
+    }
+
+    /// The one fault of the audit of `suite` by what `run` answers.
+    fn fault(run: Run<'_>, suite: &TempDir) -> String {
+        let found = check(run, suite.path(), &[], &[]).expect("the suite is judged");
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let passed = crate::audit::report(Ok(found), &mut out, &mut err, None);
+        assert!(!passed.expect("a report"), "no fault");
+        assert_eq!(out, b"", "nothing was within the allowance");
+        String::from_utf8(err).expect("text")
+    }
+
+    #[test]
+    fn a_sample_further_than_the_peak_is_outside() {
+        let wanted = [0.25_f32; 12];
+        for (change, is_within) in [
+            (0.003, true),
+            (-0.003, true),
+            (0.005, false),
+            (-0.005, false),
+        ] {
+            let mut ours = wanted;
+            if let Some(sample) = ours.get_mut(7) {
+                *sample += change;
+            }
+            let distance = Distance::between(&ours, &wanted, 3);
+            assert_eq!(
+                distance.is_within(PEAK),
+                is_within,
+                "{change}: {distance:?}"
+            );
+        }
+    }
+
+    /// Two of the four samples of the second channel are 0.5 away: the root of
+    /// the mean of 0.25, 0.25, 0 and 0. Over every channel it would be less.
+    #[test]
+    fn the_mean_is_of_the_channel_where_it_is_largest() {
+        let ours = [0.0, 0.5, 0.0, 0.0, -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let distance = Distance::between(&ours, &[0.0; 12], 3);
+        let wanted = Distance {
+            rms: 0.125_f64.sqrt(),
+            peak: 0.5,
+        };
+        assert_eq!(distance, wanted);
+        for (rms_error, is_within) in [(0.36, true), (0.35, false)] {
+            let allowed = Allowance {
+                rms_error,
+                peak_error: 0.5,
+            };
+            assert_eq!(distance.is_within(allowed), is_within, "{rms_error}");
+        }
+    }
+
+    #[test]
+    fn what_is_no_number_is_outside() {
+        let distance = Distance::between(&[f32::NAN, 0.0], &[0.0; 2], 1);
+        assert!(!distance.is_within(PEAK), "{distance:?}");
+    }
+
+    #[test]
+    fn the_first_of_several_frames_is_read() {
+        let mut file = b"\x93NUMPY\x01\x00\x44\x00".to_vec();
+        file.extend(b"{'descr': '<f4', 'fortran_order': False, 'shape': (2, 1, 2, 1), }  \n");
+        for sample in [0.5_f32, 0.25, 9.0, 9.0] {
+            file.extend(sample.to_le_bytes());
+        }
+        assert_eq!(first_picture(&file), Ok(([1, 2, 1], vec![0.5, 0.25])));
+        file.truncate(file.len() - 9);
+        assert_eq!(
+            first_picture(&file),
+            Err("it ends before its first picture does".to_owned())
+        );
+    }
+
+    #[test]
+    fn another_kind_of_file_is_refused() {
+        assert_eq!(
+            first_picture(b"no picture"),
+            Err("it is no NumPy file of version 1".to_owned())
+        );
+        for (said, why) in [
+            (
+                "{'descr': '<f8', 'fortran_order': False, 'shape': (1, 1, 1, 1)}",
+                "it does not hold 32-bit floats by rows: ",
+            ),
+            (
+                "{'descr': '<f4', 'fortran_order': True, 'shape': (1, 1, 1, 1)}",
+                "it does not hold 32-bit floats by rows: ",
+            ),
+            (
+                "{'descr': '<f4', 'fortran_order': False, 'shape': (1, 1, 1)}",
+                "it is not of frames of pictures: ",
+            ),
+        ] {
+            let mut file = b"\x93NUMPY\x01\x00".to_vec();
+            file.extend(
+                u16::try_from(said.len())
+                    .expect("it is short")
+                    .to_le_bytes(),
+            );
+            file.extend(said.as_bytes());
+            assert_eq!(first_picture(&file), Err(format!("{why}{said}")));
+        }
+    }
+
+    #[test]
+    fn a_case_within_the_allowance_passes() {
+        let suite = suite_of(|_, _| {}, &sums());
+        let found = check(&publisher, suite.path(), &[], &[]).expect("the suite is judged");
+        let measured = format!("{CASE}: rms 0.0e0 of 1.0e-3, peak 0.0e0 of 1.0e-3");
+        assert_eq!(found, Findings::new(vec![measured], Vec::new()));
+    }
+
+    #[test]
+    fn a_case_past_the_allowance_is_named() {
+        let changed = |_: &mut [usize; 3], samples: &mut [f32]| {
+            if let Some(sample) = samples.first_mut() {
+                *sample += 0.5;
+            }
+        };
+        let said = fault(&publisher, &suite_of(changed, &sums()));
+        assert!(
+            said.starts_with(&format!("{CASE}: rms "))
+                && said.ends_with(", peak 5.0e-1 of 1.0e-3: further than the standard allows\n"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_case_that_is_expected_outside_is_held_to_it() {
+        let further = |_: &mut [usize; 3], samples: &mut [f32]| {
+            if let Some(sample) = samples.first_mut() {
+                *sample += 0.5;
+            }
+        };
+        let listed = [(CASE, "a fault")];
+        let outside = suite_of(further, &sums());
+        let found = check(&publisher, outside.path(), &listed, &[]).expect("the suite is judged");
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let passed = crate::audit::report(Ok(found), &mut out, &mut err, None);
+        assert!(
+            passed.expect("a report"),
+            "{}",
+            String::from_utf8_lossy(&err)
+        );
+        let said = String::from_utf8(out).expect("text");
+        assert!(said.ends_with(": outside as expected, a fault\n"), "{said}");
+
+        let within = suite_of(|_, _| {}, &sums());
+        let line = format!("{CASE}: rms 0.0e0 of 1.0e-3, peak 0.0e0 of 1.0e-3");
+        let entry = "delete its entry from the expected ones";
+        assert_eq!(
+            check(
+                &publisher,
+                within.path(),
+                &[(CASE, "a fault"), ("gone", "a fault")],
+                &[]
+            ),
+            Ok(Findings::new(
+                Vec::new(),
+                vec![
+                    format!("{line}: it is within: {entry} (it was there for a fault)"),
+                    format!("gone: the suite has no case of this name: {entry}"),
+                ]
+            ))
+        );
+    }
+
+    #[test]
+    fn a_picture_of_other_sides_is_named() {
+        let other = |shape: &mut [usize; 3], _: &mut [f32]| *shape = [100, 400, 1];
+        assert_eq!(
+            fault(&publisher, &suite_of(other, &sums())),
+            format!(
+                "{CASE}: rows, columns and channels are [200, 200, 1] here, [100, 400, 1] in the \
+                 reference\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_case_that_does_not_decode_is_named() {
+        let suite = suite_of(|_, _| {}, &sums());
+        fs::write(suite.path().join(CASE).join("input.jxl"), "no picture").expect("a file");
+        let said = fault(&publisher, &suite);
+        assert!(
+            said.starts_with(&format!("{CASE}: not decoded here: ")),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_profile_that_is_not_the_reference_s_is_named() {
+        // The SHA-256 of `abc` (FIPS 180-4's own example).
+        let another = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let run = |asked: &mut Command| {
+            if line(asked).ends_with(another) {
+                Ok(crate::printed("abc"))
+            } else {
+                publisher(asked)
+            }
+        };
+        let sums = sums().replacen(PROFILE, another, 1);
+        assert_eq!(
+            fault(&run, &suite_of(|_, _| {}, &sums)),
+            format!("{CASE}: the profile in the file is not the reference's\n")
+        );
+    }
+
+    #[test]
+    fn a_reference_that_is_not_fetched_is_named() {
+        let down = |asked: &mut Command| {
+            assert!(
+                line(asked).ends_with(&format!(" {STORE}/{PROFILE}")),
+                "{asked:?}"
+            );
+            Ok(failed("curl: (22) 503"))
+        };
+        assert_eq!(
+            fault(&down, &suite_of(|_, _| {}, &sums())),
+            format!(
+                "{CASE}: {STORE}/{PROFILE}: {}\n",
+                failure_of("curl", "curl: (22) 503")
+            )
+        );
+    }
+
+    #[test]
+    fn a_stream_that_is_elsewhere_is_fetched() {
+        let suite = suite_of(|_, _| {}, &sums());
+        let held = suite.path().join(CASE).join("input.jxl");
+        fs::remove_file(&held).expect("the stream was there");
+        let missing = fault(&publisher, &suite);
+        let path = held.display().to_string();
+        assert!(
+            missing.starts_with(&format!("{CASE}: {path}: ")),
+            "{missing}"
+        );
+
+        // The SHA-256 of `abc` (FIPS 180-4's own example).
+        let sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let run = |asked: &mut Command| {
+            let address = format!(" {REPOSITORY}/{CASE}/input.jxl");
+            if line(asked).ends_with(&address) {
+                Ok(crate::printed("abc"))
+            } else {
+                publisher(asked)
+            }
+        };
+        let found = check(&run, suite.path(), &[], &[(CASE, sha256)]).expect("it is judged");
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let passed = crate::audit::report(Ok(found), &mut out, &mut err, None);
+        assert!(!passed.expect("a report"), "`abc` is no picture");
+        let said = String::from_utf8(err).expect("text");
+        assert!(
+            said.starts_with(&format!("{CASE}: not decoded here: ")),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_suite_of_no_case_is_no_pass() {
+        let suite = TempDir::new().expect("a scratch directory");
+        let missing = check(&publisher, suite.path(), &[], &[]).expect_err("there is no list");
+        assert!(missing.contains("main_level5.txt: "), "{missing}");
+        for list in LISTS {
+            fs::write(suite.path().join(list), "").expect("a list");
+        }
+        assert_eq!(
+            check(&publisher, suite.path(), &[], &[]),
+            Err(format!("{}: no case to judge", suite.path().display()))
+        );
+    }
+}

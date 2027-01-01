@@ -14,8 +14,9 @@
 //! `vote` binary, of the feature `vote`, holds what `iiif-core` decodes to
 //! what other decoders make of the same masters, and the module `suite`, of
 //! the same feature, holds it to what a suite of test files says of each. The
-//! server's tests start the server with [`local`], and the benchmark of
-//! `iiif-core` times the [`cases`] of `speed.toml`.
+//! `jxl-reference` binary, of that feature too, holds the JPEG XL to the
+//! standard's own pictures. The server's tests start the server with [`local`],
+//! and the benchmark of `iiif-core` times the [`cases`] of `speed.toml`.
 //! Nothing here is shipped.
 
 #![doc(test(attr(deny(warnings))))]
@@ -30,6 +31,8 @@ pub mod formats;
 mod git;
 pub mod health;
 pub mod image;
+#[cfg(feature = "vote")]
+pub mod jxl_reference;
 pub mod load;
 pub mod local;
 mod released;
