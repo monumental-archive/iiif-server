@@ -685,8 +685,8 @@ impl Remedy {
             (_, "") => format!("{words}, then "),
             _ => format!("{words}, and {saved}, then "),
         };
-        let in_order = commands.in_order.join(" && ");
-        format!("{before}convert with: {in_order}{build}")
+        let in_order: Vec<_> = commands.in_order.iter().map(ToString::to_string).collect();
+        format!("{before}convert with: {}{build}", in_order.join(" && "))
     }
 }
 
@@ -723,15 +723,60 @@ enum WindowsBuild {
     Untold,
 }
 
-/// Commands for a shell in a directory that holds the master, which make its
-/// copy beside it.
+/// One command of those that make a copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// The name of a program, and its arguments, each as the program is given
+    /// it: none has quotes for a shell.
+    Program(&'static str, Vec<String>),
+    /// A line that is no program with its arguments, and that only a POSIX
+    /// shell runs.
+    Line(String),
+}
+
+impl Step {
+    /// The `program` with these `arguments`.
+    pub(crate) fn program(program: &'static str, arguments: &[&str]) -> Self {
+        let owned = arguments.iter().copied().map(str::to_owned);
+        Self::Program(program, owned.collect())
+    }
+}
+
+/// The command as an operator types it. An argument is in double quotes where a
+/// shell may read a character of it as its own. None holds a double quote, a
+/// backslash, `$`, a backtick or `%`, so `sh`, `cmd` and PowerShell read the
+/// quoted form alike.
+impl fmt::Display for Step {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (program, arguments) = match self {
+            Self::Line(line) => return f.write_str(line),
+            Self::Program(program, arguments) => (program, arguments),
+        };
+        f.write_str(program)?;
+        for argument in arguments {
+            let is_plain = argument
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-=/:".contains(&byte));
+            if is_plain {
+                write!(f, " {argument}")?;
+            } else {
+                write!(f, " \"{argument}\"")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Commands to run in a directory that holds the master, which make its copy
+/// beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Commands {
     /// The file the first command reads: the master, under the extension of
     /// its format.
     input: &'static str,
     /// The commands, the first to run first. There is always one.
-    in_order: Vec<String>,
+    in_order: Vec<Step>,
     /// The file the last command writes: the copy.
     output: &'static str,
     /// Which of libvips' builds for Windows run them.
@@ -740,12 +785,7 @@ struct Commands {
 
 impl Commands {
     /// The commands `steps`, and then the one that writes the copy.
-    fn new(
-        input: &'static str,
-        mut steps: Vec<String>,
-        last: String,
-        output: &'static str,
-    ) -> Self {
+    fn new(input: &'static str, mut steps: Vec<Step>, last: Step, output: &'static str) -> Self {
         steps.push(last);
         Self {
             input,
@@ -762,10 +802,20 @@ impl Commands {
 
     /// A pyramid of the master `input`, made from `prepared`, which the last
     /// of `steps` writes. It keeps every pixel of that.
-    fn pyramid(input: &'static str, steps: Vec<String>, prepared: &str) -> Self {
+    fn pyramid(input: &'static str, steps: Vec<Step>, prepared: &str) -> Self {
         let output = "out.tif";
-        let last =
-            format!("vips tiffsave {prepared} {output} --tile --pyramid --compression deflate");
+        let last = Step::program(
+            "vips",
+            &[
+                "tiffsave",
+                prepared,
+                output,
+                "--tile",
+                "--pyramid",
+                "--compression",
+                "deflate",
+            ],
+        );
         Self {
             windows: if [jp2::INPUT, jxl::INPUT, simple::BMP_INPUT, simple::PNM_INPUT]
                 .contains(&input)
@@ -779,20 +829,20 @@ impl Commands {
     }
 
     /// These commands, on the image numbered `ifd` of the master they read.
-    fn of_the_image(self, ifd: usize) -> Self {
+    fn of_the_image(mut self, ifd: usize) -> Self {
         if ifd == 0 {
             return self;
         }
         let first = strictly(self.input);
-        let other = format!("\"{}[fail_on=warning,page={ifd}]\"", self.input);
-        Self {
-            in_order: self
-                .in_order
-                .into_iter()
-                .map(|command| command.replace(&first, &other))
-                .collect(),
-            ..self
+        let other = format!("{}[fail_on=warning,page={ifd}]", self.input);
+        for step in &mut self.in_order {
+            if let Step::Program(_, arguments) = step {
+                for argument in arguments.iter_mut().filter(|argument| **argument == first) {
+                    argument.clone_from(&other);
+                }
+            }
         }
+        self
     }
 
     /// These commands, on a TIFF in this `compression`.
@@ -814,7 +864,7 @@ impl Commands {
 /// decode it. It writes black there otherwise, and says that all went well.
 /// It takes a tile it cannot decode for a warning, and not for an error.
 fn strictly(input: &str) -> String {
-    format!("\"{input}[fail_on=warning]\"")
+    format!("{input}[fail_on=warning]")
 }
 
 /// What keeps a master that is served from being served quickly, or in its own
@@ -2189,12 +2239,8 @@ impl Stored {
             // the other two at 128.
             (Colour::IccLab, SampleFormat::Uint, 8) if further == 0 => Some(
                 source
-                    .then(
-                        "linear",
-                        "lab.v",
-                        &["\"0.392156862745 1 1\"", "\"0 -128 -128\""],
-                    )
-                    .then("copy", "labelled.v", &["--interpretation lab"])
+                    .then("linear", "lab.v", &["0.392156862745 1 1", "0 -128 -128"])
+                    .then("copy", "labelled.v", &["--interpretation", "lab"])
                     .into_srgb(),
             ),
             _ => None,
@@ -2207,7 +2253,7 @@ struct Preparation {
     /// The name a command reads the master by.
     input: &'static str,
     /// The commands, the first of which reads the master.
-    steps: Vec<String>,
+    steps: Vec<Step>,
     /// What reads the file the last of them writes, or the master where there
     /// is none.
     prepared: String,
@@ -2231,8 +2277,8 @@ impl Preparation {
             mut steps,
             prepared,
         } = self;
-        let command = ["vips", operation, &prepared, output];
-        steps.push([&command, arguments].concat().join(" "));
+        let files = [operation, &prepared, output];
+        steps.push(Step::program("vips", &[&files, arguments].concat()));
         Self {
             input,
             steps,
@@ -2244,8 +2290,8 @@ impl Preparation {
     /// alpha.
     fn keeping(self, kept: u16, samples: u16) -> Self {
         if samples > kept {
-            let first = format!("0 --n {kept}");
-            self.then("extract_band", "extract_band.v", &[&first])
+            let count = kept.to_string();
+            self.then("extract_band", "extract_band.v", &["0", "--n", &count])
         } else {
             self
         }
@@ -2267,12 +2313,12 @@ impl Preparation {
     /// hold the product of two samples of 16 bits.
     fn high_bytes_as_stored(self) -> Self {
         self.then("cast", "wide.v", &["double"])
-            .then("premultiply", "multiplied.v", &["--max-alpha 65535"])
+            .then("premultiply", "multiplied.v", &["--max-alpha", "65535"])
             .then("round", "stored.v", &["rint"])
             .then("cast", "short.v", &["ushort"])
             .high_bytes()
             .then("cast", "bytes.v", &["double"])
-            .then("unpremultiply", "divided.v", &["--max-alpha 255"])
+            .then("unpremultiply", "divided.v", &["--max-alpha", "255"])
     }
 
     /// The picture over white, where it has alpha, in samples of 8 or of 16
@@ -2283,13 +2329,12 @@ impl Preparation {
             return self;
         }
         let (white, format) = if bits == 16 {
-            (u16::MAX, "ushort")
+            ("65535", "ushort")
         } else {
-            (255, "uchar")
+            ("255", "uchar")
         };
-        let background = format!("--background {white}");
         self.then("cast", "double.v", &["double"])
-            .then("flatten", "flatten.v", &[&background])
+            .then("flatten", "flatten.v", &["--background", white])
             .then("round", "round.v", &["rint"])
             .then("cast", "whole.v", &[format])
     }

@@ -17,7 +17,7 @@ use j2k::{
 };
 
 use super::{
-    Advice, CodecError, Commands, Ladder, LevelInfo, Master, MasterKind, Remedy, Scale,
+    Advice, CodecError, Commands, Ladder, LevelInfo, Master, MasterKind, Remedy, Scale, Step,
     outside_the_matrix, sides, unread_colour,
 };
 use crate::{
@@ -59,11 +59,24 @@ fn to_htj2k(layout: Layout) -> Remedy {
     let output = "out.j2c";
     Remedy::commands(Commands::new(
         INPUT,
-        vec![format!("opj_decompress -i {INPUT} -o {decompressed}")],
-        // A shell may expand braces that are not in quotes.
-        format!(
-            "ojph_compress -i {decompressed} -o {output} -reversible true -num_decomps 5 \
-            -tile_size \"{{1024,1024}}\""
+        vec![Step::program(
+            "opj_decompress",
+            &["-i", INPUT, "-o", decompressed],
+        )],
+        Step::program(
+            "ojph_compress",
+            &[
+                "-i",
+                decompressed,
+                "-o",
+                output,
+                "-reversible",
+                "true",
+                "-num_decomps",
+                "5",
+                "-tile_size",
+                "{1024,1024}",
+            ],
         ),
         output,
     ))
