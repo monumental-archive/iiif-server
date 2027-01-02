@@ -1,0 +1,3 @@
+GET /iiif/3/two_pages.tif%2F2/info.json
+host: localhost
+if-none-match: *
