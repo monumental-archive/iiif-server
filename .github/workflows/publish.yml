@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   publish:
-    uses: monumental-archive/.github/.github/workflows/publish.yml@a1104258bea19f778f3a5993d658985f63180f32 # v13.0.0
+    uses: monumental-archive/.github/.github/workflows/publish.yml@a25b2c8aed9bc186b3f16460c5686f58bbf8b777 # v13.0.1
     with:
       classes: oci-image,rust-binary
       binary-targets: >-
