@@ -12,6 +12,70 @@ over the surface named in [MAINTENANCE.md](MAINTENANCE.md) — the HTTP API, the
 CLI flags and their variables, and the container contract. Internal Rust APIs
 are not covered: nothing in this workspace is published to a registry.
 
+## [0.6.0](https://github.com/monumental-archive/iiif-server/compare/v0.5.0...v0.6.0) - 2027-01-02
+
+### Breaking
+
+- **core:** The pixels of a master that states a colour other than sRGB change, and a CMYK TIFF and a JP2 with a colour profile are served where they were refused. ([#632](https://github.com/monumental-archive/iiif-server/pull/632))
+- **core:** a master that states an orientation other than 1 is served turned, and its info.json gives the viewed width and height. Regions worked out on the stored picture address other pixels. ([#633](https://github.com/monumental-archive/iiif-server/pull/633))
+
+### Added
+
+- **core:** a JPEG master in arithmetic coding, sequential or progressive, is served like any other JPEG, and so is a TIFF with such tiles. Before, the JPEG was refused with "a JPEG that is not read", and the TIFF opened and answered image requests with an error. A lossless JPEG in arithmetic coding is still refused, and is now told to be exported again from its source. A TIFF whose JPEG tiles are of that kind, of more than 8 bits a sample or hierarchical opens and passes `check`, and a request that needs such a tile is an error. On Windows the message that prints a command for a JPEG in arithmetic coding, or for a TIFF of JPEG tiles, says to save the file again without that coding first, for libvips's builds there do not read it. ([#619](https://github.com/monumental-archive/iiif-server/pull/619))
+- **core:** A master that says what its colours are is converted to sRGB. A Display P3 TIFF was up to 117 of 255 from its right colours, and is within 2. A CMYK JPEG with a profile was up to 94 from what libvips makes of it, and is within 6. A CMYK TIFF and a JP2 with a colour profile are served, where they were refused. `check` prints the profile it follows, and advises where one cannot be read. A PNG the server writes says that it is sRGB. ([#632](https://github.com/monumental-archive/iiif-server/pull/632))
+- **core:** a TIFF, JPEG or PNG whose orientation tag says it is stored turned or mirrored is served as it is viewed. For a 1024x768 JPEG with an orientation of 6, info.json gave a width of 1024 and a height of 768, and the picture lay on its side. It now gives 768 and 1024, and the picture is upright. `iiif-server check` prints the size as served and the orientation. ([#633](https://github.com/monumental-archive/iiif-server/pull/633))
+- **core:** A TIFF that is untiled, of 1-bit samples (CCITT Group 4 among them), with alpha, or in WebP tiles is served, where `check` said REJECTED. Some TIFFs are now refused with a command that makes a servable copy, where they were served with wrong pixels or failed on every request: one that states `FillOrder` 2 and is not in JPEG, one that states a predictor in a compression that has none, one in JPEG with tiles over 16,384 pixels on a side, and one whose alpha is not the first sample after its colour, or not the only one, which was served with that alpha dropped. A tile whose JPEG is not of the tile's own size is an error and no longer a sheared picture. ([#636](https://github.com/monumental-archive/iiif-server/pull/636))
+- **core:** GIF, WebP, BMP and binary PGM and PPM files are served as masters, where they were refused as an unrecognized format. A JPEG with a side over 16,384 pixels is served, where it was refused as corrupt. ([#637](https://github.com/monumental-archive/iiif-server/pull/637))
+- **core:** JPEG XL masters are served, lossy and lossless, converted to sRGB by their profile or colour encoding. Before, one was refused as an unrecognised format. The memory a decode of one takes is held to three bytes for each pixel of `--max-decode-pixels`; a request that would take more is refused with the way to make a pyramid of it. ([#638](https://github.com/monumental-archive/iiif-server/pull/638))
+- **core:** A TIFF of several pages is served, each page as an image of its own. The second page of `scan.tif` is `scan.tif/2`, with the slash encoded in the URI: `/iiif/3/scan.tif%2F2/info.json`. The file's own name is its first page. Before, such a file was refused. `iiif-server check` prints a line for each page. ([#631](https://github.com/monumental-archive/iiif-server/pull/631))
+- **core:** A lossless JPEG in arithmetic coding is served, where it was refused as unsupported. A JPEG of 12 bits a sample, or a hierarchical one, is refused by name and is to be exported again from its source, where the first was told a command that no test had run. ([#655](https://github.com/monumental-archive/iiif-server/pull/655))
+- **core:** A JPEG XL in CMYK is served, converted to sRGB by the profile in it. Before, every image request for it was an error. ([#708](https://github.com/monumental-archive/iiif-server/pull/708))
+- **server:** `serve` takes three new settings, each with a variable and the value it had as its default: `--cache-max-age` (3600 seconds), `--drain-timeout` (8 seconds) and `--max-decode-pixels` (268435456), which `check` takes too. A stop now ends at its limit though a decode still runs. ([#628](https://github.com/monumental-archive/iiif-server/pull/628))
+- **server:** `iiif-server serve --log-format json`, or `IIIF_SERVER_LOG_FORMAT=json`, writes the log as one JSON object a line, with `timestamp`, `level`, `fields` and `target`. Without it the log is the text it was. A Windows service still logs to the Event Log. ([#629](https://github.com/monumental-archive/iiif-server/pull/629))
+- **server:** `iiif-server serve` takes `--jpeg-quality N`, or `IIIF_SERVER_JPEG_QUALITY`, from 1, the fewest bytes, to 100, the closest picture. It sets the quality of every JPEG answer and of the JPEG in a PDF. The default is 85, as before. ([#647](https://github.com/monumental-archive/iiif-server/pull/647))
+
+### Changed
+
+- **core:** make a told command a program and its arguments ([#693](https://github.com/monumental-archive/iiif-server/pull/693))
+- **server:** stop connections with GracefulShutdown ([#643](https://github.com/monumental-archive/iiif-server/pull/643))
+
+### Fixed
+
+- the container image holds the licence texts of the server and of everything compiled into it, under `/usr/share/licenses/iiif-server/`. ([#565](https://github.com/monumental-archive/iiif-server/pull/565))
+- a release may now be a container image of up to 28.5 MB unpacked, from 25 MB, for the 3.3 MB of licence texts it holds. ([#574](https://github.com/monumental-archive/iiif-server/pull/574))
+- **core:** a file of no supported kind is refused with the name of every kind that is served. Before: "supported: pyramidal TIFF, JP2/HTJ2K, JPEG, PNG". Now: "supported: TIFF, JP2, JPH, JPEG 2000 codestream, HTJ2K codestream, JPEG, PNG". ([#583](https://github.com/monumental-archive/iiif-server/pull/583))
+- **core:** a GIF of a picture with more than 256 colours has another palette, so other bytes: each pixel now gets the nearest colour of the palette, where before one entry was never considered. A GIF of a picture with at most 256 colours has the same pixels, and its palette may list them in another order. ([#610](https://github.com/monumental-archive/iiif-server/pull/610))
+- **core:** a JPEG 2000 master in which a segment of the main header states a wrong length is refused as corrupt, as OpenJPEG and JasPer refuse it. Before, it was served as a picture. ([#615](https://github.com/monumental-archive/iiif-server/pull/615))
+- **core:** A TIFF whose tiles are lossless JPEGs in YCbCr is refused, where it was served in colours no other decoder confirms. One whose lossless tiles are of any other kind but gray, or RGB at full resolution in one scan, is refused by what it is, where it was called corrupt, and with a command that converts it where libvips reads it. ([#652](https://github.com/monumental-archive/iiif-server/pull/652))
+- **core:** A TIFF of several pages is served where its first image cannot be read, such as an old-style JPEG in neither strips nor tiles. Its other pages answered 500, and are now served; the first is still refused. `check` prints a line for each page, where it printed one for the file. ([#657](https://github.com/monumental-archive/iiif-server/pull/657))
+- **core:** on Windows, the server and `check` no longer tell you to run what no Windows shell runs. Of a JPEG that lacks only its end marker the message ended "then convert with: { cat in.jpg; printf '\377\331'; } > out.jpg", and now ends "then write a copy of it with the two bytes FF D9 after its last". Several commands were joined by "&&", as in "opj_decompress ... && ojph_compress ...", and are now told apart, as in "opj_decompress ..., then: ojph_compress ...". Where several need libvips' `all` build, the message says "these commands need" in place of "this command needs". ([#694](https://github.com/monumental-archive/iiif-server/pull/694))
+- **core:** A BMP of 16 bits to a pixel, or of 32 with masks, is served in the colours it states to the nearest of 255: 3 of 31 is now 25 and was 24. A BMP that holds a whole JPEG or PNG is served. One whose header, palette or run lengths cannot be, and one in OS/2's Huffman coding, is refused, where a wrong picture was served. ([#707](https://github.com/monumental-archive/iiif-server/pull/707))
+- **core:** a JPEG with a colour profile that was repacked as a JPEG XL is served in its right colours. Its samples were rounded to 8 bits before the profile converted them, which left some more than 2 levels of 255 off. They are now rounded after. ([#716](https://github.com/monumental-archive/iiif-server/pull/716))
+- **server:** the allocator is mimalloc 3 with guard pages, randomisation and double-free detection. Memory use may differ. ([#612](https://github.com/monumental-archive/iiif-server/pull/612))
+- **server:** a server that is asked to stop just after it starts now stops cleanly: it finishes the requests it has and ends with status 0. Before, a signal that came just after the line that says it listens could kill it, and cut those requests off. ([#644](https://github.com/monumental-archive/iiif-server/pull/644))
+- **server:** `iiif-server serve` closes a connection whose client sends no whole request for 75 seconds, or takes nothing of its answer for as long, where it kept one open for ever. `--idle-timeout SECONDS`, or `IIIF_SERVER_IDLE_TIMEOUT`, sets another limit, from 1 second. Set it above the idle keep-alive of the proxy in front. ([#641](https://github.com/monumental-archive/iiif-server/pull/641))
+- **sources:** a request for a master in an object store that does not answer fails after 30 seconds, where it could hold a worker for 3 minutes. `--store-timeout SECONDS`, or `IIIF_SERVER_STORE_TIMEOUT`, sets another limit, from 1 second, for `iiif-server serve` and `check`. ([#645](https://github.com/monumental-archive/iiif-server/pull/645))
+
+### Performance
+
+- **core:** each worker keeps up to 8 MiB of the resizer's working memory for its next request, where every request that resized allocated its own and freed it. ([#609](https://github.com/monumental-archive/iiif-server/pull/609))
+
+### Documentation
+
+- say in one place what is fixed and what is not ([#607](https://github.com/monumental-archive/iiif-server/pull/607))
+
+### Build
+
+- drop the lint group for the move to edition 2024 ([#580](https://github.com/monumental-archive/iiif-server/pull/580))
+- optimise every release build as the release is ([#606](https://github.com/monumental-archive/iiif-server/pull/606))
+- track the licence texts of mimalloc 3.7.3 ([#611](https://github.com/monumental-archive/iiif-server/pull/611))
+- build each outside package with one set of features ([#699](https://github.com/monumental-archive/iiif-server/pull/699))
+
+### Dependencies
+
+- lock file maintenance ([#553](https://github.com/monumental-archive/iiif-server/pull/553), [#555](https://github.com/monumental-archive/iiif-server/pull/555), [#559](https://github.com/monumental-archive/iiif-server/pull/559))
+- update exif to =0.6.2 ([#648](https://github.com/monumental-archive/iiif-server/pull/648))
+
 ## [0.5.0](https://github.com/monumental-archive/iiif-server/compare/v0.4.1...v0.5.0) - 2026-12-28
 
 ### Added
