@@ -695,8 +695,9 @@ more does not open, and a request that does is refused, with the remedy that
     268,435,456 pixels, which is decoded by nobody: that is the most this server
     holds whole, unless it is told otherwise.
 - **Official IIIF validators** (v3 + v2) run in the gate on every pull request,
-  against the built server, in a job for each API version and compliance level
-  and one for the optional features (`test:conformance-iiif-*`), and every week
+  against the built server, in one job on each platform
+  (`test:conformance-iiif`) with a test for each API version at each compliance
+  level and with its optional features, and every week
   against the published image of the current release (`mise run
   audit:iiif-validate`). Those public runs are the evidence — conformance as
   verifiable fact, not README claim; a release carries no copy of it. The

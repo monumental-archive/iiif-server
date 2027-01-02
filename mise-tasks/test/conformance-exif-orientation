@@ -3,5 +3,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 #MISE description="The EXIF orientation examples: each is decoded as libjpeg and served as libvips has it, and turned as it is viewed"
 #MISE mise_env="rust"
+# gate: platform-build
 set -euo pipefail
-mise run belt -- measured cargo nextest run --workspace --all-features --locked --test conformance_exif_orientation --success-output final
+mise run belt -- measured cargo nextest run --workspace --all-features --locked -E 'binary(=conformance_exif_orientation)' --success-output final

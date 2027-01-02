@@ -15,8 +15,8 @@
 [![release](https://img.shields.io/github/v/release/monumental-archive/iiif-server)](https://github.com/monumental-archive/iiif-server/releases/latest)
 [![ghcr iiif-server](https://img.shields.io/badge/ghcr.io-monumental--archive%2Fiiif--server-blue)](https://github.com/orgs/monumental-archive/packages/container/package/iiif-server)
 [![image](https://img.shields.io/badge/image-%3C28.5%20MB-blue)](mise-tasks/image/check)
-[![IIIF 3.0](https://img.shields.io/badge/IIIF%203.0-official%20validator,%20every%20PR-blue)](crates/server/tests/conformance_iiif_3_optional.rs)
-[![IIIF 2.1](https://img.shields.io/badge/IIIF%202.1-official%20validator,%20every%20PR-blue)](crates/server/tests/conformance_iiif_2_optional.rs)
+[![IIIF 3.0](https://img.shields.io/badge/IIIF%203.0-official%20validator,%20every%20PR-blue)](crates/server/tests/conformance_iiif.rs)
+[![IIIF 2.1](https://img.shields.io/badge/IIIF%202.1-official%20validator,%20every%20PR-blue)](crates/server/tests/conformance_iiif.rs)
 [![fair-software](https://img.shields.io/badge/fair--software.eu-%E2%97%8F%20%E2%97%8F%20%E2%97%8F%20%E2%97%8F%20%E2%97%8F-green)](https://fair-software.eu)
 <!-- badges:end -->
 
@@ -108,7 +108,7 @@ in [MAINTENANCE.md](MAINTENANCE.md) too.
 
 Correctness is enforced three ways: the **official IIIF validators**
 run against the built server on every pull request, both API versions
-(`crates/server/tests/conformance_iiif_*.rs`), and against the published image
+(`crates/server/tests/conformance_iiif.rs`), and against the published image
 of the current release on the Monday audit cron
 (`mise run audit:iiif-validate`), **golden/differential tests** pin
 pixels against libvips, libjpeg, and OpenJPEG — bit-exact where the math
