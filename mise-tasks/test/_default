@@ -14,7 +14,8 @@
 #
 # This task and those of the suites run from one build on each platform of
 # the gate, so their commands name the same cargo options, and a suite's
-# chooses its binary by nextest's -E: cargo's --test would name another.
+# chooses its binary by nextest's -E: an option of cargo's that chose it
+# would name another.
 set -euo pipefail
 suites=(mise-tasks/test/conformance-*)
 suites=("${suites[@]##*/}")
