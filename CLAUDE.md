@@ -101,12 +101,12 @@ in this repository's toolchain as `MISE_ENV=rust mise x -- cargo …`.
   write `surface.snapshot.txt`, the record of what a release promises, from
   the code; without the variable the test compares the two. A line that is
   changed or lost is a breaking change
-- `mise run test:conformance-iiif-3-level-0`, `-level-1`, `-level-2` and
-  `-optional`, and the same four of `iiif-2` — the official IIIF
-  validator against the built server, at one API version and level, as
-  the gate runs each, from a `conformance_iiif_*.rs` of its own in
-  `crates/server/tests/`; they need the mise tools (`uv`,
-  `conda:libmagic`)
+- `mise run test:conformance-iiif` — the official IIIF validator against
+  the built server, as the gate runs it: eight tests, `iiif_3_level_0`,
+  `_level_1`, `_level_2` and `_optional`, and the same four of `iiif_2`.
+  They need the mise tools (`uv`, `conda:libmagic`)
+- `cargo nextest run -p iiif-server --test conformance_iiif
+  iiif_3_level_2` — the validator at one API version and level
 - `mise run audit:iiif-validate` — the same validators against the
   published image of the current release (cron), or against
   `IMAGE=<ref>`

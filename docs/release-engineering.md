@@ -278,8 +278,8 @@ release. Each line that makes it red starts with the version of the API:
 
 To tell a fault in the published image from one in the audit's own tools, look
 at the same validators in the gate, which run on the server built from the tree
-(`test:conformance-iiif-3-optional` and `test:conformance-iiif-2-optional`), from
-the same locked project:
+(`iiif_3_optional` and `iiif_2_optional` of `test:conformance-iiif`), from the
+same locked project:
 
 - **They pass in the gate, and a test failed here:** the fault is in the
   published image. Either `main` has fixed it since the release, or the request

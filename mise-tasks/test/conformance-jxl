@@ -3,5 +3,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 #MISE description="The JPEG XL conformance suite: each of its streams is served, and decoded to what libvips or the standard's own picture has"
 #MISE mise_env="rust"
+# gate: platform-build
 set -euo pipefail
-mise run belt -- measured cargo nextest run --workspace --all-features --locked --test conformance_jxl --success-output final
+mise run belt -- measured cargo nextest run --workspace --all-features --locked -E 'binary(=conformance_jxl)' --success-output final

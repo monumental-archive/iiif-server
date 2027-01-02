@@ -4,12 +4,17 @@
 #MISE description="The workspace test suite, all features, against the reviewed lockfile, and each official conformance suite"
 #MISE mise_env="rust"
 #MISE depends=["test:doc", "test:conformance-*"]
+# gate: platform-build
 #
 # An official suite is a task of its own, test:conformance-<name>, so the
 # gate gives it a row of its own and a pull request shows it by name. That
 # task runs one whole test binary, conformance_<name>. The run below leaves
 # out the binaries of those tasks and no other, so a conformance file that
 # has no task is run here.
+#
+# This task and those of the suites run from one build on each platform of
+# the gate, so their commands name the same cargo options, and a suite's
+# chooses its binary by nextest's -E: cargo's --test would name another.
 set -euo pipefail
 suites=(mise-tasks/test/conformance-*)
 suites=("${suites[@]##*/}")
