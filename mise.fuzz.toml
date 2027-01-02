@@ -2,7 +2,7 @@
 # the canon commit this repository's gate stub pins, as mise.toml's include
 # is (#3460).
 include = [
-  "git::https://github.com/monumental-archive/.github.git//mise/include/fuzz.toml?ref=a25b2c8aed9bc186b3f16460c5686f58bbf8b777", # v13.0.1
+  "git::https://github.com/monumental-archive/.github.git//mise/include/fuzz.toml?ref=34a899ae6b0c940e4c8393dd0d47a49fa2111e3c", # v13.0.2
 ]
 
 # The canon writes what is above this line; what is below is this repository's.

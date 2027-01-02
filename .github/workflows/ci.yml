@@ -51,7 +51,7 @@ jobs:
       # that gains a permission kills silent callers as startup_failure.
       contents: read # this repository's contents, read-only
       actions: write # this repository's cache entries, deleted once replaced
-    uses: monumental-archive/.github/.github/workflows/ci.yml@a25b2c8aed9bc186b3f16460c5686f58bbf8b777 # v13.0.1
+    uses: monumental-archive/.github/.github/workflows/ci.yml@34a899ae6b0c940e4c8393dd0d47a49fa2111e3c # v13.0.2
     secrets:
       # The coverage badge's feed, read only where a `.coverage-floor`
       # is tracked. The org secret.
